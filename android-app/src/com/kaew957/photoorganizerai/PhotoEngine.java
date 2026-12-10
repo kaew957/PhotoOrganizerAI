@@ -1,0 +1,1471 @@
+package com.kaew957.photoorganizerai;
+
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Matrix;
+import android.media.ExifInterface;
+import android.os.Environment;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.Date;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+public class PhotoEngine {
+
+    public static final String CAT_BEST = "1_Best_Picks";
+    public static final String CAT_SET = "2_Review_Sets";
+    public static final String CAT_DUP = "3_Duplicates";
+    public static final String CAT_BLUR = "4_Blurry_or_ClosedEyes";
+    public static final String[] ALL_CATS = new String[]{CAT_BLUR, CAT_DUP, CAT_SET, CAT_BEST};
+
+    private static final Set<String> SUPPORTED_EXT = new HashSet<>(Arrays.asList(".jpg", ".jpeg", ".png", ".webp"));
+    private static final long TRASH_RETENTION_MS = 30L * 24L * 3600L * 1000L;
+    private static final int PHASH_MAX_DISTANCE = 5;
+    private static final double SIMILARITY_THRESHOLD = 0.90;
+    private static final long MAX_TIME_GAP_MS = 10_000L;
+
+    public interface ProgressListener {
+        void onNotificationUpdate(String title, String text, int progressPct, boolean ongoing);
+    }
+
+    public static class PhotoItem {
+        public String path;
+        public String filename;
+        public long fileSize;
+        public long mtimeMs;
+        public long capturedMs;
+        public int width;
+        public int height;
+        public boolean blurDone;
+        public double sharpness;
+        public double exposureScore;
+        public double contrastScore;
+        public String phash;
+        public float[] embedding;
+        public String category = "";
+        public String destinationPath = "";
+        public String rejectReason = "";
+        public Integer setId;
+        public Double similarityToBest;
+        public double qualityScore;
+
+        public String activePath() {
+            if (destinationPath != null && !destinationPath.isEmpty() && new File(destinationPath).isFile()) {
+                return destinationPath;
+            }
+            return path;
+        }
+    }
+
+    private final Context appContext;
+    private final CacheDb db;
+    private final File trashDir;
+    private final Object stateLock = new Object();
+    private ProgressListener progressListener;
+
+    // Live scan state
+    private volatile String runState = "idle"; // idle | running | paused | stopping
+    private volatile double progress = 0.0;
+    private volatile String statusMessage = "พร้อมใช้งาน — เลือกโฟลเดอร์รูปภาพแล้วกดเริ่มสแกน";
+    private volatile String lastError = "";
+    private volatile String currentInputDir = "";
+    private volatile String currentOutputDir = defaultOutputDir();
+    private final AtomicBoolean pauseFlag = new AtomicBoolean(false);
+    private final AtomicBoolean stopFlag = new AtomicBoolean(false);
+    private Thread workerThread;
+
+    private int cntBest = 0, cntSet = 0, cntDup = 0, cntBlur = 0;
+
+    private final Map<String, LinkedHashMap<String, PhotoItem>> galleryItems = new HashMap<>();
+    private final Map<String, Set<String>> checkedKeys = new HashMap<>();
+
+    // Bounded LRU JPEG thumbnail cache
+    private final LinkedHashMap<String, byte[]> thumbCache = new LinkedHashMap<String, byte[]>(120, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, byte[]> eldest) {
+            return size() > 140;
+        }
+    };
+
+    public PhotoEngine(Context context) {
+        this.appContext = context.getApplicationContext();
+        this.db = new CacheDb(this.appContext);
+        File docs = new File(Environment.getExternalStorageDirectory(), "Documents");
+        this.trashDir = new File(docs, "PhotoOrganizerAI_Trash");
+        for (String cat : ALL_CATS) {
+            galleryItems.put(cat, new LinkedHashMap<String, PhotoItem>());
+            checkedKeys.put(cat, new HashSet<String>());
+        }
+        int purged = purgeExpiredTrash();
+        if (purged > 0) {
+            statusMessage = "ล้างไฟล์ในถังขยะที่ครบ 30 วันอัตโนมัติแล้ว " + purged + " ไฟล์";
+        }
+    }
+
+    public void setProgressListener(ProgressListener listener) {
+        this.progressListener = listener;
+    }
+
+    public static String defaultOutputDir() {
+        File docs = new File(Environment.getExternalStorageDirectory(), "Documents");
+        return new File(docs, "PhotoOrganizerAI_Output").getAbsolutePath();
+    }
+
+    public static String formatBytes(long bytes) {
+        double v = Math.max(0, bytes);
+        String[] units = {"B", "KB", "MB", "GB", "TB"};
+        for (String u : units) {
+            if (v < 1024.0 || "TB".equals(u)) {
+                if ("B".equals(u)) return ((long) v) + " B";
+                return String.format(Locale.US, "%.2f %s", v, u);
+            }
+            v /= 1024.0;
+        }
+        return String.format(Locale.US, "%.2f TB", v);
+    }
+
+    public static boolean isSupportedImage(File f) {
+        if (f == null || !f.isFile()) return false;
+        String name = f.getName();
+        if (name.startsWith(".")) return false;
+        int dot = name.lastIndexOf('.');
+        if (dot < 0) return false;
+        return SUPPORTED_EXT.contains(name.substring(dot).toLowerCase(Locale.US));
+    }
+
+    private void notifyService(String text, double frac, boolean ongoing) {
+        ProgressListener l = this.progressListener;
+        if (l != null) {
+            int pct = Math.max(0, Math.min(100, (int) Math.round(frac * 100.0)));
+            l.onNotificationUpdate("PhotoOrganizerAI", text, pct, ongoing);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Quick Folders & Browser
+    // ------------------------------------------------------------------
+    public JSONObject getQuickFoldersJson() throws Exception {
+        File ext = Environment.getExternalStorageDirectory();
+        String[][] presets = new String[][]{
+            {"กล้อง (DCIM/Camera)", new File(ext, "DCIM/Camera").getAbsolutePath()},
+            {"ภาพหน้าจอ (Screenshots)", new File(ext, "DCIM/Screenshots").getAbsolutePath()},
+            {"Pictures", new File(ext, "Pictures").getAbsolutePath()},
+            {"Canon EOS 80D", new File(ext, "Pictures/Canon EOS 80D").getAbsolutePath()},
+            {"LINE", new File(ext, "Pictures/LINE").getAbsolutePath()},
+            {"Instagram", new File(ext, "Pictures/Instagram").getAbsolutePath()},
+            {"Facebook", new File(ext, "DCIM/Facebook").getAbsolutePath()},
+            {"Download", new File(ext, "Download").getAbsolutePath()},
+            {"Documents", new File(ext, "Documents").getAbsolutePath()},
+        };
+        JSONArray arr = new JSONArray();
+        for (String[] p : presets) {
+            File dir = new File(p[1]);
+            if (!dir.isDirectory()) continue;
+            int cnt = 0;
+            File[] children = dir.listFiles();
+            if (children != null) {
+                for (File c : children) {
+                    if (isSupportedImage(c)) cnt++;
+                }
+            }
+            JSONObject o = new JSONObject();
+            o.put("label", p[0]);
+            o.put("path", dir.getAbsolutePath());
+            o.put("photo_count", cnt);
+            arr.put(o);
+        }
+        JSONObject out = new JSONObject();
+        out.put("folders", arr);
+        out.put("default_output_dir", defaultOutputDir());
+        return out;
+    }
+
+    public JSONObject browseJson(String reqPath) throws Exception {
+        File dir = (reqPath != null && !reqPath.isEmpty()) ? new File(reqPath) : Environment.getExternalStorageDirectory();
+        if (!dir.isDirectory()) dir = Environment.getExternalStorageDirectory();
+        File[] children = dir.listFiles();
+        List<File> subdirs = new ArrayList<>();
+        int photoCount = 0;
+        if (children != null) {
+            for (File c : children) {
+                if (c.getName().startsWith(".")) continue;
+                if (c.isDirectory()) subdirs.add(c);
+                else if (isSupportedImage(c)) photoCount++;
+            }
+        }
+        Collections.sort(subdirs, new Comparator<File>() {
+            @Override
+            public int compare(File a, File b) {
+                return a.getName().compareToIgnoreCase(b.getName());
+            }
+        });
+        JSONArray arr = new JSONArray();
+        for (File s : subdirs) {
+            JSONObject o = new JSONObject();
+            o.put("name", s.getName());
+            o.put("path", s.getAbsolutePath());
+            arr.put(o);
+        }
+        JSONObject out = new JSONObject();
+        out.put("path", dir.getAbsolutePath());
+        out.put("subdirs", arr);
+        out.put("photo_count", photoCount);
+        return out;
+    }
+
+    // ------------------------------------------------------------------
+    // Status & Resume
+    // ------------------------------------------------------------------
+    public JSONObject getStatusJson() throws Exception {
+        synchronized (stateLock) {
+            JSONObject out = new JSONObject();
+            out.put("run_state", runState);
+            out.put("progress", progress);
+            out.put("status_message", statusMessage);
+            out.put("last_error", lastError);
+            out.put("input_dir", currentInputDir);
+            out.put("output_dir", currentOutputDir);
+            out.put("grouping_engine", "Native Android Engine");
+
+            JSONObject counts = new JSONObject();
+            counts.put("best", cntBest);
+            counts.put("set", cntSet);
+            counts.put("dup", cntDup);
+            counts.put("blurry", cntBlur);
+            out.put("counts", counts);
+
+            JSONObject gCounts = new JSONObject();
+            JSONObject cCounts = new JSONObject();
+            for (String cat : ALL_CATS) {
+                gCounts.put(cat, galleryItems.get(cat).size());
+                cCounts.put(cat, checkedKeys.get(cat).size());
+            }
+            out.put("gallery_counts", gCounts);
+            out.put("checked_counts", cCounts);
+            out.put("trash_summary", buildTrashSummaryJson());
+
+            List<CacheDb.SessionInfo> latest = db.listScanSessions("", 1);
+            if (!latest.isEmpty()) {
+                CacheDb.SessionInfo s = latest.get(0);
+                JSONObject ls = new JSONObject();
+                ls.put("session_id", s.sessionId);
+                ls.put("input_folder", s.inputFolder);
+                ls.put("output_folder", s.outputFolder);
+                ls.put("folder_name", new File(s.inputFolder).getName());
+                ls.put("status", s.status);
+                ls.put("total_files", s.totalFiles);
+                ls.put("best_count", s.bestCount);
+                ls.put("set_count", s.setCount);
+                ls.put("duplicate_count", s.duplicateCount);
+                ls.put("blurry_count", s.blurryCount);
+                ls.put("timestamp", s.timestamp);
+                out.put("latest_session", ls);
+            } else {
+                out.put("latest_session", JSONObject.NULL);
+            }
+            return out;
+        }
+    }
+
+    public JSONObject getResumeJson(String inputDir) throws Exception {
+        JSONObject o = new JSONObject();
+        if (inputDir == null || inputDir.trim().isEmpty() || !new File(inputDir.trim()).isDirectory()) {
+            o.put("has_cache", false);
+            o.put("is_unfinished", false);
+            o.put("cached_count", 0);
+            o.put("total_files", 0);
+            o.put("status", "none");
+            return o;
+        }
+        CacheDb.ResumeInfo r = db.getResumeInfo(new File(inputDir.trim()).getAbsolutePath());
+        o.put("has_cache", r.hasCache);
+        o.put("is_unfinished", r.isUnfinished);
+        o.put("cached_count", r.cachedCount);
+        o.put("total_files", r.totalFiles);
+        o.put("status", r.status);
+        o.put("last_stage", r.lastStage);
+        o.put("output_dir", r.outputDir);
+        return o;
+    }
+
+    // ------------------------------------------------------------------
+    // Start / Pause / Resume / Stop / Rescan / Clear Cache
+    // ------------------------------------------------------------------
+    public JSONObject startScan(JSONObject params) throws Exception {
+        JSONObject resp = new JSONObject();
+        synchronized (stateLock) {
+            if ("running".equals(runState) || "paused".equals(runState)) {
+                resp.put("ok", false);
+                resp.put("message", "กำลังสแกนอยู่ กรุณารอหรือหยุดงานเดิมก่อน");
+                return resp;
+            }
+            String inDirStr = params.optString("input_dir", "").trim();
+            String outDirStr = params.optString("output_dir", "").trim();
+            if (outDirStr.isEmpty()) outDirStr = defaultOutputDir();
+            File inDir = new File(inDirStr);
+            if (inDirStr.isEmpty() || !inDir.isDirectory()) {
+                resp.put("ok", false);
+                resp.put("message", "ไม่พบโฟลเดอร์ Input ที่เลือก");
+                return resp;
+            }
+            final boolean runBlur = params.optBoolean("run_blur", true);
+            final boolean runDup = params.optBoolean("run_duplicates", true);
+            final boolean runGroup = params.optBoolean("run_grouping", true);
+            if (!runBlur && !runDup && !runGroup) {
+                resp.put("ok", false);
+                resp.put("message", "กรุณาเลือกอย่างน้อย 1 ขั้นตอนการทำงาน");
+                return resp;
+            }
+            final double blurThreshold = params.optDouble("blur_threshold", 100.0);
+            final String mode = "move".equalsIgnoreCase(params.optString("mode", "copy")) ? "move" : "copy";
+
+            currentInputDir = inDir.getAbsolutePath();
+            currentOutputDir = new File(outDirStr).getAbsolutePath();
+            runState = "running";
+            progress = 0.0;
+            lastError = "";
+            cntBest = cntSet = cntDup = cntBlur = 0;
+            pauseFlag.set(false);
+            stopFlag.set(false);
+            for (String cat : ALL_CATS) {
+                galleryItems.get(cat).clear();
+                checkedKeys.get(cat).clear();
+            }
+
+            List<String> tParts = new ArrayList<>();
+            if (runBlur) tParts.add("Blur");
+            if (runDup) tParts.add("Duplicates");
+            if (runGroup) tParts.add("Set/BestPick");
+            final String tasksLabel = joinStrings(tParts, " + ");
+            statusMessage = "กำลังเริ่มต้น (" + tasksLabel + ")...";
+            notifyService(statusMessage, 0.0, true);
+
+            workerThread = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    runPipelineWorker(currentInputDir, currentOutputDir, blurThreshold, mode,
+                        runBlur, runDup, runGroup, tasksLabel);
+                }
+            }, "PhotoOrganizerWorker");
+            workerThread.start();
+
+            resp.put("ok", true);
+            resp.put("message", "เริ่มการสแกนแล้ว");
+            return resp;
+        }
+    }
+
+    public void pauseScan() {
+        synchronized (stateLock) {
+            if ("running".equals(runState)) {
+                pauseFlag.set(true);
+                runState = "paused";
+                statusMessage = "หยุดชั่วคราว — บันทึกความคืบหน้าลงแคชแล้ว";
+                notifyService("หยุดชั่วคราว (กดเปิดแอปเพื่อทำต่อ)", progress, true);
+            }
+        }
+    }
+
+    public void resumeScan() {
+        synchronized (stateLock) {
+            if ("paused".equals(runState)) {
+                pauseFlag.set(false);
+                runState = "running";
+                statusMessage = "กำลังสแกนต่อจากจุดที่ค้างไว้...";
+                notifyService(statusMessage, progress, true);
+            }
+        }
+    }
+
+    public void stopScan() {
+        synchronized (stateLock) {
+            if ("running".equals(runState) || "paused".equals(runState)) {
+                stopFlag.set(true);
+                pauseFlag.set(false);
+                runState = "stopping";
+                statusMessage = "กำลังหยุดและบันทึกความคืบหน้า...";
+            }
+        }
+    }
+
+    public JSONObject clearCacheJson(String inputDir) throws Exception {
+        JSONObject resp = new JSONObject();
+        synchronized (stateLock) {
+            if ("running".equals(runState) || "paused".equals(runState)) {
+                resp.put("ok", false);
+                resp.put("message", "กรุณาหยุดการสแกนก่อนล้างแคช");
+                return resp;
+            }
+            String target = (inputDir != null && !inputDir.trim().isEmpty()) ? new File(inputDir.trim()).getAbsolutePath() : null;
+            int deleted = db.clearCache(target);
+            for (String cat : ALL_CATS) {
+                galleryItems.get(cat).clear();
+                checkedKeys.get(cat).clear();
+            }
+            cntBest = cntSet = cntDup = cntBlur = 0;
+            progress = 0.0;
+            lastError = "";
+            statusMessage = "ล้างแคชเรียบร้อยแล้ว (" + deleted + " รายการ) — พร้อมสแกนใหม่ทั้งหมด";
+            resp.put("ok", true);
+            resp.put("deleted", deleted);
+            resp.put("message", statusMessage);
+            return resp;
+        }
+    }
+
+    public JSONObject rescan(JSONObject params) throws Exception {
+        synchronized (stateLock) {
+            if ("running".equals(runState) || "paused".equals(runState)) {
+                JSONObject r = new JSONObject();
+                r.put("ok", false);
+                r.put("message", "กรุณาหยุดการสแกนปัจจุบันก่อนกดสแกนใหม่");
+                return r;
+            }
+            String inDirStr = params.optString("input_dir", "").trim();
+            if (!inDirStr.isEmpty()) {
+                db.clearCache(new File(inDirStr).getAbsolutePath());
+            }
+            return startScan(params);
+        }
+    }
+
+    private boolean checkPauseOrStop(String inputDir, String outputDir, double blurThresh,
+                                     String mode, String stage, int total, int processed, long sessionId) {
+        if (stopFlag.get()) {
+            db.updateCheckpoint(inputDir, outputDir, blurThresh, mode, "stopped", stage, total, processed);
+            db.updateScanSession(sessionId, "Stopped", total, cntBest, cntSet, cntDup, cntBlur);
+            return true;
+        }
+        if (pauseFlag.get()) {
+            db.updateCheckpoint(inputDir, outputDir, blurThresh, mode, "paused", stage, total, processed);
+            db.updateScanSession(sessionId, "Paused", total, cntBest, cntSet, cntDup, cntBlur);
+            while (pauseFlag.get() && !stopFlag.get()) {
+                try { Thread.sleep(80); } catch (InterruptedException ignored) {}
+            }
+            if (stopFlag.get()) {
+                db.updateCheckpoint(inputDir, outputDir, blurThresh, mode, "stopped", stage, total, processed);
+                db.updateScanSession(sessionId, "Stopped", total, cntBest, cntSet, cntDup, cntBlur);
+                return true;
+            }
+            db.updateCheckpoint(inputDir, outputDir, blurThresh, mode, "running", stage, total, processed);
+            db.updateScanSession(sessionId, "Running", total, cntBest, cntSet, cntDup, cntBlur);
+        }
+        return stopFlag.get();
+    }
+
+    private void addGalleryItem(PhotoItem item) {
+        if (item.category == null || !galleryItems.containsKey(item.category)) return;
+        synchronized (stateLock) {
+            LinkedHashMap<String, PhotoItem> map = galleryItems.get(item.category);
+            boolean isNew = !map.containsKey(item.path);
+            map.put(item.path, item);
+            if (isNew && (CAT_BLUR.equals(item.category) || CAT_DUP.equals(item.category))) {
+                checkedKeys.get(item.category).add(item.path);
+            }
+            cntBlur = galleryItems.get(CAT_BLUR).size();
+            cntDup = galleryItems.get(CAT_DUP).size();
+            cntSet = galleryItems.get(CAT_SET).size();
+            cntBest = galleryItems.get(CAT_BEST).size();
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Native Android Photo Processing Pipeline
+    // ------------------------------------------------------------------
+    private void runPipelineWorker(String inputDir, String outputDir, double blurThreshold,
+                                   String mode, boolean runBlur, boolean runDup, boolean runGroup,
+                                   String tasksLabel) {
+        long sessionId = db.createScanSession(inputDir, outputDir, tasksLabel, mode, 0);
+        try {
+            db.updateCheckpoint(inputDir, outputDir, blurThreshold, mode, "running", "scanning", 0, 0);
+
+            // Stage 0: Scan images recursively (excluding outputDir and trashDir)
+            List<File> files = new ArrayList<>();
+            File outRoot = new File(outputDir);
+            collectImages(new File(inputDir), outRoot, trashDir, files);
+            int total = files.size();
+            if (total == 0) {
+                db.updateCheckpoint(inputDir, outputDir, blurThreshold, mode, "completed", "done", 0, 0);
+                db.updateScanSession(sessionId, "Completed", 0, 0, 0, 0, 0);
+                synchronized (stateLock) {
+                    runState = "idle";
+                    progress = 1.0;
+                    statusMessage = "ไม่พบไฟล์รูปภาพในโฟลเดอร์ที่เลือก";
+                }
+                notifyService("ไม่พบรูปภาพในโฟลเดอร์", 1.0, false);
+                return;
+            }
+
+            List<PhotoItem> records = new ArrayList<>(total);
+            int cacheBlurHits = 0, cachePhashHits = 0, cacheEmbHits = 0;
+
+            for (int i = 0; i < total; i++) {
+                if (checkPauseOrStop(inputDir, outputDir, blurThreshold, mode, "scanning", total, i, sessionId)) {
+                    finishCancelled(sessionId, records);
+                    return;
+                }
+                File f = files.get(i);
+                PhotoItem item = new PhotoItem();
+                item.path = f.getAbsolutePath();
+                item.filename = f.getName();
+                item.fileSize = f.length();
+                item.mtimeMs = f.lastModified();
+
+                CacheDb.CachedPhoto cp = db.getCachedPhoto(inputDir, item.path, item.fileSize, item.mtimeMs);
+                if (cp != null) {
+                    item.capturedMs = cp.capturedMs > 0 ? cp.capturedMs : item.mtimeMs;
+                    item.width = cp.width;
+                    item.height = cp.height;
+                    item.blurDone = cp.blurDone;
+                    item.sharpness = cp.sharpness;
+                    item.exposureScore = cp.exposureScore;
+                    item.contrastScore = cp.contrastScore;
+                    item.phash = cp.phash;
+                    item.embedding = cp.embedding;
+                } else {
+                    item.capturedMs = readCaptureTimeMs(f);
+                    BitmapFactory.Options bounds = new BitmapFactory.Options();
+                    bounds.inJustDecodeBounds = true;
+                    BitmapFactory.decodeFile(item.path, bounds);
+                    item.width = Math.max(0, bounds.outWidth);
+                    item.height = Math.max(0, bounds.outHeight);
+                }
+                records.add(item);
+
+                if (i % 25 == 0 || i == total - 1) {
+                    double p = 0.12 * ((double) (i + 1) / total);
+                    progress = p;
+                    statusMessage = "สแกนรายชื่อรูปภาพ (" + (i + 1) + "/" + total + ")...";
+                    notifyService(statusMessage, p, true);
+                }
+            }
+
+            // Stage 1: Blur / Sharpness detection
+            List<PhotoItem> survivors = new ArrayList<>();
+            if (runBlur) {
+                for (int i = 0; i < total; i++) {
+                    if (checkPauseOrStop(inputDir, outputDir, blurThreshold, mode, "blur", total, i, sessionId)) {
+                        finishCancelled(sessionId, records);
+                        return;
+                    }
+                    PhotoItem it = records.get(i);
+                    if (it.blurDone) {
+                        cacheBlurHits++;
+                    } else {
+                        computeSharpnessAndQuality(it);
+                        it.blurDone = true;
+                        db.upsertPhotoCache(inputDir, it);
+                    }
+                    if (it.sharpness < blurThreshold) {
+                        it.category = CAT_BLUR;
+                        it.rejectReason = String.format(Locale.US, "ภาพเบลอ (ความคม %.1f < %.0f)", it.sharpness, blurThreshold);
+                        addGalleryItem(it);
+                    } else {
+                        survivors.add(it);
+                    }
+                    if (i % 5 == 0 || i == total - 1) {
+                        double p = 0.12 + 0.30 * ((double) (i + 1) / total);
+                        progress = p;
+                        statusMessage = "ตรวจความคมชัด (" + (i + 1) + "/" + total + "): " + it.filename;
+                        notifyService(statusMessage, p, true);
+                    }
+                }
+            } else {
+                survivors.addAll(records);
+            }
+
+            // Stage 2: Duplicate detection via 64-bit Perceptual Hash
+            List<PhotoItem> nonDups = new ArrayList<>();
+            if (runDup) {
+                int nSurv = survivors.size();
+                for (int i = 0; i < nSurv; i++) {
+                    if (checkPauseOrStop(inputDir, outputDir, blurThreshold, mode, "phash", nSurv, i, sessionId)) {
+                        finishCancelled(sessionId, records);
+                        return;
+                    }
+                    PhotoItem it = survivors.get(i);
+                    if (it.phash != null && !it.phash.isEmpty()) {
+                        cachePhashHits++;
+                    } else {
+                        it.phash = computeDHashHex(it.path);
+                        db.upsertPhotoCache(inputDir, it);
+                    }
+                    if (i % 5 == 0 || i == nSurv - 1) {
+                        double p = 0.42 + 0.22 * ((double) (i + 1) / Math.max(1, nSurv));
+                        progress = p;
+                        statusMessage = "ค้นหารูปซ้ำ (" + (i + 1) + "/" + nSurv + "): " + it.filename;
+                        notifyService(statusMessage, p, true);
+                    }
+                }
+                // Keep best (highest sharpness or largest file) among near-duplicates
+                List<PhotoItem> ordered = new ArrayList<>(survivors);
+                Collections.sort(ordered, new Comparator<PhotoItem>() {
+                    @Override
+                    public int compare(PhotoItem a, PhotoItem b) {
+                        int c = Double.compare(b.sharpness, a.sharpness);
+                        if (c != 0) return c;
+                        return Long.compare(b.fileSize, a.fileSize);
+                    }
+                });
+                List<Long> keptHashes = new ArrayList<>();
+                for (PhotoItem it : ordered) {
+                    if (it.phash == null || it.phash.isEmpty()) {
+                        nonDups.add(it);
+                        continue;
+                    }
+                    long h = parseHex64(it.phash);
+                    boolean isDup = false;
+                    for (long kh : keptHashes) {
+                        if (Long.bitCount(h ^ kh) <= PHASH_MAX_DISTANCE) {
+                            isDup = true;
+                            break;
+                        }
+                    }
+                    if (isDup) {
+                        it.category = CAT_DUP;
+                        it.rejectReason = "ภาพซ้ำ (Perceptual Hash)";
+                        addGalleryItem(it);
+                    } else {
+                        keptHashes.add(h);
+                        nonDups.add(it);
+                    }
+                }
+            } else {
+                nonDups.addAll(survivors);
+            }
+
+            // Stage 3: Burst / Set Grouping & Best Pick
+            if (runGroup) {
+                int nGrp = nonDups.size();
+                for (int i = 0; i < nGrp; i++) {
+                    if (checkPauseOrStop(inputDir, outputDir, blurThreshold, mode, "grouping", nGrp, i, sessionId)) {
+                        finishCancelled(sessionId, records);
+                        return;
+                    }
+                    PhotoItem it = nonDups.get(i);
+                    boolean changed = false;
+                    if (!it.blurDone) {
+                        computeSharpnessAndQuality(it);
+                        it.blurDone = true;
+                        changed = true;
+                    }
+                    if (it.embedding != null && it.embedding.length > 0) {
+                        cacheEmbHits++;
+                    } else {
+                        it.embedding = computeVisualEmbedding(it.path);
+                        changed = true;
+                    }
+                    if (changed) db.upsertPhotoCache(inputDir, it);
+
+                    if (i % 5 == 0 || i == nGrp - 1) {
+                        double p = 0.64 + 0.24 * ((double) (i + 1) / Math.max(1, nGrp));
+                        progress = p;
+                        statusMessage = "จัดกลุ่มภาพชุด (" + (i + 1) + "/" + nGrp + "): " + it.filename;
+                        notifyService(statusMessage, p, true);
+                    }
+                }
+
+                // Sort chronologically and group shots taken within MAX_TIME_GAP_MS with cosine sim >= 0.90
+                Collections.sort(nonDups, new Comparator<PhotoItem>() {
+                    @Override
+                    public int compare(PhotoItem a, PhotoItem b) {
+                        return Long.compare(a.capturedMs, b.capturedMs);
+                    }
+                });
+                int nextSetId = 1;
+                List<List<PhotoItem>> sets = new ArrayList<>();
+                for (PhotoItem it : nonDups) {
+                    if (sets.isEmpty()) {
+                        List<PhotoItem> g = new ArrayList<>();
+                        g.add(it);
+                        sets.add(g);
+                    } else {
+                        List<PhotoItem> lastGroup = sets.get(sets.size() - 1);
+                        PhotoItem prev = lastGroup.get(lastGroup.size() - 1);
+                        long gap = Math.abs(it.capturedMs - prev.capturedMs);
+                        double sim = cosineSim(prev.embedding, it.embedding);
+                        if (gap <= MAX_TIME_GAP_MS && sim >= SIMILARITY_THRESHOLD) {
+                            lastGroup.add(it);
+                        } else {
+                            List<PhotoItem> g = new ArrayList<>();
+                            g.add(it);
+                            sets.add(g);
+                        }
+                    }
+                }
+                for (List<PhotoItem> group : sets) {
+                    int sid = nextSetId++;
+                    PhotoItem best = null;
+                    double bestScore = -1.0;
+                    for (PhotoItem it : group) {
+                        it.setId = sid;
+                        it.qualityScore = it.sharpness * 0.7 + it.contrastScore * 0.2 + it.exposureScore * 0.1;
+                        if (best == null || it.qualityScore > bestScore) {
+                            best = it;
+                            bestScore = it.qualityScore;
+                        }
+                    }
+                    if (best != null) {
+                        best.category = CAT_BEST;
+                        best.similarityToBest = 1.0;
+                        addGalleryItem(best);
+                        for (PhotoItem it : group) {
+                            if (it == best) continue;
+                            it.category = CAT_SET;
+                            it.similarityToBest = cosineSim(best.embedding, it.embedding);
+                            addGalleryItem(it);
+                        }
+                    }
+                }
+            }
+
+            // Stage 4: Copy / Move into output folders
+            List<PhotoItem> toOrganize = new ArrayList<>();
+            for (PhotoItem it : records) {
+                if (it.category != null && !it.category.isEmpty()) toOrganize.add(it);
+            }
+            int nOrg = toOrganize.size();
+            for (int i = 0; i < nOrg; i++) {
+                if (checkPauseOrStop(inputDir, outputDir, blurThreshold, mode, "organize", nOrg, i, sessionId)) {
+                    finishCancelled(sessionId, records);
+                    return;
+                }
+                PhotoItem it = toOrganize.get(i);
+                File targetDir = new File(outputDir, it.category);
+                if (CAT_SET.equals(it.category) && it.setId != null) {
+                    targetDir = new File(targetDir, String.format(Locale.US, "Set_%03d", it.setId));
+                }
+                File src = new File(it.path);
+                if (src.isFile()) {
+                    File dest = uniqueFile(targetDir, src.getName());
+                    if ("move".equals(mode)) {
+                        moveFile(src, dest);
+                    } else {
+                        copyFile(src, dest);
+                    }
+                    it.destinationPath = dest.getAbsolutePath();
+                    db.upsertPhotoCache(inputDir, it);
+                }
+                if (i % 10 == 0 || i == nOrg - 1) {
+                    double p = 0.88 + 0.12 * ((double) (i + 1) / Math.max(1, nOrg));
+                    progress = p;
+                    statusMessage = "จัดเก็บไฟล์ (" + (i + 1) + "/" + nOrg + "): " + it.filename;
+                    notifyService(statusMessage, p, true);
+                }
+            }
+
+            db.upsertSessionFiles(sessionId, records);
+            db.updateCheckpoint(inputDir, outputDir, blurThreshold, mode, "completed", "done", total, total);
+            db.updateScanSession(sessionId, "Completed", total, cntBest, cntSet, cntDup, cntBlur);
+
+            StringBuilder cacheNote = new StringBuilder();
+            List<String> cParts = new ArrayList<>();
+            if (cacheBlurHits > 0) cParts.add("Blur " + cacheBlurHits);
+            if (cachePhashHits > 0) cParts.add("pHash " + cachePhashHits);
+            if (cacheEmbHits > 0) cParts.add("Group " + cacheEmbHits);
+            if (!cParts.isEmpty()) cacheNote.append(" (แคช: ").append(joinStrings(cParts, ", ")).append(")");
+
+            synchronized (stateLock) {
+                runState = "idle";
+                progress = 1.0;
+                statusMessage = "เสร็จสิ้น! สแกนทั้งหมด " + total + " รูป" + cacheNote;
+            }
+            notifyService("สแกนเสร็จสิ้น (" + total + " รูป)", 1.0, false);
+
+        } catch (Exception exc) {
+            db.updateCheckpoint(inputDir, outputDir, blurThreshold, mode, "stopped", "error", 0, 0);
+            db.updateScanSession(sessionId, "Stopped", 0, cntBest, cntSet, cntDup, cntBlur);
+            synchronized (stateLock) {
+                runState = "idle";
+                lastError = exc.getMessage() != null ? exc.getMessage() : exc.toString();
+                statusMessage = "เกิดข้อผิดพลาด: " + lastError;
+            }
+            notifyService("เกิดข้อผิดพลาดระหว่างสแกน", 0.0, false);
+        }
+    }
+
+    private void finishCancelled(long sessionId, List<PhotoItem> records) {
+        db.upsertSessionFiles(sessionId, records);
+        synchronized (stateLock) {
+            runState = "idle";
+            statusMessage = "หยุดการสแกนแล้ว (บันทึกความคืบหน้าลงแคชเรียบร้อย)";
+        }
+        notifyService("หยุดการสแกนแล้ว", progress, false);
+    }
+
+    // ------------------------------------------------------------------
+    // Fast Low-Memory Image Analysis Helpers
+    // ------------------------------------------------------------------
+    private static void collectImages(File dir, File excludeOut, File excludeTrash, List<File> acc) {
+        File[] children = dir.listFiles();
+        if (children == null) return;
+        String outAbs = excludeOut.getAbsolutePath();
+        String trashAbs = excludeTrash.getAbsolutePath();
+        for (File f : children) {
+            String abs = f.getAbsolutePath();
+            if (abs.equals(outAbs) || abs.equals(trashAbs)) continue;
+            if (f.getName().startsWith(".")) continue;
+            if (f.isDirectory()) {
+                collectImages(f, excludeOut, excludeTrash, acc);
+            } else if (isSupportedImage(f)) {
+                acc.add(f);
+            }
+        }
+    }
+
+    private static long readCaptureTimeMs(File file) {
+        try {
+            ExifInterface exif = new ExifInterface(file.getAbsolutePath());
+            String dt = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL);
+            if (dt == null || dt.isEmpty()) dt = exif.getAttribute(ExifInterface.TAG_DATETIME);
+            if (dt != null && !dt.isEmpty()) {
+                SimpleDateFormat sdf = new SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US);
+                Date parsed = sdf.parse(dt);
+                if (parsed != null) return parsed.getTime();
+            }
+        } catch (Exception ignored) {}
+        return file.lastModified();
+    }
+
+    private static Bitmap decodeSampled(String path, int targetSize) {
+        BitmapFactory.Options opts = new BitmapFactory.Options();
+        opts.inJustDecodeBounds = true;
+        BitmapFactory.decodeFile(path, opts);
+        int w = opts.outWidth;
+        int h = opts.outHeight;
+        if (w <= 0 || h <= 0) return null;
+        int sample = 1;
+        while ((w / (sample * 2)) >= targetSize && (h / (sample * 2)) >= targetSize) {
+            sample *= 2;
+        }
+        opts.inJustDecodeBounds = false;
+        opts.inSampleSize = sample;
+        opts.inPreferredConfig = Bitmap.Config.RGB_565;
+        return BitmapFactory.decodeFile(path, opts);
+    }
+
+    private static void computeSharpnessAndQuality(PhotoItem item) {
+        Bitmap bmp = decodeSampled(item.path, 256);
+        if (bmp == null) {
+            item.sharpness = 0.0;
+            return;
+        }
+        try {
+            int w = bmp.getWidth();
+            int h = bmp.getHeight();
+            if (w < 3 || h < 3) {
+                item.sharpness = 0.0;
+                return;
+            }
+            int[] px = new int[w * h];
+            bmp.getPixels(px, 0, w, 0, 0, w, h);
+            double[] gray = new double[w * h];
+            double sumG = 0.0, sumG2 = 0.0;
+            for (int i = 0; i < px.length; i++) {
+                int c = px[i];
+                double g = 0.299 * ((c >> 16) & 0xFF) + 0.587 * ((c >> 8) & 0xFF) + 0.114 * (c & 0xFF);
+                gray[i] = g;
+                sumG += g;
+                sumG2 += g * g;
+            }
+            double meanG = sumG / px.length;
+            double stdG = Math.sqrt(Math.max(0.0, (sumG2 / px.length) - meanG * meanG));
+            item.exposureScore = Math.max(0.0, 100.0 - Math.abs(meanG - 128.0) * 0.8);
+            item.contrastScore = Math.min(100.0, stdG * 1.4);
+
+            // Discrete Laplacian variance
+            double sumL = 0.0, sumL2 = 0.0;
+            int cnt = 0;
+            for (int y = 1; y < h - 1; y++) {
+                int row = y * w;
+                for (int x = 1; x < w - 1; x++) {
+                    int idx = row + x;
+                    double lap = 4.0 * gray[idx] - gray[idx - 1] - gray[idx + 1] - gray[idx - w] - gray[idx + w];
+                    sumL += lap;
+                    sumL2 += lap * lap;
+                    cnt++;
+                }
+            }
+            if (cnt > 0) {
+                double meanL = sumL / cnt;
+                item.sharpness = Math.max(0.0, (sumL2 / cnt) - meanL * meanL);
+            }
+        } finally {
+            bmp.recycle();
+        }
+    }
+
+    private static String computeDHashHex(String path) {
+        Bitmap bmp = decodeSampled(path, 32);
+        if (bmp == null) return "";
+        Bitmap scaled = null;
+        try {
+            scaled = Bitmap.createScaledBitmap(bmp, 9, 8, true);
+            long hash = 0L;
+            int bit = 0;
+            for (int y = 0; y < 8; y++) {
+                for (int x = 0; x < 8; x++) {
+                    int c1 = scaled.getPixel(x, y);
+                    int c2 = scaled.getPixel(x + 1, y);
+                    int g1 = (((c1 >> 16) & 0xFF) * 30 + ((c1 >> 8) & 0xFF) * 59 + (c1 & 0xFF) * 11);
+                    int g2 = (((c2 >> 16) & 0xFF) * 30 + ((c2 >> 8) & 0xFF) * 59 + (c2 & 0xFF) * 11);
+                    if (g1 > g2) hash |= (1L << bit);
+                    bit++;
+                }
+            }
+            return String.format(Locale.US, "%016x", hash);
+        } finally {
+            if (scaled != null && scaled != bmp) scaled.recycle();
+            bmp.recycle();
+        }
+    }
+
+    private static long parseHex64(String hex) {
+        try {
+            return Long.parseUnsignedLong(hex, 16);
+        } catch (Exception e) {
+            return 0L;
+        }
+    }
+
+    private static float[] computeVisualEmbedding(String path) {
+        Bitmap bmp = decodeSampled(path, 64);
+        if (bmp == null) return new float[80];
+        Bitmap small = null;
+        Bitmap spatialBmp = null;
+        try {
+            small = Bitmap.createScaledBitmap(bmp, 64, 64, true);
+            float[] hist = new float[32]; // 16 H + 8 S + 8 V
+            float[] hsv = new float[3];
+            int[] px = new int[64 * 64];
+            small.getPixels(px, 0, 64, 0, 0, 64, 64);
+            for (int c : px) {
+                android.graphics.Color.colorToHSV(c, hsv);
+                int hb = Math.min(15, Math.max(0, (int) (hsv[0] / 360.0f * 16.0f)));
+                int sb = Math.min(7, Math.max(0, (int) (hsv[1] * 8.0f)));
+                int vb = Math.min(7, Math.max(0, (int) (hsv[2] * 8.0f)));
+                hist[hb] += 1f;
+                hist[16 + sb] += 1f;
+                hist[24 + vb] += 1f;
+            }
+            normalizeInPlace(hist);
+
+            spatialBmp = Bitmap.createScaledBitmap(small, 4, 4, true);
+            float[] spatial = new float[48];
+            int k = 0;
+            for (int y = 0; y < 4; y++) {
+                for (int x = 0; x < 4; x++) {
+                    int c = spatialBmp.getPixel(x, y);
+                    spatial[k++] = ((c >> 16) & 0xFF) / 255.0f;
+                    spatial[k++] = ((c >> 8) & 0xFF) / 255.0f;
+                    spatial[k++] = (c & 0xFF) / 255.0f;
+                }
+            }
+            normalizeInPlace(spatial);
+
+            float[] vec = new float[80];
+            for (int i = 0; i < 32; i++) vec[i] = hist[i] * 0.65f;
+            for (int i = 0; i < 48; i++) vec[32 + i] = spatial[i] * 0.75f;
+            normalizeInPlace(vec);
+            return vec;
+        } finally {
+            if (spatialBmp != null) spatialBmp.recycle();
+            if (small != null && small != bmp) small.recycle();
+            bmp.recycle();
+        }
+    }
+
+    private static void normalizeInPlace(float[] v) {
+        double sum = 0.0;
+        for (float x : v) sum += x * x;
+        float norm = (float) Math.sqrt(sum);
+        if (norm > 1e-8f) {
+            for (int i = 0; i < v.length; i++) v[i] /= norm;
+        }
+    }
+
+    private static double cosineSim(float[] a, float[] b) {
+        if (a == null || b == null || a.length != b.length) return 0.0;
+        double dot = 0.0;
+        for (int i = 0; i < a.length; i++) dot += a[i] * b[i];
+        return dot;
+    }
+
+    // ------------------------------------------------------------------
+    // Gallery, Selection, Trash & History APIs
+    // ------------------------------------------------------------------
+    public JSONObject getGalleryJson(String category, int page, int pageSize) throws Exception {
+        synchronized (stateLock) {
+            if (!galleryItems.containsKey(category)) category = CAT_BLUR;
+            LinkedHashMap<String, PhotoItem> map = galleryItems.get(category);
+            Set<String> checked = checkedKeys.get(category);
+            List<PhotoItem> all = new ArrayList<>(map.values());
+            int total = all.size();
+            page = Math.max(1, page);
+            pageSize = Math.max(12, Math.min(120, pageSize));
+            int start = (page - 1) * pageSize;
+            int end = Math.min(total, start + pageSize);
+
+            long estBytes = 0;
+            int checkedCount = 0;
+            for (String k : checked) {
+                PhotoItem pi = map.get(k);
+                if (pi != null) {
+                    checkedCount++;
+                    estBytes += Math.max(0, pi.fileSize);
+                }
+            }
+
+            JSONArray arr = new JSONArray();
+            SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US);
+            for (int i = start; i < end; i++) {
+                PhotoItem r = all.get(i);
+                JSONObject o = new JSONObject();
+                o.put("key", r.path);
+                o.put("filename", r.filename);
+                o.put("path", r.path);
+                o.put("active_path", r.activePath());
+                o.put("destination_path", r.destinationPath == null ? "" : r.destinationPath);
+                o.put("category", r.category);
+                o.put("sharpness", Math.round(r.sharpness * 10.0) / 10.0);
+                o.put("file_size", r.fileSize);
+                o.put("file_size_fmt", formatBytes(r.fileSize));
+                o.put("width", r.width);
+                o.put("height", r.height);
+                o.put("captured_at", r.capturedMs > 0 ? sdf.format(new Date(r.capturedMs)) : "");
+                o.put("reject_reason", r.rejectReason == null ? "" : r.rejectReason);
+                o.put("checked", checked.contains(r.path));
+                arr.put(o);
+            }
+
+            JSONObject out = new JSONObject();
+            out.put("category", category);
+            out.put("total", total);
+            out.put("page", page);
+            out.put("page_size", pageSize);
+            out.put("checked_count", checkedCount);
+            out.put("checked_bytes_fmt", formatBytes(estBytes));
+            out.put("items", arr);
+            return out;
+        }
+    }
+
+    public JSONObject toggleSelection(String category, JSONArray keys, boolean checked) throws Exception {
+        synchronized (stateLock) {
+            if (!galleryItems.containsKey(category)) return new JSONObject().put("ok", false);
+            LinkedHashMap<String, PhotoItem> map = galleryItems.get(category);
+            Set<String> set = checkedKeys.get(category);
+            for (int i = 0; i < keys.length(); i++) {
+                String k = keys.optString(i, "");
+                if (checked) {
+                    if (map.containsKey(k)) set.add(k);
+                } else {
+                    set.remove(k);
+                }
+            }
+            return getGalleryJson(category, 1, 60);
+        }
+    }
+
+    public JSONObject selectAllCategory(String category, boolean select) throws Exception {
+        synchronized (stateLock) {
+            if (!galleryItems.containsKey(category)) return new JSONObject().put("ok", false);
+            Set<String> set = checkedKeys.get(category);
+            set.clear();
+            if (select) set.addAll(galleryItems.get(category).keySet());
+            return getGalleryJson(category, 1, 60);
+        }
+    }
+
+    public JSONObject performGalleryAction(String category, String action) throws Exception {
+        JSONObject resp = new JSONObject();
+        synchronized (stateLock) {
+            if (!galleryItems.containsKey(category)) {
+                resp.put("ok", false);
+                resp.put("message", "หมวดหมู่ไม่ถูกต้อง");
+                return resp;
+            }
+            LinkedHashMap<String, PhotoItem> map = galleryItems.get(category);
+            Set<String> set = checkedKeys.get(category);
+            List<String> keys = new ArrayList<>(set);
+            if (keys.isEmpty()) {
+                resp.put("ok", false);
+                resp.put("message", "ยังไม่ได้เลือกรูปภาพ");
+                return resp;
+            }
+
+            int okCount = 0;
+            long totalBytes = 0;
+            long expiresAtMs = System.currentTimeMillis() + TRASH_RETENTION_MS;
+            String tsPrefix = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
+
+            for (int idx = 0; idx < keys.size(); idx++) {
+                String k = keys.get(idx);
+                PhotoItem rec = map.get(k);
+                if (rec == null) continue;
+                File orig = new File(rec.path);
+                File dest = (rec.destinationPath != null && !rec.destinationPath.isEmpty()) ? new File(rec.destinationPath) : null;
+                File primary = orig.isFile() ? orig : ((dest != null && dest.isFile()) ? dest : null);
+                if (primary == null) {
+                    map.remove(k);
+                    set.remove(k);
+                    continue;
+                }
+                long sz = primary.length();
+                try {
+                    if ("trash".equals(action)) {
+                        File tDest = uniqueFile(trashDir, tsPrefix + "_" + idx + "_" + primary.getName());
+                        moveFile(primary, tDest);
+                        if (dest != null && dest.isFile() && !dest.getAbsolutePath().equals(primary.getAbsolutePath())) {
+                            dest.delete();
+                        }
+                        db.insertTrashItem(rec.filename, rec.path, tDest.getAbsolutePath(), rec.category, sz, expiresAtMs);
+                        db.markFileRemoved(rec.path, "Trashed");
+                        okCount++;
+                        totalBytes += sz;
+                        map.remove(k);
+                        set.remove(k);
+                    } else if ("delete".equals(action)) {
+                        if (primary.delete()) {
+                            if (dest != null && dest.isFile() && !dest.getAbsolutePath().equals(primary.getAbsolutePath())) {
+                                dest.delete();
+                            }
+                            db.markFileRemoved(rec.path, "Deleted");
+                            okCount++;
+                            totalBytes += sz;
+                            map.remove(k);
+                            set.remove(k);
+                        }
+                    }
+                } catch (Exception ignored) {}
+            }
+            cntBlur = galleryItems.get(CAT_BLUR).size();
+            cntDup = galleryItems.get(CAT_DUP).size();
+            cntSet = galleryItems.get(CAT_SET).size();
+            cntBest = galleryItems.get(CAT_BEST).size();
+
+            String verb = "trash".equals(action) ? "ย้ายลงถังขยะ 30 วัน" : "ลบถาวร";
+            resp.put("ok", true);
+            resp.put("succeeded", okCount);
+            resp.put("bytes_fmt", formatBytes(totalBytes));
+            resp.put("message", verb + "สำเร็จ " + okCount + " ไฟล์ (" + formatBytes(totalBytes) + ")");
+            return resp;
+        }
+    }
+
+    private JSONObject buildTrashSummaryJson() throws Exception {
+        List<CacheDb.TrashRow> rows = db.getActiveTrashRows();
+        long now = System.currentTimeMillis();
+        long totalBytes = 0;
+        Integer minDays = null;
+        for (CacheDb.TrashRow r : rows) {
+            totalBytes += r.fileSize;
+            int days = (int) Math.max(0, Math.ceil((r.expiresAtMs - now) / 86400000.0));
+            if (minDays == null || days < minDays) minDays = days;
+        }
+        JSONObject s = new JSONObject();
+        s.put("item_count", rows.size());
+        s.put("total_bytes", totalBytes);
+        s.put("total_bytes_fmt", formatBytes(totalBytes));
+        s.put("min_days_remaining", minDays == null ? JSONObject.NULL : minDays);
+        return s;
+    }
+
+    public JSONObject getTrashJson() throws Exception {
+        List<CacheDb.TrashRow> rows = db.getActiveTrashRows();
+        long now = System.currentTimeMillis();
+        JSONArray arr = new JSONArray();
+        for (CacheDb.TrashRow r : rows) {
+            int days = (int) Math.max(0, Math.ceil((r.expiresAtMs - now) / 86400000.0));
+            JSONObject o = new JSONObject();
+            o.put("trash_id", r.trashId);
+            o.put("filename", r.originalFilename);
+            o.put("original_path", r.originalPath);
+            o.put("trash_path", r.trashPath);
+            o.put("category", r.category);
+            o.put("file_size_fmt", formatBytes(r.fileSize));
+            o.put("trashed_at", r.trashedAt);
+            o.put("days_remaining", days);
+            arr.put(o);
+        }
+        JSONObject out = new JSONObject();
+        out.put("summary", buildTrashSummaryJson());
+        out.put("items", arr);
+        return out;
+    }
+
+    public int purgeExpiredTrash() {
+        List<CacheDb.TrashRow> rows = db.getActiveTrashRows();
+        long now = System.currentTimeMillis();
+        int purged = 0;
+        for (CacheDb.TrashRow r : rows) {
+            if (now >= r.expiresAtMs) {
+                File f = new File(r.trashPath);
+                if (f.isFile()) f.delete();
+                db.updateTrashStatus(r.trashId, "purged");
+                purged++;
+            }
+        }
+        return purged;
+    }
+
+    public JSONObject restoreTrash(JSONArray ids) throws Exception {
+        int ok = 0;
+        for (int i = 0; i < ids.length(); i++) {
+            long id = ids.optLong(i, -1);
+            CacheDb.TrashRow r = db.getTrashRowById(id);
+            if (r == null) continue;
+            File tf = new File(r.trashPath);
+            if (!tf.isFile()) {
+                db.updateTrashStatus(id, "purged");
+                continue;
+            }
+            File orig = new File(r.originalPath);
+            File dest = uniqueFile(orig.getParentFile(), orig.getName());
+            try {
+                moveFile(tf, dest);
+                db.updateTrashStatus(id, "restored");
+                ok++;
+            } catch (Exception ignored) {}
+        }
+        JSONObject resp = new JSONObject();
+        resp.put("ok", true);
+        resp.put("succeeded", ok);
+        resp.put("message", "กู้คืนสำเร็จ " + ok + " ไฟล์");
+        return resp;
+    }
+
+    public JSONObject emptyTrash() throws Exception {
+        List<CacheDb.TrashRow> rows = db.getActiveTrashRows();
+        int ok = 0;
+        long bytes = 0;
+        for (CacheDb.TrashRow r : rows) {
+            File f = new File(r.trashPath);
+            if (f.isFile()) {
+                bytes += f.length();
+                f.delete();
+            }
+            db.updateTrashStatus(r.trashId, "purged");
+            ok++;
+        }
+        JSONObject resp = new JSONObject();
+        resp.put("ok", true);
+        resp.put("succeeded", ok);
+        resp.put("message", "ล้างถังขยะแล้ว " + ok + " ไฟล์ (" + formatBytes(bytes) + ")");
+        return resp;
+    }
+
+    public JSONObject getHistoryJson(String query) throws Exception {
+        List<CacheDb.SessionInfo> sessions = db.listScanSessions(query, 50);
+        JSONArray arr = new JSONArray();
+        for (CacheDb.SessionInfo s : sessions) {
+            JSONObject o = new JSONObject();
+            o.put("session_id", s.sessionId);
+            o.put("timestamp", s.timestamp);
+            o.put("input_folder", s.inputFolder);
+            o.put("output_folder", s.outputFolder);
+            o.put("tasks_run", s.tasksRun);
+            o.put("mode", s.mode);
+            o.put("total_files", s.totalFiles);
+            o.put("best_count", s.bestCount);
+            o.put("set_count", s.setCount);
+            o.put("duplicate_count", s.duplicateCount);
+            o.put("blurry_count", s.blurryCount);
+            o.put("status", s.status);
+            arr.put(o);
+        }
+        JSONObject out = new JSONObject();
+        out.put("sessions", arr);
+        out.put("files", new JSONArray());
+        return out;
+    }
+
+    public JSONObject loadSessionIntoWorkspace(long sessionId) throws Exception {
+        JSONObject resp = new JSONObject();
+        synchronized (stateLock) {
+            if ("running".equals(runState) || "paused".equals(runState)) {
+                resp.put("ok", false);
+                resp.put("message", "กรุณาหยุดการสแกนปัจจุบันก่อนโหลดประวัติ");
+                return resp;
+            }
+            List<CacheDb.SessionInfo> all = db.listScanSessions("", 200);
+            CacheDb.SessionInfo sess = null;
+            for (CacheDb.SessionInfo s : all) {
+                if (s.sessionId == sessionId) { sess = s; break; }
+            }
+            if (sess == null) {
+                resp.put("ok", false);
+                resp.put("message", "ไม่พบประวัติรอบที่ #" + sessionId);
+                return resp;
+            }
+            List<CacheDb.SessionFileRow> rows = db.getSessionFiles(sessionId);
+            for (String cat : ALL_CATS) {
+                galleryItems.get(cat).clear();
+                checkedKeys.get(cat).clear();
+            }
+            int loaded = 0;
+            for (CacheDb.SessionFileRow r : rows) {
+                if (!galleryItems.containsKey(r.category)) continue;
+                File orig = new File(r.originalPath);
+                File dest = (r.destinationPath != null && !r.destinationPath.isEmpty()) ? new File(r.destinationPath) : null;
+                File active = (dest != null && dest.isFile()) ? dest : (orig.isFile() ? orig : null);
+                if (active == null) continue;
+                PhotoItem it = new PhotoItem();
+                it.path = r.originalPath;
+                it.filename = r.originalFilename;
+                it.destinationPath = r.destinationPath;
+                it.category = r.category;
+                it.sharpness = r.blurScore;
+                it.setId = r.setGroupId;
+                it.fileSize = active.length();
+                it.mtimeMs = active.lastModified();
+                it.capturedMs = active.lastModified();
+                galleryItems.get(r.category).put(it.path, it);
+                if (CAT_BLUR.equals(r.category) || CAT_DUP.equals(r.category)) {
+                    checkedKeys.get(r.category).add(it.path);
+                }
+                loaded++;
+            }
+            currentInputDir = sess.inputFolder;
+            currentOutputDir = (sess.outputFolder != null && !sess.outputFolder.isEmpty()) ? sess.outputFolder : defaultOutputDir();
+            cntBlur = galleryItems.get(CAT_BLUR).size();
+            cntDup = galleryItems.get(CAT_DUP).size();
+            cntSet = galleryItems.get(CAT_SET).size();
+            cntBest = galleryItems.get(CAT_BEST).size();
+            progress = "Completed".equals(sess.status) ? 1.0 : 0.0;
+            lastError = "";
+            String fname = new File(sess.inputFolder).getName();
+            statusMessage = "โหลดประวัติ #" + sess.sessionId + " (" + fname + ") กลับมาแล้ว " + loaded + " รูป";
+
+            JSONObject counts = new JSONObject();
+            counts.put("best", cntBest);
+            counts.put("set", cntSet);
+            counts.put("dup", cntDup);
+            counts.put("blurry", cntBlur);
+
+            resp.put("ok", true);
+            resp.put("session_id", sess.sessionId);
+            resp.put("input_folder", sess.inputFolder);
+            resp.put("output_folder", currentOutputDir);
+            resp.put("loaded_count", loaded);
+            resp.put("counts", counts);
+            resp.put("message", statusMessage);
+            return resp;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Fast Orientation-Aware JPEG Thumbnails
+    // ------------------------------------------------------------------
+    public byte[] getThumbnailBytes(String path, int size) {
+        if (path == null || path.isEmpty()) return null;
+        File f = new File(path);
+        if (!f.isFile()) return null;
+        int clamped = Math.max(80, Math.min(1400, size));
+        String key = f.getAbsolutePath() + "|" + f.lastModified() + "|" + clamped;
+        synchronized (thumbCache) {
+            byte[] cached = thumbCache.get(key);
+            if (cached != null) return cached;
+        }
+        Bitmap bmp = decodeSampled(f.getAbsolutePath(), clamped);
+        if (bmp == null) return null;
+        Bitmap rotated = bmp;
+        try {
+            int rot = readExifRotationDegrees(f.getAbsolutePath());
+            if (rot != 0) {
+                Matrix m = new Matrix();
+                m.postRotate(rot);
+                rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.getWidth(), bmp.getHeight(), m, true);
+            }
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            rotated.compress(Bitmap.CompressFormat.JPEG, 82, baos);
+            byte[] data = baos.toByteArray();
+            synchronized (thumbCache) {
+                thumbCache.put(key, data);
+            }
+            return data;
+        } catch (Exception e) {
+            return null;
+        } finally {
+            if (rotated != bmp) rotated.recycle();
+            bmp.recycle();
+        }
+    }
+
+    private static int readExifRotationDegrees(String path) {
+        try {
+            ExifInterface exif = new ExifInterface(path);
+            int ori = exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL);
+            if (ori == ExifInterface.ORIENTATION_ROTATE_90) return 90;
+            if (ori == ExifInterface.ORIENTATION_ROTATE_180) return 180;
+            if (ori == ExifInterface.ORIENTATION_ROTATE_270) return 270;
+        } catch (Exception ignored) {}
+        return 0;
+    }
+
+    // ------------------------------------------------------------------
+    // File Helpers
+    // ------------------------------------------------------------------
+    private static File uniqueFile(File dir, String filename) {
+        if (!dir.exists()) dir.mkdirs();
+        File cand = new File(dir, filename);
+        if (!cand.exists()) return cand;
+        int dot = filename.lastIndexOf('.');
+        String stem = dot > 0 ? filename.substring(0, dot) : filename;
+        String ext = dot > 0 ? filename.substring(dot) : "";
+        int i = 1;
+        while (true) {
+            cand = new File(dir, stem + "_" + i + ext);
+            if (!cand.exists()) return cand;
+            i++;
+        }
+    }
+
+    private static void copyFile(File src, File dst) throws IOException {
+        if (dst.getParentFile() != null && !dst.getParentFile().exists()) dst.getParentFile().mkdirs();
+        try (FileInputStream in = new FileInputStream(src); FileOutputStream out = new FileOutputStream(dst)) {
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+        }
+        dst.setLastModified(src.lastModified());
+    }
+
+    private static void moveFile(File src, File dst) throws IOException {
+        if (dst.getParentFile() != null && !dst.getParentFile().exists()) dst.getParentFile().mkdirs();
+        if (src.renameTo(dst)) return;
+        copyFile(src, dst);
+        if (!src.delete()) {
+            throw new IOException("Cannot remove source after copy: " + src.getAbsolutePath());
+        }
+    }
+
+    private static String joinStrings(List<String> parts, String sep) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < parts.size(); i++) {
+            if (i > 0) sb.append(sep);
+            sb.append(parts.get(i));
+        }
+        return sb.toString();
+    }
+}

@@ -34,3 +34,7 @@ htmlcov/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Android APK build outputs
+android-app/dist/
+android-app/assets/index.html

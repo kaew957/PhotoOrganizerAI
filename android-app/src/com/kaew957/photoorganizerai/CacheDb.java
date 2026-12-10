@@ -1,0 +1,569 @@
+package com.kaew957.photoorganizerai;
+
+import android.content.ContentValues;
+import android.content.Context;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteOpenHelper;
+
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
+
+public class CacheDb extends SQLiteOpenHelper {
+
+    public static final String DB_NAME = "photo_organizer_cache.db";
+    public static final int DB_VERSION = 1;
+
+    private final Object lock = new Object();
+
+    public CacheDb(Context context) {
+        super(context, DB_NAME, null, DB_VERSION);
+    }
+
+    public static String nowIso() {
+        return new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).format(new Date());
+    }
+
+    @Override
+    public void onConfigure(SQLiteDatabase db) {
+        super.onConfigure(db);
+        db.enableWriteAheadLogging();
+        db.setForeignKeyConstraintsEnabled(true);
+    }
+
+    @Override
+    public void onCreate(SQLiteDatabase db) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS photo_cache (" +
+            "  input_dir TEXT NOT NULL," +
+            "  file_path TEXT NOT NULL," +
+            "  file_size INTEGER NOT NULL," +
+            "  mtime_ms INTEGER NOT NULL," +
+            "  captured_ms INTEGER DEFAULT 0," +
+            "  width INTEGER DEFAULT 0," +
+            "  height INTEGER DEFAULT 0," +
+            "  blur_done INTEGER DEFAULT 0," +
+            "  sharpness REAL DEFAULT 0," +
+            "  exposure_score REAL DEFAULT 0," +
+            "  contrast_score REAL DEFAULT 0," +
+            "  phash TEXT," +
+            "  embedding BLOB," +
+            "  category TEXT," +
+            "  destination_path TEXT," +
+            "  updated_at TEXT NOT NULL," +
+            "  PRIMARY KEY (input_dir, file_path)" +
+            ");"
+        );
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_pc_dir ON photo_cache (input_dir);");
+
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS job_checkpoints (" +
+            "  input_dir TEXT PRIMARY KEY," +
+            "  output_dir TEXT," +
+            "  blur_threshold REAL," +
+            "  mode TEXT," +
+            "  status TEXT NOT NULL," +
+            "  last_stage TEXT," +
+            "  total_files INTEGER DEFAULT 0," +
+            "  processed_files INTEGER DEFAULT 0," +
+            "  updated_at TEXT NOT NULL" +
+            ");"
+        );
+
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS scan_sessions (" +
+            "  session_id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  timestamp TEXT NOT NULL," +
+            "  input_folder TEXT NOT NULL," +
+            "  output_folder TEXT NOT NULL," +
+            "  tasks_run TEXT NOT NULL," +
+            "  mode TEXT NOT NULL," +
+            "  total_files INTEGER DEFAULT 0," +
+            "  best_count INTEGER DEFAULT 0," +
+            "  set_count INTEGER DEFAULT 0," +
+            "  duplicate_count INTEGER DEFAULT 0," +
+            "  blurry_count INTEGER DEFAULT 0," +
+            "  status TEXT NOT NULL," +
+            "  updated_at TEXT NOT NULL" +
+            ");"
+        );
+
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS scan_session_files (" +
+            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  session_id INTEGER NOT NULL," +
+            "  original_filename TEXT NOT NULL," +
+            "  original_path TEXT NOT NULL," +
+            "  destination_path TEXT DEFAULT ''," +
+            "  category TEXT NOT NULL," +
+            "  blur_score REAL DEFAULT 0," +
+            "  set_group_id INTEGER," +
+            "  scanned_at TEXT NOT NULL," +
+            "  UNIQUE(session_id, original_path)," +
+            "  FOREIGN KEY (session_id) REFERENCES scan_sessions(session_id) ON DELETE CASCADE" +
+            ");"
+        );
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_ssf_sess ON scan_session_files (session_id);");
+
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS trash_items (" +
+            "  trash_id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  original_filename TEXT NOT NULL," +
+            "  original_path TEXT NOT NULL," +
+            "  trash_path TEXT NOT NULL," +
+            "  category TEXT NOT NULL," +
+            "  file_size INTEGER DEFAULT 0," +
+            "  trashed_at TEXT NOT NULL," +
+            "  expires_at_ms INTEGER NOT NULL," +
+            "  status TEXT NOT NULL DEFAULT 'trashed'" +
+            ");"
+        );
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_trash_status ON trash_items (status);");
+    }
+
+    @Override
+    public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
+    }
+
+    public static byte[] floatsToBytes(float[] arr) {
+        if (arr == null) return null;
+        ByteBuffer buf = ByteBuffer.allocate(arr.length * 4).order(ByteOrder.LITTLE_ENDIAN);
+        for (float v : arr) buf.putFloat(v);
+        return buf.array();
+    }
+
+    public static float[] bytesToFloats(byte[] bytes) {
+        if (bytes == null || bytes.length == 0 || (bytes.length % 4) != 0) return null;
+        ByteBuffer buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
+        int n = bytes.length / 4;
+        float[] arr = new float[n];
+        for (int i = 0; i < n; i++) arr[i] = buf.getFloat();
+        return arr;
+    }
+
+    public static class CachedPhoto {
+        public long fileSize;
+        public long mtimeMs;
+        public long capturedMs;
+        public int width;
+        public int height;
+        public boolean blurDone;
+        public double sharpness;
+        public double exposureScore;
+        public double contrastScore;
+        public String phash;
+        public float[] embedding;
+        public String category;
+        public String destinationPath;
+    }
+
+    public static class ResumeInfo {
+        public boolean hasCache;
+        public boolean isUnfinished;
+        public int cachedCount;
+        public int totalFiles;
+        public String status = "none";
+        public String lastStage = "";
+        public String outputDir = "";
+    }
+
+    public static class SessionInfo {
+        public long sessionId;
+        public String timestamp;
+        public String inputFolder;
+        public String outputFolder;
+        public String tasksRun;
+        public String mode;
+        public int totalFiles;
+        public int bestCount;
+        public int setCount;
+        public int duplicateCount;
+        public int blurryCount;
+        public String status;
+    }
+
+    public static class SessionFileRow {
+        public long id;
+        public long sessionId;
+        public String originalFilename;
+        public String originalPath;
+        public String destinationPath;
+        public String category;
+        public double blurScore;
+        public Integer setGroupId;
+        public String scannedAt;
+    }
+
+    public static class TrashRow {
+        public long trashId;
+        public String originalFilename;
+        public String originalPath;
+        public String trashPath;
+        public String category;
+        public long fileSize;
+        public String trashedAt;
+        public long expiresAtMs;
+        public String status;
+    }
+
+    public CachedPhoto getCachedPhoto(String inputDir, String filePath, long fileSize, long mtimeMs) {
+        synchronized (lock) {
+            SQLiteDatabase db = getReadableDatabase();
+            Cursor c = db.rawQuery(
+                "SELECT file_size, mtime_ms, captured_ms, width, height, blur_done, sharpness, " +
+                "exposure_score, contrast_score, phash, embedding, category, destination_path " +
+                "FROM photo_cache WHERE input_dir=? AND file_path=?",
+                new String[]{inputDir, filePath}
+            );
+            try {
+                if (!c.moveToFirst()) return null;
+                long sz = c.getLong(0);
+                long mt = c.getLong(1);
+                if (sz != fileSize || mt != mtimeMs) return null;
+                CachedPhoto cp = new CachedPhoto();
+                cp.fileSize = sz;
+                cp.mtimeMs = mt;
+                cp.capturedMs = c.getLong(2);
+                cp.width = c.getInt(3);
+                cp.height = c.getInt(4);
+                cp.blurDone = c.getInt(5) != 0;
+                cp.sharpness = c.getDouble(6);
+                cp.exposureScore = c.getDouble(7);
+                cp.contrastScore = c.getDouble(8);
+                cp.phash = c.isNull(9) ? null : c.getString(9);
+                cp.embedding = c.isNull(10) ? null : bytesToFloats(c.getBlob(10));
+                cp.category = c.isNull(11) ? "" : c.getString(11);
+                cp.destinationPath = c.isNull(12) ? "" : c.getString(12);
+                return cp;
+            } finally {
+                c.close();
+            }
+        }
+    }
+
+    public void upsertPhotoCache(String inputDir, PhotoEngine.PhotoItem item) {
+        synchronized (lock) {
+            SQLiteDatabase db = getWritableDatabase();
+            ContentValues cv = new ContentValues();
+            cv.put("input_dir", inputDir);
+            cv.put("file_path", item.path);
+            cv.put("file_size", item.fileSize);
+            cv.put("mtime_ms", item.mtimeMs);
+            cv.put("captured_ms", item.capturedMs);
+            cv.put("width", item.width);
+            cv.put("height", item.height);
+            cv.put("blur_done", item.blurDone ? 1 : 0);
+            cv.put("sharpness", item.sharpness);
+            cv.put("exposure_score", item.exposureScore);
+            cv.put("contrast_score", item.contrastScore);
+            if (item.phash != null) cv.put("phash", item.phash);
+            if (item.embedding != null) cv.put("embedding", floatsToBytes(item.embedding));
+            cv.put("category", item.category == null ? "" : item.category);
+            cv.put("destination_path", item.destinationPath == null ? "" : item.destinationPath);
+            cv.put("updated_at", nowIso());
+            db.insertWithOnConflict("photo_cache", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
+        }
+    }
+
+    public void updateCheckpoint(String inputDir, String outputDir, double blurThreshold,
+                                 String mode, String status, String lastStage,
+                                 int totalFiles, int processedFiles) {
+        synchronized (lock) {
+            SQLiteDatabase db = getWritableDatabase();
+            ContentValues cv = new ContentValues();
+            cv.put("input_dir", inputDir);
+            cv.put("output_dir", outputDir == null ? "" : outputDir);
+            cv.put("blur_threshold", blurThreshold);
+            cv.put("mode", mode);
+            cv.put("status", status);
+            cv.put("last_stage", lastStage);
+            cv.put("total_files", totalFiles);
+            cv.put("processed_files", processedFiles);
+            cv.put("updated_at", nowIso());
+            db.insertWithOnConflict("job_checkpoints", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
+        }
+    }
+
+    public ResumeInfo getResumeInfo(String inputDir) {
+        synchronized (lock) {
+            ResumeInfo info = new ResumeInfo();
+            SQLiteDatabase db = getReadableDatabase();
+            Cursor c1 = db.rawQuery("SELECT COUNT(*) FROM photo_cache WHERE input_dir=?", new String[]{inputDir});
+            try {
+                if (c1.moveToFirst()) info.cachedCount = c1.getInt(0);
+            } finally {
+                c1.close();
+            }
+            info.hasCache = info.cachedCount > 0;
+
+            Cursor c2 = db.rawQuery(
+                "SELECT output_dir, status, last_stage, total_files FROM job_checkpoints WHERE input_dir=?",
+                new String[]{inputDir}
+            );
+            try {
+                if (c2.moveToFirst()) {
+                    info.outputDir = c2.isNull(0) ? "" : c2.getString(0);
+                    info.status = c2.isNull(1) ? "none" : c2.getString(1);
+                    info.lastStage = c2.isNull(2) ? "" : c2.getString(2);
+                    info.totalFiles = c2.getInt(3);
+                    info.isUnfinished = "paused".equals(info.status)
+                        || "stopped".equals(info.status)
+                        || "running".equals(info.status);
+                }
+            } finally {
+                c2.close();
+            }
+            return info;
+        }
+    }
+
+    public int clearCache(String inputDir) {
+        synchronized (lock) {
+            SQLiteDatabase db = getWritableDatabase();
+            if (inputDir != null && !inputDir.isEmpty()) {
+                int n = db.delete("photo_cache", "input_dir=?", new String[]{inputDir});
+                db.delete("job_checkpoints", "input_dir=?", new String[]{inputDir});
+                return n;
+            } else {
+                int n = db.delete("photo_cache", null, null);
+                db.delete("job_checkpoints", null, null);
+                return n;
+            }
+        }
+    }
+
+    public long createScanSession(String inputDir, String outputDir, String tasksRun, String mode, int totalFiles) {
+        synchronized (lock) {
+            SQLiteDatabase db = getWritableDatabase();
+            String now = nowIso();
+            ContentValues cv = new ContentValues();
+            cv.put("timestamp", now);
+            cv.put("input_folder", inputDir);
+            cv.put("output_folder", outputDir);
+            cv.put("tasks_run", tasksRun);
+            cv.put("mode", mode);
+            cv.put("total_files", totalFiles);
+            cv.put("status", "Running");
+            cv.put("updated_at", now);
+            return db.insert("scan_sessions", null, cv);
+        }
+    }
+
+    public void updateScanSession(long sessionId, String status, int totalFiles,
+                                  int bestCount, int setCount, int dupCount, int blurryCount) {
+        synchronized (lock) {
+            SQLiteDatabase db = getWritableDatabase();
+            ContentValues cv = new ContentValues();
+            cv.put("status", status);
+            cv.put("total_files", totalFiles);
+            cv.put("best_count", bestCount);
+            cv.put("set_count", setCount);
+            cv.put("duplicate_count", dupCount);
+            cv.put("blurry_count", blurryCount);
+            cv.put("updated_at", nowIso());
+            db.update("scan_sessions", cv, "session_id=?", new String[]{String.valueOf(sessionId)});
+        }
+    }
+
+    public void upsertSessionFiles(long sessionId, List<PhotoEngine.PhotoItem> items) {
+        synchronized (lock) {
+            SQLiteDatabase db = getWritableDatabase();
+            String now = nowIso();
+            db.beginTransaction();
+            try {
+                for (PhotoEngine.PhotoItem it : items) {
+                    if (it.category == null || it.category.isEmpty()) continue;
+                    ContentValues cv = new ContentValues();
+                    cv.put("session_id", sessionId);
+                    cv.put("original_filename", it.filename);
+                    cv.put("original_path", it.path);
+                    cv.put("destination_path", it.destinationPath == null ? "" : it.destinationPath);
+                    cv.put("category", it.category);
+                    cv.put("blur_score", it.sharpness);
+                    if (it.setId != null) cv.put("set_group_id", it.setId);
+                    else cv.putNull("set_group_id");
+                    cv.put("scanned_at", now);
+                    db.insertWithOnConflict("scan_session_files", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
+                }
+                db.setTransactionSuccessful();
+            } finally {
+                db.endTransaction();
+            }
+        }
+    }
+
+    public List<SessionInfo> listScanSessions(String query, int limit) {
+        synchronized (lock) {
+            List<SessionInfo> list = new ArrayList<>();
+            SQLiteDatabase db = getReadableDatabase();
+            Cursor c;
+            String q = query == null ? "" : query.trim();
+            if (!q.isEmpty()) {
+                String pat = "%" + q + "%";
+                c = db.rawQuery(
+                    "SELECT session_id, timestamp, input_folder, output_folder, tasks_run, mode, " +
+                    "total_files, best_count, set_count, duplicate_count, blurry_count, status " +
+                    "FROM scan_sessions WHERE input_folder LIKE ? OR output_folder LIKE ? OR tasks_run LIKE ? " +
+                    "ORDER BY session_id DESC LIMIT ?",
+                    new String[]{pat, pat, pat, String.valueOf(limit)}
+                );
+            } else {
+                c = db.rawQuery(
+                    "SELECT session_id, timestamp, input_folder, output_folder, tasks_run, mode, " +
+                    "total_files, best_count, set_count, duplicate_count, blurry_count, status " +
+                    "FROM scan_sessions ORDER BY session_id DESC LIMIT ?",
+                    new String[]{String.valueOf(limit)}
+                );
+            }
+            try {
+                while (c.moveToNext()) {
+                    SessionInfo s = new SessionInfo();
+                    s.sessionId = c.getLong(0);
+                    s.timestamp = c.getString(1);
+                    s.inputFolder = c.getString(2);
+                    s.outputFolder = c.getString(3);
+                    s.tasksRun = c.getString(4);
+                    s.mode = c.getString(5);
+                    s.totalFiles = c.getInt(6);
+                    s.bestCount = c.getInt(7);
+                    s.setCount = c.getInt(8);
+                    s.duplicateCount = c.getInt(9);
+                    s.blurryCount = c.getInt(10);
+                    s.status = c.getString(11);
+                    list.add(s);
+                }
+            } finally {
+                c.close();
+            }
+            return list;
+        }
+    }
+
+    public List<SessionFileRow> getSessionFiles(long sessionId) {
+        synchronized (lock) {
+            List<SessionFileRow> list = new ArrayList<>();
+            SQLiteDatabase db = getReadableDatabase();
+            Cursor c = db.rawQuery(
+                "SELECT id, session_id, original_filename, original_path, destination_path, category, " +
+                "blur_score, set_group_id, scanned_at FROM scan_session_files WHERE session_id=? ORDER BY id ASC",
+                new String[]{String.valueOf(sessionId)}
+            );
+            try {
+                while (c.moveToNext()) {
+                    SessionFileRow r = new SessionFileRow();
+                    r.id = c.getLong(0);
+                    r.sessionId = c.getLong(1);
+                    r.originalFilename = c.getString(2);
+                    r.originalPath = c.getString(3);
+                    r.destinationPath = c.isNull(4) ? "" : c.getString(4);
+                    r.category = c.getString(5);
+                    r.blurScore = c.getDouble(6);
+                    r.setGroupId = c.isNull(7) ? null : c.getInt(7);
+                    r.scannedAt = c.getString(8);
+                    list.add(r);
+                }
+            } finally {
+                c.close();
+            }
+            return list;
+        }
+    }
+
+    public void markFileRemoved(String originalPath, String newCategory) {
+        synchronized (lock) {
+            SQLiteDatabase db = getWritableDatabase();
+            ContentValues cv = new ContentValues();
+            cv.put("category", newCategory);
+            db.update("scan_session_files", cv, "original_path=?", new String[]{originalPath});
+            db.delete("photo_cache", "file_path=?", new String[]{originalPath});
+        }
+    }
+
+    public long insertTrashItem(String filename, String originalPath, String trashPath,
+                                String category, long fileSize, long expiresAtMs) {
+        synchronized (lock) {
+            SQLiteDatabase db = getWritableDatabase();
+            ContentValues cv = new ContentValues();
+            cv.put("original_filename", filename);
+            cv.put("original_path", originalPath);
+            cv.put("trash_path", trashPath);
+            cv.put("category", category == null ? "" : category);
+            cv.put("file_size", fileSize);
+            cv.put("trashed_at", nowIso());
+            cv.put("expires_at_ms", expiresAtMs);
+            cv.put("status", "trashed");
+            return db.insert("trash_items", null, cv);
+        }
+    }
+
+    public List<TrashRow> getActiveTrashRows() {
+        synchronized (lock) {
+            List<TrashRow> list = new ArrayList<>();
+            SQLiteDatabase db = getReadableDatabase();
+            Cursor c = db.rawQuery(
+                "SELECT trash_id, original_filename, original_path, trash_path, category, " +
+                "file_size, trashed_at, expires_at_ms, status FROM trash_items WHERE status='trashed' ORDER BY trash_id DESC",
+                null
+            );
+            try {
+                while (c.moveToNext()) {
+                    TrashRow r = new TrashRow();
+                    r.trashId = c.getLong(0);
+                    r.originalFilename = c.getString(1);
+                    r.originalPath = c.getString(2);
+                    r.trashPath = c.getString(3);
+                    r.category = c.getString(4);
+                    r.fileSize = c.getLong(5);
+                    r.trashedAt = c.getString(6);
+                    r.expiresAtMs = c.getLong(7);
+                    r.status = c.getString(8);
+                    list.add(r);
+                }
+            } finally {
+                c.close();
+            }
+            return list;
+        }
+    }
+
+    public TrashRow getTrashRowById(long trashId) {
+        synchronized (lock) {
+            SQLiteDatabase db = getReadableDatabase();
+            Cursor c = db.rawQuery(
+                "SELECT trash_id, original_filename, original_path, trash_path, category, " +
+                "file_size, trashed_at, expires_at_ms, status FROM trash_items WHERE trash_id=?",
+                new String[]{String.valueOf(trashId)}
+            );
+            try {
+                if (!c.moveToFirst()) return null;
+                TrashRow r = new TrashRow();
+                r.trashId = c.getLong(0);
+                r.originalFilename = c.getString(1);
+                r.originalPath = c.getString(2);
+                r.trashPath = c.getString(3);
+                r.category = c.getString(4);
+                r.fileSize = c.getLong(5);
+                r.trashedAt = c.getString(6);
+                r.expiresAtMs = c.getLong(7);
+                r.status = c.getString(8);
+                return r;
+            } finally {
+                c.close();
+            }
+        }
+    }
+
+    public void updateTrashStatus(long trashId, String status) {
+        synchronized (lock) {
+            SQLiteDatabase db = getWritableDatabase();
+            ContentValues cv = new ContentValues();
+            cv.put("status", status);
+            db.update("trash_items", cv, "trash_id=?", new String[]{String.valueOf(trashId)});
+        }
+    }
+}
