@@ -162,25 +162,39 @@ public class PhotoEngine {
         JSONArray arr = new JSONArray();
         Set<String> seen = new HashSet<>();
 
-        // 1. Discover mounted removable volumes via StorageManager (USB SSD, Flash Drive, HDD, SD Card)
+        // 1. Discover mounted removable volumes via StorageManager (API 24+) or /storage fallback (API 23)
         try {
-            StorageManager sm = (StorageManager) appContext.getSystemService(Context.STORAGE_SERVICE);
-            if (sm != null) {
-                List<StorageVolume> vols = sm.getStorageVolumes();
-                for (StorageVolume vol : vols) {
-                    if (vol == null || !vol.isRemovable()) continue;
-                    File dir = null;
-                    if (Build.VERSION.SDK_INT >= 30) {
-                        dir = vol.getDirectory();
-                    } else if (vol.getUuid() != null) {
-                        dir = new File("/storage/" + vol.getUuid());
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                StorageManager sm = (StorageManager) appContext.getSystemService(Context.STORAGE_SERVICE);
+                if (sm != null) {
+                    List<StorageVolume> vols = sm.getStorageVolumes();
+                    for (StorageVolume vol : vols) {
+                        if (vol == null || !vol.isRemovable()) continue;
+                        File dir = null;
+                        if (Build.VERSION.SDK_INT >= 30) {
+                            dir = vol.getDirectory();
+                        } else if (vol.getUuid() != null) {
+                            dir = new File("/storage/" + vol.getUuid());
+                        }
+                        if (dir == null || !dir.isDirectory()) continue;
+                        String abs = dir.getAbsolutePath();
+                        if (!seen.add(abs)) continue;
+                        String desc = vol.getDescription(appContext);
+                        if (desc == null || desc.trim().isEmpty()) desc = "USB / SSD (" + dir.getName() + ")";
+                        arr.put(buildDriveJson(desc, dir, true, "usb"));
                     }
-                    if (dir == null || !dir.isDirectory()) continue;
-                    String abs = dir.getAbsolutePath();
-                    if (!seen.add(abs)) continue;
-                    String desc = vol.getDescription(appContext);
-                    if (desc == null || desc.trim().isEmpty()) desc = "USB / SSD (" + dir.getName() + ")";
-                    arr.put(buildDriveJson(desc, dir, true, "usb"));
+                }
+            } else {
+                File storageRoot = new File("/storage");
+                File[] entries = storageRoot.listFiles();
+                if (entries != null) {
+                    for (File dir : entries) {
+                        String n = dir.getName();
+                        if (!dir.isDirectory() || "emulated".equals(n) || "self".equals(n) || n.startsWith(".")) continue;
+                        if (seen.add(dir.getAbsolutePath())) {
+                            arr.put(buildDriveJson("USB / SD (" + n + ")", dir, true, "usb"));
+                        }
+                    }
                 }
             }
         } catch (Exception ignored) {}
@@ -1288,11 +1302,14 @@ public class PhotoEngine {
     }
 
     private static long parseHex64(String hex) {
-        try {
-            return Long.parseUnsignedLong(hex, 16);
-        } catch (Exception e) {
-            return 0L;
+        if (hex == null || hex.isEmpty()) return 0L;
+        long result = 0L;
+        for (int i = 0; i < hex.length(); i++) {
+            int d = Character.digit(hex.charAt(i), 16);
+            if (d < 0) return 0L;
+            result = (result << 4) | (d & 0xFL);
         }
+        return result;
     }
 
     private static float[] computeVisualEmbedding(String path) {

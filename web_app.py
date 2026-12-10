@@ -945,8 +945,11 @@ MOBILE_HTML = r"""<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#0f172a">
 <meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="PhotoOrganizerAI">
 <meta name="mobile-web-app-capable" content="yes">
 <link rel="manifest" href="/manifest.json">
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <title>PhotoOrganizerAI</title>
 <style>
@@ -974,8 +977,10 @@ MOBILE_HTML = r"""<!doctype html>
   .topbar {
     position: sticky; top: 0; z-index: 30;
     background: rgba(15,23,42,0.88); backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
     border-bottom: 1px solid var(--border);
-    padding: 12px 16px; display: flex; align-items: center; justify-content: space-between;
+    padding: calc(12px + env(safe-area-inset-top, 0px)) 16px 12px;
+    display: flex; align-items: center; justify-content: space-between;
   }
   .brand { display: flex; align-items: center; gap: 10px; }
   .brand-icon {
@@ -2453,6 +2458,13 @@ def make_handler(state: MobileAppState):
                 return
             if path == "/icon.svg":
                 self._send_bytes(ICON_SVG.encode("utf-8"), "image/svg+xml")
+                return
+            if path == "/apple-touch-icon.png":
+                icon_file = config.BASE_DIR / "android-app" / "assets" / "apple-touch-icon.png"
+                if icon_file.is_file():
+                    self._send_bytes(icon_file.read_bytes(), "image/png", cache_control="public, max-age=86400")
+                else:
+                    self._send_json({"error": "not found"}, status=HTTPStatus.NOT_FOUND)
                 return
             if path == "/api/health":
                 self._send_json({"ok": True, "service": "PhotoOrganizerAI-Mobile"})

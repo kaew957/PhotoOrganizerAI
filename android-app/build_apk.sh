@@ -56,7 +56,7 @@ while IFS= read -r -d '' f; do
 done < <(find "$BUILD_DIR/classes" -name "*.class" -print0)
 
 d8 \
-  --min-api 26 \
+  --min-api 23 \
   --lib "$ANDROID_JAR" \
   --output "$BUILD_DIR/dex" \
   "${CLASS_FILES[@]}"
@@ -95,6 +95,7 @@ apksigner sign \
   --ks-key-alias "$KEY_ALIAS" \
   --ks-pass "pass:$KEY_PASS" \
   --key-pass "pass:$KEY_PASS" \
+  --min-sdk-version 23 \
   --v1-signing-enabled true \
   --v2-signing-enabled true \
   --v3-signing-enabled true \

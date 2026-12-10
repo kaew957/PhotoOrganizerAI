@@ -53,6 +53,7 @@ public class ScanService extends Service {
     private final String lanPin = String.format(Locale.US, "%06d", new SecureRandom().nextInt(1000000));
     private PowerManager.WakeLock wakeLock;
     private byte[] cachedIndexHtml;
+    private byte[] cachedAppleIcon;
     private long lastNotifMs = 0L;
 
     @Override
@@ -60,6 +61,7 @@ public class ScanService extends Service {
         super.onCreate();
         createNotificationChannel();
         cachedIndexHtml = readAssetBytes("index.html");
+        cachedAppleIcon = readAssetBytes("apple-touch-icon.png");
         engine = new PhotoEngine(this);
         btHelper = new BluetoothHelper(this);
         wifiDiscovery = new WifiDiscoveryHelper(this);
@@ -354,6 +356,15 @@ public class ScanService extends Service {
     private void handleGet(String path, Map<String, String> qs, OutputStream out) throws Exception {
         if ("/".equals(path) || "/index.html".equals(path)) {
             sendBytes(out, 200, "text/html; charset=utf-8", cachedIndexHtml, "no-store");
+            return;
+        }
+        if ("/apple-touch-icon.png".equals(path)) {
+            sendBytes(out, 200, "image/png", cachedAppleIcon, "public, max-age=86400");
+            return;
+        }
+        if ("/manifest.json".equals(path)) {
+            byte[] mf = ("{\"name\":\"PhotoOrganizerAI\",\"short_name\":\"PhotoAI\",\"start_url\":\"/\",\"display\":\"standalone\",\"background_color\":\"#090d16\",\"theme_color\":\"#0f172a\",\"icons\":[{\"src\":\"/apple-touch-icon.png\",\"sizes\":\"180x180\",\"type\":\"image/png\"}]}").getBytes(StandardCharsets.UTF_8);
+            sendBytes(out, 200, "application/manifest+json; charset=utf-8", mf, "public, max-age=3600");
             return;
         }
         if ("/api/health".equals(path)) {
