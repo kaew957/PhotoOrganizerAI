@@ -976,22 +976,29 @@ MOBILE_HTML = r"""<!doctype html>
   }
   .topbar {
     position: sticky; top: 0; z-index: 30;
-    background: rgba(15,23,42,0.88); backdrop-filter: blur(14px);
+    background: rgba(15,23,42,0.92); backdrop-filter: blur(14px);
     -webkit-backdrop-filter: blur(14px);
     border-bottom: 1px solid var(--border);
-    padding: calc(10px + env(safe-area-inset-top, 0px)) 12px 10px;
-    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    padding: calc(10px + env(safe-area-inset-top, 0px)) 14px 10px;
+    display: flex; flex-direction: column; gap: 8px;
   }
-  .brand { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
+  .topbar-row1 {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%;
+  }
+  .topbar-row2 {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%;
+  }
+  .brand { display: flex; align-items: center; gap: 9px; min-width: 0; flex: 1; }
   .brand-icon {
-    width: 32px; height: 32px; border-radius: 9px; flex: 0 0 auto;
+    width: 34px; height: 34px; border-radius: 10px; flex: 0 0 auto;
     background: linear-gradient(135deg,#3b82f6,#8b5cf6);
-    display: grid; place-items: center; font-size: 16px; box-shadow: 0 4px 12px var(--primary-glow);
+    display: grid; place-items: center; font-size: 17px; box-shadow: 0 4px 12px var(--primary-glow);
   }
-  .brand-title { font-weight: 700; font-size: 0.94rem; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .brand-sub { font-size: 0.66rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .brand-text { min-width: 0; overflow: hidden; }
+  .brand-title { font-weight: 700; font-size: 1.02rem; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .brand-sub { font-size: 0.72rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .pill-badge {
-    font-size: 0.68rem; padding: 4px 8px; border-radius: 999px; white-space: nowrap; flex: 0 0 auto;
+    font-size: 0.72rem; padding: 4px 10px; border-radius: 999px; white-space: nowrap; flex: 0 0 auto;
     background: rgba(59,130,246,0.16); color: #93c5fd; border: 1px solid rgba(59,130,246,0.3);
     font-weight: 600;
   }
@@ -1199,26 +1206,28 @@ MOBILE_HTML = r"""<!doctype html>
 <body>
 
 <header class="topbar">
-  <div class="brand">
-    <div class="brand-icon">📸</div>
-    <div>
-      <div class="brand-title">PhotoOrganizerAI</div>
-      <div class="brand-sub" id="engineSub">Mobile App • กำลังโหลด...</div>
+  <div class="topbar-row1">
+    <div class="brand">
+      <div class="brand-icon">📸</div>
+      <div class="brand-text">
+        <div class="brand-title">PhotoOrganizerAI</div>
+        <div class="brand-sub" id="engineSub">Mobile App • กำลังโหลด...</div>
+      </div>
     </div>
-  </div>
-  <div style="display:flex;align-items:center;gap:5px;flex:0 0 auto;">
-    <button class="btn btn-soft" style="padding:5px 8px;font-size:0.7rem;border-radius:999px;white-space:nowrap;" onclick="openInstallModal()" id="btnTopInstall">📲 ติดตั้ง</button>
-    <select id="langSelect" onchange="setLanguage(this.value)" style="background:rgba(30,41,59,0.95);color:#e2e8f0;border:1px solid var(--border);border-radius:999px;padding:4px 6px;font-size:0.7rem;font-weight:600;outline:none;max-width:66px;">
-      <option value="th">🇹🇭 TH</option>
-      <option value="en">🇺🇸 EN</option>
-      <option value="zh">🇨🇳 中文</option>
-      <option value="ja">🇯🇵 JP</option>
-      <option value="ko">🇰🇷 KR</option>
-      <option value="es">🇪🇸 ES</option>
-      <option value="fr">🇫🇷 FR</option>
-      <option value="de">🇩🇪 DE</option>
-    </select>
     <span class="pill-badge" id="runStatePill">พร้อม</span>
+  </div>
+  <div class="topbar-row2">
+    <button class="btn btn-soft" style="padding:6px 12px;font-size:0.76rem;border-radius:10px;white-space:nowrap;flex:1;" onclick="openInstallModal()" id="btnTopInstall">📲 ติดตั้ง / อัปเดต</button>
+    <select id="langSelect" onchange="setLanguage(this.value)" style="background:rgba(30,41,59,0.95);color:#e2e8f0;border:1px solid var(--border);border-radius:10px;padding:6px 10px;font-size:0.76rem;font-weight:600;outline:none;flex:0 0 auto;">
+      <option value="th">🇹🇭 ภาษาไทย</option>
+      <option value="en">🇺🇸 English</option>
+      <option value="zh">🇨🇳 中文</option>
+      <option value="ja">🇯🇵 日本語</option>
+      <option value="ko">🇰🇷 한국어</option>
+      <option value="es">🇪🇸 Español</option>
+      <option value="fr">🇫🇷 Français</option>
+      <option value="de">🇩🇪 Deutsch</option>
+    </select>
   </div>
 </header>
 
@@ -1550,7 +1559,7 @@ MOBILE_HTML = r"""<!doctype html>
     <div class="card" id="instPlatformCard" style="margin-bottom:10px;"></div>
   </div>
   <div class="modal-foot">
-    <span style="font-size:0.75rem;color:var(--muted);" id="instFooterVer">v1.5.1 • Universal Multi-Platform</span>
+    <span style="font-size:0.75rem;color:var(--muted);" id="instFooterVer">v1.5.2 • Universal Multi-Platform</span>
     <button class="btn btn-primary" style="width:auto;padding:9px 18px;" onclick="closeInstallModal()" id="instCloseBtn">ปิด</button>
   </div>
 </div>
@@ -3088,16 +3097,16 @@ def make_handler(state: MobileAppState):
                     self._send_bytes(mf_file.read_bytes(), "application/json; charset=utf-8")
                 else:
                     self._send_json({
-                        "versionCode": 7,
-                        "versionName": "1.5.1",
+                        "versionCode": 8,
+                        "versionName": "1.5.2",
                         "downloadUrl": "/api/download-apk",
-                        "notes": "PhotoOrganizerAI v1.5.1",
+                        "notes": "PhotoOrganizerAI v1.5.2",
                     })
                 return
             if path == "/api/update/status":
                 self._send_json({
-                    "current_version_code": 7,
-                    "current_version_name": "1.5.1",
+                    "current_version_code": 8,
+                    "current_version_name": "1.5.2",
                     "can_install_packages": False,
                     "source_url": "https://api.github.com/repos/kaew957/PhotoOrganizerAI/releases/latest",
                     "has_token": False,
