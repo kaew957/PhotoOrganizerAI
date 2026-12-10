@@ -217,6 +217,8 @@ class MobileAppState:
                 if self.current_input_dir
                 else None
             )
+            recent_sessions = self.cache_manager.list_scan_sessions(limit=1)
+            latest_sess = recent_sessions[0] if recent_sessions else None
             return {
                 "run_state": self.run_state,
                 "progress": round(self.progress, 4),
@@ -234,6 +236,19 @@ class MobileAppState:
                     "total_bytes_fmt": format_bytes(trash_sum.total_bytes),
                     "min_days_remaining": trash_sum.min_days_remaining,
                 },
+                "latest_session": {
+                    "session_id": latest_sess.session_id,
+                    "input_folder": latest_sess.input_folder,
+                    "output_folder": latest_sess.output_folder,
+                    "folder_name": Path(latest_sess.input_folder).name,
+                    "status": latest_sess.status,
+                    "total_files": latest_sess.total_files,
+                    "best_count": latest_sess.best_count,
+                    "set_count": latest_sess.set_count,
+                    "duplicate_count": latest_sess.duplicate_count,
+                    "blurry_count": latest_sess.blurry_count,
+                    "timestamp": latest_sess.timestamp,
+                } if latest_sess else None,
                 "resume": {
                     "has_cache": resume.has_cache,
                     "is_unfinished": resume.is_unfinished,
@@ -530,7 +545,7 @@ class MobileAppState:
                 recs = self.cache_manager.search_session_files(
                     session_id=session_id,
                     search_query=query,
-                    category=category,
+                    category_filter=category,
                     limit=150,
                 )
                 files = [
@@ -564,6 +579,90 @@ class MobileAppState:
                     for s in sessions
                 ],
                 "files": files,
+            }
+
+    def load_session_into_workspace(self, session_id: int) -> dict[str, Any]:
+        """Restore a previous ScanSession and its cached results from cache.db into the active gallery."""
+        from datetime import datetime as _dt
+
+        with self.lock:
+            if self.run_state in ("running", "paused"):
+                return {"ok": False, "message": "กรุณาหยุดการสแกนปัจจุบันก่อนโหลดประวัติ"}
+
+            sessions = self.cache_manager.list_scan_sessions(limit=200)
+            sess = next((s for s in sessions if s.session_id == int(session_id)), None)
+            if sess is None:
+                return {"ok": False, "message": f"ไม่พบประวัติรอบที่ #{session_id}"}
+
+            files = self.cache_manager.search_session_files(
+                session_id=sess.session_id,
+                category_filter="ALL",
+                limit=50000,
+            )
+
+            for cat in self.gallery_items:
+                self.gallery_items[cat].clear()
+                self.checked_keys[cat].clear()
+
+            loaded = 0
+            for f in files:
+                cat = f.category
+                if cat not in self.gallery_items:
+                    continue
+                orig_p = Path(f.original_path)
+                dest_p = Path(f.destination_path) if f.destination_path else None
+                active_p = dest_p if (dest_p and dest_p.exists()) else (orig_p if orig_p.exists() else None)
+                if active_p is None:
+                    continue
+                try:
+                    st = active_p.stat()
+                    fsize = int(st.st_size)
+                    mtime_ns = int(st.st_mtime_ns)
+                    cap_dt = _dt.fromtimestamp(st.st_mtime)
+                except OSError:
+                    fsize = 0
+                    mtime_ns = 0
+                    cap_dt = _dt.now()
+
+                rec = PhotoRecord(
+                    path=orig_p,
+                    captured_at=cap_dt,
+                    file_size=fsize,
+                    mtime_ns=mtime_ns,
+                    effective_sharpness=float(f.blur_score or 0.0),
+                    set_id=f.set_group_id,
+                    category=cat,
+                    destination_path=dest_p,
+                )
+                key = normalize_path_key(orig_p)
+                self.gallery_items[cat][key] = rec
+                if cat in AUTO_CHECK_CATEGORIES:
+                    self.checked_keys[cat].add(key)
+                loaded += 1
+
+            self.current_input_dir = sess.input_folder
+            self.current_output_dir = sess.output_folder or _default_output_dir()
+            self.counts = {
+                "best": len(self.gallery_items[config.FOLDER_BEST_PICKS]),
+                "set": len(self.gallery_items[config.FOLDER_REVIEW_SETS]),
+                "dup": len(self.gallery_items[config.FOLDER_DUPLICATES]),
+                "blurry": len(self.gallery_items[config.FOLDER_BLURRY_OR_CLOSED_EYES]),
+            }
+            self.progress = 1.0 if sess.status == "Completed" else 0.0
+            self.last_error = ""
+            folder_name = Path(sess.input_folder).name or sess.input_folder
+            self.status_message = (
+                f"โหลดประวัติ #{sess.session_id} ({folder_name}) กลับมาแล้ว {loaded:,} รูป "
+                f"— ดูในแกลเลอรี หรือกด 'ทำต่อ' เพื่อสแกนขั้นตอนอื่นต่อจากแคชได้เลย"
+            )
+            return {
+                "ok": True,
+                "session_id": sess.session_id,
+                "input_folder": sess.input_folder,
+                "output_folder": self.current_output_dir,
+                "loaded_count": loaded,
+                "counts": dict(self.counts),
+                "message": self.status_message,
             }
 
     def get_thumbnail_bytes(self, file_path: str, size: int = 320) -> Optional[bytes]:
@@ -951,7 +1050,14 @@ MOBILE_HTML = r"""<!doctype html>
     </div>
 
     <div class="card">
-      <div id="resumeBanner" style="display:none;background:rgba(245,158,11,0.14);border:1px solid rgba(245,158,11,0.45);color:#fde68a;border-radius:12px;padding:10px 12px;font-size:0.8rem;font-weight:600;margin-bottom:10px;"></div>
+      <div id="resumeBanner" style="display:none;background:rgba(245,158,11,0.14);border:1px solid rgba(245,158,11,0.45);color:#fde68a;border-radius:12px;padding:10px 12px;font-size:0.8rem;font-weight:600;margin-bottom:10px;line-height:1.45;"></div>
+      <div id="latestSessionBanner" style="display:none;background:rgba(34,197,94,0.12);border:1px solid rgba(34,197,94,0.4);color:#bbf7d0;border-radius:12px;padding:10px 12px;font-size:0.8rem;margin-bottom:10px;">
+        <div id="latestSessionText" style="font-weight:600;margin-bottom:8px;"></div>
+        <div style="display:flex;gap:8px;">
+          <button class="btn btn-green" style="padding:8px 12px;font-size:0.78rem;flex:1;" onclick="loadLatestSession(false)">📂 โหลดแคชมาทำต่อ</button>
+          <button class="btn btn-soft" style="padding:8px 12px;font-size:0.78rem;flex:1;" onclick="loadLatestSession(true)">🖼 เปิดแกลเลอรี</button>
+        </div>
+      </div>
 
       <div class="btn-row" style="margin-top:0;">
         <button class="btn btn-primary" id="btnStart" onclick="startScan()">▶ เริ่มสแกน</button>
@@ -1091,6 +1197,8 @@ let zoomIndex = 0;
 let browserCurPath = '';
 let lastRunState = 'idle';
 let folderResumeInfo = null;
+let latestSessionInfo = null;
+let loadedSessionId = null;
 
 function toast(msg) {
   const el = document.getElementById('toast');
@@ -1204,11 +1312,24 @@ async function pollStatus() {
     const isRunning = s.run_state === 'running';
     const isPaused = s.run_state === 'paused';
     const isActive = isRunning || isPaused || s.run_state === 'stopping';
-    const canResumeUnfinished = !isActive && folderResumeInfo && folderResumeInfo.is_unfinished;
+    latestSessionInfo = s.latest_session || null;
+
+    // Show quick-recovery banner when app was restarted/closed and cache history exists but gallery is still empty
+    const totalInGal = Object.values(s.gallery_counts || {}).reduce((a, b) => a + b, 0);
+    const lsBanner = document.getElementById('latestSessionBanner');
+    if (!isActive && latestSessionInfo && totalInGal === 0 && loadedSessionId !== latestSessionInfo.session_id) {
+      document.getElementById('latestSessionText').textContent =
+        `💾 พบประวัติล่าสุด #${latestSessionInfo.session_id} (${latestSessionInfo.folder_name} • ${latestSessionInfo.status} • ซ้ำ ${latestSessionInfo.duplicate_count} / เบลอ ${latestSessionInfo.blurry_count} / Best ${latestSessionInfo.best_count})`;
+      lsBanner.style.display = 'block';
+    } else {
+      lsBanner.style.display = 'none';
+    }
+
+    const canResumeFromCache = !isActive && ((folderResumeInfo && (folderResumeInfo.is_unfinished || folderResumeInfo.has_cache)) || (latestSessionInfo && totalInGal === 0));
 
     document.getElementById('btnStart').disabled = isActive;
     document.getElementById('btnPause').disabled = !isRunning;
-    document.getElementById('btnResume').disabled = !(isPaused || canResumeUnfinished);
+    document.getElementById('btnResume').disabled = !(isPaused || canResumeFromCache);
     document.getElementById('btnStop').disabled = !(isRunning || isPaused);
     document.getElementById('btnRescan').disabled = isActive;
     document.getElementById('btnClearCache').disabled = isActive;
@@ -1261,8 +1382,46 @@ async function resumeScan() {
     await api('/api/scan/resume', {method:'POST'});
     toast('กำลังสแกนต่อ...');
     pollStatus();
+    return;
+  }
+  // If current folder has no cache yet, but latest session exists in cache.db (e.g. after app restart / power loss), load it first!
+  if ((!folderResumeInfo || !folderResumeInfo.has_cache) && latestSessionInfo) {
+    await loadSessionById(latestSessionInfo.session_id, false);
+    return;
+  }
+  await startScan();
+}
+
+async function loadLatestSession(openGallery) {
+  if (!latestSessionInfo) return;
+  await loadSessionById(latestSessionInfo.session_id, openGallery);
+}
+
+async function loadSessionById(sessionId, openGallery) {
+  const r = await api('/api/history/load', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({session_id: sessionId})
+  });
+  if (!r.ok) {
+    toast(r.message || 'โหลดประวัติไม่สำเร็จ');
+    return;
+  }
+  loadedSessionId = r.session_id;
+  document.getElementById('inputDir').value = r.input_folder;
+  document.getElementById('outputDir').value = r.output_folder;
+  await checkFolderResume();
+  await pollStatus();
+  toast(r.message);
+  if (openGallery) {
+    // Auto-select first category that has items
+    const counts = r.counts || {};
+    if (counts.blurry > 0) activeCat = '4_Blurry_or_ClosedEyes';
+    else if (counts.dup > 0) activeCat = '3_Duplicates';
+    else if (counts.set > 0) activeCat = '2_Review_Sets';
+    else if (counts.best > 0) activeCat = '1_Best_Picks';
+    switchView('gallery');
   } else {
-    await startScan();
+    switchView('scan');
   }
 }
 
@@ -1436,7 +1595,6 @@ async function loadHistory() {
   data.sessions.forEach(s => {
     const row = document.createElement('div');
     row.className = 'card';
-    row.style.cursor = 'pointer';
     row.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
         <strong style="font-size:0.88rem;">#${s.session_id} • ${s.status}</strong>
@@ -1446,13 +1604,11 @@ async function loadHistory() {
       <div style="font-size:0.74rem;color:var(--muted);margin-top:6px;">
         ทั้งหมด ${s.total_files} • Best ${s.best_count} • ชุด ${s.set_count} • ซ้ำ ${s.duplicate_count} • เบลอ ${s.blurry_count}
       </div>
+      <div class="btn-row" style="margin-top:10px;">
+        <button class="btn btn-green" style="padding:9px 10px;font-size:0.78rem;" onclick="loadSessionById(${s.session_id}, false)">▶ โหลดมาทำต่อ</button>
+        <button class="btn btn-soft" style="padding:9px 10px;font-size:0.78rem;" onclick="loadSessionById(${s.session_id}, true)">🖼 เปิดแกลเลอรี</button>
+      </div>
     `;
-    row.onclick = () => {
-      document.getElementById('inputDir').value = s.input_folder;
-      document.getElementById('outputDir').value = s.output_folder;
-      switchView('scan');
-      toast('โหลดโฟลเดอร์จากประวัติแล้ว');
-    };
     wrap.appendChild(row);
   });
 }
@@ -1634,6 +1790,11 @@ def make_handler(state: MobileAppState):
             if path == "/api/cache/clear":
                 ok, msg, deleted = state.clear_cache(body.get("input_dir"))
                 self._send_json({"ok": ok, "message": msg, "deleted": deleted}, status=200 if ok else 400)
+                return
+            if path == "/api/history/load":
+                sid = int(body.get("session_id", 0))
+                res = state.load_session_into_workspace(sid)
+                self._send_json(res, status=200 if res.get("ok") else 400)
                 return
             if path == "/api/gallery/select":
                 res = state.toggle_selection(

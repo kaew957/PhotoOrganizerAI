@@ -156,6 +156,20 @@ class TestMobileWebApp(unittest.TestCase):
         # Verify history recorded the session
         hist = self._get_json("/api/history")
         self.assertGreaterEqual(len(hist["sessions"]), 1)
+        sid = hist["sessions"][0]["session_id"]
+
+        # Simulate app restart / power outage by clearing RAM state and restoring from cache.db via /api/history/load
+        for cat in self.state.gallery_items:
+            self.state.gallery_items[cat].clear()
+            self.state.checked_keys[cat].clear()
+        self.state.counts = {"best": 0, "set": 0, "dup": 0, "blurry": 0}
+
+        loaded = self._post_json("/api/history/load", {"session_id": sid})
+        self.assertTrue(loaded["ok"])
+        self.assertGreaterEqual(loaded["loaded_count"], 1)
+        st_loaded = self._get_json("/api/status")
+        self.assertIsNotNone(st_loaded["latest_session"])
+        self.assertEqual(st_loaded["latest_session"]["session_id"], sid)
 
         # Verify /api/resume shows cached files, then /api/cache/clear removes them, then /api/scan/rescan works
         res_info = self._get_json("/api/resume?input_dir=" + urllib.parse.quote(str(self.input_dir)))
