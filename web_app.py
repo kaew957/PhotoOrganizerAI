@@ -53,13 +53,18 @@ def _has_siglip_stack() -> bool:
         return False
 
 
-def _lightweight_visual_embed(images: list[Image.Image]) -> np.ndarray:
+def _lightweight_visual_embed(items: list[Any]) -> np.ndarray:
     """Fast pure-NumPy/OpenCV visual descriptor fallback for mobile when PyTorch is absent."""
     vecs: list[np.ndarray] = []
-    for img in images:
-        rgb = np.asarray(img.convert("RGB").resize((64, 64), Image.Resampling.BILINEAR), dtype=np.uint8)
+    for item in items:
+        if isinstance(item, (Path, str)):
+            with Image.open(item) as opened:
+                pil_img = ImageOps.exif_transpose(opened).convert("RGB")
+        else:
+            pil_img = item.convert("RGB")
+        rgb = np.asarray(pil_img.resize((64, 64), Image.Resampling.BILINEAR), dtype=np.uint8)
         hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
-        # Global HSV histogram (16x8x8 -> 32 bins) + 4x4 downsampled RGB spatial layout (48 dims)
+        # Global HSV histogram (16+8+8 -> 32 bins) + 4x4 downsampled RGB spatial layout (48 dims)
         h_hist = cv2.calcHist([hsv], [0], None, [16], [0, 180]).flatten()
         s_hist = cv2.calcHist([hsv], [1], None, [8], [0, 256]).flatten()
         v_hist = cv2.calcHist([hsv], [2], None, [8], [0, 256]).flatten()
@@ -318,9 +323,22 @@ class MobileAppState:
                             self.status_message = "หยุดการสแกนแล้ว (บันทึกความคืบหน้าลง cache.db เรียบร้อย)"
                         else:
                             self.progress = 1.0
+                            self.counts = {
+                                "best": len(res.best_picks),
+                                "set": len(res.review_sets),
+                                "dup": len(res.duplicates),
+                                "blurry": len(res.blurry_or_closed_eyes),
+                            }
+                            cache_parts = []
+                            if res.cache_hits_blur:
+                                cache_parts.append(f"Blur {res.cache_hits_blur:,}")
+                            if res.cache_hits_phash:
+                                cache_parts.append(f"pHash {res.cache_hits_phash:,}")
+                            if res.cache_hits_embedding:
+                                cache_parts.append(f"Group {res.cache_hits_embedding:,}")
+                            cache_note = f" (แคช: {', '.join(cache_parts)})" if cache_parts else ""
                             self.status_message = (
-                                f"เสร็จสิ้น! สแกนทั้งหมด {res.total_scanned:,} รูป "
-                                f"(ใช้แคช {res.cache_hits:,} รูป)"
+                                f"เสร็จสิ้น! สแกนทั้งหมด {res.total_scanned:,} รูป{cache_note}"
                             )
                 except Exception as exc:
                     with self.lock:

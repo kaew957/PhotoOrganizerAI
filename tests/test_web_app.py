@@ -120,6 +120,8 @@ class TestMobileWebApp(unittest.TestCase):
             time.sleep(0.1)
 
         self.assertEqual(status["run_state"], "idle")
+        self.assertEqual(status["last_error"], "")
+        self.assertIn("เสร็จสิ้น!", status["status_message"])
         self.assertEqual(status["counts"]["blurry"], 1)
 
         # Gallery should auto-check the blurry image
