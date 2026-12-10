@@ -105,4 +105,31 @@ apksigner sign \
 echo "=== 7. Verify signed APK ==="
 apksigner verify --verbose "$DIST_DIR/PhotoOrganizerAI.apk"
 cp "$DIST_DIR/PhotoOrganizerAI.apk" "$DOWNLOAD_APK"
-ls -lh "$DIST_DIR/PhotoOrganizerAI.apk" "$DOWNLOAD_APK"
+
+echo "=== 8. Generate update.json manifest with SHA-256 ==="
+python3 - "$SCRIPT_DIR/AndroidManifest.xml" "$DIST_DIR/PhotoOrganizerAI.apk" "$PROJECT_ROOT/update.json" << 'EOF'
+import hashlib, json, re, sys, datetime
+from pathlib import Path
+
+manifest_xml = Path(sys.argv[1]).read_text(encoding="utf-8")
+apk_path = Path(sys.argv[2])
+out_json = Path(sys.argv[3])
+
+vcode = int(re.search(r'versionCode="(\d+)"', manifest_xml).group(1))
+vname = re.search(r'versionName="([^"]+)"', manifest_xml).group(1)
+sha = hashlib.sha256(apk_path.read_bytes()).hexdigest()
+
+doc = {
+    "versionCode": vcode,
+    "versionName": vname,
+    "downloadUrl": "/api/download-apk",
+    "sha256": sha,
+    "sizeBytes": apk_path.stat().st_size,
+    "publishedAt": datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"),
+    "notes": f"PhotoOrganizerAI v{vname} (Universal Android 6.0-15+, In-App Auto/Manual Updater, 8-Language Install UI)",
+}
+out_json.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+print("Wrote update.json:", doc["versionName"], "code=", doc["versionCode"], "sha256=", sha[:16] + "...")
+EOF
+
+ls -lh "$DIST_DIR/PhotoOrganizerAI.apk" "$DOWNLOAD_APK" "$PROJECT_ROOT/update.json"

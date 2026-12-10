@@ -45,6 +45,7 @@ public class ScanService extends Service {
     private PhotoEngine engine;
     private BluetoothHelper btHelper;
     private WifiDiscoveryHelper wifiDiscovery;
+    private UpdateManager updateManager;
     private ServerSocket serverSocket;
     private ExecutorService pool;
     private Thread acceptThread;
@@ -65,6 +66,7 @@ public class ScanService extends Service {
         engine = new PhotoEngine(this);
         btHelper = new BluetoothHelper(this);
         wifiDiscovery = new WifiDiscoveryHelper(this);
+        updateManager = new UpdateManager(this);
         wifiDiscovery.startDiscovery();
         engine.setProgressListener(new PhotoEngine.ProgressListener() {
             @Override
@@ -480,6 +482,19 @@ public class ScanService extends Service {
             sendJson(out, 200, btHelper.getBluetoothStatusJson());
             return;
         }
+        if ("/api/update/status".equals(path)) {
+            sendJson(out, 200, updateManager.getSettingsJson());
+            return;
+        }
+        if ("/api/update-manifest".equals(path)) {
+            JSONObject m = new JSONObject();
+            m.put("versionCode", updateManager.getCurrentVersionCode());
+            m.put("versionName", updateManager.getCurrentVersionName());
+            m.put("downloadUrl", "/api/download-apk");
+            m.put("notes", "PhotoOrganizerAI v" + updateManager.getCurrentVersionName());
+            sendJson(out, 200, m);
+            return;
+        }
         sendJson(out, 404, new JSONObject().put("error", "not found"));
     }
 
@@ -519,6 +534,23 @@ public class ScanService extends Service {
                 body.optString("address", ""),
                 body.optString("name", "BT_Device"),
                 body.optInt("max_count", 100)
+            );
+            sendJson(out, r.optBoolean("ok") ? 200 : 400, r);
+            return;
+        }
+        if ("/api/update/settings".equals(path)) {
+            sendJson(out, 200, updateManager.saveSettings(body));
+            return;
+        }
+        if ("/api/update/check".equals(path)) {
+            JSONObject r = updateManager.checkForUpdate(body.optString("source_url", ""));
+            sendJson(out, r.optBoolean("ok") ? 200 : 400, r);
+            return;
+        }
+        if ("/api/update/install".equals(path)) {
+            JSONObject r = updateManager.downloadAndInstall(
+                body.optString("download_url", ""),
+                body.optString("sha256", "")
             );
             sendJson(out, r.optBoolean("ok") ? 200 : 400, r);
             return;

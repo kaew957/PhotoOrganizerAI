@@ -1225,6 +1225,12 @@ MOBILE_HTML = r"""<!doctype html>
 <div class="toast" id="toast"></div>
 
 <main>
+  <div id="appUpdateBanner" style="display:none;background:linear-gradient(135deg,rgba(34,197,94,0.18),rgba(59,130,246,0.18));border:1px solid rgba(34,197,94,0.5);border-radius:14px;padding:10px 12px;margin-bottom:12px;">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+      <div style="font-size:0.82rem;font-weight:700;color:#bbf7d0;" id="appUpdateBannerText">🎉 พบอัปเดตเวอร์ชันใหม่!</div>
+      <button class="btn btn-green" style="padding:7px 12px;font-size:0.76rem;flex:0 0 auto;" onclick="triggerApkUpdate()">⬇ อัปเดตเลย</button>
+    </div>
+  </div>
   <!-- VIEW 1: SCAN -->
   <section class="view active" id="view-scan">
     <div class="card">
@@ -1534,7 +1540,8 @@ MOBILE_HTML = r"""<!doctype html>
     </div>
 
     <div class="chips" id="instPlatformTabs" style="margin-bottom:12px;">
-      <button class="chip active" data-plat="android" onclick="selectInstallPlatform('android')">🤖 Android (.apk)</button>
+      <button class="chip active" data-plat="update" onclick="selectInstallPlatform('update')">🔄 อัปเดตแอป (Auto/Manual)</button>
+      <button class="chip" data-plat="android" onclick="selectInstallPlatform('android')">🤖 Android (.apk)</button>
       <button class="chip" data-plat="ios" onclick="selectInstallPlatform('ios')">🍎 iPhone / iPad</button>
       <button class="chip" data-plat="mac" onclick="selectInstallPlatform('mac')">💻 macOS</button>
       <button class="chip" data-plat="win" onclick="selectInstallPlatform('win')">🖥 Windows</button>
@@ -1543,7 +1550,7 @@ MOBILE_HTML = r"""<!doctype html>
     <div class="card" id="instPlatformCard" style="margin-bottom:10px;"></div>
   </div>
   <div class="modal-foot">
-    <span style="font-size:0.75rem;color:var(--muted);">v1.4.0 • Universal Multi-Platform</span>
+    <span style="font-size:0.75rem;color:var(--muted);" id="instFooterVer">v1.5.0 • Universal Multi-Platform</span>
     <button class="btn btn-primary" style="width:auto;padding:9px 18px;" onclick="closeInstallModal()" id="instCloseBtn">ปิด</button>
   </div>
 </div>
@@ -1706,6 +1713,7 @@ async function init() {
   await checkFolderResume();
   pollStatus();
   setInterval(pollStatus, 1200);
+  setTimeout(autoCheckUpdatesOnLaunch, 2200);
 }
 
 // ------------------------------------------------------------------
@@ -1940,13 +1948,14 @@ const I18N = {
 };
 
 let currentLang = localStorage.getItem('photoai_lang') || 'th';
-let installPlatform = 'android';
+let installPlatform = 'update';
+let updateState = null;
 
 function initLanguage() {
   if (!I18N[currentLang]) currentLang = 'th';
-  // Auto-detect OS platform for Install UI default tab
   const ua = navigator.userAgent || '';
-  if (/iPhone|iPad|iPod/i.test(ua)) installPlatform = 'ios';
+  if (window.AndroidBridge && window.AndroidBridge.isAndroidApp) installPlatform = 'update';
+  else if (/iPhone|iPad|iPod/i.test(ua)) installPlatform = 'ios';
   else if (/Macintosh|Mac OS X/i.test(ua)) installPlatform = 'mac';
   else if (/Windows/i.test(ua)) installPlatform = 'win';
   else installPlatform = 'android';
@@ -1984,7 +1993,8 @@ function setLanguage(lang, silent) {
   if (!silent) toast('🌐 ' + lang.toUpperCase());
 }
 
-function openInstallModal() {
+async function openInstallModal() {
+  await loadUpdateStatus();
   renderInstallPlatformCard();
   document.getElementById('installModal').classList.add('open');
 }
@@ -2001,12 +2011,145 @@ function selectInstallPlatform(plat) {
   renderInstallPlatformCard();
 }
 
+async function loadUpdateStatus() {
+  try {
+    updateState = await api('/api/update/status');
+    const fv = document.getElementById('instFooterVer');
+    if (fv && updateState.current_version_name) {
+      fv.textContent = `v${updateState.current_version_name} (build ${updateState.current_version_code}) • Universal`;
+    }
+  } catch (e) {}
+}
+
+async function autoCheckUpdatesOnLaunch() {
+  try {
+    await loadUpdateStatus();
+    if (!updateState || !updateState.auto_check) return;
+    const r = await api('/api/update/check', {
+      method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({})
+    });
+    if (r.ok && r.has_update && r.latest) {
+      updateState.latest = r.latest;
+      const b = document.getElementById('appUpdateBanner');
+      document.getElementById('appUpdateBannerText').textContent =
+        `🎉 พบเวอร์ชันใหม่ v${r.latest.version_name} (ปัจจุบัน v${r.current_version_name})`;
+      b.style.display = 'block';
+      if (updateState.auto_download && updateState.can_install_packages) {
+        toast('พบเวอร์ชันใหม่ กำลังดาวน์โหลดอัปเดตอัตโนมัติ...');
+        await triggerApkUpdate();
+      }
+    }
+  } catch (e) {}
+}
+
+async function saveUpdateSettings() {
+  const payload = {
+    source_url: document.getElementById('updSourceUrl').value.trim(),
+    auto_check: document.getElementById('updAutoCheck').checked,
+    auto_download: document.getElementById('updAutoDownload').checked,
+  };
+  const tok = document.getElementById('updTokenInput').value.trim();
+  if (tok) payload.auth_token = tok;
+  const r = await api('/api/update/settings', {
+    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload)
+  });
+  updateState = r;
+  toast(r.message || 'บันทึกแล้ว');
+  renderInstallPlatformCard();
+}
+
+async function checkUpdateNow() {
+  const srcInput = document.getElementById('updSourceUrl');
+  const url = srcInput ? srcInput.value.trim() : '';
+  const st = document.getElementById('updResultTxt');
+  if (st) st.textContent = '⏳ กำลังตรวจสอบเวอร์ชันล่าสุด...';
+  const r = await api('/api/update/check', {
+    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({source_url: url})
+  });
+  await loadUpdateStatus();
+  if (r.ok && r.has_update && r.latest) {
+    document.getElementById('appUpdateBannerText').textContent = `🎉 พบเวอร์ชันใหม่ v${r.latest.version_name}`;
+    document.getElementById('appUpdateBanner').style.display = 'block';
+  }
+  toast(r.message || (r.ok ? 'เช็กอัปเดตแล้ว' : 'เช็กไม่สำเร็จ'));
+  renderInstallPlatformCard();
+}
+
+async function triggerApkUpdate() {
+  toast('กำลังดาวน์โหลดไฟล์ APK อัปเดต...');
+  const r = await api('/api/update/install', {
+    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({})
+  });
+  if (r.need_install_permission) {
+    toast(r.message);
+    requestInstallAppPerm();
+    return;
+  }
+  toast(r.message || (r.ok ? 'กำลังเปิดหน้าติดตั้งอัปเดต...' : 'อัปเดตไม่สำเร็จ'));
+  await loadUpdateStatus();
+  renderInstallPlatformCard();
+}
+
+function requestInstallAppPerm() {
+  if (window.AndroidBridge && window.AndroidBridge.requestInstallPermission) {
+    window.AndroidBridge.requestInstallPermission();
+    toast('เปิดสิทธิ์ "อนุญาตจากแหล่งนี้" แล้วกลับมาที่แอปได้เลยครับ');
+    setTimeout(() => { loadUpdateStatus().then(renderInstallPlatformCard); }, 3000);
+  } else {
+    toast('ตั้งค่าสิทธิ์ติดตั้งอัปเดตได้ในแอป PhotoOrganizerAI.apk บน Android');
+  }
+}
+
 function renderInstallPlatformCard() {
   const t = I18N[currentLang] || I18N.th;
   document.querySelectorAll('#instPlatformTabs .chip').forEach(c => {
     c.classList.toggle('active', c.dataset.plat === installPlatform);
   });
   const card = document.getElementById('instPlatformCard');
+
+  if (installPlatform === 'update') {
+    const u = updateState || {current_version_name: '1.5.0', current_version_code: 6, can_install_packages: true, source_url: 'https://api.github.com/repos/kaew957/PhotoOrganizerAI/releases/latest', auto_check: true, auto_download: false, last_message: ''};
+    const permBadge = u.can_install_packages
+      ? '<span style="color:#4ade80;font-weight:700;">✅ ได้รับสิทธิ์ติดตั้งอัปเดตแล้ว</span>'
+      : '<button class="btn btn-amber" style="padding:7px 11px;font-size:0.76rem;" onclick="requestInstallAppPerm()">🔐 อนุญาตสิทธิ์ติดตั้งอัปเดต</button>';
+    const hasUpd = u.latest && u.latest.has_update;
+    card.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <div style="font-weight:700;font-size:0.95rem;">🔄 อัปเดตแอป (v${u.current_version_name})</div>
+        ${permBadge}
+      </div>
+      <div class="task-item">
+        <div class="task-info">
+          <div class="task-name">เช็กอัปเดตอัตโนมัติเมื่อเปิดแอป</div>
+          <div class="task-desc">แจ้งเตือนทันทีเมื่อมีเวอร์ชันใหม่</div>
+        </div>
+        <label class="switch"><input type="checkbox" id="updAutoCheck" ${u.auto_check ? 'checked' : ''} onchange="saveUpdateSettings()"><span class="slider-sw"></span></label>
+      </div>
+      <div class="task-item">
+        <div class="task-info">
+          <div class="task-name">ดาวน์โหลดและเปิดหน้าอัปเดตอัตโนมัติ</div>
+          <div class="task-desc">โหลด APK + ตรวจ SHA-256 และเด้งหน้าติดตั้งทันทีที่เจอเวอร์ชันใหม่</div>
+        </div>
+        <label class="switch"><input type="checkbox" id="updAutoDownload" ${u.auto_download ? 'checked' : ''} onchange="saveUpdateSettings()"><span class="slider-sw"></span></label>
+      </div>
+      <div class="field">
+        <label>แหล่งเช็กอัปเดต (GitHub Releases หรือ URL โน้ตบุ้คบ้าน /api/update-manifest)</label>
+        <input type="text" id="updSourceUrl" value="${(u.source_url || '').replace(/"/g, '&quot;')}">
+      </div>
+      <div class="field">
+        <label>GitHub Token (ใส่เฉพาะกรณี repo เป็น Private ${u.has_token ? '• บันทึกไว้แล้ว' : ''})</label>
+        <input type="text" id="updTokenInput" placeholder="${u.has_token ? '•••••••• (บันทึกไว้แล้ว)' : 'ไม่บังคับ (สำหรับ Private Repo)'}">
+      </div>
+      <div class="btn-row" style="margin-top:10px;">
+        <button class="btn btn-soft" style="padding:10px;font-size:0.8rem;" onclick="saveUpdateSettings()">💾 บันทึกการตั้งค่า</button>
+        <button class="btn btn-primary" style="padding:10px;font-size:0.8rem;" onclick="checkUpdateNow()">🔄 เช็กอัปเดตตอนนี้</button>
+      </div>
+      <div id="updResultTxt" style="margin-top:10px;font-size:0.8rem;color:#93c5fd;line-height:1.45;">${u.last_message || 'กด "เช็กอัปเดตตอนนี้" เพื่อตรวจสอบเวอร์ชันล่าสุด'}</div>
+      ${hasUpd ? `<button class="btn btn-green" style="width:100%;margin-top:10px;" onclick="triggerApkUpdate()">⬇ ดาวน์โหลด &amp; อัปเดตเป็น v${u.latest.version_name} ทันที</button>` : ''}
+    `;
+    return;
+  }
+
   let title = '', steps = [], extra = '';
   const pinQ = savedPin ? '?pin=' + encodeURIComponent(savedPin) : '';
 
@@ -2934,6 +3077,30 @@ def make_handler(state: MobileAppState):
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
+                return
+            if path == "/api/update-manifest":
+                mf_file = config.BASE_DIR / "update.json"
+                if mf_file.is_file():
+                    self._send_bytes(mf_file.read_bytes(), "application/json; charset=utf-8")
+                else:
+                    self._send_json({
+                        "versionCode": 6,
+                        "versionName": "1.5.0",
+                        "downloadUrl": "/api/download-apk",
+                        "notes": "PhotoOrganizerAI v1.5.0",
+                    })
+                return
+            if path == "/api/update/status":
+                self._send_json({
+                    "current_version_code": 6,
+                    "current_version_name": "1.5.0",
+                    "can_install_packages": False,
+                    "source_url": "https://api.github.com/repos/kaew957/PhotoOrganizerAI/releases/latest",
+                    "has_token": False,
+                    "auto_check": False,
+                    "auto_download": False,
+                    "last_message": "ฟีเจอร์อัปเดตอัตโนมัติทำงานในแอป PhotoOrganizerAI.apk บน Android",
+                })
                 return
             if path == "/api/external/drives":
                 self._send_json({"drives": _discover_external_drives(), "has_android_saf": False})
