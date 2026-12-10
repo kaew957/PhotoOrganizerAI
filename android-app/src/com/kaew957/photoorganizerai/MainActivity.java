@@ -4,9 +4,11 @@ import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.bluetooth.BluetoothAdapter;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.database.Cursor;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
@@ -14,6 +16,7 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.view.ViewGroup;
 import android.webkit.JavascriptInterface;
@@ -27,6 +30,10 @@ import android.webkit.WebViewClient;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.List;
 
 public class MainActivity extends Activity {
 
@@ -58,6 +65,45 @@ public class MainActivity extends Activity {
                     );
                     try {
                         startActivityForResult(intent, REQ_SAF_TREE);
+                    } catch (Exception ignored) {}
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void requestBluetoothPermissions() {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    if (Build.VERSION.SDK_INT >= 31) {
+                        requestPermissions(new String[]{
+                            Manifest.permission.BLUETOOTH_CONNECT,
+                            Manifest.permission.BLUETOOTH_SCAN,
+                            Manifest.permission.BLUETOOTH_ADVERTISE
+                        }, 205);
+                    }
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void makeBluetoothDiscoverable() {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    if (Build.VERSION.SDK_INT >= 31 &&
+                        checkSelfPermission(Manifest.permission.BLUETOOTH_ADVERTISE) != PackageManager.PERMISSION_GRANTED) {
+                        requestPermissions(new String[]{
+                            Manifest.permission.BLUETOOTH_CONNECT,
+                            Manifest.permission.BLUETOOTH_SCAN,
+                            Manifest.permission.BLUETOOTH_ADVERTISE
+                        }, 206);
+                        return;
+                    }
+                    try {
+                        Intent i = new Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE);
+                        i.putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 300);
+                        startActivity(i);
                     } catch (Exception ignored) {}
                 }
             });
@@ -162,6 +208,74 @@ public class MainActivity extends Activity {
         setContentView(webView);
         requestRequiredPermissions();
         loadAppWhenReady(0);
+        handleShareIntent(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleShareIntent(intent);
+    }
+
+    private void handleShareIntent(Intent intent) {
+        if (intent == null) return;
+        String action = intent.getAction();
+        final List<Uri> uris = new ArrayList<>();
+        if (Intent.ACTION_SEND.equals(action)) {
+            Uri u = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+            if (u != null) uris.add(u);
+        } else if (Intent.ACTION_SEND_MULTIPLE.equals(action)) {
+            ArrayList<Uri> list = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+            if (list != null) uris.addAll(list);
+        }
+        if (uris.isEmpty()) return;
+
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                File destDir = new File(PhotoEngine.externalImportRoot(), "Bluetooth_Share");
+                if (!destDir.exists()) destDir.mkdirs();
+                int saved = 0;
+                for (int i = 0; i < uris.size(); i++) {
+                    Uri u = uris.get(i);
+                    String name = queryDisplayName(u);
+                    if (name == null || name.trim().isEmpty()) {
+                        name = "shared_" + System.currentTimeMillis() + "_" + i + ".jpg";
+                    }
+                    name = name.replaceAll("[\\\\/:*?\"<>|]", "_");
+                    File out = new File(destDir, name);
+                    try (InputStream in = getContentResolver().openInputStream(u);
+                         FileOutputStream fos = new FileOutputStream(out)) {
+                        if (in != null) {
+                            byte[] buf = new byte[65536];
+                            int n;
+                            while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
+                            saved++;
+                        }
+                    } catch (Exception ignored) {}
+                }
+                final int totalSaved = saved;
+                handler.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        notifyExternalPicked(destDir.getAbsolutePath(), "Bluetooth/Share", totalSaved);
+                    }
+                }, 900);
+            }
+        }, "ShareIntentImporter").start();
+    }
+
+    private String queryDisplayName(Uri uri) {
+        Cursor c = null;
+        try {
+            c = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null);
+            if (c != null && c.moveToFirst()) return c.getString(0);
+        } catch (Exception ignored) {
+        } finally {
+            if (c != null) c.close();
+        }
+        return null;
     }
 
     private void loadAppWhenReady(final int attempt) {

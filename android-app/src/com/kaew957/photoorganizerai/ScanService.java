@@ -43,6 +43,8 @@ public class ScanService extends Service {
     private static final int NOTIF_ID = 1001;
 
     private PhotoEngine engine;
+    private BluetoothHelper btHelper;
+    private WifiDiscoveryHelper wifiDiscovery;
     private ServerSocket serverSocket;
     private ExecutorService pool;
     private Thread acceptThread;
@@ -59,6 +61,9 @@ public class ScanService extends Service {
         createNotificationChannel();
         cachedIndexHtml = readAssetBytes("index.html");
         engine = new PhotoEngine(this);
+        btHelper = new BluetoothHelper(this);
+        wifiDiscovery = new WifiDiscoveryHelper(this);
+        wifiDiscovery.startDiscovery();
         engine.setProgressListener(new PhotoEngine.ProgressListener() {
             @Override
             public void onNotificationUpdate(String title, String text, int progressPct, boolean ongoing) {
@@ -92,6 +97,8 @@ public class ScanService extends Service {
     public void onDestroy() {
         running = false;
         updateWakeLock(false);
+        if (btHelper != null) btHelper.stopServer();
+        if (wifiDiscovery != null) wifiDiscovery.shutdown();
         try {
             if (serverSocket != null) serverSocket.close();
         } catch (IOException ignored) {}
@@ -425,6 +432,22 @@ public class ScanService extends Service {
             sendJson(out, 200, buildConnectInfoJson());
             return;
         }
+        if ("/api/external/qr.svg".equals(path)) {
+            String txt = qs.containsKey("text") ? qs.get("text") : ("http://127.0.0.1:" + PORT);
+            byte[] svg = QrSvg.toSvg(txt).getBytes(StandardCharsets.UTF_8);
+            sendBytes(out, 200, "image/svg+xml; charset=utf-8", svg, "no-store");
+            return;
+        }
+        if ("/api/external/wifi-peers".equals(path)) {
+            JSONObject o = new JSONObject();
+            o.put("peers", wifiDiscovery != null ? wifiDiscovery.getPeersJson() : new JSONArray());
+            sendJson(out, 200, o);
+            return;
+        }
+        if ("/api/external/bt-status".equals(path)) {
+            sendJson(out, 200, btHelper.getBluetoothStatusJson());
+            return;
+        }
         sendJson(out, 404, new JSONObject().put("error", "not found"));
     }
 
@@ -440,6 +463,10 @@ public class ScanService extends Service {
             sendJson(out, 200, resp);
             if (wantLan != lanEnabled) {
                 lanEnabled = wantLan;
+                if (wifiDiscovery != null) {
+                    if (wantLan) wifiDiscovery.startAdvertising(PORT);
+                    else wifiDiscovery.stopAdvertising();
+                }
                 new Thread(new Runnable() {
                     @Override
                     public void run() {
@@ -448,6 +475,20 @@ public class ScanService extends Service {
                     }
                 }, "RebindHttpServer").start();
             }
+            return;
+        }
+        if ("/api/external/bt-server".equals(path)) {
+            JSONObject r = btHelper.toggleBtServer(body.optBoolean("enabled", false), body.optString("folder", ""));
+            sendJson(out, r.optBoolean("ok") ? 200 : 400, r);
+            return;
+        }
+        if ("/api/external/bt-pull".equals(path)) {
+            JSONObject r = btHelper.pullPhotosViaBluetooth(
+                body.optString("address", ""),
+                body.optString("name", "BT_Device"),
+                body.optInt("max_count", 100)
+            );
+            sendJson(out, r.optBoolean("ok") ? 200 : 400, r);
             return;
         }
         if ("/api/external/webdav-pull".equals(path)) {

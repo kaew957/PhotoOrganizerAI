@@ -1351,16 +1351,20 @@ MOBILE_HTML = r"""<!doctype html>
     </div>
 
     <div class="card">
-      <div class="card-title"><span>📡 เชื่อมต่อ iPhone / iPad / PC / Mac (Wi-Fi &amp; Tailscale)</span></div>
+      <div class="card-title"><span>📡 เชื่อมต่อ Wi-Fi / Hotspot / Tailscale (มือถืออื่น • Tablet • iPhone • iPad • PC • Mac)</span></div>
       <div class="task-item" style="padding-top:2px;">
         <div class="task-info">
-          <div class="task-name">เปิดรับเชื่อมต่อจากอุปกรณ์อื่น</div>
-          <div class="task-desc">ให้ iPhone, iPad, PC, Mac ส่งรูปเข้ามาสแกนหรือดูผลบนจอใหญ่</div>
+          <div class="task-name">เปิดรับเชื่อมต่อผ่าน Wi-Fi / Hotspot</div>
+          <div class="task-desc">สแกน QR Code จากมือถืออื่น, iPhone, iPad, Tablet, PC, Mac เพื่อส่งรูปเข้ามาสแกนหรือดูผล</div>
         </div>
         <label class="switch"><input type="checkbox" id="chkLanShare" onchange="toggleLanShare(this.checked)"><span class="slider-sw"></span></label>
       </div>
       <div id="lanInfoBox" style="display:none;margin-top:10px;background:#0b1220;border:1px solid rgba(59,130,246,0.35);border-radius:12px;padding:12px;">
-        <div style="font-size:0.76rem;color:var(--muted);">เปิดลิงก์นี้บน Safari (iPhone/iPad) หรือ Chrome (PC/Mac):</div>
+        <div id="lanQrWrap" style="display:none;text-align:center;margin-bottom:10px;">
+          <img id="lanQrImg" alt="QR Code" style="width:176px;height:176px;border-radius:12px;background:#fff;padding:6px;display:inline-block;">
+          <div style="font-size:0.74rem;color:#93c5fd;margin-top:4px;">ใช้กล้อง iPhone / iPad / Android / Tablet สแกนเพื่อเชื่อมต่อทันที (ปลดล็อก PIN อัตโนมัติ)</div>
+        </div>
+        <div style="font-size:0.76rem;color:var(--muted);">หรือเปิดลิงก์นี้บน Safari / Chrome ของ PC, Mac, iPhone, iPad, Tablet:</div>
         <div id="lanUrlsWrap" style="margin-top:6px;display:flex;flex-direction:column;gap:6px;"></div>
         <div style="margin-top:10px;display:flex;align-items:center;justify-content:space-between;background:rgba(59,130,246,0.12);padding:8px 12px;border-radius:10px;">
           <span style="font-size:0.78rem;color:#93c5fd;">รหัส PIN ความปลอดภัย:</span>
@@ -1368,11 +1372,16 @@ MOBILE_HTML = r"""<!doctype html>
         </div>
       </div>
 
+      <div id="wifiPeersWrap" style="margin-top:12px;display:none;">
+        <div style="font-size:0.8rem;font-weight:700;color:#93c5fd;margin-bottom:6px;">📶 อุปกรณ์ PhotoOrganizerAI ที่พบในวง Wi-Fi เดียวกัน</div>
+        <div id="wifiPeersList"></div>
+      </div>
+
       <div style="margin-top:14px;border-top:1px solid var(--border);padding-top:12px;">
-        <div style="font-size:0.84rem;font-weight:700;margin-bottom:8px;">📤 ส่งรูปจาก iPhone / iPad / PC / Mac เข้ามาสแกน</div>
+        <div style="font-size:0.84rem;font-weight:700;margin-bottom:8px;">📤 ส่งรูปจาก iPhone / iPad / มือถืออื่น / Tablet / PC / Mac เข้ามาสแกน</div>
         <div class="field" style="margin-top:0;">
           <label>ชื่ออุปกรณ์ / อัลบั้มปลายทาง</label>
-          <input type="text" id="uploadDeviceName" value="iPhone_iPad_PC" placeholder="เช่น iPhone15, MacBook, HomePC">
+          <input type="text" id="uploadDeviceName" value="iPhone_iPad_PC" placeholder="เช่น iPhone15, iPad, GalaxyTab, MacBook">
         </div>
         <div class="btn-row" style="margin-top:10px;">
           <button class="btn btn-primary" style="padding:10px;font-size:0.8rem;" onclick="document.getElementById('fileUploadPhotos').click()">📷 เลือกรูปภาพ</button>
@@ -1385,6 +1394,34 @@ MOBILE_HTML = r"""<!doctype html>
           <div class="status-txt" id="uploadStatusTxt">กำลังอัปโหลด...</div>
         </div>
         <button class="btn btn-green" id="btnScanUploaded" style="display:none;width:100%;margin-top:10px;" onclick="scanUploadedFolder()">✨ สแกนรูปที่รับมาทันที</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">
+        <span>🔵 Bluetooth (มือถืออื่น • Tablet • PC • Mac)</span>
+        <button class="btn btn-soft" style="padding:5px 10px;font-size:0.74rem;" onclick="loadBluetoothStatus()">🔄 รีเฟรช</button>
+      </div>
+      <div id="btPermBanner" style="display:none;margin-bottom:10px;">
+        <button class="btn btn-amber" style="width:100%;padding:10px;font-size:0.82rem;" onclick="requestBtPerms()">🔓 อนุญาตสิทธิ์ Bluetooth เพื่อดูอุปกรณ์ที่จับคู่</button>
+      </div>
+      <div class="btn-row" style="margin-top:0;">
+        <button class="btn btn-primary" style="padding:10px;font-size:0.78rem;" onclick="makeBtDiscoverable()">🔵 เปิดรับไฟล์ Bluetooth</button>
+        <button class="btn btn-soft" style="padding:10px;font-size:0.78rem;" id="btnBtServer" onclick="toggleBtServer()">📡 แชร์ BT Direct: ปิด</button>
+      </div>
+      <div style="font-size:0.73rem;color:var(--muted);margin-top:8px;line-height:1.45;">
+        • <strong>Android / Tablet / PC / Mac:</strong> ส่งรูปผ่าน Bluetooth Share หรือ Quick Share แล้วกดสแกนโฟลเดอร์รับด้านล่าง หรือดึงตรงผ่าน BT Direct (ไม่ต้องใช้ Wi-Fi)<br>
+        • <strong>iPhone / iPad:</strong> iOS ไม่อนุญาตส่งไฟล์ผ่าน Bluetooth OPP แนะนำให้สแกน <strong>QR Code ผ่าน Wi-Fi / Hotspot</strong> ด้านบนแทน (เร็วกว่า Bluetooth 20 เท่า)
+      </div>
+
+      <div id="btRecvSection" style="margin-top:12px;">
+        <div style="font-size:0.8rem;font-weight:700;color:#cbd5e1;margin-bottom:6px;">📥 โฟลเดอร์ที่รับไฟล์จาก Bluetooth / Quick Share</div>
+        <div id="btRecvList"></div>
+      </div>
+
+      <div id="btDevSection" style="margin-top:12px;">
+        <div style="font-size:0.8rem;font-weight:700;color:#cbd5e1;margin-bottom:6px;">🔗 อุปกรณ์ Bluetooth ที่จับคู่ไว้ (ดึงรูปตรงผ่าน BT Direct)</div>
+        <div id="btDevList"></div>
       </div>
     </div>
 
@@ -1522,7 +1559,15 @@ let folderResumeInfo = null;
 let latestSessionInfo = null;
 let loadedSessionId = null;
 let lastUploadedFolder = '';
-let savedPin = localStorage.getItem('photoai_pin') || '';
+let btServerOn = false;
+let savedPin = (() => {
+  const qp = new URLSearchParams(window.location.search).get('pin');
+  if (qp && /^\d{6}$/.test(qp)) {
+    localStorage.setItem('photoai_pin', qp);
+    return qp;
+  }
+  return localStorage.getItem('photoai_pin') || '';
+})();
 
 function toast(msg) {
   const el = document.getElementById('toast');
@@ -1565,7 +1610,7 @@ function switchView(name) {
   document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.view === name));
   document.getElementById('galActionBar').classList.toggle('show', name === 'gallery' && galItems.some(i => i.checked));
   if (name === 'gallery') loadGallery();
-  if (name === 'connect') { loadExternalDrives(); loadConnectInfo(); }
+  if (name === 'connect') { loadExternalDrives(); loadConnectInfo(); loadWifiPeers(); loadBluetoothStatus(); }
   if (name === 'trash') loadTrash();
   if (name === 'history') loadHistory();
 }
@@ -1698,8 +1743,16 @@ async function loadConnectInfo() {
     const wrap = document.getElementById('lanUrlsWrap');
     wrap.innerHTML = '';
     const urls = info.urls || [];
+    const qrWrap = document.getElementById('lanQrWrap');
+    if (info.lan_enabled && urls.length) {
+      const qrTarget = urls[0] + '/?pin=' + encodeURIComponent(info.pin || '');
+      document.getElementById('lanQrImg').src = '/api/external/qr.svg?text=' + encodeURIComponent(qrTarget);
+      qrWrap.style.display = 'block';
+    } else {
+      qrWrap.style.display = 'none';
+    }
     if (!urls.length) {
-      wrap.innerHTML = '<div style="font-size:0.78rem;color:#fbbf24;">กรุณาเชื่อมต่อ Wi-Fi หรือ Tailscale เพื่อให้เครื่องอื่นเข้าถึงได้</div>';
+      wrap.innerHTML = '<div style="font-size:0.78rem;color:#fbbf24;">กรุณาเชื่อมต่อ Wi-Fi หรือเปิด Hotspot เพื่อให้เครื่องอื่นเข้าถึงได้</div>';
     } else {
       urls.forEach(u => {
         const div = document.createElement('div');
@@ -1709,6 +1762,135 @@ async function loadConnectInfo() {
       });
     }
   } catch (e) {}
+}
+
+async function loadWifiPeers() {
+  try {
+    const data = await api('/api/external/wifi-peers');
+    const peers = data.peers || [];
+    const wrap = document.getElementById('wifiPeersWrap');
+    const list = document.getElementById('wifiPeersList');
+    if (!peers.length) {
+      wrap.style.display = 'none';
+      return;
+    }
+    wrap.style.display = 'block';
+    list.innerHTML = '';
+    peers.forEach(p => {
+      const row = document.createElement('div');
+      row.className = 'list-row';
+      row.innerHTML = `
+        <span style="font-size:1.3rem;">📱</span>
+        <div class="list-body">
+          <div class="list-title">${p.name}</div>
+          <div class="list-sub">${p.url}</div>
+        </div>
+        <button class="btn btn-soft" style="padding:7px 10px;font-size:0.74rem;" onclick="copyText('${p.url}')">คัดลอก</button>
+      `;
+      list.appendChild(row);
+    });
+  } catch (e) {}
+}
+
+async function loadBluetoothStatus() {
+  try {
+    const data = await api('/api/external/bt-status');
+    btServerOn = !!data.server_running;
+    const btnSrv = document.getElementById('btnBtServer');
+    btnSrv.textContent = btServerOn ? '📡 แชร์ BT Direct: เปิดอยู่' : '📡 แชร์ BT Direct: ปิด';
+    btnSrv.className = 'btn ' + (btServerOn ? 'btn-green' : 'btn-soft');
+    document.getElementById('btPermBanner').style.display = data.permission_needed ? 'block' : 'none';
+
+    // Received folders
+    const rList = document.getElementById('btRecvList');
+    const folders = data.received_folders || [];
+    if (!folders.length) {
+      rList.innerHTML = '<div style="font-size:0.78rem;color:var(--muted);padding:4px 0;">ยังไม่มีไฟล์ที่รับผ่าน Bluetooth / Quick Share</div>';
+    } else {
+      rList.innerHTML = '';
+      folders.forEach(f => {
+        const row = document.createElement('div');
+        row.className = 'list-row';
+        row.innerHTML = `
+          <span style="font-size:1.3rem;">📥</span>
+          <div class="list-body">
+            <div class="list-title">${f.name}</div>
+            <div class="list-sub">${f.photo_count} รูป • ${f.path}</div>
+          </div>
+          <button class="btn btn-green" style="padding:7px 10px;font-size:0.74rem;" onclick="selectExternalPath('${f.path.replace(/'/g, "\\'")}', 'BT: ${f.name.replace(/'/g, "\\'")}')">สแกน</button>
+        `;
+        rList.appendChild(row);
+      });
+    }
+
+    // Paired devices
+    const dList = document.getElementById('btDevList');
+    const devs = data.devices || [];
+    if (!data.supported) {
+      dList.innerHTML = '<div style="font-size:0.78rem;color:var(--muted);">โหมด Bluetooth Direct ใช้ได้ในแอป Android (.apk)</div>';
+    } else if (!data.enabled) {
+      dList.innerHTML = '<div style="font-size:0.78rem;color:#fbbf24;">กรุณาเปิด Bluetooth ในการตั้งค่ามือถือก่อนครับ</div>';
+    } else if (!devs.length) {
+      dList.innerHTML = '<div style="font-size:0.78rem;color:var(--muted);">ยังไม่พบอุปกรณ์ที่จับคู่ Bluetooth ไว้</div>';
+    } else {
+      dList.innerHTML = '';
+      devs.forEach(d => {
+        const ico = d.kind === 'pc_mac' ? '💻' : (d.kind === 'phone' ? '📱' : '🔵');
+        const row = document.createElement('div');
+        row.className = 'list-row';
+        row.innerHTML = `
+          <span style="font-size:1.3rem;">${ico}</span>
+          <div class="list-body">
+            <div class="list-title">${d.name}</div>
+            <div class="list-sub">${d.address}</div>
+          </div>
+          <button class="btn btn-primary" style="width:auto;padding:7px 11px;font-size:0.74rem;" onclick="pullFromBt('${d.address}', '${d.name.replace(/'/g, "\\'")}')">⬇ ดึงรูป</button>
+        `;
+        dList.appendChild(row);
+      });
+    }
+  } catch (e) {}
+}
+
+function requestBtPerms() {
+  if (window.AndroidBridge && window.AndroidBridge.requestBluetoothPermissions) {
+    window.AndroidBridge.requestBluetoothPermissions();
+    setTimeout(loadBluetoothStatus, 2500);
+  }
+}
+
+function makeBtDiscoverable() {
+  if (window.AndroidBridge && window.AndroidBridge.makeBluetoothDiscoverable) {
+    window.AndroidBridge.makeBluetoothDiscoverable();
+    toast('เปิดโหมดรับไฟล์ Bluetooth (300 วินาที) — ส่งรูปจาก PC/Mac/มือถืออื่นเข้ามาได้เลย');
+  } else {
+    toast('ฟังก์ชันนี้ใช้งานได้ในแอป PhotoOrganizerAI.apk บน Android');
+  }
+}
+
+async function toggleBtServer() {
+  const folder = document.getElementById('inputDir').value.trim();
+  const r = await api('/api/external/bt-server', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({enabled: !btServerOn, folder})
+  });
+  toast(r.message || 'อัปเดตสถานะ Bluetooth แล้ว');
+  loadBluetoothStatus();
+}
+
+async function pullFromBt(address, name) {
+  toast('กำลังเชื่อมต่อ Bluetooth ไปยัง ' + name + '...');
+  const r = await api('/api/external/bt-pull', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({address, name, max_count: 100})
+  });
+  toast(r.message || (r.ok ? 'ดึงรูปผ่าน Bluetooth สำเร็จ' : 'เชื่อมต่อไม่สำเร็จ'));
+  if (r.ok && r.folder_path) {
+    document.getElementById('inputDir').value = r.folder_path;
+    loadExternalDrives();
+    switchView('scan');
+    checkFolderResume();
+  }
 }
 
 function copyText(t) {
@@ -2352,6 +2534,16 @@ def make_handler(state: MobileAppState):
                 return
             if path == "/api/external/connect-info":
                 self._send_json(state.get_connect_info())
+                return
+            if path == "/api/external/wifi-peers":
+                self._send_json({"peers": []})
+                return
+            if path == "/api/external/bt-status":
+                self._send_json({"supported": False, "enabled": False, "server_running": False, "devices": [], "received_folders": []})
+                return
+            if path == "/api/external/qr.svg":
+                svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" fill="#fff"/><text x="50" y="54" text-anchor="middle" font-size="10" fill="#0f172a">QR in APK</text></svg>'
+                self._send_bytes(svg.encode("utf-8"), "image/svg+xml; charset=utf-8")
                 return
 
             self._send_json({"error": "not found"}, status=HTTPStatus.NOT_FOUND)
