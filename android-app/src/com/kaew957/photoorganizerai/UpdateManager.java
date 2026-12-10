@@ -146,6 +146,7 @@ public class UpdateManager {
             JSONObject doc = new JSONObject(raw);
 
             int remoteCode = 0;
+            boolean hasExplicitVersionCode = false;
             String remoteName = "";
             String downloadUrl = "";
             String sha256 = "";
@@ -154,7 +155,8 @@ public class UpdateManager {
             if (doc.has("versionCode") || doc.has("version_code")) {
                 // Direct PhotoOrganizerAI update-manifest JSON
                 remoteCode = doc.optInt("versionCode", doc.optInt("version_code", 0));
-                remoteName = doc.optString("versionName", doc.optString("version_name", ""));
+                hasExplicitVersionCode = remoteCode > 0;
+                remoteName = doc.optString("versionName", doc.optString("version_name", "")).replaceFirst("^v", "");
                 downloadUrl = doc.optString("downloadUrl", doc.optString("download_url", ""));
                 if (downloadUrl.startsWith("/")) {
                     URL base = new URL(urlStr);
@@ -163,9 +165,8 @@ public class UpdateManager {
                 sha256 = doc.optString("sha256", "");
                 notes = doc.optString("notes", doc.optString("releaseNotes", ""));
             } else if (doc.has("tag_name")) {
-                // GitHub Releases API JSON
+                // GitHub Releases API JSON (compare strictly by semantic version!)
                 remoteName = doc.optString("tag_name", "").replaceFirst("^v", "");
-                remoteCode = parseVersionCodeFromSemver(remoteName);
                 notes = doc.optString("body", "");
                 JSONArray assets = doc.optJSONArray("assets");
                 if (assets != null) {
@@ -185,9 +186,21 @@ public class UpdateManager {
             }
 
             int curCode = getCurrentVersionCode();
-            String curName = getCurrentVersionName();
-            boolean hasUpdate = (remoteCode > curCode)
-                || (remoteCode == 0 && !remoteName.isEmpty() && compareSemver(remoteName, curName) > 0);
+            String curName = getCurrentVersionName().replaceFirst("^v", "");
+            int semverCmp = !remoteName.isEmpty() ? compareSemver(remoteName, curName) : 0;
+            boolean hasUpdate;
+            if (!remoteName.isEmpty()) {
+                if (semverCmp > 0) {
+                    hasUpdate = true;
+                } else if (semverCmp < 0) {
+                    hasUpdate = false;
+                } else {
+                    // Same versionName: only flag update if manifest has an explicit higher versionCode
+                    hasUpdate = hasExplicitVersionCode && (remoteCode > curCode);
+                }
+            } else {
+                hasUpdate = hasExplicitVersionCode && (remoteCode > curCode);
+            }
 
             JSONObject info = new JSONObject();
             info.put("version_code", remoteCode);

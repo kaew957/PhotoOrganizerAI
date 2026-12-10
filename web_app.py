@@ -979,19 +979,19 @@ MOBILE_HTML = r"""<!doctype html>
     background: rgba(15,23,42,0.88); backdrop-filter: blur(14px);
     -webkit-backdrop-filter: blur(14px);
     border-bottom: 1px solid var(--border);
-    padding: calc(12px + env(safe-area-inset-top, 0px)) 16px 12px;
-    display: flex; align-items: center; justify-content: space-between;
+    padding: calc(10px + env(safe-area-inset-top, 0px)) 12px 10px;
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
   }
-  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
   .brand-icon {
-    width: 34px; height: 34px; border-radius: 10px;
+    width: 32px; height: 32px; border-radius: 9px; flex: 0 0 auto;
     background: linear-gradient(135deg,#3b82f6,#8b5cf6);
-    display: grid; place-items: center; font-size: 18px; box-shadow: 0 4px 12px var(--primary-glow);
+    display: grid; place-items: center; font-size: 16px; box-shadow: 0 4px 12px var(--primary-glow);
   }
-  .brand-title { font-weight: 700; font-size: 1.05rem; letter-spacing: -0.01em; }
-  .brand-sub { font-size: 0.72rem; color: var(--muted); }
+  .brand-title { font-weight: 700; font-size: 0.94rem; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .brand-sub { font-size: 0.66rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .pill-badge {
-    font-size: 0.72rem; padding: 4px 10px; border-radius: 999px;
+    font-size: 0.68rem; padding: 4px 8px; border-radius: 999px; white-space: nowrap; flex: 0 0 auto;
     background: rgba(59,130,246,0.16); color: #93c5fd; border: 1px solid rgba(59,130,246,0.3);
     font-weight: 600;
   }
@@ -1206,14 +1206,14 @@ MOBILE_HTML = r"""<!doctype html>
       <div class="brand-sub" id="engineSub">Mobile App • กำลังโหลด...</div>
     </div>
   </div>
-  <div style="display:flex;align-items:center;gap:6px;">
-    <button class="btn btn-soft" style="padding:5px 8px;font-size:0.72rem;border-radius:999px;" onclick="openInstallModal()" id="btnTopInstall">📲 ติดตั้ง</button>
-    <select id="langSelect" onchange="setLanguage(this.value)" style="background:rgba(30,41,59,0.95);color:#e2e8f0;border:1px solid var(--border);border-radius:999px;padding:4px 8px;font-size:0.72rem;font-weight:600;outline:none;">
-      <option value="th">🇹🇭 ไทย</option>
+  <div style="display:flex;align-items:center;gap:5px;flex:0 0 auto;">
+    <button class="btn btn-soft" style="padding:5px 8px;font-size:0.7rem;border-radius:999px;white-space:nowrap;" onclick="openInstallModal()" id="btnTopInstall">📲 ติดตั้ง</button>
+    <select id="langSelect" onchange="setLanguage(this.value)" style="background:rgba(30,41,59,0.95);color:#e2e8f0;border:1px solid var(--border);border-radius:999px;padding:4px 6px;font-size:0.7rem;font-weight:600;outline:none;max-width:66px;">
+      <option value="th">🇹🇭 TH</option>
       <option value="en">🇺🇸 EN</option>
       <option value="zh">🇨🇳 中文</option>
-      <option value="ja">🇯🇵 日本語</option>
-      <option value="ko">🇰🇷 한국어</option>
+      <option value="ja">🇯🇵 JP</option>
+      <option value="ko">🇰🇷 KR</option>
       <option value="es">🇪🇸 ES</option>
       <option value="fr">🇫🇷 FR</option>
       <option value="de">🇩🇪 DE</option>
@@ -1550,7 +1550,7 @@ MOBILE_HTML = r"""<!doctype html>
     <div class="card" id="instPlatformCard" style="margin-bottom:10px;"></div>
   </div>
   <div class="modal-foot">
-    <span style="font-size:0.75rem;color:var(--muted);" id="instFooterVer">v1.5.0 • Universal Multi-Platform</span>
+    <span style="font-size:0.75rem;color:var(--muted);" id="instFooterVer">v1.5.1 • Universal Multi-Platform</span>
     <button class="btn btn-primary" style="width:auto;padding:9px 18px;" onclick="closeInstallModal()" id="instCloseBtn">ปิด</button>
   </div>
 </div>
@@ -2038,6 +2038,8 @@ async function autoCheckUpdatesOnLaunch() {
         toast('พบเวอร์ชันใหม่ กำลังดาวน์โหลดอัปเดตอัตโนมัติ...');
         await triggerApkUpdate();
       }
+    } else if (r.ok && !r.has_update) {
+      document.getElementById('appUpdateBanner').style.display = 'none';
     }
   } catch (e) {}
 }
@@ -2068,8 +2070,10 @@ async function checkUpdateNow() {
   });
   await loadUpdateStatus();
   if (r.ok && r.has_update && r.latest) {
-    document.getElementById('appUpdateBannerText').textContent = `🎉 พบเวอร์ชันใหม่ v${r.latest.version_name}`;
+    document.getElementById('appUpdateBannerText').textContent = `🎉 พบเวอร์ชันใหม่ v${r.latest.version_name} (ปัจจุบัน v${r.current_version_name})`;
     document.getElementById('appUpdateBanner').style.display = 'block';
+  } else if (r.ok && !r.has_update) {
+    document.getElementById('appUpdateBanner').style.display = 'none';
   }
   toast(r.message || (r.ok ? 'เช็กอัปเดตแล้ว' : 'เช็กไม่สำเร็จ'));
   renderInstallPlatformCard();
@@ -3084,16 +3088,16 @@ def make_handler(state: MobileAppState):
                     self._send_bytes(mf_file.read_bytes(), "application/json; charset=utf-8")
                 else:
                     self._send_json({
-                        "versionCode": 6,
-                        "versionName": "1.5.0",
+                        "versionCode": 7,
+                        "versionName": "1.5.1",
                         "downloadUrl": "/api/download-apk",
-                        "notes": "PhotoOrganizerAI v1.5.0",
+                        "notes": "PhotoOrganizerAI v1.5.1",
                     })
                 return
             if path == "/api/update/status":
                 self._send_json({
-                    "current_version_code": 6,
-                    "current_version_name": "1.5.0",
+                    "current_version_code": 7,
+                    "current_version_name": "1.5.1",
                     "can_install_packages": False,
                     "source_url": "https://api.github.com/repos/kaew957/PhotoOrganizerAI/releases/latest",
                     "has_token": False,
