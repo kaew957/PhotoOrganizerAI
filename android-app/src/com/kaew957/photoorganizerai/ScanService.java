@@ -435,6 +435,27 @@ public class ScanService extends Service {
             out.flush();
             return;
         }
+        if ("/api/download-apk".equals(path)) {
+            File apk = new File(getApplicationInfo().sourceDir);
+            if (!apk.isFile()) {
+                sendJson(out, 404, new JSONObject().put("error", "apk not found"));
+                return;
+            }
+            String headers =
+                "HTTP/1.1 200 OK\r\n" +
+                "Content-Type: application/vnd.android.package-archive\r\n" +
+                "Content-Disposition: attachment; filename=\"PhotoOrganizerAI.apk\"\r\n" +
+                "Content-Length: " + apk.length() + "\r\n" +
+                "Connection: close\r\n\r\n";
+            out.write(headers.getBytes(StandardCharsets.US_ASCII));
+            try (FileInputStream fis = new FileInputStream(apk)) {
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = fis.read(buf)) > 0) out.write(buf, 0, n);
+            }
+            out.flush();
+            return;
+        }
         if ("/api/external/drives".equals(path)) {
             sendJson(out, 200, engine.getExternalDrivesJson());
             return;

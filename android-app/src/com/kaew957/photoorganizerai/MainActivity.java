@@ -421,6 +421,8 @@ public class MainActivity extends Activity {
         if (webView != null) {
             webView.evaluateJavascript(
                 "(function(){" +
+                "var im=document.getElementById('installModal');" +
+                "if(im && im.classList.contains('open')){closeInstallModal();return 'handled';}" +
                 "var zm=document.getElementById('zoomModal');" +
                 "if(zm && zm.classList.contains('open')){closeZoom();return 'handled';}" +
                 "var bm=document.getElementById('browserModal');" +

@@ -12,6 +12,7 @@
 		AA0000030000000000000001 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000030000000000000001 /* Models.swift */; };
 		AA0000040000000000000001 /* CacheStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000040000000000000001 /* CacheStore.swift */; };
 		AA0000050000000000000001 /* PhotoAnalyzer.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000050000000000000001 /* PhotoAnalyzer.swift */; };
+		AA0000070000000000000001 /* L10n.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000080000000000000001 /* L10n.swift */; };
 		AA0000060000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = BB0000060000000000000001 /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
@@ -22,6 +23,7 @@
 		BB0000030000000000000001 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
 		BB0000040000000000000001 /* CacheStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CacheStore.swift; sourceTree = "<group>"; };
 		BB0000050000000000000001 /* PhotoAnalyzer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoAnalyzer.swift; sourceTree = "<group>"; };
+		BB0000080000000000000001 /* L10n.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = L10n.swift; sourceTree = "<group>"; };
 		BB0000060000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		BB0000070000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -53,6 +55,7 @@
 				BB0000030000000000000001 /* Models.swift */,
 				BB0000040000000000000001 /* CacheStore.swift */,
 				BB0000050000000000000001 /* PhotoAnalyzer.swift */,
+				BB0000080000000000000001 /* L10n.swift */,
 				BB0000060000000000000001 /* Assets.xcassets */,
 				BB0000070000000000000001 /* Info.plist */,
 			);
@@ -137,6 +140,7 @@
 				AA0000030000000000000001 /* Models.swift in Sources */,
 				AA0000040000000000000001 /* CacheStore.swift in Sources */,
 				AA0000050000000000000001 /* PhotoAnalyzer.swift in Sources */,
+				AA0000070000000000000001 /* L10n.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

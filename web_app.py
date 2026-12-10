@@ -1206,7 +1206,20 @@ MOBILE_HTML = r"""<!doctype html>
       <div class="brand-sub" id="engineSub">Mobile App • กำลังโหลด...</div>
     </div>
   </div>
-  <span class="pill-badge" id="runStatePill">พร้อม</span>
+  <div style="display:flex;align-items:center;gap:6px;">
+    <button class="btn btn-soft" style="padding:5px 8px;font-size:0.72rem;border-radius:999px;" onclick="openInstallModal()" id="btnTopInstall">📲 ติดตั้ง</button>
+    <select id="langSelect" onchange="setLanguage(this.value)" style="background:rgba(30,41,59,0.95);color:#e2e8f0;border:1px solid var(--border);border-radius:999px;padding:4px 8px;font-size:0.72rem;font-weight:600;outline:none;">
+      <option value="th">🇹🇭 ไทย</option>
+      <option value="en">🇺🇸 EN</option>
+      <option value="zh">🇨🇳 中文</option>
+      <option value="ja">🇯🇵 日本語</option>
+      <option value="ko">🇰🇷 한국어</option>
+      <option value="es">🇪🇸 ES</option>
+      <option value="fr">🇫🇷 FR</option>
+      <option value="de">🇩🇪 DE</option>
+    </select>
+    <span class="pill-badge" id="runStatePill">พร้อม</span>
+  </div>
 </header>
 
 <div class="toast" id="toast"></div>
@@ -1489,15 +1502,51 @@ MOBILE_HTML = r"""<!doctype html>
 
 <!-- Bottom Navigation -->
 <nav class="bottom-nav">
-  <button class="nav-btn active" data-view="scan" onclick="switchView('scan')"><span class="ico">✨</span><span>คัดแยก</span></button>
-  <button class="nav-btn" data-view="gallery" onclick="switchView('gallery')"><span class="ico">🖼</span><span>แกลเลอรี</span></button>
-  <button class="nav-btn" data-view="connect" onclick="switchView('connect')"><span class="ico">🔗</span><span>เชื่อมต่อ</span></button>
+  <button class="nav-btn active" data-view="scan" onclick="switchView('scan')"><span class="ico">✨</span><span data-i18n="nav_scan">คัดแยก</span></button>
+  <button class="nav-btn" data-view="gallery" onclick="switchView('gallery')"><span class="ico">🖼</span><span data-i18n="nav_gallery">แกลเลอรี</span></button>
+  <button class="nav-btn" data-view="connect" onclick="switchView('connect')"><span class="ico">🔗</span><span data-i18n="nav_connect">เชื่อมต่อ</span></button>
   <button class="nav-btn" data-view="trash" onclick="switchView('trash')">
-    <span class="ico">🗑</span><span>ถังขยะ</span>
+    <span class="ico">🗑</span><span data-i18n="nav_trash">ถังขยะ</span>
     <span class="nav-badge" id="trashNavBadge">0</span>
   </button>
-  <button class="nav-btn" data-view="history" onclick="switchView('history')"><span class="ico">🕘</span><span>ประวัติ</span></button>
+  <button class="nav-btn" data-view="history" onclick="switchView('history')"><span class="ico">🕘</span><span data-i18n="nav_history">ประวัติ</span></button>
 </nav>
+
+<!-- Multilingual Multi-Platform Install Wizard Modal -->
+<div class="modal" id="installModal">
+  <div class="modal-head">
+    <div style="font-weight:700;font-size:0.95rem;" id="instModalTitle">📲 ติดตั้ง PhotoOrganizerAI บนอุปกรณ์ต่างๆ</div>
+    <button class="btn btn-soft" style="padding:7px 12px;" onclick="closeInstallModal()">✕</button>
+  </div>
+  <div class="modal-body" style="display:block;padding:14px;max-width:640px;margin:0 auto;width:100%;">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px;">
+      <span style="font-size:0.8rem;color:var(--muted);" id="instLangLbl">🌐 เลือกภาษา / Language</span>
+      <select id="instLangSelect" onchange="setLanguage(this.value)" style="background:#111827;color:#f8fafc;border:1px solid var(--border);border-radius:10px;padding:7px 10px;font-size:0.82rem;font-weight:600;">
+        <option value="th">🇹🇭 ภาษาไทย (Thai)</option>
+        <option value="en">🇺🇸 English</option>
+        <option value="zh">🇨🇳 简体中文 (Chinese)</option>
+        <option value="ja">🇯🇵 日本語 (Japanese)</option>
+        <option value="ko">🇰🇷 한국어 (Korean)</option>
+        <option value="es">🇪🇸 Español (Spanish)</option>
+        <option value="fr">🇫🇷 Français (French)</option>
+        <option value="de">🇩🇪 Deutsch (German)</option>
+      </select>
+    </div>
+
+    <div class="chips" id="instPlatformTabs" style="margin-bottom:12px;">
+      <button class="chip active" data-plat="android" onclick="selectInstallPlatform('android')">🤖 Android (.apk)</button>
+      <button class="chip" data-plat="ios" onclick="selectInstallPlatform('ios')">🍎 iPhone / iPad</button>
+      <button class="chip" data-plat="mac" onclick="selectInstallPlatform('mac')">💻 macOS</button>
+      <button class="chip" data-plat="win" onclick="selectInstallPlatform('win')">🖥 Windows</button>
+    </div>
+
+    <div class="card" id="instPlatformCard" style="margin-bottom:10px;"></div>
+  </div>
+  <div class="modal-foot">
+    <span style="font-size:0.75rem;color:var(--muted);">v1.4.0 • Universal Multi-Platform</span>
+    <button class="btn btn-primary" style="width:auto;padding:9px 18px;" onclick="closeInstallModal()" id="instCloseBtn">ปิด</button>
+  </div>
+</div>
 
 <!-- Remote PIN Unlock Modal (shown only to remote PC/Mac/iPhone/iPad browsers) -->
 <div class="modal" id="pinModal">
@@ -1651,11 +1700,339 @@ async function init() {
     if (idx === 0) document.getElementById('inputDir').value = f.path;
   });
   document.getElementById('inputDir').addEventListener('change', checkFolderResume);
+  initLanguage();
   renderCatChips({});
   loadExternalDrives();
   await checkFolderResume();
   pollStatus();
   setInterval(pollStatus, 1200);
+}
+
+// ------------------------------------------------------------------
+// Multilingual i18n (8 Languages) & Multi-Platform Install Wizard UI
+// ------------------------------------------------------------------
+const I18N = {
+  th: {
+    install_btn: '📲 ติดตั้ง',
+    install_title: '📲 ติดตั้ง PhotoOrganizerAI บนอุปกรณ์ต่างๆ',
+    lang_label: '🌐 เลือกภาษา / Language',
+    close: 'ปิด',
+    nav_scan: 'คัดแยก', nav_gallery: 'แกลเลอรี', nav_connect: 'เชื่อมต่อ', nav_trash: 'ถังขยะ', nav_history: 'ประวัติ',
+    btn_start: '▶ เริ่มสแกน', btn_pause: '⏸ หยุดชั่วคราว', btn_resume: '▶ ทำต่อ', btn_stop: '⏹ หยุด', btn_rescan: '🔄 สแกนใหม่', btn_clear: '🗑 ล้างแคช',
+    dl_apk: '⬇ ดาวน์โหลด PhotoOrganizerAI.apk (Android 6.0–15+)',
+    copy_cmd: 'คัดลอกคำสั่ง',
+    android_title: '🤖 ติดตั้งบน Android (รองรับ Android 6.0 – 15+ ทุกรุ่น)',
+    android_steps: [
+      'กดปุ่ม <strong>ดาวน์โหลด APK</strong> ด้านล่างเพื่อรับไฟล์ติดตั้งตรงจากเครื่องนี้ผ่าน Wi-Fi',
+      'แตะเปิดไฟล์ <code>PhotoOrganizerAI.apk</code> แล้วกด <strong>ติดตั้ง (Install)</strong> (อนุญาตติดตั้งจากแหล่งนี้หากระบบถาม)',
+      'เปิดแอปครั้งแรกแล้วเปิดสิทธิ์ <strong>เข้าถึงไฟล์ทั้งหมด (All Files Access)</strong> เพื่อสแกนรูปและ USB/SSD ได้ทันที'
+    ],
+    ios_title: '🍎 ติดตั้งบน iPhone / iPad (iOS & iPadOS)',
+    ios_steps: [
+      '<strong>แบบที่ 1 — ติดตั้งเป็นแอปเต็มจอทันที (iOS PWA):</strong> เปิดลิงก์นี้ใน <strong>Safari</strong> → กดปุ่ม <strong>แชร์ (Share ⬆️)</strong> → เลือก <strong>เพิ่มไปยังหน้าจอโฮม (Add to Home Screen)</strong>',
+      '<strong>แบบที่ 2 — แอป iOS Native (Xcode):</strong> เปิดโฟลเดอร์ <code>ios-app/PhotoOrganizerAI.xcodeproj</code> บนเครื่อง Mac → เลือก Apple ID → กด <strong>▶ Run</strong> ลง iPhone/iPad เพื่อสแกน Apple Photos & USB-C SSD แบบออฟไลน์'
+    ],
+    mac_title: '💻 ติดตั้งบน macOS (MacBook / iMac)',
+    mac_steps: [
+      'รันคำสั่งด้านล่างใน Terminal หรือโคลนจาก GitHub แล้วดับเบิลคลิก <code>Start_PhotoOrganizerAI_Mac.command</code>',
+      'ต้องการไอคอนแอป <code>PhotoOrganizerAI.app</code> ใน Applications ให้รัน <code>bash mac-app/build_mac_app.sh</code>'
+    ],
+    win_title: '🖥 ติดตั้งบน Windows PC',
+    win_steps: [
+      'โคลนโปรเจกต์จาก GitHub แล้วดับเบิลคลิก <code>Start_PhotoOrganizerAI_Windows.bat</code> (โหมด Web/Mobile) หรือรัน <code>python main.py</code> (โหมด Desktop)'
+    ]
+  },
+  en: {
+    install_btn: '📲 Install',
+    install_title: '📲 Install PhotoOrganizerAI on Any Device',
+    lang_label: '🌐 Language',
+    close: 'Close',
+    nav_scan: 'Scan', nav_gallery: 'Gallery', nav_connect: 'Connect', nav_trash: 'Trash', nav_history: 'History',
+    btn_start: '▶ Start', btn_pause: '⏸ Pause', btn_resume: '▶ Resume', btn_stop: '⏹ Stop', btn_rescan: '🔄 Rescan', btn_clear: '🗑 Clear Cache',
+    dl_apk: '⬇ Download PhotoOrganizerAI.apk (Android 6.0–15+)',
+    copy_cmd: 'Copy Command',
+    android_title: '🤖 Install on Android (Android 6.0 – 15+ Universal)',
+    android_steps: [
+      'Tap <strong>Download APK</strong> below to beam the signed installer directly over Wi-Fi.',
+      'Open <code>PhotoOrganizerAI.apk</code> and tap <strong>Install</strong> (allow unknown apps if prompted).',
+      'Launch the app and grant <strong>All Files Access</strong> to scan local photos and USB/SSD drives.'
+    ],
+    ios_title: '🍎 Install on iPhone / iPad (iOS & iPadOS)',
+    ios_steps: [
+      '<strong>Option 1 — Instant Full-Screen App (iOS PWA):</strong> Open this page in <strong>Safari</strong> → tap <strong>Share ⬆️</strong> → tap <strong>Add to Home Screen</strong>.',
+      '<strong>Option 2 — Native Offline iOS App (Xcode):</strong> Open <code>ios-app/PhotoOrganizerAI.xcodeproj</code> on a Mac, pick your Apple ID team, and click <strong>▶ Run</strong> onto iPhone/iPad.'
+    ],
+    mac_title: '💻 Install on macOS (MacBook / iMac)',
+    mac_steps: [
+      'Run the command below in Terminal, or double-click <code>Start_PhotoOrganizerAI_Mac.command</code>.',
+      'To build a native <code>PhotoOrganizerAI.app</code> bundle for Applications, run <code>bash mac-app/build_mac_app.sh</code>.'
+    ],
+    win_title: '🖥 Install on Windows PC',
+    win_steps: [
+      'Clone the repository and double-click <code>Start_PhotoOrganizerAI_Windows.bat</code> (Web Server mode) or run <code>python main.py</code> (Desktop GUI).'
+    ]
+  },
+  zh: {
+    install_btn: '📲 安装',
+    install_title: '📲 在各设备上安装 PhotoOrganizerAI',
+    lang_label: '🌐 选择语言',
+    close: '关闭',
+    nav_scan: '扫描', nav_gallery: '相册', nav_connect: '连接', nav_trash: '回收站', nav_history: '历史',
+    btn_start: '▶ 开始扫描', btn_pause: '⏸ 暂停', btn_resume: '▶ 继续', btn_stop: '⏹ 停止', btn_rescan: '🔄 重新扫描', btn_clear: '🗑 清除缓存',
+    dl_apk: '⬇ 下载 PhotoOrganizerAI.apk (Android 6.0–15+)',
+    copy_cmd: '复制命令',
+    android_title: '🤖 安装到 Android 手机/平板 (支持 Android 6.0–15+)',
+    android_steps: [
+      '点击下方 <strong>下载 APK</strong> 通过 Wi-Fi 直接获取安装包。',
+      '打开 <code>PhotoOrganizerAI.apk</code> 并点击 <strong>安装</strong>。',
+      '首次打开后授予 <strong>所有文件访问权限</strong> 即可扫描本地照片及外接 USB/SSD 硬盘。'
+    ],
+    ios_title: '🍎 安装到 iPhone / iPad (iOS)',
+    ios_steps: [
+      '<strong>方式 1 — 主屏幕应用 (iOS PWA):</strong> 在 <strong>Safari</strong> 打开本页 → 点击 <strong>分享 ⬆️</strong> → 选择 <strong>添加到主屏幕</strong>。',
+      '<strong>方式 2 — 原生离线应用 (Xcode):</strong> 在 Mac 上打开 <code>ios-app/PhotoOrganizerAI.xcodeproj</code> 并运行到 iPhone/iPad。'
+    ],
+    mac_title: '💻 安装到 macOS (MacBook / iMac)',
+    mac_steps: [
+      '在终端运行下方命令，或双击 <code>Start_PhotoOrganizerAI_Mac.command</code> 即可启动。',
+      '运行 <code>bash mac-app/build_mac_app.sh</code> 可生成 <code>PhotoOrganizerAI.app</code> 应用程序。'
+    ],
+    win_title: '🖥 安装到 Windows 电脑',
+    win_steps: [
+      '克隆仓库后双击 <code>Start_PhotoOrganizerAI_Windows.bat</code> 或运行 <code>python main.py</code>。'
+    ]
+  },
+  ja: {
+    install_btn: '📲 インストール',
+    install_title: '📲 各デバイスへのインストール方法',
+    lang_label: '🌐 言語 / Language',
+    close: '閉じる',
+    nav_scan: 'スキャン', nav_gallery: 'ギャラリー', nav_connect: '接続', nav_trash: 'ゴミ箱', nav_history: '履歴',
+    btn_start: '▶ 開始', btn_pause: '⏸ 一時停止', btn_resume: '▶ 再開', btn_stop: '⏹ 停止', btn_rescan: '🔄 再スキャン', btn_clear: '🗑 キャッシュ削除',
+    dl_apk: '⬇ PhotoOrganizerAI.apk をダウンロード (Android 6.0–15+)',
+    copy_cmd: 'コマンドをコピー',
+    android_title: '🤖 Android 端末へインストール (Android 6.0–15+ 対応)',
+    android_steps: [
+      '下の <strong>APK をダウンロード</strong> をタップして Wi-Fi 経由で直接取得します。',
+      '<code>PhotoOrganizerAI.apk</code> を開いて <strong>インストール</strong> をタップします。',
+      '初回起動時に <strong>すべてのファイルへのアクセス</strong> を許可すると USB/SSD もスキャン可能です。'
+    ],
+    ios_title: '🍎 iPhone / iPad へインストール (iOS)',
+    ios_steps: [
+      '<strong>方法 1 — ホーム画面アプリ (iOS PWA):</strong> <strong>Safari</strong> で開き → <strong>共有 ⬆️</strong> → <strong>ホーム画面に追加</strong> を選択します。',
+      '<strong>方法 2 — ネイティブ iOS アプリ (Xcode):</strong> Mac で <code>ios-app/PhotoOrganizerAI.xcodeproj</code> を開いて実行します。'
+    ],
+    mac_title: '💻 macOS (MacBook / iMac) へインストール',
+    mac_steps: [
+      'ターミナルで下のコマンドを実行するか、<code>Start_PhotoOrganizerAI_Mac.command</code> をダブルクリックします。',
+      '<code>bash mac-app/build_mac_app.sh</code> で <code>PhotoOrganizerAI.app</code> を作成できます。'
+    ],
+    win_title: '🖥 Windows PC へインストール',
+    win_steps: [
+      'リポジトリを取得し、<code>Start_PhotoOrganizerAI_Windows.bat</code> または <code>python main.py</code> を実行します。'
+    ]
+  },
+  ko: {
+    install_btn: '📲 설치',
+    install_title: '📲 기기별 PhotoOrganizerAI 설치 가이드',
+    lang_label: '🌐 언어 선택',
+    close: '닫기',
+    nav_scan: '스캔', nav_gallery: '갤러리', nav_connect: '연결', nav_trash: '휴지통', nav_history: '기록',
+    btn_start: '▶ 스캔 시작', btn_pause: '⏸ 일시정지', btn_resume: '▶ 이어하기', btn_stop: '⏹ 중지', btn_rescan: '🔄 다시 스캔', btn_clear: '🗑 캐시 삭제',
+    dl_apk: '⬇ PhotoOrganizerAI.apk 다운로드 (Android 6.0–15+)',
+    copy_cmd: '명령 복사',
+    android_title: '🤖 Android 설치 (Android 6.0 – 15+ 지원)',
+    android_steps: [
+      '아래 <strong>APK 다운로드</strong> 버튼을 눌러 설치 파일을 받으세요.',
+      '<code>PhotoOrganizerAI.apk</code> 를 열어 <strong>설치</strong>를 누르세요.',
+      '앱 실행 후 <strong>모든 파일 액세스 권한</strong>을 허용하면 외장 SSD/USB도 스캔할 수 있습니다.'
+    ],
+    ios_title: '🍎 iPhone / iPad 설치 (iOS)',
+    ios_steps: [
+      '<strong>방법 1 — 홈 화면 앱 (iOS PWA):</strong> <strong>Safari</strong>에서 열기 → <strong>공유 ⬆️</strong> → <strong>홈 화면에 추가</strong>를 선택하세요.',
+      '<strong>방법 2 — 네이티브 iOS 앱 (Xcode):</strong> Mac에서 <code>ios-app/PhotoOrganizerAI.xcodeproj</code> 를 열어 실행하세요.'
+    ],
+    mac_title: '💻 macOS 설치 (MacBook / iMac)',
+    mac_steps: [
+      '터미널에서 아래 명령을 실행하거나 <code>Start_PhotoOrganizerAI_Mac.command</code> 를 더블 클릭하세요.',
+      '<code>bash mac-app/build_mac_app.sh</code> 로 <code>PhotoOrganizerAI.app</code> 앱을 생성할 수 있습니다.'
+    ],
+    win_title: '🖥 Windows PC 설치',
+    win_steps: [
+      '저장소를 클론한 뒤 <code>Start_PhotoOrganizerAI_Windows.bat</code> 또는 <code>python main.py</code> 를 실행하세요.'
+    ]
+  },
+  es: {
+    install_btn: '📲 Instalar',
+    install_title: '📲 Instalar PhotoOrganizerAI en cualquier dispositivo',
+    lang_label: '🌐 Idioma',
+    close: 'Cerrar',
+    nav_scan: 'Escanear', nav_gallery: 'Galería', nav_connect: 'Conectar', nav_trash: 'Papelera', nav_history: 'Historial',
+    btn_start: '▶ Iniciar', btn_pause: '⏸ Pausar', btn_resume: '▶ Reanudar', btn_stop: '⏹ Detener', btn_rescan: '🔄 Re-escanear', btn_clear: '🗑 Limpiar caché',
+    dl_apk: '⬇ Descargar PhotoOrganizerAI.apk (Android 6.0–15+)',
+    copy_cmd: 'Copiar comando',
+    android_title: '🤖 Instalar en Android (Android 6.0 – 15+)',
+    android_steps: [
+      'Pulsa <strong>Descargar APK</strong> para obtener el instalador por Wi-Fi.',
+      'Abre <code>PhotoOrganizerAI.apk</code> y pulsa <strong>Instalar</strong>.',
+      'Concede el permiso de <strong>Acceso a todos los archivos</strong> para escanear fotos y unidades USB/SSD.'
+    ],
+    ios_title: '🍎 Instalar en iPhone / iPad (iOS)',
+    ios_steps: [
+      '<strong>Opción 1 (iOS PWA):</strong> Abre en <strong>Safari</strong> → pulsa <strong>Compartir ⬆️</strong> → <strong>Añadir a pantalla de inicio</strong>.',
+      '<strong>Opción 2 (App nativa Xcode):</strong> Abre <code>ios-app/PhotoOrganizerAI.xcodeproj</code> en Mac y pulsa <strong>▶ Run</strong>.'
+    ],
+    mac_title: '💻 Instalar en macOS',
+    mac_steps: ['Ejecuta el comando en Terminal o haz doble clic en <code>Start_PhotoOrganizerAI_Mac.command</code>.'],
+    win_title: '🖥 Instalar en Windows PC',
+    win_steps: ['Clona el repositorio y ejecuta <code>Start_PhotoOrganizerAI_Windows.bat</code> o <code>python main.py</code>.']
+  },
+  fr: {
+    install_btn: '📲 Installer',
+    install_title: '📲 Installer PhotoOrganizerAI sur tous vos appareils',
+    lang_label: '🌐 Langue',
+    close: 'Fermer',
+    nav_scan: 'Scanner', nav_gallery: 'Galerie', nav_connect: 'Connecter', nav_trash: 'Corbeille', nav_history: 'Historique',
+    btn_start: '▶ Démarrer', btn_pause: '⏸ Pause', btn_resume: '▶ Reprendre', btn_stop: '⏹ Arrêter', btn_rescan: '🔄 Rescanner', btn_clear: '🗑 Vider le cache',
+    dl_apk: '⬇ Télécharger PhotoOrganizerAI.apk (Android 6.0–15+)',
+    copy_cmd: 'Copier la commande',
+    android_title: '🤖 Installer sur Android (Android 6.0 – 15+)',
+    android_steps: [
+      'Appuyez sur <strong>Télécharger APK</strong> ci-dessous.',
+      'Ouvrez <code>PhotoOrganizerAI.apk</code> puis appuyez sur <strong>Installer</strong>.',
+      'Accordez l’autorisation <strong>Accès à tous les fichiers</strong> pour scanner vos photos et SSD/USB.'
+    ],
+    ios_title: '🍎 Installer sur iPhone / iPad (iOS)',
+    ios_steps: [
+      '<strong>Option 1 (iOS PWA) :</strong> Ouvrez dans <strong>Safari</strong> → <strong>Partager ⬆️</strong> → <strong>Sur l’écran d’accueil</strong>.',
+      '<strong>Option 2 (Xcode natif) :</strong> Ouvrez <code>ios-app/PhotoOrganizerAI.xcodeproj</code> sur Mac et cliquez sur <strong>▶ Run</strong>.'
+    ],
+    mac_title: '💻 Installer sur macOS',
+    mac_steps: ['Lancez la commande dans le Terminal ou double-cliquez sur <code>Start_PhotoOrganizerAI_Mac.command</code>.'],
+    win_title: '🖥 Installer sur Windows PC',
+    win_steps: ['Clonez le dépôt puis lancez <code>Start_PhotoOrganizerAI_Windows.bat</code> ou <code>python main.py</code>.']
+  },
+  de: {
+    install_btn: '📲 Installieren',
+    install_title: '📲 PhotoOrganizerAI auf jedem Gerät installieren',
+    lang_label: '🌐 Sprache',
+    close: 'Schließen',
+    nav_scan: 'Scannen', nav_gallery: 'Galerie', nav_connect: 'Verbinden', nav_trash: 'Papierkorb', nav_history: 'Verlauf',
+    btn_start: '▶ Starten', btn_pause: '⏸ Pause', btn_resume: '▶ Fortsetzen', btn_stop: '⏹ Stopp', btn_rescan: '🔄 Neu scannen', btn_clear: '🗑 Cache leeren',
+    dl_apk: '⬇ PhotoOrganizerAI.apk herunterladen (Android 6.0–15+)',
+    copy_cmd: 'Befehl kopieren',
+    android_title: '🤖 Auf Android installieren (Android 6.0 – 15+)',
+    android_steps: [
+      'Tippen Sie unten auf <strong>APK herunterladen</strong>.',
+      'Öffnen Sie <code>PhotoOrganizerAI.apk</code> und tippen Sie auf <strong>Installieren</strong>.',
+      'Erteilen Sie beim ersten Start <strong>Zugriff auf alle Dateien</strong> für Fotos und USB/SSD.'
+    ],
+    ios_title: '🍎 Auf iPhone / iPad installieren (iOS)',
+    ios_steps: [
+      '<strong>Option 1 (iOS PWA):</strong> In <strong>Safari</strong> öffnen → <strong>Teilen ⬆️</strong> → <strong>Zum Home-Bildschirm</strong>.',
+      '<strong>Option 2 (Native Xcode-App):</strong> <code>ios-app/PhotoOrganizerAI.xcodeproj</code> auf dem Mac öffnen und starten.'
+    ],
+    mac_title: '💻 Auf macOS installieren',
+    mac_steps: ['Führen Sie den Befehl im Terminal aus oder doppelklicken Sie auf <code>Start_PhotoOrganizerAI_Mac.command</code>.'],
+    win_title: '🖥 Auf Windows PC installieren',
+    win_steps: ['Repository klonen und <code>Start_PhotoOrganizerAI_Windows.bat</code> oder <code>python main.py</code> starten.']
+  }
+};
+
+let currentLang = localStorage.getItem('photoai_lang') || 'th';
+let installPlatform = 'android';
+
+function initLanguage() {
+  if (!I18N[currentLang]) currentLang = 'th';
+  // Auto-detect OS platform for Install UI default tab
+  const ua = navigator.userAgent || '';
+  if (/iPhone|iPad|iPod/i.test(ua)) installPlatform = 'ios';
+  else if (/Macintosh|Mac OS X/i.test(ua)) installPlatform = 'mac';
+  else if (/Windows/i.test(ua)) installPlatform = 'win';
+  else installPlatform = 'android';
+  setLanguage(currentLang, true);
+}
+
+function setLanguage(lang, silent) {
+  if (!I18N[lang]) lang = 'th';
+  currentLang = lang;
+  localStorage.setItem('photoai_lang', lang);
+  const t = I18N[lang];
+  const s1 = document.getElementById('langSelect');
+  const s2 = document.getElementById('instLangSelect');
+  if (s1) s1.value = lang;
+  if (s2) s2.value = lang;
+
+  const btnInst = document.getElementById('btnTopInstall');
+  if (btnInst) btnInst.textContent = t.install_btn;
+  document.getElementById('instModalTitle').textContent = t.install_title;
+  document.getElementById('instLangLbl').textContent = t.lang_label;
+  document.getElementById('instCloseBtn').textContent = t.close;
+
+  document.querySelectorAll('[data-i18n]').forEach(el => {
+    const k = el.getAttribute('data-i18n');
+    if (t[k]) el.textContent = t[k];
+  });
+  document.getElementById('btnStart').textContent = t.btn_start;
+  document.getElementById('btnPause').textContent = t.btn_pause;
+  document.getElementById('btnResume').textContent = t.btn_resume;
+  document.getElementById('btnStop').textContent = t.btn_stop;
+  document.getElementById('btnRescan').textContent = t.btn_rescan;
+  document.getElementById('btnClearCache').textContent = t.btn_clear;
+
+  renderInstallPlatformCard();
+  if (!silent) toast('🌐 ' + lang.toUpperCase());
+}
+
+function openInstallModal() {
+  renderInstallPlatformCard();
+  document.getElementById('installModal').classList.add('open');
+}
+
+function closeInstallModal() {
+  document.getElementById('installModal').classList.remove('open');
+}
+
+function selectInstallPlatform(plat) {
+  installPlatform = plat;
+  document.querySelectorAll('#instPlatformTabs .chip').forEach(c => {
+    c.classList.toggle('active', c.dataset.plat === plat);
+  });
+  renderInstallPlatformCard();
+}
+
+function renderInstallPlatformCard() {
+  const t = I18N[currentLang] || I18N.th;
+  document.querySelectorAll('#instPlatformTabs .chip').forEach(c => {
+    c.classList.toggle('active', c.dataset.plat === installPlatform);
+  });
+  const card = document.getElementById('instPlatformCard');
+  let title = '', steps = [], extra = '';
+  const pinQ = savedPin ? '?pin=' + encodeURIComponent(savedPin) : '';
+
+  if (installPlatform === 'android') {
+    title = t.android_title;
+    steps = t.android_steps;
+    extra = `<a class="btn btn-primary" style="text-decoration:none;margin-top:12px;" href="/api/download-apk${pinQ}">${t.dl_apk}</a>`;
+  } else if (installPlatform === 'ios') {
+    title = t.ios_title;
+    steps = t.ios_steps;
+    const cmd = 'git clone https://github.com/kaew957/PhotoOrganizerAI.git && open PhotoOrganizerAI/ios-app/PhotoOrganizerAI.xcodeproj';
+    extra = `<pre style="background:#0b1220;padding:10px;border-radius:10px;font-size:0.75rem;overflow-x:auto;color:#93c5fd;margin-top:10px;white-space:pre-wrap;">${cmd}</pre><button class="btn btn-soft" style="margin-top:6px;width:100%;" onclick="copyText('${cmd}')">📋 ${t.copy_cmd}</button>`;
+  } else if (installPlatform === 'mac') {
+    title = t.mac_title;
+    steps = t.mac_steps;
+    const cmd = 'git clone https://github.com/kaew957/PhotoOrganizerAI.git && cd PhotoOrganizerAI && ./Start_PhotoOrganizerAI_Mac.command';
+    extra = `<pre style="background:#0b1220;padding:10px;border-radius:10px;font-size:0.75rem;overflow-x:auto;color:#93c5fd;margin-top:10px;white-space:pre-wrap;">${cmd}</pre><button class="btn btn-soft" style="margin-top:6px;width:100%;" onclick="copyText('${cmd}')">📋 ${t.copy_cmd}</button>`;
+  } else {
+    title = t.win_title;
+    steps = t.win_steps;
+    const cmd = 'git clone https://github.com/kaew957/PhotoOrganizerAI.git && cd PhotoOrganizerAI && Start_PhotoOrganizerAI_Windows.bat';
+    extra = `<pre style="background:#0b1220;padding:10px;border-radius:10px;font-size:0.75rem;overflow-x:auto;color:#93c5fd;margin-top:10px;white-space:pre-wrap;">${cmd}</pre><button class="btn btn-soft" style="margin-top:6px;width:100%;" onclick="copyText('${cmd}')">📋 ${t.copy_cmd}</button>`;
+  }
+
+  const listHtml = steps.map((s, i) => `<li style="margin-bottom:8px;line-height:1.5;font-size:0.84rem;color:#e2e8f0;">${s}</li>`).join('');
+  card.innerHTML = `<div style="font-weight:700;font-size:0.95rem;margin-bottom:10px;">${title}</div><ol style="padding-left:20px;margin:0;">${listHtml}</ol>${extra}`;
 }
 
 function downloadZoomPhoto() {
@@ -2537,6 +2914,23 @@ def make_handler(state: MobileAppState):
                 self.send_response(200)
                 self.send_header("Content-Type", ctype)
                 self.send_header("Content-Disposition", f'attachment; filename="{p.name}"')
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            if path == "/api/download-apk":
+                apk_candidates = [
+                    config.BASE_DIR / "android-app" / "dist" / "PhotoOrganizerAI.apk",
+                    Path("/storage/emulated/0/Download/PhotoOrganizerAI.apk"),
+                ]
+                apk_file = next((c for c in apk_candidates if c.is_file()), None)
+                if apk_file is None:
+                    self._send_json({"error": "APK not built yet"}, status=HTTPStatus.NOT_FOUND)
+                    return
+                data = apk_file.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/vnd.android.package-archive")
+                self.send_header("Content-Disposition", 'attachment; filename="PhotoOrganizerAI.apk"')
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)

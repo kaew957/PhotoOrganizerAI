@@ -4,35 +4,39 @@ import WebKit
 
 struct ContentView: View {
     @EnvironmentObject var analyzer: PhotoAnalyzer
+    @AppStorage("photoai_lang") private var langRaw: String = AppLanguage.th.rawValue
     @State private var selectedTab: Int = 0
     @State private var activeCategory: PhotoCategory = .blurry
     @State private var showFolderPicker = false
 
+    private var lang: AppLanguage { AppLanguage(rawValue: langRaw) ?? .th }
+
     var body: some View {
         TabView(selection: $selectedTab) {
             ScanTabView(
+                langRaw: $langRaw,
                 showFolderPicker: $showFolderPicker,
                 onJumpGallery: { cat in
                     activeCategory = cat
                     selectedTab = 1
                 }
             )
-            .tabItem { Label("คัดแยก", systemImage: "sparkles") }
+            .tabItem { Label(lang.tabScan, systemImage: "sparkles") }
             .tag(0)
 
             GalleryTabView(activeCategory: $activeCategory)
-                .tabItem { Label("แกลเลอรี", systemImage: "photo.on.rectangle.angled") }
+                .tabItem { Label(lang.tabGallery, systemImage: "photo.on.rectangle.angled") }
                 .tag(1)
 
             ConnectTabView(showFolderPicker: $showFolderPicker, onSelectedExternal: { selectedTab = 0 })
-                .tabItem { Label("เชื่อมต่อ", systemImage: "link.circle.fill") }
+                .tabItem { Label(lang.tabConnect, systemImage: "link.circle.fill") }
                 .tag(2)
 
             HistoryTabView(onLoadSession: { sess, openGal in
                 analyzer.loadSession(sess)
                 selectedTab = openGal ? 1 : 0
             })
-            .tabItem { Label("ประวัติ", systemImage: "clock.arrow.circlepath") }
+            .tabItem { Label(lang.tabHistory, systemImage: "clock.arrow.circlepath") }
             .tag(3)
         }
         .tint(Color(red: 0.23, green: 0.51, blue: 0.96))
@@ -53,6 +57,7 @@ struct ContentView: View {
 // MARK: - Tab 1: Scan
 struct ScanTabView: View {
     @EnvironmentObject var analyzer: PhotoAnalyzer
+    @Binding var langRaw: String
     @Binding var showFolderPicker: Bool
     let onJumpGallery: (PhotoCategory) -> Void
 
@@ -218,6 +223,15 @@ struct ScanTabView: View {
             }
             .navigationTitle("PhotoOrganizerAI")
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Menu {
+                        ForEach(AppLanguage.allCases) { l in
+                            Button(l.displayName) { langRaw = l.rawValue }
+                        }
+                    } label: {
+                        Label("🌐", systemImage: "globe")
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Text(analyzer.runState.rawValue)
                         .font(.caption.bold())
