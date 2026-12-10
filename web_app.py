@@ -907,6 +907,15 @@ MOBILE_HTML = r"""<!doctype html>
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
 
+  #view-gallery {
+    padding-bottom: 136px;
+  }
+  .gal-pager {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    margin-top: 14px; padding: 10px 12px;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+  }
+  .gal-pager-info { font-size: 0.82rem; font-weight: 700; color: #cbd5e1; }
   .sticky-action {
     position: fixed; left: 12px; right: 12px; bottom: calc(74px + var(--safe-bottom));
     max-width: 696px; margin: 0 auto; z-index: 25;
@@ -1107,6 +1116,11 @@ MOBILE_HTML = r"""<!doctype html>
       </div>
     </div>
     <div class="photo-grid" id="photoGrid"></div>
+    <div class="gal-pager" id="galPager" style="display:none;">
+      <button class="btn btn-soft" style="padding:8px 13px;font-size:0.8rem;" id="btnGalPrev" onclick="stepGalPage(-1)">◀ ก่อนหน้า</button>
+      <span class="gal-pager-info" id="galPageInfo">หน้า 1 / 1</span>
+      <button class="btn btn-soft" style="padding:8px 13px;font-size:0.8rem;" id="btnGalNext" onclick="stepGalPage(1)">ถัดไป ▶</button>
+    </div>
     <div class="empty" id="galEmpty" style="display:none;">ยังไม่มีรูปในหมวดหมู่นี้<br>กดสแกนในแท็บ "คัดแยก" เพื่อดูผลลัพธ์แบบเรียลไทม์</div>
   </section>
 
@@ -1192,6 +1206,8 @@ const CATEGORIES = __CATEGORIES_JSON__;
 let currentView = 'scan';
 let currentMode = 'copy';
 let activeCat = CATEGORIES[0].key;
+let galPage = 1;
+let galTotalPages = 1;
 let galItems = [];
 let zoomIndex = 0;
 let browserCurPath = '';
@@ -1225,6 +1241,7 @@ function switchView(name) {
 
 function jumpGallery(catKey) {
   activeCat = catKey;
+  galPage = 1;
   switchView('gallery');
 }
 
@@ -1289,7 +1306,7 @@ function renderCatChips(counts) {
     const btn = document.createElement('button');
     btn.className = 'chip' + (activeCat === c.key ? ' active' : '');
     btn.innerHTML = `<span>${c.short}</span><span class="cnt">${cnt}</span>`;
-    btn.onclick = () => { activeCat = c.key; renderCatChips(counts); loadGallery(); };
+    btn.onclick = () => { activeCat = c.key; galPage = 1; renderCatChips(counts); loadGallery(); };
     wrap.appendChild(btn);
   });
 }
@@ -1413,6 +1430,7 @@ async function loadSessionById(sessionId, openGallery) {
   await pollStatus();
   toast(r.message);
   if (openGallery) {
+    galPage = 1;
     // Auto-select first category that has items
     const counts = r.counts || {};
     if (counts.blurry > 0) activeCat = '4_Blurry_or_ClosedEyes';
@@ -1453,13 +1471,28 @@ async function clearCache() {
 }
 
 async function loadGallery() {
-  const data = await api('/api/gallery?category=' + encodeURIComponent(activeCat));
+  const data = await api('/api/gallery?category=' + encodeURIComponent(activeCat) + '&page=' + galPage + '&page_size=60');
+  galTotalPages = Math.max(1, Math.ceil((data.total || 0) / (data.page_size || 60)));
+  if (galPage > galTotalPages) {
+    galPage = galTotalPages;
+    return loadGallery();
+  }
   galItems = data.items || [];
   document.getElementById('galInfo').textContent = `${data.total} รูป • เลือกแล้ว ${data.checked_count} รูป`;
   const grid = document.getElementById('photoGrid');
   const empty = document.getElementById('galEmpty');
+  const pager = document.getElementById('galPager');
   grid.innerHTML = '';
   empty.style.display = galItems.length ? 'none' : 'block';
+
+  if (galTotalPages > 1) {
+    pager.style.display = 'flex';
+    document.getElementById('galPageInfo').textContent = `หน้า ${galPage} / ${galTotalPages} (ทั้งหมด ${data.total} รูป)`;
+    document.getElementById('btnGalPrev').disabled = galPage <= 1;
+    document.getElementById('btnGalNext').disabled = galPage >= galTotalPages;
+  } else {
+    pager.style.display = 'none';
+  }
 
   galItems.forEach((it, idx) => {
     const card = document.createElement('div');
@@ -1498,6 +1531,14 @@ async function selectAllGal(select) {
     body: JSON.stringify({category: activeCat, select})
   });
   loadGallery();
+}
+
+function stepGalPage(delta) {
+  const next = Math.max(1, Math.min(galTotalPages, galPage + delta));
+  if (next === galPage) return;
+  galPage = next;
+  loadGallery();
+  window.scrollTo({top: 0, behavior: 'smooth'});
 }
 
 async function doGalAction(action) {
@@ -1738,7 +1779,8 @@ def make_handler(state: MobileAppState):
             if path == "/api/gallery":
                 cat = qs.get("category", [config.FOLDER_BLURRY_OR_CLOSED_EYES])[0]
                 page = int(qs.get("page", ["1"])[0])
-                self._send_json(state.get_gallery_payload(cat, page=page))
+                page_size = int(qs.get("page_size", ["60"])[0])
+                self._send_json(state.get_gallery_payload(cat, page=page, page_size=page_size))
                 return
             if path == "/api/trash":
                 self._send_json(state.get_trash_payload())
