@@ -54,15 +54,21 @@ def _has_siglip_stack() -> bool:
 
 
 def _lightweight_visual_embed(items: list[Any]) -> np.ndarray:
-    """Fast pure-NumPy/OpenCV visual descriptor fallback for mobile when PyTorch is absent."""
+    """Fast, low-memory pure-NumPy/OpenCV visual descriptor fallback for mobile when PyTorch is absent."""
     vecs: list[np.ndarray] = []
     for item in items:
         if isinstance(item, (Path, str)):
             with Image.open(item) as opened:
+                try:
+                    # Use JPEG DCT fast downscale (1/8 resolution) to avoid decoding full 24MP+ images on mobile
+                    opened.draft("RGB", (128, 128))
+                except Exception:
+                    pass
                 pil_img = ImageOps.exif_transpose(opened).convert("RGB")
+                rgb = np.asarray(pil_img.resize((64, 64), Image.Resampling.BILINEAR), dtype=np.uint8)
         else:
             pil_img = item.convert("RGB")
-        rgb = np.asarray(pil_img.resize((64, 64), Image.Resampling.BILINEAR), dtype=np.uint8)
+            rgb = np.asarray(pil_img.resize((64, 64), Image.Resampling.BILINEAR), dtype=np.uint8)
         hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
         # Global HSV histogram (16+8+8 -> 32 bins) + 4x4 downsampled RGB spatial layout (48 dims)
         h_hist = cv2.calcHist([hsv], [0], None, [16], [0, 180]).flatten()
@@ -175,7 +181,7 @@ class MobileAppState:
         self.has_siglip = _has_siglip_stack()
 
         grouper = None if self.has_siglip else SigLIPSetGrouper(
-            batch_size=4,
+            batch_size=1,
             embed_fn=_lightweight_visual_embed,
         )
         self.pipeline = PhotoPipeline(cache_manager=self.cache_manager, grouper=grouper)
@@ -681,6 +687,10 @@ class MobileAppState:
                 return cached
         try:
             with Image.open(p) as img:
+                try:
+                    img.draft("RGB", (size, size))
+                except Exception:
+                    pass
                 img = ImageOps.exif_transpose(img).convert("RGB")
                 img.thumbnail((size, size), Image.Resampling.BILINEAR)
                 buf = io.BytesIO()
@@ -1212,6 +1222,7 @@ let galItems = [];
 let zoomIndex = 0;
 let browserCurPath = '';
 let lastRunState = 'idle';
+let pollFailCount = 0;
 let folderResumeInfo = null;
 let latestSessionInfo = null;
 let loadedSessionId = null;
@@ -1314,6 +1325,7 @@ function renderCatChips(counts) {
 async function pollStatus() {
   try {
     const s = await api('/api/status');
+    pollFailCount = 0;
     document.getElementById('engineSub').textContent = 'Mobile App • ' + s.grouping_engine;
     const pill = document.getElementById('runStatePill');
     const stateLabel = {idle:'พร้อม', running:'กำลังสแกน...', paused:'หยุดชั่วคราว', stopping:'กำลังหยุด...'}[s.run_state] || s.run_state;
@@ -1365,7 +1377,13 @@ async function pollStatus() {
       if (!s.last_error) toast('สแกนเสร็จแล้ว! แตะแท็บแกลเลอรีเพื่อดูผล');
     }
     lastRunState = s.run_state;
-  } catch (e) {}
+  } catch (e) {
+    pollFailCount += 1;
+    if (pollFailCount >= 2) {
+      document.getElementById('runStatePill').textContent = 'ขาดการเชื่อมต่อ...';
+      document.getElementById('statusTxt').textContent = 'กำลังเชื่อมต่อเซิร์ฟเวอร์ใหม่... (ข้อมูลที่สแกนไปแล้วถูกบันทึกไว้ใน cache.db แล้ว)';
+    }
+  }
 }
 
 function buildScanPayload() {
