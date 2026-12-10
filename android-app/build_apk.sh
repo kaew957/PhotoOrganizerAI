@@ -9,9 +9,16 @@ export PATH="$JAVA_HOME/bin:$PATH"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 ANDROID_JAR="/data/user/0/com.agy/files/.android-sdk/android-34.jar"
-KEYSTORE="/data/user/0/com.agy/files/.ssh/photoai-android.jks"
-KEY_ALIAS="photoai"
-KEY_PASS="photoorganizerai2026"
+KEYSTORE="${PHOTOAI_KEYSTORE:-/data/user/0/com.agy/files/.ssh/photoai-android.jks}"
+KEY_ALIAS="${PHOTOAI_KEY_ALIAS:-photoai}"
+KEY_PASS_FILE="/data/user/0/com.agy/files/.ssh/photoai-android.pass"
+if [ -n "${PHOTOAI_KEYSTORE_PASS:-}" ]; then
+  KEY_PASS="$PHOTOAI_KEYSTORE_PASS"
+elif [ -f "$KEY_PASS_FILE" ]; then
+  KEY_PASS="$(cat "$KEY_PASS_FILE")"
+else
+  KEY_PASS="change-me-local-dev-pass"
+fi
 
 BUILD_DIR="/data/user/0/com.agy/files/.gemini/antigravity-app/scratch/photoai-apk-build"
 DIST_DIR="$SCRIPT_DIR/dist"
