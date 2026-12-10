@@ -371,6 +371,49 @@ class MobileAppState:
                 self.run_state = "stopping"
                 self.status_message = "กำลังหยุดและบันทึกความคืบหน้า..."
 
+    def get_resume_payload(self, input_dir: str) -> dict[str, Any]:
+        input_dir = input_dir.strip()
+        if not input_dir or not Path(input_dir).is_dir():
+            return {"has_cache": False, "is_unfinished": False, "cached_count": 0, "total_files": 0, "status": "none"}
+        with self.lock:
+            r = self.cache_manager.get_resume_summary(input_dir)
+            return {
+                "has_cache": r.has_cache,
+                "is_unfinished": r.is_unfinished,
+                "cached_count": r.cached_count,
+                "total_files": r.total_files,
+                "status": r.status,
+                "last_stage": r.last_stage,
+                "output_dir": r.output_dir,
+            }
+
+    def clear_cache(self, input_dir: Optional[str] = None) -> tuple[bool, str, int]:
+        with self.lock:
+            if self.run_state in ("running", "paused"):
+                return False, "กรุณาหยุดการสแกนก่อนล้างแคช", 0
+            target = input_dir.strip() if input_dir else None
+            if target and not Path(target).is_dir():
+                target = None
+            deleted = self.cache_manager.clear_cache(target)
+            for cat in self.gallery_items:
+                self.gallery_items[cat].clear()
+                self.checked_keys[cat].clear()
+            self.counts = {"best": 0, "set": 0, "dup": 0, "blurry": 0}
+            self.progress = 0.0
+            self.last_error = ""
+            self.status_message = f"ล้างแคชเรียบร้อยแล้ว ({deleted:,} รายการ) — พร้อมสแกนใหม่ทั้งหมด"
+            return True, self.status_message, deleted
+
+    def rescan(self, params: dict[str, Any]) -> tuple[bool, str]:
+        with self.lock:
+            if self.run_state in ("running", "paused"):
+                return False, "กรุณาหยุดการสแกนปัจจุบันก่อนกดสแกนใหม่"
+            input_dir = str(params.get("input_dir", "")).strip()
+            if not input_dir or not Path(input_dir).is_dir():
+                return False, "ไม่พบโฟลเดอร์ Input ที่เลือก"
+            self.cache_manager.clear_cache(input_dir)
+            return self.start_scan(params)
+
     def get_gallery_payload(self, category: str, page: int = 1, page_size: int = 60) -> dict[str, Any]:
         with self.lock:
             if category not in self.gallery_items:
@@ -908,11 +951,21 @@ MOBILE_HTML = r"""<!doctype html>
     </div>
 
     <div class="card">
-      <button class="btn btn-primary" id="btnStart" onclick="startScan()">▶ เริ่มสแกนคัดแยกรูปภาพ</button>
-      <div class="btn-row" id="activeControls" style="display:none;">
-        <button class="btn btn-amber" id="btnPause" onclick="togglePause()">⏸ หยุดชั่วคราว</button>
-        <button class="btn btn-danger" id="btnStop" onclick="stopScan()">⏹ หยุดสแกน</button>
+      <div id="resumeBanner" style="display:none;background:rgba(245,158,11,0.14);border:1px solid rgba(245,158,11,0.45);color:#fde68a;border-radius:12px;padding:10px 12px;font-size:0.8rem;font-weight:600;margin-bottom:10px;"></div>
+
+      <div class="btn-row" style="margin-top:0;">
+        <button class="btn btn-primary" id="btnStart" onclick="startScan()">▶ เริ่มสแกน</button>
+        <button class="btn btn-amber" id="btnPause" onclick="pauseScan()" disabled>⏸ หยุดชั่วคราว</button>
       </div>
+      <div class="btn-row">
+        <button class="btn btn-green" id="btnResume" onclick="resumeScan()" disabled>▶ ทำต่อ</button>
+        <button class="btn btn-danger" id="btnStop" onclick="stopScan()" disabled>⏹ หยุด</button>
+      </div>
+      <div class="btn-row">
+        <button class="btn btn-soft" id="btnRescan" onclick="rescanFolder()">🔄 สแกนใหม่</button>
+        <button class="btn btn-soft" id="btnClearCache" style="border-color:rgba(239,68,68,0.45);color:#fca5a5;" onclick="clearCache()">🗑 ล้างแคช</button>
+      </div>
+
       <div class="prog-track"><div class="prog-fill" id="progFill"></div></div>
       <div class="status-txt" id="statusTxt">พร้อมใช้งาน — เลือกโฟลเดอร์ด้านบนแล้วกดเริ่มสแกน</div>
 
@@ -1037,6 +1090,7 @@ let galItems = [];
 let zoomIndex = 0;
 let browserCurPath = '';
 let lastRunState = 'idle';
+let folderResumeInfo = null;
 
 function toast(msg) {
   const el = document.getElementById('toast');
@@ -1085,13 +1139,38 @@ async function init() {
       document.querySelectorAll('#quickFolders .chip').forEach(c => c.classList.remove('active'));
       btn.classList.add('active');
       document.getElementById('inputDir').value = f.path;
+      checkFolderResume();
     };
     wrap.appendChild(btn);
     if (idx === 0) document.getElementById('inputDir').value = f.path;
   });
+  document.getElementById('inputDir').addEventListener('change', checkFolderResume);
   renderCatChips({});
+  await checkFolderResume();
   pollStatus();
   setInterval(pollStatus, 1200);
+}
+
+async function checkFolderResume() {
+  const dir = document.getElementById('inputDir').value.trim();
+  if (!dir) { folderResumeInfo = null; renderResumeBanner(); return; }
+  try {
+    folderResumeInfo = await api('/api/resume?input_dir=' + encodeURIComponent(dir));
+  } catch (e) { folderResumeInfo = null; }
+  renderResumeBanner();
+}
+
+function renderResumeBanner() {
+  const banner = document.getElementById('resumeBanner');
+  if (folderResumeInfo && folderResumeInfo.is_unfinished) {
+    banner.textContent = `⏸ พบข้อมูลที่สแกนค้างไว้ (${folderResumeInfo.cached_count}/${folderResumeInfo.total_files} รูป) — กด "ทำต่อ" เพื่อสแกนต่อทันที หรือ "สแกนใหม่" เพื่อเริ่มใหม่`;
+    banner.style.display = 'block';
+  } else if (folderResumeInfo && folderResumeInfo.has_cache) {
+    banner.textContent = `💾 พบแคชเดิมของโฟลเดอร์นี้ (${folderResumeInfo.cached_count} รูป) — กด "เริ่มสแกน" เพื่อใช้แคช หรือ "สแกนใหม่" เพื่อวิเคราะห์ใหม่ทั้งหมด`;
+    banner.style.display = 'block';
+  } else {
+    banner.style.display = 'none';
+  }
 }
 
 function renderCatChips(counts) {
@@ -1122,10 +1201,17 @@ async function pollStatus() {
     document.getElementById('cntSet').textContent = s.counts.set || 0;
     document.getElementById('cntBest').textContent = s.counts.best || 0;
 
-    const active = s.run_state === 'running' || s.run_state === 'paused';
-    document.getElementById('btnStart').style.display = active ? 'none' : 'inline-flex';
-    document.getElementById('activeControls').style.display = active ? 'grid' : 'none';
-    document.getElementById('btnPause').textContent = s.run_state === 'paused' ? '▶ ทำต่อ' : '⏸ หยุดชั่วคราว';
+    const isRunning = s.run_state === 'running';
+    const isPaused = s.run_state === 'paused';
+    const isActive = isRunning || isPaused || s.run_state === 'stopping';
+    const canResumeUnfinished = !isActive && folderResumeInfo && folderResumeInfo.is_unfinished;
+
+    document.getElementById('btnStart').disabled = isActive;
+    document.getElementById('btnPause').disabled = !isRunning;
+    document.getElementById('btnResume').disabled = !(isPaused || canResumeUnfinished);
+    document.getElementById('btnStop').disabled = !(isRunning || isPaused);
+    document.getElementById('btnRescan').disabled = isActive;
+    document.getElementById('btnClearCache').disabled = isActive;
 
     const badge = document.getElementById('trashNavBadge');
     const tc = s.trash_summary ? s.trash_summary.item_count : 0;
@@ -1134,17 +1220,18 @@ async function pollStatus() {
 
     if (currentView === 'gallery') {
       renderCatChips(s.gallery_counts || {});
-      if (active || lastRunState !== s.run_state) loadGallery();
+      if (isActive || lastRunState !== s.run_state) loadGallery();
     }
-    if (lastRunState !== 'idle' && s.run_state === 'idle' && !s.last_error) {
-      toast('สแกนเสร็จแล้ว! แตะแท็บแกลเลอรีเพื่อดูผล');
+    if (lastRunState !== 'idle' && s.run_state === 'idle') {
+      checkFolderResume();
+      if (!s.last_error) toast('สแกนเสร็จแล้ว! แตะแท็บแกลเลอรีเพื่อดูผล');
     }
     lastRunState = s.run_state;
   } catch (e) {}
 }
 
-async function startScan() {
-  const payload = {
+function buildScanPayload() {
+  return {
     input_dir: document.getElementById('inputDir').value.trim(),
     output_dir: document.getElementById('outputDir').value.trim(),
     blur_threshold: Number(document.getElementById('blurRange').value),
@@ -1153,21 +1240,56 @@ async function startScan() {
     run_duplicates: document.getElementById('chkDup').checked,
     run_grouping: document.getElementById('chkGroup').checked,
   };
+}
+
+async function startScan() {
   const r = await api('/api/scan/start', {
-    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload)
+    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(buildScanPayload())
   });
   toast(r.message || (r.ok ? 'เริ่มสแกนแล้ว' : 'ไม่สามารถเริ่มได้'));
   pollStatus();
 }
 
-async function togglePause() {
-  const ep = lastRunState === 'paused' ? '/api/scan/resume' : '/api/scan/pause';
-  await api(ep, {method:'POST'});
+async function pauseScan() {
+  await api('/api/scan/pause', {method:'POST'});
+  toast('กำลังหยุดชั่วคราว...');
   pollStatus();
+}
+
+async function resumeScan() {
+  if (lastRunState === 'paused') {
+    await api('/api/scan/resume', {method:'POST'});
+    toast('กำลังสแกนต่อ...');
+    pollStatus();
+  } else {
+    await startScan();
+  }
 }
 
 async function stopScan() {
   await api('/api/scan/stop', {method:'POST'});
+  toast('กำลังหยุดและบันทึกความคืบหน้า...');
+  pollStatus();
+}
+
+async function rescanFolder() {
+  if (!confirm('ล้างแคชของโฟลเดอร์นี้แล้วสแกนใหม่ทั้งหมดตั้งแต่ต้น?')) return;
+  const r = await api('/api/scan/rescan', {
+    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(buildScanPayload())
+  });
+  toast(r.message || 'เริ่มสแกนใหม่แล้ว');
+  checkFolderResume();
+  pollStatus();
+}
+
+async function clearCache() {
+  const dir = document.getElementById('inputDir').value.trim();
+  if (!confirm('ยืนยันล้างแคชของโฟลเดอร์ที่เลือก?')) return;
+  const r = await api('/api/cache/clear', {
+    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({input_dir: dir})
+  });
+  toast(r.message || 'ล้างแคชแล้ว');
+  await checkFolderResume();
   pollStatus();
 }
 
@@ -1365,6 +1487,7 @@ function browseUp() {
 function pickBrowserFolder() {
   document.getElementById('inputDir').value = browserCurPath;
   closeBrowser();
+  checkFolderResume();
   toast('เลือกโฟลเดอร์แล้ว');
 }
 
@@ -1452,6 +1575,10 @@ def make_handler(state: MobileAppState):
             if path == "/api/status":
                 self._send_json(state.get_status_payload())
                 return
+            if path == "/api/resume":
+                req_dir = unquote(qs.get("input_dir", [""])[0])
+                self._send_json(state.get_resume_payload(req_dir))
+                return
             if path == "/api/gallery":
                 cat = qs.get("category", [config.FOLDER_BLURRY_OR_CLOSED_EYES])[0]
                 page = int(qs.get("page", ["1"])[0])
@@ -1499,6 +1626,14 @@ def make_handler(state: MobileAppState):
             if path == "/api/scan/stop":
                 state.stop_scan()
                 self._send_json({"ok": True})
+                return
+            if path == "/api/scan/rescan":
+                ok, msg = state.rescan(body)
+                self._send_json({"ok": ok, "message": msg}, status=200 if ok else 400)
+                return
+            if path == "/api/cache/clear":
+                ok, msg, deleted = state.clear_cache(body.get("input_dir"))
+                self._send_json({"ok": ok, "message": msg, "deleted": deleted}, status=200 if ok else 400)
                 return
             if path == "/api/gallery/select":
                 res = state.toggle_selection(

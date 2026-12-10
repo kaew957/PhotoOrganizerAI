@@ -157,6 +157,36 @@ class TestMobileWebApp(unittest.TestCase):
         hist = self._get_json("/api/history")
         self.assertGreaterEqual(len(hist["sessions"]), 1)
 
+        # Verify /api/resume shows cached files, then /api/cache/clear removes them, then /api/scan/rescan works
+        res_info = self._get_json("/api/resume?input_dir=" + urllib.parse.quote(str(self.input_dir)))
+        self.assertTrue(res_info["has_cache"])
+
+        cleared = self._post_json("/api/cache/clear", {"input_dir": str(self.input_dir)})
+        self.assertTrue(cleared["ok"])
+        res_after = self._get_json("/api/resume?input_dir=" + urllib.parse.quote(str(self.input_dir)))
+        self.assertFalse(res_after["has_cache"])
+
+        rescanned = self._post_json(
+            "/api/scan/rescan",
+            {
+                "input_dir": str(self.input_dir),
+                "output_dir": str(self.output_dir),
+                "blur_threshold": 100.0,
+                "mode": "copy",
+                "run_blur": True,
+                "run_duplicates": True,
+                "run_grouping": True,
+            },
+        )
+        self.assertTrue(rescanned["ok"])
+        deadline = time.time() + 15.0
+        while time.time() < deadline:
+            st2 = self._get_json("/api/status")
+            if st2["run_state"] == "idle" and st2["progress"] >= 1.0:
+                self.assertEqual(st2["last_error"], "")
+                break
+            time.sleep(0.1)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
