@@ -1,0 +1,36 @@
+# Python virtual environments & bytecode
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Local runtime cache, database & trash
+cache.db
+cache.db-journal
+cache.db-wal
+cache.db-shm
+_Trash_30Days/
+
+# Downloaded ML models (auto-downloaded at runtime)
+models/*.task
+models/*.onnx
+models/*.pt
+models/*.bin
+!models/.gitkeep
+
+# Output folders (if run inside project root)
+1_Best_Picks/
+2_Review_Sets/
+3_Duplicates/
+4_Blurry_or_ClosedEyes/
+
+# Tests, logs, IDE & OS files
+.pytest_cache/
+.coverage
+htmlcov/
+*.log
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

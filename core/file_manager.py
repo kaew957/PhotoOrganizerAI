@@ -1,0 +1,148 @@
+"""File organizer for copying or moving categorized photos into the 4 output folders."""
+
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+from typing import TYPE_CHECKING, Callable, Optional
+
+import config
+from core.models import PhotoRecord, PipelineResult
+
+if TYPE_CHECKING:
+    from core.cache_manager import CacheManager
+
+
+def _unique_destination(dest_dir: Path, filename: str) -> Path:
+    """Return a non-colliding file path inside dest_dir."""
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    candidate = dest_dir / filename
+    if not candidate.exists():
+        return candidate
+
+    stem = Path(filename).stem
+    suffix = Path(filename).suffix
+    counter = 1
+    while True:
+        candidate = dest_dir / f"{stem}_{counter}{suffix}"
+        if not candidate.exists():
+            return candidate
+        counter += 1
+
+
+def _is_already_in_dir(existing_dest: Optional[str], expected_dir: Path) -> Optional[Path]:
+    """Return Path if file was already copied/moved into expected_dir in an earlier resumed run."""
+    if not existing_dest:
+        return None
+    p = Path(existing_dest)
+    try:
+        if p.exists() and p.parent.resolve() == expected_dir.resolve():
+            return p
+    except Exception:
+        return None
+    return None
+
+
+def organize_files(
+    result: PipelineResult,
+    output_dir: Path | str,
+    mode: str = config.DEFAULT_FILE_MODE,
+    progress_callback: Optional[Callable[[int, int, str], None]] = None,
+    cancel_check: Optional[Callable[[], bool]] = None,
+    pause_check: Optional[Callable[[], bool]] = None,
+    cache_manager: Optional["CacheManager"] = None,
+    input_dir: Optional[Path | str] = None,
+    target_folders: Optional[tuple[str, ...]] = None,
+    on_item_updated: Optional[Callable[[PhotoRecord], None]] = None,
+) -> PipelineResult:
+    """Create the selected output folders and copy/move all categorized photos."""
+    normalized_mode = mode.strip().lower()
+    if normalized_mode not in ("copy", "move"):
+        raise ValueError(f"Unsupported file mode: {mode}. Expected 'copy' or 'move'.")
+
+    active_folders = tuple(target_folders) if target_folders is not None else config.OUTPUT_FOLDERS
+    out_root = Path(output_dir).resolve()
+    for folder_name in active_folders:
+        (out_root / folder_name).mkdir(parents=True, exist_ok=True)
+
+    tasks: list[tuple[PhotoRecord, Path]] = []
+
+    if config.FOLDER_BEST_PICKS in active_folders:
+        for rec in result.best_picks:
+            rec.category = config.FOLDER_BEST_PICKS
+            tasks.append((rec, out_root / config.FOLDER_BEST_PICKS))
+
+    if config.FOLDER_REVIEW_SETS in active_folders:
+        for rec in result.review_sets:
+            rec.category = config.FOLDER_REVIEW_SETS
+            if rec.set_id is not None:
+                target_dir = out_root / config.FOLDER_REVIEW_SETS / f"Set_{rec.set_id:03d}"
+            else:
+                target_dir = out_root / config.FOLDER_REVIEW_SETS
+            tasks.append((rec, target_dir))
+
+    if config.FOLDER_DUPLICATES in active_folders:
+        for rec in result.duplicates:
+            rec.category = config.FOLDER_DUPLICATES
+            tasks.append((rec, out_root / config.FOLDER_DUPLICATES))
+
+    if config.FOLDER_BLURRY_OR_CLOSED_EYES in active_folders:
+        for rec in result.blurry_or_closed_eyes:
+            rec.category = config.FOLDER_BLURRY_OR_CLOSED_EYES
+            tasks.append((rec, out_root / config.FOLDER_BLURRY_OR_CLOSED_EYES))
+
+    total = len(tasks)
+    action_label = "Copying" if normalized_mode == "copy" else "Moving"
+
+    for idx, (rec, dest_dir) in enumerate(tasks, start=1):
+        if pause_check and pause_check():
+            result.cancelled = True
+            break
+        if cancel_check and cancel_check():
+            result.cancelled = True
+            break
+
+        # Skip if already copied/moved into this exact destination during an interrupted run
+        already_dest: Optional[Path] = None
+        if cache_manager is not None and input_dir is not None and rec.file_size > 0:
+            cached_row = cache_manager.get_cached_photo_row(
+                input_dir, rec.path, rec.file_size, rec.mtime_ns
+            )
+            if cached_row and cached_row.get("category") == rec.category:
+                already_dest = _is_already_in_dir(cached_row.get("destination_path"), dest_dir)
+
+        if already_dest is not None:
+            rec.destination_path = already_dest
+            if progress_callback:
+                progress_callback(idx, max(1, total), f"[Skipped existing] ({idx}/{total}): {rec.path.name}")
+            continue
+
+        if not rec.path.exists():
+            result.errors.append(f"Source file missing: {rec.path}")
+            continue
+
+        dest_path = _unique_destination(dest_dir, rec.path.name)
+        try:
+            if normalized_mode == "copy":
+                shutil.copy2(str(rec.path), str(dest_path))
+            else:
+                shutil.move(str(rec.path), str(dest_path))
+            rec.destination_path = dest_path
+            if cache_manager is not None and input_dir is not None:
+                cache_manager.save_final_classification(input_dir, rec)
+            if on_item_updated:
+                on_item_updated(rec)
+        except Exception as exc:
+            result.errors.append(f"Failed to {normalized_mode} {rec.path.name}: {exc}")
+
+        if progress_callback:
+            progress_callback(idx, max(1, total), f"{action_label} ({idx}/{total}): {rec.path.name}")
+
+        if pause_check and pause_check():
+            result.cancelled = True
+            break
+        if cancel_check and cancel_check():
+            result.cancelled = True
+            break
+
+    return result

@@ -1,0 +1,399 @@
+"""Duplicate detection (ImageHash pHash) and burst/set grouping (SigLIP + time gap) with cache & pause support."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import TYPE_CHECKING, Callable, Optional
+
+import imagehash
+import numpy as np
+from PIL import Image, ImageOps
+
+import config
+from core.models import PhotoRecord, PhotoSet
+
+if TYPE_CHECKING:
+    from core.cache_manager import CacheManager
+
+
+def _open_rgb_image(image_path: Path) -> Optional[Image.Image]:
+    """Open an image as EXIF-oriented RGB."""
+    try:
+        with Image.open(image_path) as img:
+            img = ImageOps.exif_transpose(img)
+            return img.convert("RGB")
+    except Exception:
+        return None
+
+
+def find_duplicates_phash(
+    records: list[PhotoRecord],
+    max_distance: int = config.PHASH_MAX_DISTANCE,
+    hash_size: int = config.PHASH_HASH_SIZE,
+    progress_callback: Optional[Callable[[int, int, str], None]] = None,
+    cancel_check: Optional[Callable[[], bool]] = None,
+    pause_check: Optional[Callable[[], bool]] = None,
+    cache_manager: Optional["CacheManager"] = None,
+    input_dir: Optional[Path | str] = None,
+    on_item_classified: Optional[Callable[[PhotoRecord], None]] = None,
+) -> tuple[list[PhotoRecord], list[PhotoRecord]]:
+    """Detect duplicate/near-duplicate photos using perceptual hashing (pHash)."""
+    unique_records: list[PhotoRecord] = []
+    unique_hashes: list[imagehash.ImageHash] = []
+    duplicates: list[PhotoRecord] = []
+
+    total = len(records)
+    for idx, rec in enumerate(records, start=1):
+        if pause_check and pause_check():
+            break
+        if cancel_check and cancel_check():
+            break
+
+        phash_obj: Optional[imagehash.ImageHash] = None
+        tag = ""
+
+        # Check SQLite cache for precomputed pHash
+        if cache_manager is not None and input_dir is not None and rec.file_size > 0:
+            cached_row = cache_manager.get_cached_photo_row(
+                input_dir, rec.path, rec.file_size, rec.mtime_ns
+            )
+            if cached_row and cached_row.get("phash"):
+                try:
+                    phash_obj = imagehash.hex_to_hash(str(cached_row["phash"]))
+                    rec.phash = str(cached_row["phash"])
+                    rec.phash_cached = True
+                    tag = "[Cached] "
+                except Exception:
+                    phash_obj = None
+
+        if phash_obj is None:
+            img = _open_rgb_image(rec.path)
+            if img is None:
+                unique_records.append(rec)
+                unique_hashes.append(imagehash.ImageHash(np.zeros((hash_size, hash_size), dtype=bool)))
+                continue
+            phash_obj = imagehash.phash(img, hash_size=hash_size)
+            rec.phash = str(phash_obj)
+            rec.phash_cached = False
+            if cache_manager is not None and input_dir is not None:
+                cache_manager.save_phash(input_dir, rec)
+
+        matched_index: Optional[int] = None
+        matched_dist: int = max_distance + 1
+
+        for u_idx, existing_hash in enumerate(unique_hashes):
+            dist = int(phash_obj - existing_hash)
+            if dist <= max_distance and dist < matched_dist:
+                matched_dist = dist
+                matched_index = u_idx
+
+        if matched_index is not None:
+            existing_rec = unique_records[matched_index]
+            rec_rank = (rec.effective_sharpness, rec.width * rec.height)
+            existing_rank = (existing_rec.effective_sharpness, existing_rec.width * existing_rec.height)
+
+            if rec_rank > existing_rank:
+                unique_records[matched_index] = rec
+                unique_hashes[matched_index] = phash_obj
+                existing_rec.is_duplicate = True
+                existing_rec.duplicate_of = rec.path
+                existing_rec.phash_distance = matched_dist
+                existing_rec.category = config.FOLDER_DUPLICATES
+                duplicates.append(existing_rec)
+                if on_item_classified:
+                    on_item_classified(existing_rec)
+            else:
+                rec.is_duplicate = True
+                rec.duplicate_of = existing_rec.path
+                rec.phash_distance = matched_dist
+                rec.category = config.FOLDER_DUPLICATES
+                duplicates.append(rec)
+                if on_item_classified:
+                    on_item_classified(rec)
+        else:
+            unique_records.append(rec)
+            unique_hashes.append(phash_obj)
+
+        if progress_callback:
+            progress_callback(
+                idx,
+                max(1, total),
+                f"{tag}Duplicate check pHash ({idx}/{total}): {rec.path.name}",
+            )
+
+        if pause_check and pause_check():
+            break
+        if cancel_check and cancel_check():
+            break
+
+    unique_records.sort(key=lambda r: (r.captured_at, r.path.name.lower()))
+    return unique_records, duplicates
+
+
+class SigLIPSetGrouper:
+    """Groups continuous/burst photos using SigLIP visual embeddings and capture time gap."""
+
+    def __init__(
+        self,
+        model_name: str = config.SIGLIP_MODEL_NAME,
+        similarity_threshold: float = config.SIMILARITY_THRESHOLD,
+        max_time_gap_seconds: float = config.MAX_TIME_GAP_SECONDS,
+        batch_size: Optional[int] = None,
+        embed_fn: Optional[Callable[[list[Path]], np.ndarray]] = None,
+    ) -> None:
+        self.model_name = model_name
+        self.similarity_threshold = float(similarity_threshold)
+        self.max_time_gap_seconds = float(max_time_gap_seconds)
+        self._explicit_batch_size = max(1, int(batch_size)) if batch_size is not None else None
+        self._embed_fn = embed_fn
+
+        self._processor = None
+        self._model = None
+        self._device = None
+
+    def _effective_batch_size(self) -> int:
+        if self._explicit_batch_size is not None:
+            return self._explicit_batch_size
+        if self._device is not None and self._device.type == "cuda":
+            return config.SIGLIP_BATCH_SIZE_GPU
+        return config.SIGLIP_BATCH_SIZE_CPU
+
+    def _load_model(self, status_callback: Optional[Callable[[str], None]] = None) -> None:
+        """Lazily load SigLIP processor and model."""
+        if self._model is not None and self._processor is not None:
+            return
+
+        import torch
+        from transformers import AutoModel, AutoProcessor
+
+        self._device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        if status_callback:
+            status_callback(f"Loading SigLIP model ({self.model_name}) on {self._device.type.upper()}...")
+
+        self._processor = AutoProcessor.from_pretrained(self.model_name)
+        self._model = AutoModel.from_pretrained(self.model_name)
+        self._model.to(self._device)
+        self._model.eval()
+
+    def _extract_embeddings(
+        self,
+        records: list[PhotoRecord],
+        progress_callback: Optional[Callable[[int, int, str], None]] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
+        pause_check: Optional[Callable[[], bool]] = None,
+        cache_manager: Optional["CacheManager"] = None,
+        input_dir: Optional[Path | str] = None,
+    ) -> Optional[np.ndarray]:
+        """Extract or reuse cached L2-normalized SigLIP embeddings for all records.
+
+        Returns None if cancelled/stopped mid-way.
+        """
+        total = len(records)
+        if total == 0:
+            return np.zeros((0, 1), dtype=np.float32)
+
+        embeddings_by_idx: list[Optional[np.ndarray]] = [None] * total
+        missing_indices: list[int] = []
+        done_count = 0
+
+        # 1. Load any already-cached SigLIP embeddings from SQLite
+        for i, rec in enumerate(records):
+            if pause_check and pause_check():
+                return None
+            if cancel_check and cancel_check():
+                return None
+
+            cached_vec: Optional[np.ndarray] = None
+            if cache_manager is not None and input_dir is not None and rec.file_size > 0:
+                cached_vec = cache_manager.get_embedding(input_dir, rec, self.model_name)
+
+            if cached_vec is not None:
+                norm = float(np.linalg.norm(cached_vec))
+                if norm > 0:
+                    cached_vec = (cached_vec / norm).astype(np.float32)
+                embeddings_by_idx[i] = cached_vec
+                rec.embedding_cached = True
+                done_count += 1
+                if progress_callback:
+                    progress_callback(
+                        done_count,
+                        total,
+                        f"[Cached] Loaded SigLIP embedding ({done_count}/{total}): {rec.path.name}",
+                    )
+            else:
+                rec.embedding_cached = False
+                missing_indices.append(i)
+
+        # 2. Compute embeddings ONLY for photos not yet cached
+        if missing_indices:
+            if self._embed_fn is not None:
+                batch_sz = self._explicit_batch_size or 1
+                for start in range(0, len(missing_indices), batch_sz):
+                    if pause_check and pause_check():
+                        return None
+                    if cancel_check and cancel_check():
+                        return None
+
+                    idxs = missing_indices[start : start + batch_sz]
+                    batch_recs = [records[k] for k in idxs]
+                    raw_embs = np.asarray(self._embed_fn([r.path for r in batch_recs]), dtype=np.float32)
+                    if raw_embs.ndim == 1:
+                        raw_embs = raw_embs.reshape(1, -1)
+                    norms = np.linalg.norm(raw_embs, axis=1, keepdims=True)
+                    norms[norms == 0] = 1.0
+                    normed = (raw_embs / norms).astype(np.float32)
+
+                    for local_j, rec_idx in enumerate(idxs):
+                        vec = normed[local_j]
+                        embeddings_by_idx[rec_idx] = vec
+                        if cache_manager is not None and input_dir is not None:
+                            cache_manager.save_embedding(input_dir, records[rec_idx], vec, self.model_name)
+                        done_count += 1
+                        if progress_callback:
+                            progress_callback(
+                                done_count,
+                                total,
+                                f"Extracting SigLIP embedding ({done_count}/{total}): {records[rec_idx].path.name}",
+                            )
+
+                    if pause_check and pause_check():
+                        return None
+                    if cancel_check and cancel_check():
+                        return None
+            else:
+                import torch
+
+                def _status(msg: str) -> None:
+                    if progress_callback:
+                        progress_callback(done_count, total, msg)
+
+                self._load_model(status_callback=_status)
+                batch_sz = self._effective_batch_size()
+
+                for start in range(0, len(missing_indices), batch_sz):
+                    if pause_check and pause_check():
+                        return None
+                    if cancel_check and cancel_check():
+                        return None
+
+                    idxs = missing_indices[start : start + batch_sz]
+                    batch_recs = [records[k] for k in idxs]
+                    pil_images: list[Image.Image] = []
+                    for rec in batch_recs:
+                        img = _open_rgb_image(rec.path)
+                        if img is None:
+                            img = Image.new("RGB", (224, 224), color=(0, 0, 0))
+                        pil_images.append(img)
+
+                    inputs = self._processor(images=pil_images, return_tensors="pt")
+                    inputs = {k: v.to(self._device) for k, v in inputs.items()}
+
+                    with torch.no_grad():
+                        features = self._model.get_image_features(**inputs)
+                        if not isinstance(features, torch.Tensor):
+                            if hasattr(features, "image_embeds") and features.image_embeds is not None:
+                                features = features.image_embeds
+                            elif hasattr(features, "pooler_output") and features.pooler_output is not None:
+                                features = features.pooler_output
+                            elif hasattr(features, "last_hidden_state"):
+                                features = features.last_hidden_state.mean(dim=1)
+                        features = torch.nn.functional.normalize(features.float(), p=2, dim=-1)
+                        batch_np = features.cpu().numpy().astype(np.float32)
+
+                    for local_j, rec_idx in enumerate(idxs):
+                        vec = batch_np[local_j]
+                        embeddings_by_idx[rec_idx] = vec
+                        if cache_manager is not None and input_dir is not None:
+                            cache_manager.save_embedding(input_dir, records[rec_idx], vec, self.model_name)
+                        done_count += 1
+                        if progress_callback:
+                            progress_callback(
+                                done_count,
+                                total,
+                                f"Extracting SigLIP embedding ({done_count}/{total}): {records[rec_idx].path.name}",
+                            )
+
+                    if pause_check and pause_check():
+                        return None
+                    if cancel_check and cancel_check():
+                        return None
+
+        if any(e is None for e in embeddings_by_idx):
+            return None
+        return np.vstack([e for e in embeddings_by_idx if e is not None])
+
+    def group_into_sets(
+        self,
+        records: list[PhotoRecord],
+        progress_callback: Optional[Callable[[int, int, str], None]] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
+        pause_check: Optional[Callable[[], bool]] = None,
+        cache_manager: Optional["CacheManager"] = None,
+        input_dir: Optional[Path | str] = None,
+    ) -> list[PhotoSet]:
+        """Group chronologically ordered photos into burst sets using time gap + SigLIP similarity."""
+        if not records:
+            return []
+
+        ordered = sorted(records, key=lambda r: (r.captured_at, r.path.name.lower()))
+        embeddings = self._extract_embeddings(
+            ordered,
+            progress_callback=progress_callback,
+            cancel_check=cancel_check,
+            pause_check=pause_check,
+            cache_manager=cache_manager,
+            input_dir=input_dir,
+        )
+        if embeddings is None or len(embeddings) != len(ordered):
+            return []
+
+        sets: list[PhotoSet] = []
+        current_photos: list[PhotoRecord] = [ordered[0]]
+        current_embs: list[np.ndarray] = [embeddings[0]]
+        current_sims: list[float] = [1.0]
+        ordered[0].similarity_to_best = 1.0
+
+        def _finalize_set(set_idx: int) -> PhotoSet:
+            pset = PhotoSet(
+                set_id=set_idx,
+                photos=list(current_photos),
+                avg_similarity=float(np.mean(current_sims)) if current_sims else 1.0,
+            )
+            for p in pset.photos:
+                p.set_id = set_idx
+            return pset
+
+        set_counter = 1
+        for i in range(1, len(ordered)):
+            if pause_check and pause_check():
+                return []
+            if cancel_check and cancel_check():
+                return []
+
+            prev_photo = current_photos[-1]
+            curr_photo = ordered[i]
+            time_gap = abs((curr_photo.captured_at - prev_photo.captured_at).total_seconds())
+
+            prev_sim = float(np.dot(embeddings[i], current_embs[-1]))
+            mean_emb = np.mean(current_embs, axis=0)
+            mean_norm = float(np.linalg.norm(mean_emb))
+            mean_sim = float(np.dot(embeddings[i], mean_emb / mean_norm)) if mean_norm > 0 else prev_sim
+            similarity = max(prev_sim, mean_sim)
+
+            if time_gap <= self.max_time_gap_seconds and similarity >= self.similarity_threshold:
+                curr_photo.similarity_to_best = round(similarity, 4)
+                current_photos.append(curr_photo)
+                current_embs.append(embeddings[i])
+                current_sims.append(similarity)
+            else:
+                sets.append(_finalize_set(set_counter))
+                set_counter += 1
+                curr_photo.similarity_to_best = 1.0
+                current_photos = [curr_photo]
+                current_embs = [embeddings[i]]
+                current_sims = [1.0]
+
+        if current_photos:
+            sets.append(_finalize_set(set_counter))
+
+        return sets

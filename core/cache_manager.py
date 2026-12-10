@@ -1,0 +1,985 @@
+"""SQLite-backed Cache & Checkpoint manager for PhotoOrganizerAI."""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+import threading
+from datetime import datetime
+from pathlib import Path
+from typing import Optional
+
+import numpy as np
+
+import config
+from core.models import PhotoRecord, ResumeSummary, ScanSession, SessionFileRecord
+
+
+def normalize_path_key(path: Path | str) -> str:
+    """Return a canonical, case-normalized absolute path string for SQLite keys."""
+    return os.path.normcase(str(Path(path).resolve()))
+
+
+def _now_iso() -> str:
+    return datetime.now().isoformat(timespec="seconds")
+
+
+class CacheManager:
+    """Thread-safe SQLite cache storing per-photo analysis, SigLIP embeddings, and job checkpoints."""
+
+    def __init__(self, db_path: Path | str = config.CACHE_DB_PATH) -> None:
+        self.db_path = Path(db_path).resolve()
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(
+            str(self.db_path),
+            timeout=30.0,
+            check_same_thread=False,
+        )
+        self._conn.row_factory = sqlite3.Row
+        self._init_db()
+
+    def _init_db(self) -> None:
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute("PRAGMA journal_mode=WAL;")
+            cur.execute("PRAGMA synchronous=NORMAL;")
+            cur.execute("PRAGMA temp_store=MEMORY;")
+            cur.execute("PRAGMA foreign_keys=ON;")
+
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS photo_cache (
+                    input_dir TEXT NOT NULL,
+                    file_path TEXT NOT NULL,
+                    file_size INTEGER NOT NULL,
+                    mtime_ns INTEGER NOT NULL,
+                    captured_at TEXT,
+                    timestamp_source TEXT,
+                    width INTEGER DEFAULT 0,
+                    height INTEGER DEFAULT 0,
+                    blur_done INTEGER DEFAULT 0,
+                    laplacian_var REAL,
+                    face_laplacian_var REAL,
+                    effective_sharpness REAL,
+                    faces_detected INTEGER DEFAULT 0,
+                    eyes_closed INTEGER DEFAULT 0,
+                    eye_blink_score REAL,
+                    phash TEXT,
+                    siglip_embedding BLOB,
+                    embedding_dim INTEGER,
+                    embedding_model TEXT,
+                    quality_score REAL,
+                    exposure_score REAL,
+                    contrast_score REAL,
+                    category TEXT,
+                    reject_reason TEXT,
+                    destination_path TEXT,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (input_dir, file_path)
+                );
+                """
+            )
+            cur.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_photo_cache_input_dir
+                ON photo_cache (input_dir);
+                """
+            )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS job_checkpoints (
+                    input_dir TEXT PRIMARY KEY,
+                    output_dir TEXT,
+                    blur_threshold REAL,
+                    mode TEXT,
+                    status TEXT NOT NULL,
+                    last_stage TEXT,
+                    total_files INTEGER DEFAULT 0,
+                    processed_files INTEGER DEFAULT 0,
+                    updated_at TEXT NOT NULL
+                );
+                """
+            )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS scan_sessions (
+                    session_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp TEXT NOT NULL,
+                    input_folder TEXT NOT NULL,
+                    output_folder TEXT NOT NULL,
+                    tasks_run TEXT NOT NULL,
+                    mode TEXT NOT NULL,
+                    total_files INTEGER DEFAULT 0,
+                    best_count INTEGER DEFAULT 0,
+                    set_count INTEGER DEFAULT 0,
+                    duplicate_count INTEGER DEFAULT 0,
+                    blurry_count INTEGER DEFAULT 0,
+                    status TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                """
+            )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS scan_session_files (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session_id INTEGER NOT NULL,
+                    original_filename TEXT NOT NULL,
+                    original_path TEXT NOT NULL,
+                    destination_path TEXT DEFAULT '',
+                    category TEXT NOT NULL,
+                    blur_score REAL DEFAULT 0.0,
+                    set_group_id INTEGER,
+                    scanned_at TEXT NOT NULL,
+                    UNIQUE(session_id, original_path),
+                    FOREIGN KEY (session_id) REFERENCES scan_sessions(session_id) ON DELETE CASCADE
+                );
+                """
+            )
+            cur.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_scan_session_files_session
+                ON scan_session_files (session_id);
+                """
+            )
+            cur.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_scan_session_files_filename
+                ON scan_session_files (original_filename);
+                """
+            )
+            cur.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_scan_session_files_category
+                ON scan_session_files (category);
+                """
+            )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS trash_items (
+                    trash_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    original_filename TEXT NOT NULL,
+                    original_path TEXT NOT NULL,
+                    trash_path TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    file_size INTEGER DEFAULT 0,
+                    trashed_at TEXT NOT NULL,
+                    expires_at TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'trashed'
+                );
+                """
+            )
+            cur.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_trash_items_status
+                ON trash_items (status);
+                """
+            )
+            self._conn.commit()
+
+    def close(self) -> None:
+        """Flush and close the SQLite connection cleanly."""
+        with self._lock:
+            try:
+                self._conn.commit()
+                self._conn.close()
+            except Exception:
+                pass
+
+    def flush(self) -> None:
+        """Force commit and WAL checkpoint so state is durable if app exits."""
+        with self._lock:
+            try:
+                self._conn.commit()
+                self._conn.execute("PRAGMA wal_checkpoint(PASSIVE);")
+            except Exception:
+                pass
+
+    def __enter__(self) -> "CacheManager":
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb) -> None:
+        self.close()
+
+    # ------------------------------------------------------------------
+    # Per-Photo Cache Operations
+    # ------------------------------------------------------------------
+    def get_cached_photo_row(
+        self,
+        input_dir: Path | str,
+        file_path: Path | str,
+        file_size: int,
+        mtime_ns: int,
+    ) -> Optional[dict]:
+        """Return cached row dict if (input_dir, file_path, file_size, mtime_ns) match."""
+        in_key = normalize_path_key(input_dir)
+        file_key = normalize_path_key(file_path)
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT * FROM photo_cache
+                WHERE input_dir = ? AND file_path = ?
+                """,
+                (in_key, file_key),
+            ).fetchone()
+            if row is None:
+                return None
+            if int(row["file_size"]) != int(file_size) or int(row["mtime_ns"]) != int(mtime_ns):
+                return None
+            return dict(row)
+
+    def upsert_scan_metadata(self, input_dir: Path | str, record: PhotoRecord) -> None:
+        """Save/refresh scanned EXIF metadata; resets stale analysis if size/mtime changed."""
+        in_key = normalize_path_key(input_dir)
+        file_key = normalize_path_key(record.path)
+        now = _now_iso()
+
+        with self._lock:
+            existing = self._conn.execute(
+                "SELECT file_size, mtime_ns FROM photo_cache WHERE input_dir = ? AND file_path = ?",
+                (in_key, file_key),
+            ).fetchone()
+
+            if existing is not None and (
+                int(existing["file_size"]) != int(record.file_size)
+                or int(existing["mtime_ns"]) != int(record.mtime_ns)
+            ):
+                # File changed on disk -> drop stale analysis row
+                self._conn.execute(
+                    "DELETE FROM photo_cache WHERE input_dir = ? AND file_path = ?",
+                    (in_key, file_key),
+                )
+
+            self._conn.execute(
+                """
+                INSERT INTO photo_cache (
+                    input_dir, file_path, file_size, mtime_ns,
+                    captured_at, timestamp_source, width, height, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(input_dir, file_path) DO UPDATE SET
+                    captured_at = excluded.captured_at,
+                    timestamp_source = excluded.timestamp_source,
+                    width = excluded.width,
+                    height = excluded.height,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    in_key,
+                    file_key,
+                    int(record.file_size),
+                    int(record.mtime_ns),
+                    record.captured_at.isoformat(),
+                    record.timestamp_source,
+                    int(record.width),
+                    int(record.height),
+                    now,
+                ),
+            )
+            self._conn.commit()
+
+    def save_blur_result(self, input_dir: Path | str, record: PhotoRecord) -> None:
+        """Immediately persist blur & eye detection results for a photo."""
+        in_key = normalize_path_key(input_dir)
+        file_key = normalize_path_key(record.path)
+        now = _now_iso()
+
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO photo_cache (
+                    input_dir, file_path, file_size, mtime_ns,
+                    captured_at, timestamp_source, width, height,
+                    blur_done, laplacian_var, face_laplacian_var, effective_sharpness,
+                    faces_detected, eyes_closed, eye_blink_score,
+                    category, reject_reason, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(input_dir, file_path) DO UPDATE SET
+                    file_size = excluded.file_size,
+                    mtime_ns = excluded.mtime_ns,
+                    blur_done = 1,
+                    laplacian_var = excluded.laplacian_var,
+                    face_laplacian_var = excluded.face_laplacian_var,
+                    effective_sharpness = excluded.effective_sharpness,
+                    faces_detected = excluded.faces_detected,
+                    eyes_closed = excluded.eyes_closed,
+                    eye_blink_score = excluded.eye_blink_score,
+                    category = CASE
+                        WHEN excluded.category != '' THEN excluded.category
+                        WHEN photo_cache.category = ? THEN ''
+                        ELSE photo_cache.category
+                    END,
+                    reject_reason = excluded.reject_reason,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    in_key,
+                    file_key,
+                    int(record.file_size),
+                    int(record.mtime_ns),
+                    record.captured_at.isoformat(),
+                    record.timestamp_source,
+                    int(record.width),
+                    int(record.height),
+                    float(record.laplacian_var),
+                    float(record.face_laplacian_var) if record.face_laplacian_var is not None else None,
+                    float(record.effective_sharpness),
+                    int(record.faces_detected),
+                    1 if record.eyes_closed else 0,
+                    float(record.eye_blink_score) if record.eye_blink_score is not None else None,
+                    record.category or "",
+                    record.reject_reason or "",
+                    now,
+                    config.FOLDER_BLURRY_OR_CLOSED_EYES,
+                ),
+            )
+            self._conn.commit()
+
+    def save_phash(self, input_dir: Path | str, record: PhotoRecord) -> None:
+        """Immediately persist perceptual hash (pHash) for a photo."""
+        if not record.phash:
+            return
+        in_key = normalize_path_key(input_dir)
+        file_key = normalize_path_key(record.path)
+        now = _now_iso()
+
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO photo_cache (
+                    input_dir, file_path, file_size, mtime_ns,
+                    captured_at, timestamp_source, width, height,
+                    phash, category, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(input_dir, file_path) DO UPDATE SET
+                    phash = excluded.phash,
+                    category = CASE
+                        WHEN excluded.category != '' THEN excluded.category
+                        ELSE photo_cache.category
+                    END,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    in_key,
+                    file_key,
+                    int(record.file_size),
+                    int(record.mtime_ns),
+                    record.captured_at.isoformat(),
+                    record.timestamp_source,
+                    int(record.width),
+                    int(record.height),
+                    record.phash,
+                    record.category or "",
+                    now,
+                ),
+            )
+            self._conn.commit()
+
+    def save_embedding(
+        self,
+        input_dir: Path | str,
+        record: PhotoRecord,
+        embedding: np.ndarray,
+        model_name: str,
+    ) -> None:
+        """Immediately persist a float32 SigLIP vector embedding BLOB for a photo."""
+        vec = np.asarray(embedding, dtype=np.float32).ravel()
+        blob = vec.tobytes()
+        dim = int(vec.shape[0])
+        in_key = normalize_path_key(input_dir)
+        file_key = normalize_path_key(record.path)
+        now = _now_iso()
+
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO photo_cache (
+                    input_dir, file_path, file_size, mtime_ns,
+                    captured_at, timestamp_source, width, height,
+                    siglip_embedding, embedding_dim, embedding_model, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(input_dir, file_path) DO UPDATE SET
+                    siglip_embedding = excluded.siglip_embedding,
+                    embedding_dim = excluded.embedding_dim,
+                    embedding_model = excluded.embedding_model,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    in_key,
+                    file_key,
+                    int(record.file_size),
+                    int(record.mtime_ns),
+                    record.captured_at.isoformat(),
+                    record.timestamp_source,
+                    int(record.width),
+                    int(record.height),
+                    sqlite3.Binary(blob),
+                    dim,
+                    model_name,
+                    now,
+                ),
+            )
+            self._conn.commit()
+
+    def get_embedding(
+        self,
+        input_dir: Path | str,
+        record: PhotoRecord,
+        model_name: str,
+    ) -> Optional[np.ndarray]:
+        """Retrieve a valid cached float32 SigLIP embedding if present and matching fingerprint."""
+        row = self.get_cached_photo_row(input_dir, record.path, record.file_size, record.mtime_ns)
+        if row is None:
+            return None
+        blob = row.get("siglip_embedding")
+        dim = row.get("embedding_dim")
+        cached_model = row.get("embedding_model")
+        if blob is None or not dim or cached_model != model_name:
+            return None
+        vec = np.frombuffer(blob, dtype=np.float32).copy()
+        if vec.shape[0] != int(dim):
+            return None
+        return vec
+
+    def save_duplicate_status(self, input_dir: Path | str, record: PhotoRecord) -> None:
+        """Persist duplicate classification status (3_Duplicates or clear stale duplicate flag)."""
+        in_key = normalize_path_key(input_dir)
+        file_key = normalize_path_key(record.path)
+        now = _now_iso()
+        new_category = config.FOLDER_DUPLICATES if record.is_duplicate else ""
+
+        with self._lock:
+            self._conn.execute(
+                """
+                UPDATE photo_cache
+                SET category = CASE
+                        WHEN ? != '' THEN ?
+                        WHEN category = ? THEN ''
+                        ELSE category
+                    END,
+                    updated_at = ?
+                WHERE input_dir = ? AND file_path = ?
+                """,
+                (
+                    new_category,
+                    new_category,
+                    config.FOLDER_DUPLICATES,
+                    now,
+                    in_key,
+                    file_key,
+                ),
+            )
+            self._conn.commit()
+
+    def hydrate_cached_measurements(
+        self,
+        input_dir: Path | str,
+        record: PhotoRecord,
+    ) -> Optional[dict]:
+        """Load cached blur/sharpness/category fields onto record if valid in SQLite.
+
+        Returns the cached row dict (or None if missing/stale).
+        """
+        if record.file_size <= 0:
+            return None
+        row = self.get_cached_photo_row(input_dir, record.path, record.file_size, record.mtime_ns)
+        if row is None:
+            return None
+
+        if int(row.get("blur_done") or 0) == 1:
+            record.laplacian_var = float(row.get("laplacian_var") or 0.0)
+            face_lap = row.get("face_laplacian_var")
+            record.face_laplacian_var = float(face_lap) if face_lap is not None else None
+            record.effective_sharpness = float(row.get("effective_sharpness") or record.laplacian_var)
+            record.faces_detected = int(row.get("faces_detected") or 0)
+            record.eyes_closed = bool(row.get("eyes_closed") or 0)
+            blink = row.get("eye_blink_score")
+            record.eye_blink_score = float(blink) if blink is not None else None
+            record.blur_cached = True
+
+        if row.get("phash"):
+            record.phash = str(row["phash"])
+            record.phash_cached = True
+
+        cached_cat = str(row.get("category") or "")
+        if cached_cat:
+            record.category = cached_cat
+            if cached_cat == config.FOLDER_BLURRY_OR_CLOSED_EYES:
+                record.is_blurry_or_closed_eyes = True
+            elif cached_cat == config.FOLDER_DUPLICATES:
+                record.is_duplicate = True
+        if row.get("reject_reason"):
+            record.reject_reason = str(row["reject_reason"])
+        return row
+
+    def save_final_classification(self, input_dir: Path | str, record: PhotoRecord) -> None:
+        """Persist final quality score, category, and destination path for a photo."""
+        in_key = normalize_path_key(input_dir)
+        file_key = normalize_path_key(record.path)
+        now = _now_iso()
+        dest_str = str(record.destination_path) if record.destination_path else None
+
+        with self._lock:
+            self._conn.execute(
+                """
+                UPDATE photo_cache
+                SET quality_score = ?,
+                    exposure_score = ?,
+                    contrast_score = ?,
+                    category = ?,
+                    reject_reason = ?,
+                    destination_path = COALESCE(?, destination_path),
+                    updated_at = ?
+                WHERE input_dir = ? AND file_path = ?
+                """,
+                (
+                    float(record.quality_score),
+                    float(record.exposure_score),
+                    float(record.contrast_score),
+                    record.category or "",
+                    record.reject_reason or "",
+                    dest_str,
+                    now,
+                    in_key,
+                    file_key,
+                ),
+            )
+            self._conn.commit()
+
+    # ------------------------------------------------------------------
+    # Job Checkpoints & Resume Summary
+    # ------------------------------------------------------------------
+    def update_checkpoint(
+        self,
+        input_dir: Path | str,
+        output_dir: Path | str,
+        blur_threshold: float,
+        mode: str,
+        status: str,
+        last_stage: str,
+        total_files: int,
+        processed_files: int,
+    ) -> None:
+        """Upsert the job-level checkpoint state and commit immediately."""
+        in_key = normalize_path_key(input_dir)
+        out_str = str(Path(output_dir).resolve()) if output_dir else ""
+        now = _now_iso()
+
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO job_checkpoints (
+                    input_dir, output_dir, blur_threshold, mode,
+                    status, last_stage, total_files, processed_files, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(input_dir) DO UPDATE SET
+                    output_dir = excluded.output_dir,
+                    blur_threshold = excluded.blur_threshold,
+                    mode = excluded.mode,
+                    status = excluded.status,
+                    last_stage = excluded.last_stage,
+                    total_files = excluded.total_files,
+                    processed_files = excluded.processed_files,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    in_key,
+                    out_str,
+                    float(blur_threshold),
+                    mode,
+                    status,
+                    last_stage,
+                    int(total_files),
+                    int(processed_files),
+                    now,
+                ),
+            )
+            self._conn.commit()
+
+    def get_resume_summary(self, input_dir: Path | str) -> ResumeSummary:
+        """Inspect cached progress & job checkpoint for the given input directory."""
+        if not input_dir:
+            return ResumeSummary()
+        try:
+            in_key = normalize_path_key(input_dir)
+        except Exception:
+            return ResumeSummary()
+
+        with self._lock:
+            counts = self._conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS total_cached,
+                    SUM(CASE WHEN blur_done = 1 THEN 1 ELSE 0 END) AS blur_done,
+                    SUM(CASE WHEN phash IS NOT NULL AND phash != '' THEN 1 ELSE 0 END) AS phash_done,
+                    SUM(CASE WHEN siglip_embedding IS NOT NULL THEN 1 ELSE 0 END) AS emb_done,
+                    SUM(CASE WHEN destination_path IS NOT NULL AND destination_path != '' THEN 1 ELSE 0 END) AS org_done
+                FROM photo_cache
+                WHERE input_dir = ?
+                """,
+                (in_key,),
+            ).fetchone()
+
+            cp = self._conn.execute(
+                "SELECT * FROM job_checkpoints WHERE input_dir = ?",
+                (in_key,),
+            ).fetchone()
+
+        total_cached = int(counts["total_cached"] or 0) if counts else 0
+        blur_done = int(counts["blur_done"] or 0) if counts else 0
+        phash_done = int(counts["phash_done"] or 0) if counts else 0
+        emb_done = int(counts["emb_done"] or 0) if counts else 0
+        org_done = int(counts["org_done"] or 0) if counts else 0
+
+        status = str(cp["status"]) if cp else ("paused" if total_cached > 0 else "none")
+        last_stage = str(cp["last_stage"] or "") if cp else ""
+        total_files = int(cp["total_files"] or total_cached) if cp else total_cached
+        output_dir = str(cp["output_dir"] or "") if cp else ""
+        updated_at = str(cp["updated_at"] or "") if cp else ""
+
+        has_cache = total_cached > 0 or (cp is not None)
+        is_unfinished = has_cache and status in ("running", "paused", "stopped")
+
+        return ResumeSummary(
+            has_cache=has_cache,
+            is_unfinished=is_unfinished,
+            cached_count=max(blur_done, total_cached),
+            blur_done_count=blur_done,
+            phash_done_count=phash_done,
+            embedding_done_count=emb_done,
+            organized_count=org_done,
+            total_files=total_files,
+            status=status,
+            last_stage=last_stage,
+            output_dir=output_dir,
+            updated_at=updated_at,
+        )
+
+    def clear_cache(self, input_dir: Optional[Path | str] = None) -> int:
+        """Clear cached photos and checkpoints for a specific input_dir, or all if None.
+
+        Returns the number of photo_cache rows deleted.
+        """
+        with self._lock:
+            if input_dir is not None and str(input_dir).strip():
+                in_key = normalize_path_key(input_dir)
+                cur = self._conn.execute("DELETE FROM photo_cache WHERE input_dir = ?", (in_key,))
+                deleted = cur.rowcount
+                self._conn.execute("DELETE FROM job_checkpoints WHERE input_dir = ?", (in_key,))
+            else:
+                cur = self._conn.execute("DELETE FROM photo_cache")
+                deleted = cur.rowcount
+                self._conn.execute("DELETE FROM job_checkpoints")
+            self._conn.commit()
+            return int(deleted if deleted is not None and deleted >= 0 else 0)
+
+    # ------------------------------------------------------------------
+    # Scan Sessions & Per-File History / Search
+    # ------------------------------------------------------------------
+    def create_scan_session(
+        self,
+        input_folder: Path | str,
+        output_folder: Path | str,
+        tasks_run: str,
+        mode: str,
+        total_files: int = 0,
+        status: str = "Running",
+    ) -> int:
+        """Create a new scan_sessions entry and return its session_id."""
+        now = _now_iso()
+        in_str = str(Path(input_folder).resolve()) if input_folder else ""
+        out_str = str(Path(output_folder).resolve()) if output_folder else ""
+        mode_display = "Move" if mode.strip().lower() == "move" else "Copy"
+
+        with self._lock:
+            cur = self._conn.execute(
+                """
+                INSERT INTO scan_sessions (
+                    timestamp, input_folder, output_folder, tasks_run, mode,
+                    total_files, best_count, set_count, duplicate_count, blurry_count,
+                    status, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0, 0, ?, ?)
+                """,
+                (now, in_str, out_str, tasks_run, mode_display, int(total_files), status, now),
+            )
+            self._conn.commit()
+            return int(cur.lastrowid)
+
+    def update_scan_session(
+        self,
+        session_id: int,
+        status: Optional[str] = None,
+        total_files: Optional[int] = None,
+        best_count: Optional[int] = None,
+        set_count: Optional[int] = None,
+        duplicate_count: Optional[int] = None,
+        blurry_count: Optional[int] = None,
+    ) -> None:
+        """Update counts and status of an existing scan_sessions row."""
+        now = _now_iso()
+        updates: list[str] = ["updated_at = ?"]
+        params: list[object] = [now]
+
+        if status is not None:
+            updates.append("status = ?")
+            params.append(status)
+        if total_files is not None:
+            updates.append("total_files = ?")
+            params.append(int(total_files))
+        if best_count is not None:
+            updates.append("best_count = ?")
+            params.append(int(best_count))
+        if set_count is not None:
+            updates.append("set_count = ?")
+            params.append(int(set_count))
+        if duplicate_count is not None:
+            updates.append("duplicate_count = ?")
+            params.append(int(duplicate_count))
+        if blurry_count is not None:
+            updates.append("blurry_count = ?")
+            params.append(int(blurry_count))
+
+        params.append(int(session_id))
+        with self._lock:
+            self._conn.execute(
+                f"UPDATE scan_sessions SET {', '.join(updates)} WHERE session_id = ?",
+                tuple(params),
+            )
+            self._conn.commit()
+
+    def upsert_session_files(
+        self,
+        session_id: int,
+        records: list[PhotoRecord],
+        default_category: str = "Passed",
+    ) -> None:
+        """Batch-upsert file results linked to session_id into scan_session_files."""
+        if not records:
+            return
+        now = _now_iso()
+        rows: list[tuple] = []
+        for rec in records:
+            orig_path = str(rec.path.resolve()) if rec.path else ""
+            orig_name = rec.path.name if rec.path else ""
+            dest_path = str(rec.destination_path) if rec.destination_path else ""
+            cat = rec.category if rec.category else default_category
+            blur_score = float(rec.effective_sharpness or rec.laplacian_var or 0.0)
+            set_gid = int(rec.set_id) if rec.set_id is not None else None
+            rows.append((int(session_id), orig_name, orig_path, dest_path, cat, blur_score, set_gid, now))
+
+        with self._lock:
+            self._conn.executemany(
+                """
+                INSERT INTO scan_session_files (
+                    session_id, original_filename, original_path, destination_path,
+                    category, blur_score, set_group_id, scanned_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(session_id, original_path) DO UPDATE SET
+                    original_filename = excluded.original_filename,
+                    destination_path = CASE
+                        WHEN excluded.destination_path != '' THEN excluded.destination_path
+                        ELSE scan_session_files.destination_path
+                    END,
+                    category = excluded.category,
+                    blur_score = CASE
+                        WHEN excluded.blur_score > 0 THEN excluded.blur_score
+                        ELSE scan_session_files.blur_score
+                    END,
+                    set_group_id = COALESCE(excluded.set_group_id, scan_session_files.set_group_id),
+                    scanned_at = excluded.scanned_at
+                """,
+                rows,
+            )
+            self._conn.commit()
+
+    def list_scan_sessions(self, search_query: str = "", limit: int = 200) -> list[ScanSession]:
+        """Return historical scan sessions ordered newest first, optionally filtered by query."""
+        q = search_query.strip()
+        with self._lock:
+            if q:
+                pattern = f"%{q}%"
+                rows = self._conn.execute(
+                    """
+                    SELECT s.*
+                    FROM scan_sessions s
+                    WHERE s.input_folder LIKE ? COLLATE NOCASE
+                       OR s.output_folder LIKE ? COLLATE NOCASE
+                       OR s.tasks_run LIKE ? COLLATE NOCASE
+                       OR EXISTS (
+                           SELECT 1 FROM scan_session_files f
+                           WHERE f.session_id = s.session_id
+                             AND (
+                                 f.original_filename LIKE ? COLLATE NOCASE
+                                 OR f.original_path LIKE ? COLLATE NOCASE
+                                 OR f.destination_path LIKE ? COLLATE NOCASE
+                             )
+                       )
+                    ORDER BY s.session_id DESC
+                    LIMIT ?
+                    """,
+                    (pattern, pattern, pattern, pattern, pattern, pattern, int(limit)),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM scan_sessions ORDER BY session_id DESC LIMIT ?",
+                    (int(limit),),
+                ).fetchall()
+
+        return [
+            ScanSession(
+                session_id=int(r["session_id"]),
+                timestamp=str(r["timestamp"]),
+                input_folder=str(r["input_folder"]),
+                output_folder=str(r["output_folder"]),
+                tasks_run=str(r["tasks_run"]),
+                mode=str(r["mode"]),
+                total_files=int(r["total_files"] or 0),
+                best_count=int(r["best_count"] or 0),
+                set_count=int(r["set_count"] or 0),
+                duplicate_count=int(r["duplicate_count"] or 0),
+                blurry_count=int(r["blurry_count"] or 0),
+                status=str(r["status"]),
+                updated_at=str(r["updated_at"] or ""),
+            )
+            for r in rows
+        ]
+
+    def search_session_files(
+        self,
+        session_id: Optional[int] = None,
+        search_query: str = "",
+        category_filter: str = "ALL",
+        limit: int = 1000,
+    ) -> list[SessionFileRecord]:
+        """Search per-file scan history by session, filename/folder query, and category."""
+        clauses: list[str] = []
+        params: list[object] = []
+
+        if session_id is not None:
+            clauses.append("f.session_id = ?")
+            params.append(int(session_id))
+
+        cat = (category_filter or "ALL").strip()
+        if cat and cat.upper() != "ALL":
+            clauses.append("f.category = ?")
+            params.append(cat)
+
+        q = search_query.strip()
+        if q:
+            pattern = f"%{q}%"
+            clauses.append(
+                "(f.original_filename LIKE ? COLLATE NOCASE "
+                "OR f.original_path LIKE ? COLLATE NOCASE "
+                "OR f.destination_path LIKE ? COLLATE NOCASE "
+                "OR s.input_folder LIKE ? COLLATE NOCASE "
+                "OR s.output_folder LIKE ? COLLATE NOCASE)"
+            )
+            params.extend([pattern, pattern, pattern, pattern, pattern])
+
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(int(limit))
+
+        with self._lock:
+            rows = self._conn.execute(
+                f"""
+                SELECT f.*, s.input_folder AS session_input_folder
+                FROM scan_session_files f
+                JOIN scan_sessions s ON f.session_id = s.session_id
+                {where_sql}
+                ORDER BY f.session_id DESC, f.id ASC
+                LIMIT ?
+                """,
+                tuple(params),
+            ).fetchall()
+
+        return [
+            SessionFileRecord(
+                id=int(r["id"]),
+                session_id=int(r["session_id"]),
+                original_filename=str(r["original_filename"]),
+                original_path=str(r["original_path"]),
+                destination_path=str(r["destination_path"] or ""),
+                category=str(r["category"]),
+                blur_score=float(r["blur_score"] or 0.0),
+                set_group_id=int(r["set_group_id"]) if r["set_group_id"] is not None else None,
+                scanned_at=str(r["scanned_at"]),
+                input_folder=str(r["session_input_folder"] or ""),
+            )
+            for r in rows
+        ]
+
+    # ------------------------------------------------------------------
+    # Trash Table Helpers (used by core/trash_manager.py)
+    # ------------------------------------------------------------------
+    def insert_trash_item(
+        self,
+        original_filename: str,
+        original_path: str,
+        trash_path: str,
+        category: str,
+        file_size: int,
+        trashed_at: str,
+        expires_at: str,
+    ) -> int:
+        with self._lock:
+            cur = self._conn.execute(
+                """
+                INSERT INTO trash_items (
+                    original_filename, original_path, trash_path,
+                    category, file_size, trashed_at, expires_at, status
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'trashed')
+                """,
+                (
+                    original_filename,
+                    original_path,
+                    trash_path,
+                    category,
+                    int(file_size),
+                    trashed_at,
+                    expires_at,
+                ),
+            )
+            self._conn.commit()
+            return int(cur.lastrowid)
+
+    def get_active_trash_rows(self) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM trash_items WHERE status = 'trashed' ORDER BY trashed_at DESC, trash_id DESC"
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_trash_rows_by_ids(self, trash_ids: list[int]) -> list[dict]:
+        if not trash_ids:
+            return []
+        placeholders = ",".join("?" for _ in trash_ids)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM trash_items WHERE status = 'trashed' AND trash_id IN ({placeholders})",
+                tuple(int(i) for i in trash_ids),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def update_trash_item_status(self, trash_id: int, status: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE trash_items SET status = ? WHERE trash_id = ?",
+                (status, int(trash_id)),
+            )
+            self._conn.commit()
+
+    def mark_file_removed(self, original_path: Path | str, new_category: str) -> None:
+        """Remove stale photo_cache entry and mark scan_session_files row as Trashed/Deleted."""
+        norm_key = normalize_path_key(original_path)
+        resolved_str = str(Path(original_path).resolve())
+        with self._lock:
+            self._conn.execute("DELETE FROM photo_cache WHERE file_path = ?", (norm_key,))
+            self._conn.execute(
+                """
+                UPDATE scan_session_files
+                SET category = ?
+                WHERE original_path = ? COLLATE NOCASE
+                """,
+                (new_category, resolved_str),
+            )
+            self._conn.commit()
