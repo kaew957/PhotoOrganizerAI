@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 from pathlib import Path
-from tkinter import messagebox
 from typing import Callable, Optional
 
-import customtkinter as ctk
 from PIL import Image, ImageOps
 
 from core.models import PhotoRecord, TrashItem
 from core.trash_manager import TrashManager, format_bytes
+from core.ui_backend import ctk, messagebox
 
 
 def _best_existing_path(record: PhotoRecord) -> Optional[Path]:

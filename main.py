@@ -7,13 +7,12 @@ import os
 import subprocess
 import threading
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
 from typing import Optional
 
-import customtkinter as ctk
 from PIL import Image, ImageOps
 
 import config
+from core.ui_backend import ctk, filedialog, messagebox, ttk
 from core.cache_manager import CacheManager, normalize_path_key
 from core.models import (
     PhotoRecord,
