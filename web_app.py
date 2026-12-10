@@ -1,0 +1,1558 @@
+"""PhotoOrganizerAI Mobile-First Web App (PWA-style UI for Android & Desktop Browsers).
+
+Runs a lightweight local HTTP server backed directly by PhotoPipeline,
+CacheManager, and TrashManager — no external web framework required.
+"""
+
+from __future__ import annotations
+
+import argparse
+import io
+import json
+import mimetypes
+import os
+import threading
+import time
+from collections import OrderedDict
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Optional
+from urllib.parse import parse_qs, unquote, urlparse
+
+import cv2
+import numpy as np
+from PIL import Image, ImageOps
+
+import config
+from core.cache_manager import CacheManager, normalize_path_key
+from core.models import PhotoRecord, PipelineResult, TaskSelection
+from core.pipeline import PhotoPipeline
+from core.set_grouper import SigLIPSetGrouper
+from core.trash_manager import TrashManager, estimate_records_total_bytes, format_bytes
+
+AUTO_CHECK_CATEGORIES = {
+    config.FOLDER_BLURRY_OR_CLOSED_EYES,
+    config.FOLDER_DUPLICATES,
+}
+
+CATEGORY_META = [
+    {"key": config.FOLDER_BLURRY_OR_CLOSED_EYES, "label": "เบลอ/หลับตา", "short": "เบลอ", "color": "#ef4444", "auto_check": True},
+    {"key": config.FOLDER_DUPLICATES, "label": "รูปซ้ำ", "short": "ซ้ำ", "color": "#f59e0b", "auto_check": True},
+    {"key": config.FOLDER_REVIEW_SETS, "label": "ชุดเดียวกัน", "short": "จัดชุด", "color": "#3b82f6", "auto_check": False},
+    {"key": config.FOLDER_BEST_PICKS, "label": "ภาพที่ดีที่สุด", "short": "Best", "color": "#22c55e", "auto_check": False},
+]
+
+
+def _has_siglip_stack() -> bool:
+    try:
+        import torch  # noqa: F401
+        import transformers  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+def _lightweight_visual_embed(images: list[Image.Image]) -> np.ndarray:
+    """Fast pure-NumPy/OpenCV visual descriptor fallback for mobile when PyTorch is absent."""
+    vecs: list[np.ndarray] = []
+    for img in images:
+        rgb = np.asarray(img.convert("RGB").resize((64, 64), Image.Resampling.BILINEAR), dtype=np.uint8)
+        hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+        # Global HSV histogram (16x8x8 -> 32 bins) + 4x4 downsampled RGB spatial layout (48 dims)
+        h_hist = cv2.calcHist([hsv], [0], None, [16], [0, 180]).flatten()
+        s_hist = cv2.calcHist([hsv], [1], None, [8], [0, 256]).flatten()
+        v_hist = cv2.calcHist([hsv], [2], None, [8], [0, 256]).flatten()
+        spatial = cv2.resize(rgb, (4, 4), interpolation=cv2.INTER_AREA).astype(np.float32).flatten() / 255.0
+        hist = np.concatenate([h_hist, s_hist, v_hist]).astype(np.float32)
+        h_norm = float(np.linalg.norm(hist))
+        if h_norm > 0:
+            hist /= h_norm
+        s_norm = float(np.linalg.norm(spatial))
+        if s_norm > 0:
+            spatial /= s_norm
+        vec = np.concatenate([hist * 0.65, spatial * 0.75]).astype(np.float32)
+        v_norm = float(np.linalg.norm(vec))
+        if v_norm > 0:
+            vec /= v_norm
+        vecs.append(vec)
+    return np.vstack(vecs) if vecs else np.zeros((0, 80), dtype=np.float32)
+
+
+def _discover_quick_folders() -> list[dict[str, Any]]:
+    """Return quick-access photo folders available on Android or Desktop."""
+    candidates: list[tuple[str, Path]] = []
+    android_root = Path("/storage/emulated/0")
+    if android_root.exists():
+        candidates.extend([
+            ("กล้อง (DCIM/Camera)", android_root / "DCIM" / "Camera"),
+            ("ภาพหน้าจอ (Screenshots)", android_root / "DCIM" / "Screenshots"),
+            ("Pictures", android_root / "Pictures"),
+            ("Canon EOS 80D", android_root / "Pictures" / "Canon EOS 80D"),
+            ("LINE", android_root / "Pictures" / "LINE"),
+            ("Instagram", android_root / "Pictures" / "Instagram"),
+            ("Facebook", android_root / "DCIM" / "Facebook"),
+            ("Download", android_root / "Download"),
+            ("Documents", android_root / "Documents"),
+        ])
+    else:
+        home = Path.home()
+        candidates.extend([
+            ("Pictures", home / "Pictures"),
+            ("Downloads", home / "Downloads"),
+            ("Desktop", home / "Desktop"),
+            ("Documents", home / "Documents"),
+        ])
+
+    results: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for label, path in candidates:
+        if not path.exists() or not path.is_dir():
+            continue
+        key = str(path.resolve())
+        if key in seen:
+            continue
+        seen.add(key)
+        count = 0
+        try:
+            for entry in path.iterdir():
+                if entry.is_file() and entry.suffix.lower() in config.SUPPORTED_EXTENSIONS:
+                    count += 1
+                    if count >= 9999:
+                        break
+        except OSError:
+            pass
+        results.append({"label": label, "path": key, "photo_count": count})
+    return results
+
+
+def _default_output_dir() -> str:
+    android_docs = Path("/storage/emulated/0/Documents")
+    if android_docs.exists():
+        return str(android_docs / "PhotoOrganizerAI_Output")
+    return str(config.BASE_DIR / "output")
+
+
+def _record_to_dict(rec: PhotoRecord, checked: bool = False) -> dict[str, Any]:
+    active_path = rec.destination_path if (rec.destination_path and rec.destination_path.exists()) else rec.path
+    return {
+        "key": normalize_path_key(rec.path),
+        "filename": rec.path.name,
+        "path": str(rec.path),
+        "active_path": str(active_path),
+        "destination_path": str(rec.destination_path) if rec.destination_path else "",
+        "category": rec.category,
+        "sharpness": round(float(rec.effective_sharpness or 0.0), 1),
+        "quality_score": round(float(rec.quality_score or 0.0), 2),
+        "file_size": int(rec.file_size or 0),
+        "file_size_fmt": format_bytes(int(rec.file_size or 0)),
+        "width": int(rec.width or 0),
+        "height": int(rec.height or 0),
+        "captured_at": rec.captured_at.strftime("%Y-%m-%d %H:%M") if rec.captured_at else "",
+        "reject_reason": rec.reject_reason or "",
+        "set_id": rec.set_id,
+        "similarity": round(float(rec.similarity_to_best) * 100, 1) if rec.similarity_to_best is not None else None,
+        "checked": checked,
+    }
+
+
+class MobileAppState:
+    """Thread-safe backend state shared across HTTP requests."""
+
+    def __init__(
+        self,
+        cache_db_path: Path | str = config.CACHE_DB_PATH,
+        trash_dir: Path | str = config.TRASH_DIR,
+    ) -> None:
+        self.lock = threading.RLock()
+        self.cache_manager = CacheManager(db_path=cache_db_path)
+        self.trash_manager = TrashManager(self.cache_manager, trash_dir=trash_dir)
+        self.has_siglip = _has_siglip_stack()
+
+        grouper = None if self.has_siglip else SigLIPSetGrouper(
+            batch_size=4,
+            embed_fn=_lightweight_visual_embed,
+        )
+        self.pipeline = PhotoPipeline(cache_manager=self.cache_manager, grouper=grouper)
+
+        self.startup_purge = self.trash_manager.purge_expired()
+
+        # Live job state
+        self.run_state = "idle"  # idle | running | paused | stopping
+        self.progress = 0.0
+        self.status_message = "พร้อมใช้งาน — เลือกโฟลเดอร์รูปภาพแล้วกดเริ่มสแกน"
+        if self.startup_purge.succeeded_count > 0:
+            self.status_message = (
+                f"ล้างไฟล์ในถังขยะที่ครบ {config.TRASH_RETENTION_DAYS} วันอัตโนมัติ "
+                f"{self.startup_purge.succeeded_count} ไฟล์ ({format_bytes(self.startup_purge.bytes_affected)})"
+            )
+        self.counts = {"best": 0, "set": 0, "dup": 0, "blurry": 0}
+        self.last_error = ""
+        self.current_input_dir = ""
+        self.current_output_dir = _default_output_dir()
+        self.worker_thread: Optional[threading.Thread] = None
+
+        # Gallery items keyed by category -> OrderedDict[norm_key, PhotoRecord]
+        self.gallery_items: dict[str, OrderedDict[str, PhotoRecord]] = {
+            c["key"]: OrderedDict() for c in CATEGORY_META
+        }
+        self.checked_keys: dict[str, set[str]] = {
+            c["key"]: set() for c in CATEGORY_META
+        }
+
+        # Small LRU JPEG thumbnail cache
+        self._thumb_cache: OrderedDict[tuple[str, int, int], bytes] = OrderedDict()
+        self._thumb_cache_max = 180
+
+    def get_status_payload(self) -> dict[str, Any]:
+        with self.lock:
+            trash_sum = self.trash_manager.get_trash_summary()
+            resume = (
+                self.cache_manager.get_resume_summary(self.current_input_dir)
+                if self.current_input_dir
+                else None
+            )
+            return {
+                "run_state": self.run_state,
+                "progress": round(self.progress, 4),
+                "status_message": self.status_message,
+                "last_error": self.last_error,
+                "counts": dict(self.counts),
+                "gallery_counts": {k: len(v) for k, v in self.gallery_items.items()},
+                "checked_counts": {k: len(v) for k, v in self.checked_keys.items()},
+                "input_dir": self.current_input_dir,
+                "output_dir": self.current_output_dir,
+                "grouping_engine": "SigLIP AI" if self.has_siglip else "Fast Visual (Mobile)",
+                "trash_summary": {
+                    "item_count": trash_sum.item_count,
+                    "total_bytes": trash_sum.total_bytes,
+                    "total_bytes_fmt": format_bytes(trash_sum.total_bytes),
+                    "min_days_remaining": trash_sum.min_days_remaining,
+                },
+                "resume": {
+                    "has_cache": resume.has_cache,
+                    "is_unfinished": resume.is_unfinished,
+                    "cached_count": resume.cached_count,
+                    "total_files": resume.total_files,
+                    "status": resume.status,
+                } if resume else None,
+            }
+
+    def start_scan(self, params: dict[str, Any]) -> tuple[bool, str]:
+        with self.lock:
+            if self.run_state in ("running", "paused"):
+                return False, "กำลังสแกนอยู่ กรุณารอหรือหยุดงานเดิมก่อน"
+
+            input_dir = str(params.get("input_dir", "")).strip()
+            output_dir = str(params.get("output_dir", "")).strip() or _default_output_dir()
+            if not input_dir or not Path(input_dir).is_dir():
+                return False, "ไม่พบโฟลเดอร์ Input ที่เลือก"
+
+            blur_threshold = float(params.get("blur_threshold", config.DEFAULT_BLUR_THRESHOLD))
+            mode = str(params.get("mode", "copy")).strip().lower()
+            if mode not in ("copy", "move"):
+                mode = "copy"
+
+            tasks = TaskSelection(
+                run_blur=bool(params.get("run_blur", True)),
+                run_duplicates=bool(params.get("run_duplicates", True)),
+                run_grouping=bool(params.get("run_grouping", True)),
+            )
+            if not tasks.any_selected():
+                return False, "กรุณาเลือกอย่างน้อย 1 ขั้นตอนการทำงาน"
+
+            # Reset live state & gallery
+            self.current_input_dir = str(Path(input_dir).resolve())
+            self.current_output_dir = str(Path(output_dir).resolve())
+            self.run_state = "running"
+            self.progress = 0.0
+            self.last_error = ""
+            self.counts = {"best": 0, "set": 0, "dup": 0, "blurry": 0}
+            self.status_message = f"กำลังเริ่มต้น ({tasks.summary_label()})..."
+            for cat in self.gallery_items:
+                self.gallery_items[cat].clear()
+                self.checked_keys[cat].clear()
+
+            def on_progress(frac: float, msg: str) -> None:
+                with self.lock:
+                    self.progress = frac
+                    self.status_message = msg
+
+            def on_counts(best: int, review: int, dup: int, blurry: int) -> None:
+                with self.lock:
+                    self.counts = {"best": best, "set": review, "dup": dup, "blurry": blurry}
+
+            def on_state(st: str, msg: str) -> None:
+                with self.lock:
+                    if st in ("running", "paused"):
+                        self.run_state = st
+                    self.status_message = msg
+
+            def on_item(rec: PhotoRecord) -> None:
+                cat = rec.category
+                if cat not in self.gallery_items:
+                    return
+                key = normalize_path_key(rec.path)
+                with self.lock:
+                    is_new = key not in self.gallery_items[cat]
+                    self.gallery_items[cat][key] = rec
+                    if is_new and cat in AUTO_CHECK_CATEGORIES:
+                        self.checked_keys[cat].add(key)
+
+            def worker() -> None:
+                try:
+                    res: PipelineResult = self.pipeline.run(
+                        input_dir=self.current_input_dir,
+                        output_dir=self.current_output_dir,
+                        blur_threshold=blur_threshold,
+                        mode=mode,
+                        tasks=tasks,
+                        progress_callback=on_progress,
+                        counts_callback=on_counts,
+                        state_callback=on_state,
+                        item_callback=on_item,
+                    )
+                    with self.lock:
+                        self.run_state = "idle"
+                        if res.cancelled:
+                            self.status_message = "หยุดการสแกนแล้ว (บันทึกความคืบหน้าลง cache.db เรียบร้อย)"
+                        else:
+                            self.progress = 1.0
+                            self.status_message = (
+                                f"เสร็จสิ้น! สแกนทั้งหมด {res.total_scanned:,} รูป "
+                                f"(ใช้แคช {res.cache_hits:,} รูป)"
+                            )
+                except Exception as exc:
+                    with self.lock:
+                        self.run_state = "idle"
+                        self.last_error = str(exc)
+                        self.status_message = f"เกิดข้อผิดพลาด: {exc}"
+
+            self.worker_thread = threading.Thread(target=worker, daemon=True)
+            self.worker_thread.start()
+            return True, "เริ่มการสแกนแล้ว"
+
+    def pause_scan(self) -> None:
+        with self.lock:
+            if self.run_state == "running":
+                self.pipeline.pause()
+                self.run_state = "paused"
+                self.status_message = "กำลังหยุดชั่วคราว..."
+
+    def resume_scan(self) -> None:
+        with self.lock:
+            if self.run_state == "paused":
+                self.pipeline.resume()
+                self.run_state = "running"
+                self.status_message = "กำลังทำงานต่อ..."
+
+    def stop_scan(self) -> None:
+        with self.lock:
+            if self.run_state in ("running", "paused"):
+                self.pipeline.stop()
+                self.run_state = "stopping"
+                self.status_message = "กำลังหยุดและบันทึกความคืบหน้า..."
+
+    def get_gallery_payload(self, category: str, page: int = 1, page_size: int = 60) -> dict[str, Any]:
+        with self.lock:
+            if category not in self.gallery_items:
+                category = config.FOLDER_BLURRY_OR_CLOSED_EYES
+            items_od = self.gallery_items[category]
+            checked = self.checked_keys[category]
+            all_records = list(items_od.values())
+            total = len(all_records)
+            page = max(1, page)
+            page_size = max(12, min(120, page_size))
+            start = (page - 1) * page_size
+            slice_recs = all_records[start : start + page_size]
+
+            checked_recs = [items_od[k] for k in checked if k in items_od]
+            est_bytes = estimate_records_total_bytes(checked_recs) if checked_recs else 0
+
+            return {
+                "category": category,
+                "total": total,
+                "page": page,
+                "page_size": page_size,
+                "checked_count": len(checked_recs),
+                "checked_bytes_fmt": format_bytes(est_bytes),
+                "items": [
+                    _record_to_dict(r, checked=(normalize_path_key(r.path) in checked))
+                    for r in slice_recs
+                ],
+            }
+
+    def toggle_selection(self, category: str, keys: list[str], checked: bool) -> dict[str, Any]:
+        with self.lock:
+            if category not in self.gallery_items:
+                return {"ok": False}
+            valid = set(self.gallery_items[category].keys())
+            if checked:
+                self.checked_keys[category].update(k for k in keys if k in valid)
+            else:
+                self.checked_keys[category].difference_update(keys)
+            return self.get_gallery_payload(category)
+
+    def select_all_category(self, category: str, select: bool) -> dict[str, Any]:
+        with self.lock:
+            if category not in self.gallery_items:
+                return {"ok": False}
+            if select:
+                self.checked_keys[category] = set(self.gallery_items[category].keys())
+            else:
+                self.checked_keys[category].clear()
+            return self.get_gallery_payload(category)
+
+    def perform_gallery_action(self, category: str, action: str) -> dict[str, Any]:
+        with self.lock:
+            if category not in self.gallery_items:
+                return {"ok": False, "message": "หมวดหมู่ไม่ถูกต้อง"}
+            items_od = self.gallery_items[category]
+            selected_keys = [k for k in list(self.checked_keys[category]) if k in items_od]
+            selected_recs = [items_od[k] for k in selected_keys]
+            if not selected_recs:
+                return {"ok": False, "message": "ยังไม่ได้เลือกรูปภาพ"}
+
+            if action == "trash":
+                res = self.trash_manager.move_to_trash(selected_recs)
+            elif action == "delete":
+                res = self.trash_manager.delete_permanently(selected_recs)
+            else:
+                return {"ok": False, "message": "คำสั่งไม่ถูกต้อง"}
+
+            processed_norm = {normalize_path_key(p) for p in res.processed_paths}
+            for k in selected_keys:
+                if k in processed_norm:
+                    items_od.pop(k, None)
+                    self.checked_keys[category].discard(k)
+
+            verb = "ย้ายลงถังขยะ 30 วัน" if action == "trash" else "ลบถาวร"
+            return {
+                "ok": True,
+                "succeeded": res.succeeded_count,
+                "bytes_fmt": format_bytes(res.bytes_affected),
+                "errors": res.errors,
+                "message": f"{verb}สำเร็จ {res.succeeded_count} ไฟล์ ({format_bytes(res.bytes_affected)})",
+            }
+
+    def get_trash_payload(self) -> dict[str, Any]:
+        with self.lock:
+            items = self.trash_manager.list_trash_items()
+            summary = self.trash_manager.get_trash_summary()
+            return {
+                "summary": {
+                    "item_count": summary.item_count,
+                    "total_bytes": summary.total_bytes,
+                    "total_bytes_fmt": format_bytes(summary.total_bytes),
+                    "min_days_remaining": summary.min_days_remaining,
+                },
+                "items": [
+                    {
+                        "trash_id": it.trash_id,
+                        "filename": it.original_filename,
+                        "original_path": it.original_path,
+                        "trash_path": it.trash_path,
+                        "category": it.category,
+                        "file_size_fmt": format_bytes(it.file_size),
+                        "trashed_at": it.trashed_at,
+                        "days_remaining": it.days_remaining,
+                    }
+                    for it in items
+                ],
+            }
+
+    def get_history_payload(self, query: str = "", session_id: Optional[int] = None, category: str = "ALL") -> dict[str, Any]:
+        with self.lock:
+            sessions = self.cache_manager.list_scan_sessions(search_query=query, limit=50)
+            files = []
+            if session_id is not None:
+                recs = self.cache_manager.search_session_files(
+                    session_id=session_id,
+                    search_query=query,
+                    category=category,
+                    limit=150,
+                )
+                files = [
+                    {
+                        "id": f.id,
+                        "filename": f.original_filename,
+                        "original_path": f.original_path,
+                        "destination_path": f.destination_path,
+                        "category": f.category,
+                        "blur_score": round(float(f.blur_score or 0.0), 1),
+                        "scanned_at": f.scanned_at,
+                    }
+                    for f in recs
+                ]
+            return {
+                "sessions": [
+                    {
+                        "session_id": s.session_id,
+                        "timestamp": s.timestamp,
+                        "input_folder": s.input_folder,
+                        "output_folder": s.output_folder,
+                        "tasks_run": s.tasks_run,
+                        "mode": s.mode,
+                        "total_files": s.total_files,
+                        "best_count": s.best_count,
+                        "set_count": s.set_count,
+                        "duplicate_count": s.duplicate_count,
+                        "blurry_count": s.blurry_count,
+                        "status": s.status,
+                    }
+                    for s in sessions
+                ],
+                "files": files,
+            }
+
+    def get_thumbnail_bytes(self, file_path: str, size: int = 320) -> Optional[bytes]:
+        p = Path(file_path)
+        if not p.is_file():
+            return None
+        try:
+            st = p.stat()
+        except OSError:
+            return None
+        cache_key = (str(p.resolve()), int(st.st_mtime_ns), size)
+        with self.lock:
+            cached = self._thumb_cache.get(cache_key)
+            if cached is not None:
+                self._thumb_cache.move_to_end(cache_key)
+                return cached
+        try:
+            with Image.open(p) as img:
+                img = ImageOps.exif_transpose(img).convert("RGB")
+                img.thumbnail((size, size), Image.Resampling.BILINEAR)
+                buf = io.BytesIO()
+                img.save(buf, format="JPEG", quality=82)
+                data = buf.getvalue()
+        except Exception:
+            return None
+        with self.lock:
+            self._thumb_cache[cache_key] = data
+            self._thumb_cache.move_to_end(cache_key)
+            while len(self._thumb_cache) > self._thumb_cache_max:
+                self._thumb_cache.popitem(last=False)
+        return data
+
+
+MANIFEST_JSON = json.dumps(
+    {
+        "name": "PhotoOrganizerAI",
+        "short_name": "PhotoAI",
+        "start_url": "/",
+        "display": "standalone",
+        "background_color": "#090d16",
+        "theme_color": "#0f172a",
+        "icons": [
+            {
+                "src": "/icon.svg",
+                "sizes": "any",
+                "type": "image/svg+xml",
+                "purpose": "any maskable",
+            }
+        ],
+    },
+    ensure_ascii=False,
+)
+
+ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#3b82f6"/>
+      <stop offset="100%" stop-color="#8b5cf6"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="30" fill="url(#g)"/>
+  <rect x="24" y="34" width="80" height="60" rx="12" fill="none" stroke="#fff" stroke-width="7"/>
+  <circle cx="48" cy="56" r="7" fill="#fde047"/>
+  <path d="M32 84l22-22 14 14 16-18 14 26H32z" fill="#fff" opacity="0.92"/>
+</svg>"""
+
+
+MOBILE_HTML = r"""<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0f172a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<title>PhotoOrganizerAI</title>
+<style>
+  :root {
+    --bg: #090d16;
+    --surface: #111827;
+    --surface2: #1e293b;
+    --border: rgba(148,163,184,0.16);
+    --text: #f8fafc;
+    --muted: #94a3b8;
+    --primary: #3b82f6;
+    --primary-glow: rgba(59,130,246,0.28);
+    --green: #22c55e;
+    --amber: #f59e0b;
+    --red: #ef4444;
+    --radius: 16px;
+    --safe-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans Thai", sans-serif;
+    min-height: 100dvh; overscroll-behavior-y: contain;
+  }
+  .topbar {
+    position: sticky; top: 0; z-index: 30;
+    background: rgba(15,23,42,0.88); backdrop-filter: blur(14px);
+    border-bottom: 1px solid var(--border);
+    padding: 12px 16px; display: flex; align-items: center; justify-content: space-between;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand-icon {
+    width: 34px; height: 34px; border-radius: 10px;
+    background: linear-gradient(135deg,#3b82f6,#8b5cf6);
+    display: grid; place-items: center; font-size: 18px; box-shadow: 0 4px 12px var(--primary-glow);
+  }
+  .brand-title { font-weight: 700; font-size: 1.05rem; letter-spacing: -0.01em; }
+  .brand-sub { font-size: 0.72rem; color: var(--muted); }
+  .pill-badge {
+    font-size: 0.72rem; padding: 4px 10px; border-radius: 999px;
+    background: rgba(59,130,246,0.16); color: #93c5fd; border: 1px solid rgba(59,130,246,0.3);
+    font-weight: 600;
+  }
+
+  main {
+    padding: 14px 14px calc(86px + var(--safe-bottom));
+    max-width: 720px; margin: 0 auto;
+  }
+  .view { display: none; animation: fadeIn 0.16s ease-out; }
+  .view.active { display: block; }
+  @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+
+  .card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 14px; margin-bottom: 12px;
+  }
+  .card-title {
+    font-size: 0.85rem; font-weight: 700; color: #cbd5e1;
+    margin: 0 0 10px; display: flex; align-items: center; justify-content: space-between;
+  }
+
+  .chips { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 6px; scrollbar-width: none; }
+  .chips::-webkit-scrollbar { display: none; }
+  .chip {
+    flex: 0 0 auto; border: 1px solid var(--border); background: var(--surface2);
+    color: var(--text); border-radius: 999px; padding: 8px 13px;
+    font-size: 0.82rem; font-weight: 500; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
+  }
+  .chip.active { background: var(--primary); border-color: var(--primary); color: #fff; }
+  .chip .cnt { font-size: 0.72rem; opacity: 0.8; background: rgba(0,0,0,0.22); padding: 1px 6px; border-radius: 999px; }
+
+  .field { margin-top: 10px; }
+  .field label { display: block; font-size: 0.76rem; color: var(--muted); margin-bottom: 5px; }
+  .input-row { display: flex; gap: 8px; }
+  input[type="text"], input[type="search"] {
+    width: 100%; background: #0b1220; border: 1px solid var(--border); color: var(--text);
+    border-radius: 12px; padding: 11px 12px; font-size: 0.88rem; outline: none;
+  }
+  input[type="text"]:focus, input[type="search"]:focus { border-color: var(--primary); }
+
+  .task-item {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 10px 0; border-bottom: 1px solid var(--border);
+  }
+  .task-item:last-child { border-bottom: none; padding-bottom: 2px; }
+  .task-info { padding-right: 12px; }
+  .task-name { font-size: 0.9rem; font-weight: 600; }
+  .task-desc { font-size: 0.75rem; color: var(--muted); margin-top: 2px; }
+
+  /* iOS / Material Toggle Switch */
+  .switch { position: relative; width: 48px; height: 28px; flex: 0 0 auto; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .slider-sw {
+    position: absolute; inset: 0; background: #334155; border-radius: 999px; transition: 0.2s; cursor: pointer;
+  }
+  .slider-sw:before {
+    content: ""; position: absolute; width: 22px; height: 22px; left: 3px; top: 3px;
+    background: #fff; border-radius: 50%; transition: 0.2s;
+  }
+  .switch input:checked + .slider-sw { background: var(--primary); }
+  .switch input:checked + .slider-sw:before { transform: translateX(20px); }
+
+  .seg {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 6px;
+    background: #0b1220; padding: 4px; border-radius: 12px; border: 1px solid var(--border);
+  }
+  .seg button {
+    border: none; background: transparent; color: var(--muted); font-weight: 600;
+    padding: 9px; border-radius: 9px; font-size: 0.85rem; cursor: pointer;
+  }
+  .seg button.active { background: var(--primary); color: #fff; }
+
+  .range-row { display: flex; align-items: center; gap: 12px; margin-top: 6px; }
+  input[type="range"] { flex: 1; accent-color: var(--primary); height: 6px; }
+  .range-val { min-width: 46px; text-align: right; font-weight: 700; color: #93c5fd; font-size: 0.9rem; }
+
+  .btn {
+    border: none; border-radius: 13px; padding: 13px 16px; font-size: 0.92rem;
+    font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+    transition: transform 0.08s, opacity 0.15s;
+  }
+  .btn:active { transform: scale(0.97); }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
+  .btn-primary { width: 100%; background: linear-gradient(135deg,#3b82f6,#2563eb); color: #fff; box-shadow: 0 6px 18px var(--primary-glow); }
+  .btn-soft { background: var(--surface2); color: var(--text); border: 1px solid var(--border); padding: 10px 13px; font-size: 0.83rem; }
+  .btn-amber { background: #d97706; color: #fff; }
+  .btn-danger { background: #dc2626; color: #fff; }
+  .btn-green { background: #16a34a; color: #fff; }
+  .btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
+
+  .prog-track { width: 100%; height: 10px; background: #0b1220; border-radius: 999px; overflow: hidden; margin: 10px 0 8px; }
+  .prog-fill { height: 100%; width: 0%; background: linear-gradient(90deg,#3b82f6,#22c55e); transition: width 0.25s; }
+  .status-txt { font-size: 0.82rem; color: #cbd5e1; line-height: 1.4; }
+
+  .stats-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 12px; }
+  .stat-box {
+    background: #0b1220; border: 1px solid var(--border); border-radius: 12px;
+    padding: 10px 6px; text-align: center; cursor: pointer;
+  }
+  .stat-num { font-size: 1.25rem; font-weight: 800; }
+  .stat-lbl { font-size: 0.68rem; color: var(--muted); margin-top: 2px; }
+
+  /* Gallery Grid */
+  .gal-toolbar {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    margin: 8px 0 10px;
+  }
+  .photo-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  @media (min-width: 560px) { .photo-grid { grid-template-columns: repeat(4, 1fr); gap: 8px; } }
+  .pcard {
+    position: relative; aspect-ratio: 1 / 1; border-radius: 12px; overflow: hidden;
+    background: #0b1220; border: 2px solid transparent; cursor: pointer;
+  }
+  .pcard.checked { border-color: var(--red); }
+  .pcard img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .pcard-chk {
+    position: absolute; top: 6px; left: 6px; width: 26px; height: 26px; border-radius: 50%;
+    background: rgba(15,23,42,0.75); border: 2px solid rgba(255,255,255,0.85);
+    display: grid; place-items: center; color: #fff; font-size: 14px; font-weight: 800;
+  }
+  .pcard.checked .pcard-chk { background: var(--red); border-color: #fff; }
+  .pcard-meta {
+    position: absolute; left: 0; right: 0; bottom: 0;
+    background: linear-gradient(transparent, rgba(0,0,0,0.82));
+    padding: 16px 6px 5px; font-size: 0.66rem; color: #e2e8f0;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+
+  .sticky-action {
+    position: fixed; left: 12px; right: 12px; bottom: calc(74px + var(--safe-bottom));
+    max-width: 696px; margin: 0 auto; z-index: 25;
+    background: rgba(15,23,42,0.96); backdrop-filter: blur(14px);
+    border: 1px solid rgba(239,68,68,0.35); border-radius: 16px; padding: 10px 12px;
+    box-shadow: 0 12px 30px rgba(0,0,0,0.55); display: none;
+  }
+  .sticky-action.show { display: block; }
+  .sticky-top { display: flex; justify-content: space-between; font-size: 0.8rem; margin-bottom: 8px; color: #fca5a5; font-weight: 600; }
+
+  /* List rows for Trash & History */
+  .list-row {
+    display: flex; align-items: center; gap: 11px; padding: 10px;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 14px; margin-bottom: 8px;
+  }
+  .list-thumb { width: 54px; height: 54px; border-radius: 10px; object-fit: cover; background: #0b1220; flex: 0 0 auto; }
+  .list-body { flex: 1; min-width: 0; }
+  .list-title { font-size: 0.88rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .list-sub { font-size: 0.74rem; color: var(--muted); margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .empty { text-align: center; padding: 38px 16px; color: var(--muted); font-size: 0.88rem; }
+
+  /* Bottom Navigation Bar */
+  .bottom-nav {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 40;
+    background: rgba(15,23,42,0.95); backdrop-filter: blur(16px);
+    border-top: 1px solid var(--border);
+    padding: 6px 8px calc(8px + var(--safe-bottom));
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px;
+  }
+  .nav-btn {
+    border: none; background: transparent; color: var(--muted);
+    display: flex; flex-direction: column; align-items: center; gap: 3px;
+    padding: 6px 2px; border-radius: 12px; cursor: pointer; position: relative;
+    font-size: 0.7rem; font-weight: 600;
+  }
+  .nav-btn .ico { font-size: 1.25rem; line-height: 1; }
+  .nav-btn.active { color: #60a5fa; background: rgba(59,130,246,0.12); }
+  .nav-badge {
+    position: absolute; top: 2px; right: 18%; background: var(--red); color: #fff;
+    font-size: 0.64rem; font-weight: 800; padding: 1px 5px; border-radius: 999px; display: none;
+  }
+  .nav-badge.show { display: inline-block; }
+
+  /* Fullscreen Lightbox & Folder Browser Modal */
+  .modal {
+    position: fixed; inset: 0; z-index: 60; background: rgba(2,6,23,0.94);
+    display: none; flex-direction: column;
+  }
+  .modal.open { display: flex; }
+  .modal-head {
+    padding: 12px 14px; display: flex; align-items: center; justify-content: space-between;
+    border-bottom: 1px solid var(--border); background: #0f172a;
+  }
+  .modal-body { flex: 1; overflow: auto; display: grid; place-items: center; padding: 10px; }
+  .modal-body img { max-width: 100%; max-height: 76dvh; border-radius: 10px; object-fit: contain; }
+  .modal-foot {
+    padding: 12px 14px calc(14px + var(--safe-bottom)); background: #0f172a;
+    border-top: 1px solid var(--border); display: flex; gap: 8px; align-items: center; justify-content: space-between;
+  }
+  .toast {
+    position: fixed; top: 68px; left: 50%; transform: translateX(-50%); z-index: 80;
+    background: #1e293b; color: #f8fafc; border: 1px solid rgba(96,165,250,0.45);
+    padding: 10px 16px; border-radius: 999px; font-size: 0.83rem; font-weight: 600;
+    box-shadow: 0 10px 25px rgba(0,0,0,0.45); display: none; max-width: 92vw; text-align: center;
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <div class="brand-icon">📸</div>
+    <div>
+      <div class="brand-title">PhotoOrganizerAI</div>
+      <div class="brand-sub" id="engineSub">Mobile App • กำลังโหลด...</div>
+    </div>
+  </div>
+  <span class="pill-badge" id="runStatePill">พร้อม</span>
+</header>
+
+<div class="toast" id="toast"></div>
+
+<main>
+  <!-- VIEW 1: SCAN -->
+  <section class="view active" id="view-scan">
+    <div class="card">
+      <div class="card-title">
+        <span>📁 เลือกโฟลเดอร์รูปภาพ</span>
+        <button class="btn btn-soft" style="padding:5px 10px;font-size:0.74rem;" onclick="openBrowser()">เรียกดูโฟลเดอร์</button>
+      </div>
+      <div class="chips" id="quickFolders"></div>
+      <div class="field">
+        <label>โฟลเดอร์ต้นทาง (Input)</label>
+        <input type="text" id="inputDir" placeholder="/storage/emulated/0/DCIM/Camera">
+      </div>
+      <div class="field">
+        <label>โฟลเดอร์ปลายทาง (Output)</label>
+        <input type="text" id="outputDir">
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title"><span>⚡ ขั้นตอนที่ต้องการสแกน</span></div>
+      <div class="task-item">
+        <div class="task-info">
+          <div class="task-name">1. คัดแยกภาพเบลอ / หลับตา</div>
+          <div class="task-desc">วิเคราะห์ความคมชัดด้วย OpenCV</div>
+        </div>
+        <label class="switch"><input type="checkbox" id="chkBlur" checked><span class="slider-sw"></span></label>
+      </div>
+      <div class="task-item">
+        <div class="task-info">
+          <div class="task-name">2. ค้นหารูปซ้ำ (Duplicates)</div>
+          <div class="task-desc">ตรวจจับภาพซ้ำด้วย Perceptual Hash</div>
+        </div>
+        <label class="switch"><input type="checkbox" id="chkDup" checked><span class="slider-sw"></span></label>
+      </div>
+      <div class="task-item">
+        <div class="task-info">
+          <div class="task-name">3. จัดกลุ่มภาพชุด &amp; คัด Best Pick</div>
+          <div class="task-desc">รวมภาพถ่ายรัวและเลือกภาพที่คมชัดที่สุด</div>
+        </div>
+        <label class="switch"><input type="checkbox" id="chkGroup" checked><span class="slider-sw"></span></label>
+      </div>
+
+      <div class="field" style="margin-top:14px;">
+        <label>เกณฑ์ความเบลอ (ค่าสูง = คัดออกเข้มงวดขึ้น)</label>
+        <div class="range-row">
+          <input type="range" id="blurRange" min="20" max="500" step="5" value="100" oninput="document.getElementById('blurVal').textContent=this.value">
+          <span class="range-val" id="blurVal">100</span>
+        </div>
+      </div>
+
+      <div class="field">
+        <label>โหมดจัดการไฟล์</label>
+        <div class="seg">
+          <button type="button" id="modeCopy" class="active" onclick="setMode('copy')">Copy (ปลอดภัย)</button>
+          <button type="button" id="modeMove" onclick="setMode('move')">Move (ย้ายไฟล์)</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <button class="btn btn-primary" id="btnStart" onclick="startScan()">▶ เริ่มสแกนคัดแยกรูปภาพ</button>
+      <div class="btn-row" id="activeControls" style="display:none;">
+        <button class="btn btn-amber" id="btnPause" onclick="togglePause()">⏸ หยุดชั่วคราว</button>
+        <button class="btn btn-danger" id="btnStop" onclick="stopScan()">⏹ หยุดสแกน</button>
+      </div>
+      <div class="prog-track"><div class="prog-fill" id="progFill"></div></div>
+      <div class="status-txt" id="statusTxt">พร้อมใช้งาน — เลือกโฟลเดอร์ด้านบนแล้วกดเริ่มสแกน</div>
+
+      <div class="stats-grid">
+        <div class="stat-box" onclick="jumpGallery('4_Blurry_or_ClosedEyes')">
+          <div class="stat-num" style="color:#f87171;" id="cntBlurry">0</div>
+          <div class="stat-lbl">เบลอ</div>
+        </div>
+        <div class="stat-box" onclick="jumpGallery('3_Duplicates')">
+          <div class="stat-num" style="color:#fbbf24;" id="cntDup">0</div>
+          <div class="stat-lbl">รูปซ้ำ</div>
+        </div>
+        <div class="stat-box" onclick="jumpGallery('2_Review_Sets')">
+          <div class="stat-num" style="color:#60a5fa;" id="cntSet">0</div>
+          <div class="stat-lbl">จัดชุด</div>
+        </div>
+        <div class="stat-box" onclick="jumpGallery('1_Best_Picks')">
+          <div class="stat-num" style="color:#4ade80;" id="cntBest">0</div>
+          <div class="stat-lbl">Best Picks</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- VIEW 2: GALLERY -->
+  <section class="view" id="view-gallery">
+    <div class="chips" id="galCats"></div>
+    <div class="gal-toolbar">
+      <span style="font-size:0.8rem;color:var(--muted);" id="galInfo">0 รูป</span>
+      <div style="display:flex;gap:6px;">
+        <button class="btn btn-soft" style="padding:7px 11px;font-size:0.76rem;" onclick="selectAllGal(true)">เลือกทั้งหมด</button>
+        <button class="btn btn-soft" style="padding:7px 11px;font-size:0.76rem;" onclick="selectAllGal(false)">ล้างที่เลือก</button>
+      </div>
+    </div>
+    <div class="photo-grid" id="photoGrid"></div>
+    <div class="empty" id="galEmpty" style="display:none;">ยังไม่มีรูปในหมวดหมู่นี้<br>กดสแกนในแท็บ "คัดแยก" เพื่อดูผลลัพธ์แบบเรียลไทม์</div>
+  </section>
+
+  <!-- VIEW 3: TRASH -->
+  <section class="view" id="view-trash">
+    <div class="card" style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+      <div>
+        <div style="font-weight:700;font-size:0.95rem;">🗑 ถังขยะ 30 วัน</div>
+        <div style="font-size:0.76rem;color:var(--muted);margin-top:2px;" id="trashSummaryTxt">ว่างเปล่า</div>
+      </div>
+      <button class="btn btn-danger" style="padding:9px 13px;font-size:0.78rem;" id="btnEmptyTrash" onclick="emptyTrash()">ล้างถังขยะ</button>
+    </div>
+    <div id="trashList"></div>
+  </section>
+
+  <!-- VIEW 4: HISTORY -->
+  <section class="view" id="view-history">
+    <div class="card">
+      <input type="search" id="histSearch" placeholder="🔍 ค้นหาชื่อโฟลเดอร์หรือไฟล์..." oninput="loadHistory()">
+    </div>
+    <div id="historyList"></div>
+  </section>
+</main>
+
+<!-- Sticky Gallery Action Sheet -->
+<div class="sticky-action" id="galActionBar">
+  <div class="sticky-top">
+    <span id="selSummary">เลือกไว้ 0 รูป</span>
+    <span id="selBytes">0 B</span>
+  </div>
+  <div class="btn-row" style="margin-top:0;">
+    <button class="btn btn-amber" style="padding:10px;font-size:0.82rem;" onclick="doGalAction('trash')">🗑 ลงถังขยะ 30 วัน</button>
+    <button class="btn btn-danger" style="padding:10px;font-size:0.82rem;" onclick="doGalAction('delete')">❌ ลบถาวร</button>
+  </div>
+</div>
+
+<!-- Bottom Navigation -->
+<nav class="bottom-nav">
+  <button class="nav-btn active" data-view="scan" onclick="switchView('scan')"><span class="ico">✨</span><span>คัดแยก</span></button>
+  <button class="nav-btn" data-view="gallery" onclick="switchView('gallery')"><span class="ico">🖼</span><span>แกลเลอรี</span></button>
+  <button class="nav-btn" data-view="trash" onclick="switchView('trash')">
+    <span class="ico">🗑</span><span>ถังขยะ</span>
+    <span class="nav-badge" id="trashNavBadge">0</span>
+  </button>
+  <button class="nav-btn" data-view="history" onclick="switchView('history')"><span class="ico">🕘</span><span>ประวัติ</span></button>
+</nav>
+
+<!-- Lightbox Zoom Modal -->
+<div class="modal" id="zoomModal">
+  <div class="modal-head">
+    <div style="min-width:0;padding-right:10px;">
+      <div style="font-weight:700;font-size:0.9rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" id="zoomTitle"></div>
+      <div style="font-size:0.74rem;color:var(--muted);" id="zoomSub"></div>
+    </div>
+    <button class="btn btn-soft" style="padding:7px 12px;" onclick="closeZoom()">✕ ปิด</button>
+  </div>
+  <div class="modal-body"><img id="zoomImg" alt=""></div>
+  <div class="modal-foot">
+    <button class="btn btn-soft" onclick="stepZoom(-1)">◀ ก่อนหน้า</button>
+    <button class="btn btn-amber" id="zoomToggleBtn" onclick="toggleZoomCheck()">ติ๊กเลือก</button>
+    <button class="btn btn-soft" onclick="stepZoom(1)">ถัดไป ▶</button>
+  </div>
+</div>
+
+<!-- Folder Browser Modal -->
+<div class="modal" id="browserModal">
+  <div class="modal-head">
+    <div style="min-width:0;padding-right:10px;">
+      <div style="font-weight:700;font-size:0.9rem;">📂 เลือกโฟลเดอร์</div>
+      <div style="font-size:0.72rem;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" id="browserPath"></div>
+    </div>
+    <button class="btn btn-soft" style="padding:7px 12px;" onclick="closeBrowser()">✕</button>
+  </div>
+  <div class="modal-body" style="display:block;padding:12px;" id="browserList"></div>
+  <div class="modal-foot">
+    <button class="btn btn-soft" onclick="browseUp()">⬆ ขึ้นไป 1 ชั้น</button>
+    <button class="btn btn-primary" style="width:auto;padding:10px 18px;" onclick="pickBrowserFolder()">✓ ใช้โฟลเดอร์นี้</button>
+  </div>
+</div>
+
+<script>
+const CATEGORIES = __CATEGORIES_JSON__;
+let currentView = 'scan';
+let currentMode = 'copy';
+let activeCat = CATEGORIES[0].key;
+let galItems = [];
+let zoomIndex = 0;
+let browserCurPath = '';
+let lastRunState = 'idle';
+
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.style.display = 'block';
+  clearTimeout(window._toastTimer);
+  window._toastTimer = setTimeout(() => { el.style.display = 'none'; }, 2800);
+}
+
+async function api(url, opts = {}) {
+  const res = await fetch(url, opts);
+  return await res.json();
+}
+
+function switchView(name) {
+  currentView = name;
+  document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + name));
+  document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.view === name));
+  document.getElementById('galActionBar').classList.toggle('show', name === 'gallery' && galItems.some(i => i.checked));
+  if (name === 'gallery') loadGallery();
+  if (name === 'trash') loadTrash();
+  if (name === 'history') loadHistory();
+}
+
+function jumpGallery(catKey) {
+  activeCat = catKey;
+  switchView('gallery');
+}
+
+function setMode(m) {
+  currentMode = m;
+  document.getElementById('modeCopy').classList.toggle('active', m === 'copy');
+  document.getElementById('modeMove').classList.toggle('active', m === 'move');
+}
+
+async function init() {
+  const data = await api('/api/quick-folders');
+  document.getElementById('outputDir').value = data.default_output_dir;
+  const wrap = document.getElementById('quickFolders');
+  wrap.innerHTML = '';
+  data.folders.forEach((f, idx) => {
+    const btn = document.createElement('button');
+    btn.className = 'chip' + (idx === 0 ? ' active' : '');
+    btn.innerHTML = `<span>${f.label}</span><span class="cnt">${f.photo_count}</span>`;
+    btn.onclick = () => {
+      document.querySelectorAll('#quickFolders .chip').forEach(c => c.classList.remove('active'));
+      btn.classList.add('active');
+      document.getElementById('inputDir').value = f.path;
+    };
+    wrap.appendChild(btn);
+    if (idx === 0) document.getElementById('inputDir').value = f.path;
+  });
+  renderCatChips({});
+  pollStatus();
+  setInterval(pollStatus, 1200);
+}
+
+function renderCatChips(counts) {
+  const wrap = document.getElementById('galCats');
+  wrap.innerHTML = '';
+  CATEGORIES.forEach(c => {
+    const cnt = counts[c.key] || 0;
+    const btn = document.createElement('button');
+    btn.className = 'chip' + (activeCat === c.key ? ' active' : '');
+    btn.innerHTML = `<span>${c.short}</span><span class="cnt">${cnt}</span>`;
+    btn.onclick = () => { activeCat = c.key; renderCatChips(counts); loadGallery(); };
+    wrap.appendChild(btn);
+  });
+}
+
+async function pollStatus() {
+  try {
+    const s = await api('/api/status');
+    document.getElementById('engineSub').textContent = 'Mobile App • ' + s.grouping_engine;
+    const pill = document.getElementById('runStatePill');
+    const stateLabel = {idle:'พร้อม', running:'กำลังสแกน...', paused:'หยุดชั่วคราว', stopping:'กำลังหยุด...'}[s.run_state] || s.run_state;
+    pill.textContent = stateLabel;
+
+    document.getElementById('progFill').style.width = Math.round((s.progress || 0) * 100) + '%';
+    document.getElementById('statusTxt').textContent = s.status_message;
+    document.getElementById('cntBlurry').textContent = s.counts.blurry || 0;
+    document.getElementById('cntDup').textContent = s.counts.dup || 0;
+    document.getElementById('cntSet').textContent = s.counts.set || 0;
+    document.getElementById('cntBest').textContent = s.counts.best || 0;
+
+    const active = s.run_state === 'running' || s.run_state === 'paused';
+    document.getElementById('btnStart').style.display = active ? 'none' : 'inline-flex';
+    document.getElementById('activeControls').style.display = active ? 'grid' : 'none';
+    document.getElementById('btnPause').textContent = s.run_state === 'paused' ? '▶ ทำต่อ' : '⏸ หยุดชั่วคราว';
+
+    const badge = document.getElementById('trashNavBadge');
+    const tc = s.trash_summary ? s.trash_summary.item_count : 0;
+    badge.textContent = tc;
+    badge.classList.toggle('show', tc > 0);
+
+    if (currentView === 'gallery') {
+      renderCatChips(s.gallery_counts || {});
+      if (active || lastRunState !== s.run_state) loadGallery();
+    }
+    if (lastRunState !== 'idle' && s.run_state === 'idle' && !s.last_error) {
+      toast('สแกนเสร็จแล้ว! แตะแท็บแกลเลอรีเพื่อดูผล');
+    }
+    lastRunState = s.run_state;
+  } catch (e) {}
+}
+
+async function startScan() {
+  const payload = {
+    input_dir: document.getElementById('inputDir').value.trim(),
+    output_dir: document.getElementById('outputDir').value.trim(),
+    blur_threshold: Number(document.getElementById('blurRange').value),
+    mode: currentMode,
+    run_blur: document.getElementById('chkBlur').checked,
+    run_duplicates: document.getElementById('chkDup').checked,
+    run_grouping: document.getElementById('chkGroup').checked,
+  };
+  const r = await api('/api/scan/start', {
+    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload)
+  });
+  toast(r.message || (r.ok ? 'เริ่มสแกนแล้ว' : 'ไม่สามารถเริ่มได้'));
+  pollStatus();
+}
+
+async function togglePause() {
+  const ep = lastRunState === 'paused' ? '/api/scan/resume' : '/api/scan/pause';
+  await api(ep, {method:'POST'});
+  pollStatus();
+}
+
+async function stopScan() {
+  await api('/api/scan/stop', {method:'POST'});
+  pollStatus();
+}
+
+async function loadGallery() {
+  const data = await api('/api/gallery?category=' + encodeURIComponent(activeCat));
+  galItems = data.items || [];
+  document.getElementById('galInfo').textContent = `${data.total} รูป • เลือกแล้ว ${data.checked_count} รูป`;
+  const grid = document.getElementById('photoGrid');
+  const empty = document.getElementById('galEmpty');
+  grid.innerHTML = '';
+  empty.style.display = galItems.length ? 'none' : 'block';
+
+  galItems.forEach((it, idx) => {
+    const card = document.createElement('div');
+    card.className = 'pcard' + (it.checked ? ' checked' : '');
+    const thumbUrl = '/api/thumb?size=300&path=' + encodeURIComponent(it.active_path);
+    card.innerHTML = `
+      <img loading="lazy" src="${thumbUrl}" alt="">
+      <div class="pcard-chk">${it.checked ? '✓' : ''}</div>
+      <div class="pcard-meta">${it.filename} • คม ${it.sharpness}</div>
+    `;
+    card.querySelector('.pcard-chk').onclick = (ev) => {
+      ev.stopPropagation();
+      toggleItemCheck(it.key, !it.checked);
+    };
+    card.onclick = () => openZoom(idx);
+    grid.appendChild(card);
+  });
+
+  const bar = document.getElementById('galActionBar');
+  document.getElementById('selSummary').textContent = `เลือกไว้ ${data.checked_count} รูป`;
+  document.getElementById('selBytes').textContent = `ประหยัดพื้นที่ ${data.checked_bytes_fmt}`;
+  bar.classList.toggle('show', currentView === 'gallery' && data.checked_count > 0);
+}
+
+async function toggleItemCheck(key, checked) {
+  await api('/api/gallery/select', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({category: activeCat, keys: [key], checked})
+  });
+  loadGallery();
+}
+
+async function selectAllGal(select) {
+  await api('/api/gallery/select-all', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({category: activeCat, select})
+  });
+  loadGallery();
+}
+
+async function doGalAction(action) {
+  if (action === 'delete' && !confirm('ยืนยันลบไฟล์ที่เลือกแบบถาวร? (ไม่สามารถกู้คืนได้)')) return;
+  const r = await api('/api/gallery/action', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({category: activeCat, action})
+  });
+  toast(r.message || 'ดำเนินการแล้ว');
+  loadGallery();
+  pollStatus();
+}
+
+function openZoom(idx) {
+  if (!galItems.length) return;
+  zoomIndex = Math.max(0, Math.min(idx, galItems.length - 1));
+  renderZoom();
+  document.getElementById('zoomModal').classList.add('open');
+}
+function closeZoom() { document.getElementById('zoomModal').classList.remove('open'); }
+function stepZoom(delta) {
+  if (!galItems.length) return;
+  zoomIndex = (zoomIndex + delta + galItems.length) % galItems.length;
+  renderZoom();
+}
+function renderZoom() {
+  const it = galItems[zoomIndex];
+  document.getElementById('zoomTitle').textContent = `${zoomIndex + 1}/${galItems.length} • ${it.filename}`;
+  document.getElementById('zoomSub').textContent = `ความคม ${it.sharpness} • ${it.width}×${it.height} • ${it.file_size_fmt}${it.reject_reason ? ' • ' + it.reject_reason : ''}`;
+  document.getElementById('zoomImg').src = '/api/thumb?size=1280&path=' + encodeURIComponent(it.active_path);
+  const btn = document.getElementById('zoomToggleBtn');
+  btn.textContent = it.checked ? '✓ เลือกอยู่ (แตะเพื่อยกเลิก)' : 'ติ๊กเลือกรูปนี้';
+  btn.className = 'btn ' + (it.checked ? 'btn-danger' : 'btn-amber');
+}
+async function toggleZoomCheck() {
+  const it = galItems[zoomIndex];
+  await toggleItemCheck(it.key, !it.checked);
+  if (galItems[zoomIndex]) renderZoom();
+}
+
+async function loadTrash() {
+  const data = await api('/api/trash');
+  const s = data.summary;
+  document.getElementById('trashSummaryTxt').textContent =
+    s.item_count ? `${s.item_count} ไฟล์ (${s.total_bytes_fmt}) • เหลืออย่างน้อย ${s.min_days_remaining} วัน` : 'ถังขยะว่างเปล่า';
+  document.getElementById('btnEmptyTrash').disabled = !s.item_count;
+  const wrap = document.getElementById('trashList');
+  if (!data.items.length) {
+    wrap.innerHTML = '<div class="empty">ไม่มีรูปในถังขยะ 30 วัน</div>';
+    return;
+  }
+  wrap.innerHTML = '';
+  data.items.forEach(it => {
+    const row = document.createElement('div');
+    row.className = 'list-row';
+    row.innerHTML = `
+      <img class="list-thumb" src="/api/thumb?size=160&path=${encodeURIComponent(it.trash_path)}" alt="">
+      <div class="list-body">
+        <div class="list-title">${it.filename}</div>
+        <div class="list-sub">${it.file_size_fmt} • เหลือ ${it.days_remaining} วัน</div>
+        <div class="list-sub">${it.original_path}</div>
+      </div>
+      <button class="btn btn-green" style="padding:8px 11px;font-size:0.76rem;" onclick="restoreTrash(${it.trash_id})">กู้คืน</button>
+    `;
+    wrap.appendChild(row);
+  });
+}
+
+async function restoreTrash(id) {
+  const r = await api('/api/trash/restore', {
+    method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({trash_ids:[id]})
+  });
+  toast(r.message || 'กู้คืนแล้ว');
+  loadTrash();
+  pollStatus();
+}
+
+async function emptyTrash() {
+  if (!confirm('ยืนยันล้างถังขยะทั้งหมดแบบถาวร?')) return;
+  const r = await api('/api/trash/empty', {method:'POST'});
+  toast(r.message || 'ล้างถังขยะแล้ว');
+  loadTrash();
+  pollStatus();
+}
+
+async function loadHistory() {
+  const q = document.getElementById('histSearch').value.trim();
+  const data = await api('/api/history?q=' + encodeURIComponent(q));
+  const wrap = document.getElementById('historyList');
+  if (!data.sessions.length) {
+    wrap.innerHTML = '<div class="empty">ยังไม่มีประวัติการสแกน</div>';
+    return;
+  }
+  wrap.innerHTML = '';
+  data.sessions.forEach(s => {
+    const row = document.createElement('div');
+    row.className = 'card';
+    row.style.cursor = 'pointer';
+    row.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+        <strong style="font-size:0.88rem;">#${s.session_id} • ${s.status}</strong>
+        <span style="font-size:0.72rem;color:var(--muted);">${s.timestamp}</span>
+      </div>
+      <div style="font-size:0.78rem;color:#cbd5e1;word-break:break-all;">📁 ${s.input_folder}</div>
+      <div style="font-size:0.74rem;color:var(--muted);margin-top:6px;">
+        ทั้งหมด ${s.total_files} • Best ${s.best_count} • ชุด ${s.set_count} • ซ้ำ ${s.duplicate_count} • เบลอ ${s.blurry_count}
+      </div>
+    `;
+    row.onclick = () => {
+      document.getElementById('inputDir').value = s.input_folder;
+      document.getElementById('outputDir').value = s.output_folder;
+      switchView('scan');
+      toast('โหลดโฟลเดอร์จากประวัติแล้ว');
+    };
+    wrap.appendChild(row);
+  });
+}
+
+async function openBrowser(path) {
+  const start = path || document.getElementById('inputDir').value.trim() || '/storage/emulated/0';
+  const data = await api('/api/browse?path=' + encodeURIComponent(start));
+  browserCurPath = data.path;
+  document.getElementById('browserPath').textContent = data.path + ` (${data.photo_count} รูปในโฟลเดอร์นี้)`;
+  const list = document.getElementById('browserList');
+  list.innerHTML = '';
+  if (!data.subdirs.length) {
+    list.innerHTML = '<div class="empty">ไม่มีโฟลเดอร์ย่อย</div>';
+  } else {
+    data.subdirs.forEach(d => {
+      const row = document.createElement('div');
+      row.className = 'list-row';
+      row.style.cursor = 'pointer';
+      row.innerHTML = `<span style="font-size:1.3rem;">📁</span><div class="list-body"><div class="list-title">${d.name}</div></div><span style="color:var(--muted);">›</span>`;
+      row.onclick = () => openBrowser(d.path);
+      list.appendChild(row);
+    });
+  }
+  document.getElementById('browserModal').classList.add('open');
+}
+function closeBrowser() { document.getElementById('browserModal').classList.remove('open'); }
+function browseUp() {
+  const p = browserCurPath.replace(/\/+$/, '');
+  const idx = p.lastIndexOf('/');
+  if (idx > 0) openBrowser(p.slice(0, idx));
+}
+function pickBrowserFolder() {
+  document.getElementById('inputDir').value = browserCurPath;
+  closeBrowser();
+  toast('เลือกโฟลเดอร์แล้ว');
+}
+
+init();
+</script>
+</body>
+</html>
+""".replace("__CATEGORIES_JSON__", json.dumps(CATEGORY_META, ensure_ascii=False))
+
+
+def make_handler(state: MobileAppState):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:
+            pass
+
+        def _send_json(self, obj: Any, status: int = 200) -> None:
+            body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _send_bytes(self, data: bytes, content_type: str, status: int = 200, cache_control: str = "no-store") -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", cache_control)
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _read_json(self) -> dict[str, Any]:
+            length = int(self.headers.get("Content-Length", "0") or 0)
+            if length <= 0:
+                return {}
+            raw = self.rfile.read(length)
+            try:
+                return json.loads(raw.decode("utf-8"))
+            except Exception:
+                return {}
+
+        def do_GET(self) -> None:
+            parsed = urlparse(self.path)
+            path = parsed.path
+            qs = parse_qs(parsed.query)
+
+            if path == "/" or path == "/index.html":
+                self._send_bytes(MOBILE_HTML.encode("utf-8"), "text/html; charset=utf-8")
+                return
+            if path == "/manifest.json":
+                self._send_bytes(MANIFEST_JSON.encode("utf-8"), "application/manifest+json; charset=utf-8")
+                return
+            if path == "/icon.svg":
+                self._send_bytes(ICON_SVG.encode("utf-8"), "image/svg+xml")
+                return
+            if path == "/api/health":
+                self._send_json({"ok": True, "service": "PhotoOrganizerAI-Mobile"})
+                return
+            if path == "/api/quick-folders":
+                self._send_json({
+                    "folders": _discover_quick_folders(),
+                    "default_output_dir": _default_output_dir(),
+                })
+                return
+            if path == "/api/browse":
+                req_path = unquote(qs.get("path", ["/storage/emulated/0"])[0])
+                p = Path(req_path)
+                if not p.exists() or not p.is_dir():
+                    p = Path("/storage/emulated/0") if Path("/storage/emulated/0").exists() else Path.home()
+                subdirs = []
+                photo_count = 0
+                try:
+                    for entry in sorted(p.iterdir(), key=lambda x: x.name.lower()):
+                        if entry.name.startswith("."):
+                            continue
+                        if entry.is_dir():
+                            subdirs.append({"name": entry.name, "path": str(entry)})
+                        elif entry.is_file() and entry.suffix.lower() in config.SUPPORTED_EXTENSIONS:
+                            photo_count += 1
+                except OSError:
+                    pass
+                self._send_json({"path": str(p), "subdirs": subdirs, "photo_count": photo_count})
+                return
+            if path == "/api/status":
+                self._send_json(state.get_status_payload())
+                return
+            if path == "/api/gallery":
+                cat = qs.get("category", [config.FOLDER_BLURRY_OR_CLOSED_EYES])[0]
+                page = int(qs.get("page", ["1"])[0])
+                self._send_json(state.get_gallery_payload(cat, page=page))
+                return
+            if path == "/api/trash":
+                self._send_json(state.get_trash_payload())
+                return
+            if path == "/api/history":
+                q = qs.get("q", [""])[0]
+                sid_raw = qs.get("session_id", [""])[0]
+                sid = int(sid_raw) if sid_raw.isdigit() else None
+                cat = qs.get("category", ["ALL"])[0]
+                self._send_json(state.get_history_payload(query=q, session_id=sid, category=cat))
+                return
+            if path == "/api/thumb":
+                fp = unquote(qs.get("path", [""])[0])
+                size = max(80, min(1600, int(qs.get("size", ["320"])[0])))
+                data = state.get_thumbnail_bytes(fp, size=size)
+                if data is None:
+                    self._send_json({"error": "not found"}, status=HTTPStatus.NOT_FOUND)
+                    return
+                self._send_bytes(data, "image/jpeg", cache_control="private, max-age=300")
+                return
+
+            self._send_json({"error": "not found"}, status=HTTPStatus.NOT_FOUND)
+
+        def do_POST(self) -> None:
+            parsed = urlparse(self.path)
+            path = parsed.path
+            body = self._read_json()
+
+            if path == "/api/scan/start":
+                ok, msg = state.start_scan(body)
+                self._send_json({"ok": ok, "message": msg}, status=200 if ok else 400)
+                return
+            if path == "/api/scan/pause":
+                state.pause_scan()
+                self._send_json({"ok": True})
+                return
+            if path == "/api/scan/resume":
+                state.resume_scan()
+                self._send_json({"ok": True})
+                return
+            if path == "/api/scan/stop":
+                state.stop_scan()
+                self._send_json({"ok": True})
+                return
+            if path == "/api/gallery/select":
+                res = state.toggle_selection(
+                    str(body.get("category", "")),
+                    list(body.get("keys", [])),
+                    bool(body.get("checked", True)),
+                )
+                self._send_json(res)
+                return
+            if path == "/api/gallery/select-all":
+                res = state.select_all_category(
+                    str(body.get("category", "")),
+                    bool(body.get("select", True)),
+                )
+                self._send_json(res)
+                return
+            if path == "/api/gallery/action":
+                res = state.perform_gallery_action(
+                    str(body.get("category", "")),
+                    str(body.get("action", "")),
+                )
+                self._send_json(res, status=200 if res.get("ok") else 400)
+                return
+            if path == "/api/trash/restore":
+                ids = [int(x) for x in body.get("trash_ids", [])]
+                res = state.trash_manager.restore_items(ids)
+                self._send_json({
+                    "ok": True,
+                    "succeeded": res.succeeded_count,
+                    "message": f"กู้คืนสำเร็จ {res.succeeded_count} ไฟล์",
+                })
+                return
+            if path == "/api/trash/empty":
+                res = state.trash_manager.empty_trash()
+                self._send_json({
+                    "ok": True,
+                    "succeeded": res.succeeded_count,
+                    "message": f"ล้างถังขยะแล้ว {res.succeeded_count} ไฟล์ ({format_bytes(res.bytes_affected)})",
+                })
+                return
+
+            self._send_json({"error": "not found"}, status=HTTPStatus.NOT_FOUND)
+
+    return Handler
+
+
+def create_server(
+    host: str = "127.0.0.1",
+    port: int = 8080,
+    cache_db_path: Path | str = config.CACHE_DB_PATH,
+    trash_dir: Path | str = config.TRASH_DIR,
+) -> tuple[ThreadingHTTPServer, MobileAppState]:
+    state = MobileAppState(cache_db_path=cache_db_path, trash_dir=trash_dir)
+    server = ThreadingHTTPServer((host, port), make_handler(state))
+    return server, state
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="PhotoOrganizerAI Mobile Web App")
+    parser.add_argument("--host", default="127.0.0.1", help="Bind host (default 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=8080, help="Bind port (default 8080)")
+    args = parser.parse_args()
+
+    server, _ = create_server(host=args.host, port=args.port)
+    print(f"PhotoOrganizerAI Mobile App listening on http://{args.host}:{args.port}", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

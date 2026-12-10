@@ -1,0 +1,160 @@
+"""End-to-end tests for the PhotoOrganizerAI Mobile Web App (web_app.py)."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+import config
+import web_app
+
+
+def _make_sharp_image(path: Path, seed: int = 1) -> None:
+    rng = np.random.default_rng(seed)
+    img = rng.integers(0, 255, size=(180, 180, 3), dtype=np.uint8)
+    cv2.rectangle(img, (20, 20), (160, 160), (255, 255, 255), 3)
+    cv2.imwrite(str(path), img)
+
+
+def _make_blurry_image(path: Path) -> None:
+    img = np.full((180, 180, 3), 120, dtype=np.uint8)
+    cv2.GaussianBlur(img, (21, 21), 10, dst=img)
+    cv2.imwrite(str(path), img)
+
+
+class TestMobileWebApp(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="poai_web_test_"))
+        self.input_dir = self.tmp / "in"
+        self.output_dir = self.tmp / "out"
+        self.input_dir.mkdir()
+        self.db_path = self.tmp / "cache.db"
+        self.trash_dir = self.tmp / "trash"
+
+        _make_sharp_image(self.input_dir / "sharp_1.jpg", seed=10)
+        _make_sharp_image(self.input_dir / "sharp_2.jpg", seed=99)
+        _make_blurry_image(self.input_dir / "blurry_1.jpg")
+
+        self.server, self.state = web_app.create_server(
+            host="127.0.0.1",
+            port=0,
+            cache_db_path=self.db_path,
+            trash_dir=self.trash_dir,
+        )
+        self.port = self.server.server_address[1]
+        self.base_url = f"http://127.0.0.1:{self.port}"
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self.state.cache_manager.close()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _get(self, path: str) -> bytes:
+        with urllib.request.urlopen(self.base_url + path, timeout=5) as resp:
+            return resp.read()
+
+    def _get_json(self, path: str) -> dict:
+        return json.loads(self._get(path).decode("utf-8"))
+
+    def _post_json(self, path: str, payload: dict) -> dict:
+        req = urllib.request.Request(
+            self.base_url + path,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    def test_mobile_pwa_shell_and_full_scan_trash_restore_flow(self) -> None:
+        html = self._get("/").decode("utf-8")
+        self.assertIn("PhotoOrganizerAI", html)
+        self.assertIn("bottom-nav", html)
+
+        manifest = self._get_json("/manifest.json")
+        self.assertEqual(manifest["display"], "standalone")
+
+        health = self._get_json("/api/health")
+        self.assertTrue(health["ok"])
+
+        # Start full 3-task scan via API
+        started = self._post_json(
+            "/api/scan/start",
+            {
+                "input_dir": str(self.input_dir),
+                "output_dir": str(self.output_dir),
+                "blur_threshold": 100.0,
+                "mode": "copy",
+                "run_blur": True,
+                "run_duplicates": True,
+                "run_grouping": True,
+            },
+        )
+        self.assertTrue(started["ok"])
+
+        # Wait for scan to finish
+        deadline = time.time() + 15.0
+        status = {}
+        while time.time() < deadline:
+            status = self._get_json("/api/status")
+            if status["run_state"] == "idle" and status["progress"] >= 1.0:
+                break
+            time.sleep(0.1)
+
+        self.assertEqual(status["run_state"], "idle")
+        self.assertEqual(status["counts"]["blurry"], 1)
+
+        # Gallery should auto-check the blurry image
+        gal = self._get_json(
+            "/api/gallery?category=" + urllib.parse.quote(config.FOLDER_BLURRY_OR_CLOSED_EYES)
+        )
+        self.assertEqual(gal["total"], 1)
+        self.assertEqual(gal["checked_count"], 1)
+
+        # Thumbnail endpoint returns valid JPEG bytes
+        thumb = self._get("/api/thumb?size=160&path=" + urllib.parse.quote(gal["items"][0]["active_path"]))
+        self.assertTrue(thumb.startswith(b"\xff\xd8"))
+
+        # Move checked blurry photo to 30-day trash
+        trashed = self._post_json(
+            "/api/gallery/action",
+            {"category": config.FOLDER_BLURRY_OR_CLOSED_EYES, "action": "trash"},
+        )
+        self.assertTrue(trashed["ok"])
+        self.assertEqual(trashed["succeeded"], 1)
+        self.assertFalse((self.input_dir / "blurry_1.jpg").exists())
+
+        # Verify trash lists 1 item and restore brings it back
+        trash_data = self._get_json("/api/trash")
+        self.assertEqual(trash_data["summary"]["item_count"], 1)
+        tid = trash_data["items"][0]["trash_id"]
+
+        restored = self._post_json("/api/trash/restore", {"trash_ids": [tid]})
+        self.assertEqual(restored["succeeded"], 1)
+        self.assertTrue((self.input_dir / "blurry_1.jpg").exists())
+
+        # Verify history recorded the session
+        hist = self._get_json("/api/history")
+        self.assertGreaterEqual(len(hist["sessions"]), 1)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
