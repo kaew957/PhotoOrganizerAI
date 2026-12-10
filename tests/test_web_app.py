@@ -175,6 +175,27 @@ class TestMobileWebApp(unittest.TestCase):
         res_info = self._get_json("/api/resume?input_dir=" + urllib.parse.quote(str(self.input_dir)))
         self.assertTrue(res_info["has_cache"])
 
+        # Verify external sources APIs (drives, connect-info, upload, download)
+        drives = self._get_json("/api/external/drives")
+        self.assertIn("drives", drives)
+        cinfo = self._get_json("/api/external/connect-info")
+        self.assertIn("pin", cinfo)
+        self.assertEqual(len(cinfo["pin"]), 6)
+        up_req = urllib.request.Request(
+            self.base_url + "/api/external/upload?device=TestIPhone&filename=test_up.jpg",
+            data=(self.input_dir / "sharp_1.jpg").read_bytes(),
+            headers={"Content-Type": "application/octet-stream"},
+            method="POST",
+        )
+        with urllib.request.urlopen(up_req, timeout=5) as resp:
+            up_res = json.loads(resp.read().decode("utf-8"))
+        self.assertTrue(up_res["ok"])
+        saved_p = Path(up_res["saved_path"])
+        self.assertTrue(saved_p.is_file())
+        dl_bytes = self._get("/api/download?path=" + urllib.parse.quote(str(saved_p)))
+        self.assertTrue(dl_bytes.startswith(b"\xff\xd8"))
+        shutil.rmtree(saved_p.parent, ignore_errors=True)
+
         cleared = self._post_json("/api/cache/clear", {"input_dir": str(self.input_dir)})
         self.assertTrue(cleared["ok"])
         res_after = self._get_json("/api/resume?input_dir=" + urllib.parse.quote(str(self.input_dir)))

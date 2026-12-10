@@ -16,17 +16,53 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.view.ViewGroup;
+import android.webkit.JavascriptInterface;
 import android.webkit.JsResult;
+import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
+import org.json.JSONObject;
+
+import java.io.File;
+
 public class MainActivity extends Activity {
+
+    private static final int REQ_SAF_TREE = 301;
+    private static final int REQ_FILE_CHOOSER = 302;
 
     private WebView webView;
     private boolean pageLoaded = false;
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private ValueCallback<Uri[]> fileChooserCallback;
+
+    public class AndroidJsBridge {
+        @JavascriptInterface
+        public boolean isAndroidApp() {
+            return true;
+        }
+
+        @JavascriptInterface
+        public void pickExternalFolder() {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                    intent.addFlags(
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION |
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION |
+                        Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION |
+                        Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+                    );
+                    try {
+                        startActivityForResult(intent, REQ_SAF_TREE);
+                    } catch (Exception ignored) {}
+                }
+            });
+        }
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -54,9 +90,26 @@ public class MainActivity extends Activity {
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
         settings.setLoadWithOverviewMode(true);
         settings.setUseWideViewPort(true);
+        webView.addJavascriptInterface(new AndroidJsBridge(), "AndroidBridge");
 
         webView.setWebViewClient(new WebViewClient());
         webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onShowFileChooser(WebView webView, ValueCallback<Uri[]> filePathCallback, FileChooserParams fileChooserParams) {
+                if (fileChooserCallback != null) fileChooserCallback.onReceiveValue(null);
+                fileChooserCallback = filePathCallback;
+                try {
+                    Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    intent.setType("image/*");
+                    intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                    startActivityForResult(Intent.createChooser(intent, "เลือกรูปภาพ"), REQ_FILE_CHOOSER);
+                    return true;
+                } catch (Exception e) {
+                    fileChooserCallback = null;
+                    return false;
+                }
+            }
             @Override
             public boolean onJsConfirm(WebView view, String url, String message, final JsResult result) {
                 new AlertDialog.Builder(MainActivity.this)
@@ -120,6 +173,87 @@ public class MainActivity extends Activity {
                 webView.loadUrl("http://127.0.0.1:" + ScanService.PORT + "/");
             }
         }, attempt == 0 ? 350 : 600);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_FILE_CHOOSER) {
+            if (fileChooserCallback != null) {
+                Uri[] results = null;
+                if (resultCode == RESULT_OK && data != null) {
+                    if (data.getClipData() != null) {
+                        int n = data.getClipData().getItemCount();
+                        results = new Uri[n];
+                        for (int i = 0; i < n; i++) results[i] = data.getClipData().getItemAt(i).getUri();
+                    } else if (data.getData() != null) {
+                        results = new Uri[]{data.getData()};
+                    }
+                }
+                fileChooserCallback.onReceiveValue(results);
+                fileChooserCallback = null;
+            }
+            return;
+        }
+        if (requestCode == REQ_SAF_TREE && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            final Uri treeUri = data.getData();
+            try {
+                getContentResolver().takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                );
+            } catch (Exception ignored) {}
+
+            // First try direct POSIX path (/storage/<UUID>/...) for full USB 3.0 speed
+            final String directPath = PhotoEngine.resolveDirectPathFromTreeUri(treeUri);
+            if (directPath != null) {
+                File dir = new File(directPath);
+                int cnt = 0;
+                File[] files = dir.listFiles();
+                if (files != null) {
+                    for (File f : files) if (PhotoEngine.isSupportedImage(f)) cnt++;
+                }
+                notifyExternalPicked(directPath, "USB/SSD (" + dir.getName() + ")", cnt);
+            } else {
+                // Fallback for SAF-only USB OTG / MTP / cloud providers: import into External folder in background
+                notifyImportProgress("กำลังดึงรูปจาก USB / External Drive...");
+                new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        String seg = treeUri.getLastPathSegment();
+                        String cleanName = (seg != null ? seg : "USB_Drive").replaceAll("[^A-Za-z0-9._-]", "_");
+                        if (cleanName.length() > 36) cleanName = cleanName.substring(0, 36);
+                        File destDir = new File(PhotoEngine.externalImportRoot(), "USB_" + cleanName);
+                        int count = PhotoEngine.importSafTreeToFolder(MainActivity.this, treeUri, destDir, 3000);
+                        notifyExternalPicked(destDir.getAbsolutePath(), "USB/External (" + cleanName + ")", count);
+                    }
+                }, "SafUsbImporter").start();
+            }
+        }
+    }
+
+    private void notifyImportProgress(final String msg) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (webView != null) {
+                    webView.evaluateJavascript("if(window.onExternalImportProgress){window.onExternalImportProgress(" + JSONObject.quote(msg) + ");}", null);
+                }
+            }
+        });
+    }
+
+    private void notifyExternalPicked(final String path, final String label, final int count) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (webView != null) {
+                    String js = "if(window.onExternalFolderPicked){window.onExternalFolderPicked(" +
+                        JSONObject.quote(path) + "," + JSONObject.quote(label) + "," + count + ");}";
+                    webView.evaluateJavascript(js, null);
+                }
+            }
+        });
     }
 
     @Override

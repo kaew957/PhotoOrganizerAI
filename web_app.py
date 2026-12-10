@@ -7,12 +7,19 @@ CacheManager, and TrashManager — no external web framework required.
 from __future__ import annotations
 
 import argparse
+import base64
 import io
 import json
 import mimetypes
 import os
+import re
+import secrets
+import shutil
+import socket
 import threading
 import time
+import urllib.parse
+import urllib.request
 from collections import OrderedDict
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -144,6 +151,101 @@ def _default_output_dir() -> str:
     return str(config.BASE_DIR / "output")
 
 
+def _external_import_root() -> Path:
+    android_docs = Path("/storage/emulated/0/Documents")
+    if android_docs.exists():
+        root = android_docs / "PhotoOrganizerAI_External"
+    else:
+        root = config.BASE_DIR / "external_imports"
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def _discover_external_drives() -> list[dict[str, Any]]:
+    """Detect mounted USB/SSD/external drives & imported cross-device folders."""
+    drives: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    def add_drive(name: str, path: Path, source_type: str, removable: bool = True) -> None:
+        try:
+            key = str(path.resolve())
+        except Exception:
+            key = str(path)
+        if key in seen or not path.exists() or not path.is_dir():
+            return
+        seen.add(key)
+        free_fmt = ""
+        total_fmt = ""
+        try:
+            usage = shutil.disk_usage(path)
+            free_fmt = format_bytes(usage.free)
+            total_fmt = format_bytes(usage.total)
+        except OSError:
+            pass
+        photo_count = 0
+        try:
+            for entry in path.iterdir():
+                if entry.is_file() and entry.suffix.lower() in config.SUPPORTED_EXTENSIONS:
+                    photo_count += 1
+                    if photo_count >= 9999:
+                        break
+        except OSError:
+            pass
+        drives.append({
+            "name": name,
+            "path": key,
+            "removable": removable,
+            "source_type": source_type,
+            "free_fmt": free_fmt,
+            "total_fmt": total_fmt,
+            "photo_count": photo_count,
+        })
+
+    if os.name == "nt":
+        for letter in "DEFGHIJKLMNOPQRSTUVWXYZ":
+            p = Path(f"{letter}:\\")
+            if p.exists():
+                add_drive(f"Drive {letter}:", p, "usb", True)
+    else:
+        for base in (Path("/Volumes"), Path("/media"), Path("/mnt"), Path("/storage")):
+            if not base.exists():
+                continue
+            try:
+                for entry in sorted(base.iterdir(), key=lambda x: x.name.lower()):
+                    if entry.name in ("emulated", "self", "Macintosh HD", "Data") or entry.name.startswith("."):
+                        continue
+                    if entry.is_dir():
+                        add_drive(f"USB/SSD ({entry.name})", entry, "usb", True)
+            except OSError:
+                pass
+
+    imp_root = _external_import_root()
+    try:
+        for entry in sorted(imp_root.iterdir(), key=lambda x: x.name.lower()):
+            if entry.is_dir() and not entry.name.startswith("."):
+                add_drive(f"นำเข้า: {entry.name}", entry, "imported", False)
+    except OSError:
+        pass
+    return drives
+
+
+def _get_local_ips() -> tuple[str, str]:
+    wifi_ip = ""
+    ts_ip = ""
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))
+        ip = s.getsockname()[0]
+        s.close()
+        if ip.startswith("100."):
+            ts_ip = ip
+        elif not ip.startswith("127."):
+            wifi_ip = ip
+    except Exception:
+        pass
+    return wifi_ip, ts_ip
+
+
 def _record_to_dict(rec: PhotoRecord, checked: bool = False) -> dict[str, Any]:
     active_path = rec.destination_path if (rec.destination_path and rec.destination_path.exists()) else rec.path
     return {
@@ -214,6 +316,102 @@ class MobileAppState:
         # Small LRU JPEG thumbnail cache
         self._thumb_cache: OrderedDict[tuple[str, int, int], bytes] = OrderedDict()
         self._thumb_cache_max = 180
+        self.lan_enabled = False
+        self.lan_pin = f"{secrets.randbelow(900000) + 100000}"
+        self.port = 8080
+
+    def get_connect_info(self) -> dict[str, Any]:
+        wifi_ip, ts_ip = _get_local_ips()
+        urls: list[str] = []
+        if wifi_ip:
+            urls.append(f"http://{wifi_ip}:{self.port}")
+        if ts_ip:
+            urls.append(f"http://{ts_ip}:{self.port}")
+        return {
+            "lan_enabled": self.lan_enabled,
+            "port": self.port,
+            "pin": self.lan_pin,
+            "wifi_ip": wifi_ip,
+            "tailscale_ip": ts_ip,
+            "urls": urls,
+            "upload_dir": str(_external_import_root()),
+        }
+
+    def save_uploaded_photo(self, device: str, folder: str, filename: str, data: bytes) -> dict[str, Any]:
+        safe_dev = re.sub(r"[^A-Za-z0-9ก-๙._ -]", "_", (device or "External").strip())[:40] or "External"
+        safe_sub = re.sub(r"[^A-Za-z0-9ก-๙._ -]", "_", (folder or "").strip())[:50]
+        safe_name = Path(filename or f"photo_{int(time.time()*1000)}.jpg").name
+        safe_name = re.sub(r"[^A-Za-z0-9ก-๙._ -]", "_", safe_name)
+        target_dir = _external_import_root() / safe_dev
+        if safe_sub:
+            target_dir = target_dir / safe_sub
+        target_dir.mkdir(parents=True, exist_ok=True)
+        dest = target_dir / safe_name
+        if dest.exists():
+            stem, suf = dest.stem, dest.suffix
+            idx = 1
+            while dest.exists():
+                dest = target_dir / f"{stem}_{idx}{suf}"
+                idx += 1
+        dest.write_bytes(data)
+        return {"ok": True, "saved_path": str(dest), "folder_path": str(target_dir)}
+
+    def pull_from_remote_http(self, base_url: str, username: str = "", password: str = "", device_name: str = "RemotePC") -> dict[str, Any]:
+        base_url = (base_url or "").strip()
+        if not base_url.startswith(("http://", "https://")):
+            return {"ok": False, "message": "URL ต้องขึ้นต้นด้วย http:// หรือ https://"}
+        if not base_url.endswith("/"):
+            base_url += "/"
+        headers = {"User-Agent": "PhotoOrganizerAI/1.0"}
+        if username:
+            tok = base64.b64encode(f"{username}:{password}".encode("utf-8")).decode("ascii")
+            headers["Authorization"] = f"Basic {tok}"
+
+        image_urls: list[tuple[str, str]] = []
+        # Try WebDAV PROPFIND first, then fallback to HTML directory listing
+        try:
+            req = urllib.request.Request(base_url, method="PROPFIND", headers={**headers, "Depth": "1"})
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                xml_txt = resp.read().decode("utf-8", errors="replace")
+            for href in re.findall(r"<[^>]*href[^>]*>([^<]+)</[^>]*href>", xml_txt, flags=re.IGNORECASE):
+                full = urllib.parse.urljoin(base_url, href.strip())
+                name = Path(urllib.parse.unquote(urllib.parse.urlparse(full).path)).name
+                if name and Path(name).suffix.lower() in config.SUPPORTED_EXTENSIONS:
+                    image_urls.append((full, name))
+        except Exception:
+            try:
+                req = urllib.request.Request(base_url, headers=headers)
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    html_txt = resp.read().decode("utf-8", errors="replace")
+                for href in re.findall(r'href=["\']([^"\']+)["\']', html_txt, flags=re.IGNORECASE):
+                    full = urllib.parse.urljoin(base_url, href.strip())
+                    name = Path(urllib.parse.unquote(urllib.parse.urlparse(full).path)).name
+                    if name and Path(name).suffix.lower() in config.SUPPORTED_EXTENSIONS:
+                        image_urls.append((full, name))
+            except Exception as exc:
+                return {"ok": False, "message": f"เชื่อมต่อไม่สำเร็จ: {exc}"}
+
+        if not image_urls:
+            return {"ok": False, "message": "ไม่พบไฟล์รูปภาพที่ URL นี้ (ตรวจสอบว่าเปิดแชร์ WebDAV หรือ HTTP directory แล้ว)"}
+
+        safe_dev = re.sub(r"[^A-Za-z0-9ก-๙._ -]", "_", (device_name or "RemotePC").strip())[:40] or "RemotePC"
+        target_dir = _external_import_root() / safe_dev
+        target_dir.mkdir(parents=True, exist_ok=True)
+        downloaded = 0
+        for url, name in image_urls[:500]:
+            try:
+                req = urllib.request.Request(url, headers=headers)
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    (target_dir / name).write_bytes(resp.read())
+                downloaded += 1
+            except Exception:
+                continue
+        return {
+            "ok": True,
+            "downloaded": downloaded,
+            "folder_path": str(target_dir),
+            "message": f"ดึงรูปจาก {safe_dev} สำเร็จ {downloaded} รูป",
+        }
 
     def get_status_payload(self) -> dict[str, Any]:
         with self.lock:
@@ -952,8 +1150,8 @@ MOBILE_HTML = r"""<!doctype html>
     position: fixed; left: 0; right: 0; bottom: 0; z-index: 40;
     background: rgba(15,23,42,0.95); backdrop-filter: blur(16px);
     border-top: 1px solid var(--border);
-    padding: 6px 8px calc(8px + var(--safe-bottom));
-    display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px;
+    padding: 6px 4px calc(8px + var(--safe-bottom));
+    display: grid; grid-template-columns: repeat(5, 1fr); gap: 2px;
   }
   .nav-btn {
     border: none; background: transparent; color: var(--muted);
@@ -1014,8 +1212,12 @@ MOBILE_HTML = r"""<!doctype html>
     <div class="card">
       <div class="card-title">
         <span>📁 เลือกโฟลเดอร์รูปภาพ</span>
-        <button class="btn btn-soft" style="padding:5px 10px;font-size:0.74rem;" onclick="openBrowser()">เรียกดูโฟลเดอร์</button>
+        <div style="display:flex;gap:6px;">
+          <button class="btn btn-soft" style="padding:5px 9px;font-size:0.72rem;" onclick="pickExternalUsb()">🔌 USB/SSD</button>
+          <button class="btn btn-soft" style="padding:5px 9px;font-size:0.72rem;" onclick="openBrowser()">เรียกดู</button>
+        </div>
       </div>
+      <div class="chips" id="externalChips" style="display:none;margin-bottom:4px;"></div>
       <div class="chips" id="quickFolders"></div>
       <div class="field">
         <label>โฟลเดอร์ต้นทาง (Input)</label>
@@ -1134,6 +1336,82 @@ MOBILE_HTML = r"""<!doctype html>
     <div class="empty" id="galEmpty" style="display:none;">ยังไม่มีรูปในหมวดหมู่นี้<br>กดสแกนในแท็บ "คัดแยก" เพื่อดูผลลัพธ์แบบเรียลไทม์</div>
   </section>
 
+  <!-- VIEW 5: CONNECT & EXTERNAL SOURCES -->
+  <section class="view" id="view-connect">
+    <div class="card">
+      <div class="card-title">
+        <span>💾 USB / SSD / Flash Drive / External HDD</span>
+        <button class="btn btn-soft" style="padding:5px 10px;font-size:0.74rem;" onclick="loadExternalDrives()">🔄 รีเฟรช</button>
+      </div>
+      <div id="externalDriveList"></div>
+      <button class="btn btn-primary" style="margin-top:8px;" onclick="pickExternalUsb()">🔌 เลือกไดรฟ์ USB / SSD / External Disk</button>
+      <div style="font-size:0.73rem;color:var(--muted);margin-top:8px;line-height:1.4;">
+        รองรับ USB OTG, External SSD, Flash Drive, Hard Disk และ SD Card (หากเสียบสายแล้วให้กด "รีเฟรช" หรือปุ่มเลือกด้านบน)
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title"><span>📡 เชื่อมต่อ iPhone / iPad / PC / Mac (Wi-Fi &amp; Tailscale)</span></div>
+      <div class="task-item" style="padding-top:2px;">
+        <div class="task-info">
+          <div class="task-name">เปิดรับเชื่อมต่อจากอุปกรณ์อื่น</div>
+          <div class="task-desc">ให้ iPhone, iPad, PC, Mac ส่งรูปเข้ามาสแกนหรือดูผลบนจอใหญ่</div>
+        </div>
+        <label class="switch"><input type="checkbox" id="chkLanShare" onchange="toggleLanShare(this.checked)"><span class="slider-sw"></span></label>
+      </div>
+      <div id="lanInfoBox" style="display:none;margin-top:10px;background:#0b1220;border:1px solid rgba(59,130,246,0.35);border-radius:12px;padding:12px;">
+        <div style="font-size:0.76rem;color:var(--muted);">เปิดลิงก์นี้บน Safari (iPhone/iPad) หรือ Chrome (PC/Mac):</div>
+        <div id="lanUrlsWrap" style="margin-top:6px;display:flex;flex-direction:column;gap:6px;"></div>
+        <div style="margin-top:10px;display:flex;align-items:center;justify-content:space-between;background:rgba(59,130,246,0.12);padding:8px 12px;border-radius:10px;">
+          <span style="font-size:0.78rem;color:#93c5fd;">รหัส PIN ความปลอดภัย:</span>
+          <strong id="lanPinText" style="font-size:1.15rem;letter-spacing:0.18em;color:#fff;">------</strong>
+        </div>
+      </div>
+
+      <div style="margin-top:14px;border-top:1px solid var(--border);padding-top:12px;">
+        <div style="font-size:0.84rem;font-weight:700;margin-bottom:8px;">📤 ส่งรูปจาก iPhone / iPad / PC / Mac เข้ามาสแกน</div>
+        <div class="field" style="margin-top:0;">
+          <label>ชื่ออุปกรณ์ / อัลบั้มปลายทาง</label>
+          <input type="text" id="uploadDeviceName" value="iPhone_iPad_PC" placeholder="เช่น iPhone15, MacBook, HomePC">
+        </div>
+        <div class="btn-row" style="margin-top:10px;">
+          <button class="btn btn-primary" style="padding:10px;font-size:0.8rem;" onclick="document.getElementById('fileUploadPhotos').click()">📷 เลือกรูปภาพ</button>
+          <button class="btn btn-soft" style="padding:10px;font-size:0.8rem;" onclick="document.getElementById('fileUploadFolder').click()">📁 เลือกทั้งโฟลเดอร์</button>
+        </div>
+        <input type="file" id="fileUploadPhotos" accept="image/*" multiple style="display:none;" onchange="uploadSelectedFiles(this.files)">
+        <input type="file" id="fileUploadFolder" webkitdirectory multiple style="display:none;" onchange="uploadSelectedFiles(this.files)">
+        <div id="uploadProgressWrap" style="display:none;margin-top:10px;">
+          <div class="prog-track"><div class="prog-fill" id="uploadProgFill"></div></div>
+          <div class="status-txt" id="uploadStatusTxt">กำลังอัปโหลด...</div>
+        </div>
+        <button class="btn btn-green" id="btnScanUploaded" style="display:none;width:100%;margin-top:10px;" onclick="scanUploadedFolder()">✨ สแกนรูปที่รับมาทันที</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title"><span>💻 ดึงรูปจาก PC / Mac / NAS (WebDAV / HTTP Share)</span></div>
+      <div class="field" style="margin-top:0;">
+        <label>URL โฟลเดอร์บน PC / Mac / NAS (รองรับ WebDAV &amp; HTTP Index)</label>
+        <input type="text" id="remoteUrl" placeholder="http://192.168.1.50:8000/photos/">
+      </div>
+      <div class="btn-row">
+        <div class="field" style="margin-top:6px;">
+          <label>ชื่อโฟลเดอร์ปลายทาง</label>
+          <input type="text" id="remoteDeviceName" value="PC_Mac" placeholder="MacBook / HomePC">
+        </div>
+        <div class="field" style="margin-top:6px;">
+          <label>Username (ถ้ามี)</label>
+          <input type="text" id="remoteUser" placeholder="ไม่บังคับ">
+        </div>
+      </div>
+      <div class="field">
+        <label>Password (ถ้ามี)</label>
+        <input type="text" id="remotePass" placeholder="ไม่บังคับ">
+      </div>
+      <button class="btn btn-primary" style="margin-top:12px;" id="btnPullRemote" onclick="pullFromRemote()">⬇ ดึงรูปจาก PC / Mac เข้ามาสแกน</button>
+    </div>
+  </section>
+
   <!-- VIEW 3: TRASH -->
   <section class="view" id="view-trash">
     <div class="card" style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
@@ -1171,12 +1449,28 @@ MOBILE_HTML = r"""<!doctype html>
 <nav class="bottom-nav">
   <button class="nav-btn active" data-view="scan" onclick="switchView('scan')"><span class="ico">✨</span><span>คัดแยก</span></button>
   <button class="nav-btn" data-view="gallery" onclick="switchView('gallery')"><span class="ico">🖼</span><span>แกลเลอรี</span></button>
+  <button class="nav-btn" data-view="connect" onclick="switchView('connect')"><span class="ico">🔗</span><span>เชื่อมต่อ</span></button>
   <button class="nav-btn" data-view="trash" onclick="switchView('trash')">
     <span class="ico">🗑</span><span>ถังขยะ</span>
     <span class="nav-badge" id="trashNavBadge">0</span>
   </button>
   <button class="nav-btn" data-view="history" onclick="switchView('history')"><span class="ico">🕘</span><span>ประวัติ</span></button>
 </nav>
+
+<!-- Remote PIN Unlock Modal (shown only to remote PC/Mac/iPhone/iPad browsers) -->
+<div class="modal" id="pinModal">
+  <div class="modal-head">
+    <div style="font-weight:700;font-size:0.95rem;">🔐 ใส่รหัส PIN เชื่อมต่อ</div>
+  </div>
+  <div class="modal-body" style="display:block;padding:24px 18px;max-width:420px;margin:0 auto;width:100%;">
+    <div style="font-size:0.86rem;color:#cbd5e1;margin-bottom:14px;line-height:1.5;">
+      ใส่รหัส PIN 6 หลักที่แสดงในแท็บ <strong>"🔗 เชื่อมต่อ"</strong> บนหน้าจอมือถือ เพื่ออัปโหลดรูปหรือควบคุม PhotoOrganizerAI จากอุปกรณ์นี้
+    </div>
+    <input type="text" id="remotePinInput" inputmode="numeric" maxlength="6" placeholder="000000" style="text-align:center;font-size:1.4rem;letter-spacing:0.3em;">
+    <button class="btn btn-primary" style="margin-top:14px;" onclick="submitRemotePin()">ปลดล็อกเชื่อมต่อ</button>
+    <div id="pinErrTxt" style="color:#f87171;font-size:0.8rem;margin-top:10px;text-align:center;"></div>
+  </div>
+</div>
 
 <!-- Lightbox Zoom Modal -->
 <div class="modal" id="zoomModal">
@@ -1189,9 +1483,10 @@ MOBILE_HTML = r"""<!doctype html>
   </div>
   <div class="modal-body"><img id="zoomImg" alt=""></div>
   <div class="modal-foot">
-    <button class="btn btn-soft" onclick="stepZoom(-1)">◀ ก่อนหน้า</button>
-    <button class="btn btn-amber" id="zoomToggleBtn" onclick="toggleZoomCheck()">ติ๊กเลือก</button>
-    <button class="btn btn-soft" onclick="stepZoom(1)">ถัดไป ▶</button>
+    <button class="btn btn-soft" style="padding:10px 12px;" onclick="stepZoom(-1)">◀</button>
+    <button class="btn btn-amber" style="padding:10px 12px;font-size:0.82rem;" id="zoomToggleBtn" onclick="toggleZoomCheck()">ติ๊กเลือก</button>
+    <button class="btn btn-soft" style="padding:10px 12px;font-size:0.82rem;" onclick="downloadZoomPhoto()">⬇ บันทึก</button>
+    <button class="btn btn-soft" style="padding:10px 12px;" onclick="stepZoom(1)">▶</button>
   </div>
 </div>
 
@@ -1226,18 +1521,42 @@ let pollFailCount = 0;
 let folderResumeInfo = null;
 let latestSessionInfo = null;
 let loadedSessionId = null;
+let lastUploadedFolder = '';
+let savedPin = localStorage.getItem('photoai_pin') || '';
 
 function toast(msg) {
   const el = document.getElementById('toast');
   el.textContent = msg;
   el.style.display = 'block';
   clearTimeout(window._toastTimer);
-  window._toastTimer = setTimeout(() => { el.style.display = 'none'; }, 2800);
+  window._toastTimer = setTimeout(() => { el.style.display = 'none'; }, 3000);
 }
 
 async function api(url, opts = {}) {
-  const res = await fetch(url, opts);
+  const headers = Object.assign({}, opts.headers || {});
+  if (savedPin) headers['X-App-Pin'] = savedPin;
+  const res = await fetch(url, Object.assign({}, opts, {headers}));
+  if (res.status === 401) {
+    document.getElementById('pinModal').classList.add('open');
+    throw new Error('PIN_REQUIRED');
+  }
   return await res.json();
+}
+
+async function submitRemotePin() {
+  const pin = document.getElementById('remotePinInput').value.trim();
+  savedPin = pin;
+  try {
+    const r = await api('/api/status');
+    if (r && r.run_state) {
+      localStorage.setItem('photoai_pin', pin);
+      document.getElementById('pinModal').classList.remove('open');
+      document.getElementById('pinErrTxt').textContent = '';
+      init();
+    }
+  } catch (e) {
+    document.getElementById('pinErrTxt').textContent = 'รหัส PIN ไม่ถูกต้อง กรุณาลองใหม่';
+  }
 }
 
 function switchView(name) {
@@ -1246,6 +1565,7 @@ function switchView(name) {
   document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.view === name));
   document.getElementById('galActionBar').classList.toggle('show', name === 'gallery' && galItems.some(i => i.checked));
   if (name === 'gallery') loadGallery();
+  if (name === 'connect') { loadExternalDrives(); loadConnectInfo(); }
   if (name === 'trash') loadTrash();
   if (name === 'history') loadHistory();
 }
@@ -1282,9 +1602,202 @@ async function init() {
   });
   document.getElementById('inputDir').addEventListener('change', checkFolderResume);
   renderCatChips({});
+  loadExternalDrives();
   await checkFolderResume();
   pollStatus();
   setInterval(pollStatus, 1200);
+}
+
+function downloadZoomPhoto() {
+  const it = galItems[zoomIndex];
+  if (!it) return;
+  const pinQ = savedPin ? '&pin=' + encodeURIComponent(savedPin) : '';
+  window.location.href = '/api/download?path=' + encodeURIComponent(it.active_path) + pinQ;
+}
+
+async function loadExternalDrives() {
+  try {
+    const data = await api('/api/external/drives');
+    const drives = data.drives || [];
+    // Update quick USB chips in Scan view
+    const chipWrap = document.getElementById('externalChips');
+    chipWrap.innerHTML = '';
+    if (drives.length) {
+      chipWrap.style.display = 'flex';
+      drives.forEach(d => {
+        const btn = document.createElement('button');
+        btn.className = 'chip';
+        btn.style.borderColor = 'rgba(34,197,94,0.45)';
+        btn.innerHTML = `<span>${d.removable ? '💾' : '📲'} ${d.name}</span><span class="cnt">${d.photo_count}</span>`;
+        btn.onclick = () => selectExternalPath(d.path, d.name);
+        chipWrap.appendChild(btn);
+      });
+    } else {
+      chipWrap.style.display = 'none';
+    }
+
+    // Update full list in Connect view
+    const listWrap = document.getElementById('externalDriveList');
+    if (!drives.length) {
+      listWrap.innerHTML = '<div style="font-size:0.8rem;color:var(--muted);padding:10px 4px;">ยังไม่พบ USB / SSD / External Disk ที่เสียบอยู่ (หรือแตะปุ่มด้านล่างเพื่อเลือกผ่านระบบ Android)</div>';
+      return;
+    }
+    listWrap.innerHTML = '';
+    drives.forEach(d => {
+      const row = document.createElement('div');
+      row.className = 'list-row';
+      const space = d.free_fmt ? ` • ว่าง ${d.free_fmt}/${d.total_fmt}` : '';
+      row.innerHTML = `
+        <span style="font-size:1.5rem;">${d.removable ? '💾' : '📲'}</span>
+        <div class="list-body">
+          <div class="list-title">${d.name}</div>
+          <div class="list-sub">${d.photo_count} รูป${space}</div>
+          <div class="list-sub">${d.path}</div>
+        </div>
+        <button class="btn btn-green" style="padding:8px 11px;font-size:0.76rem;" onclick="selectExternalPath('${d.path.replace(/'/g, "\\'")}', '${d.name.replace(/'/g, "\\'")}')">เลือก</button>
+      `;
+      listWrap.appendChild(row);
+    });
+  } catch (e) {}
+}
+
+function selectExternalPath(path, label) {
+  document.getElementById('inputDir').value = path;
+  switchView('scan');
+  checkFolderResume();
+  toast('เลือกแหล่งข้อมูลภายนอก: ' + label);
+}
+
+function pickExternalUsb() {
+  if (window.AndroidBridge && typeof window.AndroidBridge.pickExternalFolder === 'function') {
+    window.AndroidBridge.pickExternalFolder();
+  } else {
+    openBrowser('/storage');
+  }
+}
+
+window.onExternalFolderPicked = function(path, label, count) {
+  document.getElementById('inputDir').value = path;
+  loadExternalDrives();
+  switchView('scan');
+  checkFolderResume();
+  toast(`เชื่อมต่อ ${label} แล้ว (${count} รูป)`);
+};
+
+window.onExternalImportProgress = function(msg) {
+  toast(msg);
+};
+
+async function loadConnectInfo() {
+  try {
+    const info = await api('/api/external/connect-info');
+    document.getElementById('chkLanShare').checked = !!info.lan_enabled;
+    const box = document.getElementById('lanInfoBox');
+    box.style.display = info.lan_enabled ? 'block' : 'none';
+    document.getElementById('lanPinText').textContent = info.pin || '------';
+    const wrap = document.getElementById('lanUrlsWrap');
+    wrap.innerHTML = '';
+    const urls = info.urls || [];
+    if (!urls.length) {
+      wrap.innerHTML = '<div style="font-size:0.78rem;color:#fbbf24;">กรุณาเชื่อมต่อ Wi-Fi หรือ Tailscale เพื่อให้เครื่องอื่นเข้าถึงได้</div>';
+    } else {
+      urls.forEach(u => {
+        const div = document.createElement('div');
+        div.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;background:#111827;padding:8px 10px;border-radius:10px;border:1px solid var(--border);';
+        div.innerHTML = `<code style="font-size:0.82rem;color:#93c5fd;word-break:break-all;">${u}</code><button class="btn btn-soft" style="padding:5px 9px;font-size:0.72rem;" onclick="copyText('${u}')">คัดลอก</button>`;
+        wrap.appendChild(div);
+      });
+    }
+  } catch (e) {}
+}
+
+function copyText(t) {
+  if (navigator.clipboard) navigator.clipboard.writeText(t);
+  toast('คัดลอกแล้ว: ' + t);
+}
+
+async function toggleLanShare(enabled) {
+  try {
+    const r = await api('/api/external/lan-toggle', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({enabled})
+    });
+    toast(r.message || (enabled ? 'เปิดรับเชื่อมต่อแล้ว' : 'ปิดรับเชื่อมต่อแล้ว'));
+    loadConnectInfo();
+  } catch (e) {}
+}
+
+async function uploadSelectedFiles(fileList) {
+  const files = Array.from(fileList || []).filter(f => /\.(jpe?g|png|webp)$/i.test(f.name));
+  if (!files.length) {
+    toast('ไม่พบไฟล์รูปภาพ (.jpg, .png, .webp) ที่เลือก');
+    return;
+  }
+  const device = document.getElementById('uploadDeviceName').value.trim() || 'ExternalDevice';
+  const wrap = document.getElementById('uploadProgressWrap');
+  const fill = document.getElementById('uploadProgFill');
+  const txt = document.getElementById('uploadStatusTxt');
+  wrap.style.display = 'block';
+  let ok = 0;
+  let folderPath = '';
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    txt.textContent = `กำลังอัปโหลด (${i + 1}/${files.length}): ${f.name}`;
+    fill.style.width = Math.round(((i + 1) / files.length) * 100) + '%';
+    try {
+      const headers = {'Content-Type': 'application/octet-stream'};
+      if (savedPin) headers['X-App-Pin'] = savedPin;
+      const url = '/api/external/upload?device=' + encodeURIComponent(device) + '&filename=' + encodeURIComponent(f.name);
+      const res = await fetch(url, {method: 'POST', headers, body: f});
+      const jr = await res.json();
+      if (jr.ok) {
+        ok++;
+        folderPath = jr.folder_path || folderPath;
+      }
+    } catch (e) {}
+  }
+  txt.textContent = `อัปโหลดเสร็จสิ้น ${ok}/${files.length} รูป`;
+  if (folderPath) {
+    lastUploadedFolder = folderPath;
+    document.getElementById('btnScanUploaded').style.display = 'inline-flex';
+    loadExternalDrives();
+  }
+  toast(`รับรูปเข้าเครื่องแล้ว ${ok} รูป`);
+}
+
+function scanUploadedFolder() {
+  if (!lastUploadedFolder) return;
+  document.getElementById('inputDir').value = lastUploadedFolder;
+  switchView('scan');
+  checkFolderResume();
+  toast('พร้อมสแกนรูปที่รับมาแล้ว กด "เริ่มสแกน" ได้เลย');
+}
+
+async function pullFromRemote() {
+  const url = document.getElementById('remoteUrl').value.trim();
+  const device = document.getElementById('remoteDeviceName').value.trim() || 'PC_Mac';
+  const username = document.getElementById('remoteUser').value.trim();
+  const password = document.getElementById('remotePass').value;
+  if (!url) { toast('กรุณาใส่ URL ของ PC / Mac / NAS'); return; }
+  const btn = document.getElementById('btnPullRemote');
+  btn.disabled = true;
+  btn.textContent = '⏳ กำลังดึงรูป...';
+  try {
+    const r = await api('/api/external/webdav-pull', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({url, username, password, device_name: device})
+    });
+    toast(r.message || (r.ok ? 'ดึงรูปสำเร็จ' : 'ดึงรูปไม่สำเร็จ'));
+    if (r.ok && r.folder_path) {
+      document.getElementById('inputDir').value = r.folder_path;
+      loadExternalDrives();
+      switchView('scan');
+      checkFolderResume();
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '⬇ ดึงรูปจาก PC / Mac เข้ามาสแกน';
+  }
 }
 
 async function checkFolderResume() {
@@ -1819,13 +2332,66 @@ def make_handler(state: MobileAppState):
                     return
                 self._send_bytes(data, "image/jpeg", cache_control="private, max-age=300")
                 return
+            if path == "/api/download":
+                fp = unquote(qs.get("path", [""])[0])
+                p = Path(fp)
+                if not p.is_file():
+                    self._send_json({"error": "not found"}, status=HTTPStatus.NOT_FOUND)
+                    return
+                ctype = mimetypes.guess_type(str(p))[0] or "application/octet-stream"
+                data = p.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Disposition", f'attachment; filename="{p.name}"')
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            if path == "/api/external/drives":
+                self._send_json({"drives": _discover_external_drives(), "has_android_saf": False})
+                return
+            if path == "/api/external/connect-info":
+                self._send_json(state.get_connect_info())
+                return
 
             self._send_json({"error": "not found"}, status=HTTPStatus.NOT_FOUND)
 
         def do_POST(self) -> None:
             parsed = urlparse(self.path)
             path = parsed.path
+            if path == "/api/external/upload":
+                qs = parse_qs(parsed.query)
+                device = unquote(qs.get("device", ["External"])[0])
+                folder = unquote(qs.get("folder", [""])[0])
+                filename = unquote(qs.get("filename", ["photo.jpg"])[0])
+                length = int(self.headers.get("Content-Length", "0") or 0)
+                if length <= 0 or length > 80 * 1024 * 1024:
+                    self._send_json({"ok": False, "message": "ขนาดไฟล์ไม่ถูกต้อง"}, status=400)
+                    return
+                raw = self.rfile.read(length)
+                res = state.save_uploaded_photo(device, folder, filename, raw)
+                self._send_json(res)
+                return
+
             body = self._read_json()
+
+            if path == "/api/external/lan-toggle":
+                state.lan_enabled = bool(body.get("enabled", False))
+                self._send_json({
+                    "ok": True,
+                    "lan_enabled": state.lan_enabled,
+                    "message": "เปิดรับเชื่อมต่อ LAN/Tailscale แล้ว" if state.lan_enabled else "ปิดรับเชื่อมต่อแล้ว",
+                })
+                return
+            if path == "/api/external/webdav-pull":
+                res = state.pull_from_remote_http(
+                    str(body.get("url", "")),
+                    str(body.get("username", "")),
+                    str(body.get("password", "")),
+                    str(body.get("device_name", "PC_Mac")),
+                )
+                self._send_json(res, status=200 if res.get("ok") else 400)
+                return
 
             if path == "/api/scan/start":
                 ok, msg = state.start_scan(body)

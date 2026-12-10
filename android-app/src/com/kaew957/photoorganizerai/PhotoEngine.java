@@ -1,11 +1,20 @@
 package com.kaew957.photoorganizerai;
 
+import android.content.ContentResolver;
 import android.content.Context;
+import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Matrix;
 import android.media.ExifInterface;
+import android.net.Uri;
+import android.os.Build;
 import android.os.Environment;
+import android.os.StatFs;
+import android.os.storage.StorageManager;
+import android.os.storage.StorageVolume;
+import android.provider.DocumentsContract;
+import android.util.Base64;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -15,6 +24,13 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -129,6 +145,337 @@ public class PhotoEngine {
     public static String defaultOutputDir() {
         File docs = new File(Environment.getExternalStorageDirectory(), "Documents");
         return new File(docs, "PhotoOrganizerAI_Output").getAbsolutePath();
+    }
+
+    public static File externalImportRoot() {
+        File docs = new File(Environment.getExternalStorageDirectory(), "Documents");
+        File root = new File(docs, "PhotoOrganizerAI_External");
+        if (!root.exists()) root.mkdirs();
+        return root;
+    }
+
+    // ------------------------------------------------------------------
+    // External Storage (USB OTG / SSD / Flash Drive / HDD / SD Card)
+    // & Cross-Device Import (iPhone / iPad / PC / Mac / WebDAV)
+    // ------------------------------------------------------------------
+    public JSONObject getExternalDrivesJson() throws Exception {
+        JSONArray arr = new JSONArray();
+        Set<String> seen = new HashSet<>();
+
+        // 1. Discover mounted removable volumes via StorageManager (USB SSD, Flash Drive, HDD, SD Card)
+        try {
+            StorageManager sm = (StorageManager) appContext.getSystemService(Context.STORAGE_SERVICE);
+            if (sm != null) {
+                List<StorageVolume> vols = sm.getStorageVolumes();
+                for (StorageVolume vol : vols) {
+                    if (vol == null || !vol.isRemovable()) continue;
+                    File dir = null;
+                    if (Build.VERSION.SDK_INT >= 30) {
+                        dir = vol.getDirectory();
+                    } else if (vol.getUuid() != null) {
+                        dir = new File("/storage/" + vol.getUuid());
+                    }
+                    if (dir == null || !dir.isDirectory()) continue;
+                    String abs = dir.getAbsolutePath();
+                    if (!seen.add(abs)) continue;
+                    String desc = vol.getDescription(appContext);
+                    if (desc == null || desc.trim().isEmpty()) desc = "USB / SSD (" + dir.getName() + ")";
+                    arr.put(buildDriveJson(desc, dir, true, "usb"));
+                }
+            }
+        } catch (Exception ignored) {}
+
+        // 2. Also list imported cross-device folders (iPhone, iPad, PC, Mac, SAF USB imports)
+        File impRoot = externalImportRoot();
+        File[] impDirs = impRoot.listFiles();
+        if (impDirs != null) {
+            Arrays.sort(impDirs, new Comparator<File>() {
+                @Override
+                public int compare(File a, File b) {
+                    return a.getName().compareToIgnoreCase(b.getName());
+                }
+            });
+            for (File d : impDirs) {
+                if (d.isDirectory() && !d.getName().startsWith(".") && seen.add(d.getAbsolutePath())) {
+                    arr.put(buildDriveJson("นำเข้า: " + d.getName(), d, false, "imported"));
+                }
+            }
+        }
+
+        JSONObject out = new JSONObject();
+        out.put("drives", arr);
+        out.put("has_android_saf", true);
+        return out;
+    }
+
+    private JSONObject buildDriveJson(String name, File dir, boolean removable, String sourceType) throws Exception {
+        String freeFmt = "";
+        String totalFmt = "";
+        try {
+            StatFs sf = new StatFs(dir.getAbsolutePath());
+            freeFmt = formatBytes(sf.getAvailableBytes());
+            totalFmt = formatBytes(sf.getTotalBytes());
+        } catch (Exception ignored) {}
+        int cnt = countImagesQuick(dir, 0);
+        JSONObject o = new JSONObject();
+        o.put("name", name);
+        o.put("path", dir.getAbsolutePath());
+        o.put("removable", removable);
+        o.put("source_type", sourceType);
+        o.put("free_fmt", freeFmt);
+        o.put("total_fmt", totalFmt);
+        o.put("photo_count", cnt);
+        return o;
+    }
+
+    private static int countImagesQuick(File dir, int depth) {
+        if (depth > 2) return 0;
+        File[] children = dir.listFiles();
+        if (children == null) return 0;
+        int cnt = 0;
+        for (File c : children) {
+            if (c.getName().startsWith(".")) continue;
+            if (c.isFile() && isSupportedImage(c)) {
+                cnt++;
+                if (cnt >= 9999) return cnt;
+            } else if (c.isDirectory() && depth < 2) {
+                cnt += countImagesQuick(c, depth + 1);
+                if (cnt >= 9999) return 9999;
+            }
+        }
+        return cnt;
+    }
+
+    public static String resolveDirectPathFromTreeUri(Uri treeUri) {
+        try {
+            String docId = DocumentsContract.getTreeDocumentId(treeUri);
+            if (docId == null) return null;
+            int colon = docId.indexOf(':');
+            if (colon <= 0) return null;
+            String volId = docId.substring(0, colon);
+            String rel = docId.substring(colon + 1);
+            File base;
+            if ("primary".equalsIgnoreCase(volId)) {
+                base = Environment.getExternalStorageDirectory();
+            } else {
+                base = new File("/storage/" + volId);
+            }
+            File target = rel.isEmpty() ? base : new File(base, rel);
+            if (target.isDirectory() && target.canRead() && target.listFiles() != null) {
+                return target.getAbsolutePath();
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    public static int importSafTreeToFolder(Context ctx, Uri treeUri, File targetDir, int maxFiles) {
+        if (!targetDir.exists()) targetDir.mkdirs();
+        ContentResolver cr = ctx.getContentResolver();
+        String rootDocId = DocumentsContract.getTreeDocumentId(treeUri);
+        return copySafChildrenRecursive(cr, treeUri, rootDocId, targetDir, 0, maxFiles);
+    }
+
+    private static int copySafChildrenRecursive(ContentResolver cr, Uri treeUri, String parentDocId,
+                                                File targetDir, int importedSoFar, int maxFiles) {
+        if (importedSoFar >= maxFiles) return importedSoFar;
+        Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId);
+        String[] proj = new String[]{
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE
+        };
+        Cursor c = null;
+        try {
+            c = cr.query(childrenUri, proj, null, null, null);
+            if (c == null) return importedSoFar;
+            while (c.moveToNext() && importedSoFar < maxFiles) {
+                String docId = c.getString(0);
+                String name = c.getString(1);
+                String mime = c.getString(2);
+                if (name == null || name.startsWith(".")) continue;
+                if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
+                    importedSoFar = copySafChildrenRecursive(cr, treeUri, docId, targetDir, importedSoFar, maxFiles);
+                } else {
+                    String lower = name.toLowerCase(Locale.US);
+                    if (lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png") || lower.endsWith(".webp")) {
+                        Uri docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId);
+                        File dest = new File(targetDir, sanitizeName(name));
+                        if (!dest.exists()) {
+                            try (InputStream in = cr.openInputStream(docUri);
+                                 FileOutputStream out = new FileOutputStream(dest)) {
+                                if (in != null) {
+                                    byte[] buf = new byte[65536];
+                                    int n;
+                                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                                    importedSoFar++;
+                                }
+                            } catch (Exception ignored) {}
+                        } else {
+                            importedSoFar++;
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (c != null) c.close();
+        }
+        return importedSoFar;
+    }
+
+    public JSONObject saveUploadedPhoto(String device, String folder, String filename, byte[] data) throws Exception {
+        String safeDev = sanitizeName(device == null || device.trim().isEmpty() ? "External" : device.trim());
+        File targetDir = new File(externalImportRoot(), safeDev);
+        if (folder != null && !folder.trim().isEmpty()) {
+            targetDir = new File(targetDir, sanitizeName(folder.trim()));
+        }
+        if (!targetDir.exists()) targetDir.mkdirs();
+        String safeName = sanitizeName(filename == null || filename.trim().isEmpty() ? ("photo_" + System.currentTimeMillis() + ".jpg") : new File(filename).getName());
+        File dest = uniqueFile(targetDir, safeName);
+        try (FileOutputStream fos = new FileOutputStream(dest)) {
+            fos.write(data);
+        }
+        JSONObject resp = new JSONObject();
+        resp.put("ok", true);
+        resp.put("saved_path", dest.getAbsolutePath());
+        resp.put("folder_path", targetDir.getAbsolutePath());
+        return resp;
+    }
+
+    public JSONObject pullFromRemoteHttp(String baseUrl, String username, String password, String deviceName) throws Exception {
+        JSONObject resp = new JSONObject();
+        if (baseUrl == null) baseUrl = "";
+        baseUrl = baseUrl.trim();
+        if (!baseUrl.startsWith("http://") && !baseUrl.startsWith("https://")) {
+            resp.put("ok", false);
+            resp.put("message", "URL ต้องขึ้นต้นด้วย http:// หรือ https://");
+            return resp;
+        }
+        if (!baseUrl.endsWith("/")) baseUrl = baseUrl + "/";
+
+        String authHeader = null;
+        if (username != null && !username.isEmpty()) {
+            String raw = username + ":" + (password == null ? "" : password);
+            authHeader = "Basic " + Base64.encodeToString(raw.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
+        }
+
+        List<String[]> imageUrls = new ArrayList<>();
+        URL baseObj = new URL(baseUrl);
+
+        // Try WebDAV PROPFIND first, then fallback to standard HTTP GET HTML index
+        boolean listed = false;
+        try {
+            HttpURLConnection conn = (HttpURLConnection) baseObj.openConnection();
+            conn.setRequestMethod("PROPFIND");
+            conn.setRequestProperty("Depth", "1");
+            conn.setRequestProperty("User-Agent", "PhotoOrganizerAI/1.1");
+            if (authHeader != null) conn.setRequestProperty("Authorization", authHeader);
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(12000);
+            int code = conn.getResponseCode();
+            if (code >= 200 && code < 300) {
+                String xml = readStreamToString(conn.getInputStream());
+                Matcher m = Pattern.compile("<[^>]*href[^>]*>([^<]+)</[^>]*href>", Pattern.CASE_INSENSITIVE).matcher(xml);
+                while (m.find()) {
+                    addRemoteImageCandidate(baseObj, m.group(1).trim(), imageUrls);
+                }
+                listed = true;
+            }
+            conn.disconnect();
+        } catch (Exception ignored) {}
+
+        if (!listed) {
+            try {
+                HttpURLConnection conn = (HttpURLConnection) baseObj.openConnection();
+                conn.setRequestMethod("GET");
+                conn.setRequestProperty("User-Agent", "PhotoOrganizerAI/1.1");
+                if (authHeader != null) conn.setRequestProperty("Authorization", authHeader);
+                conn.setConnectTimeout(10000);
+                conn.setReadTimeout(12000);
+                int code = conn.getResponseCode();
+                if (code >= 200 && code < 300) {
+                    String html = readStreamToString(conn.getInputStream());
+                    Matcher m = Pattern.compile("href=[\"']([^\"']+)[\"']", Pattern.CASE_INSENSITIVE).matcher(html);
+                    while (m.find()) {
+                        addRemoteImageCandidate(baseObj, m.group(1).trim(), imageUrls);
+                    }
+                } else {
+                    resp.put("ok", false);
+                    resp.put("message", "เซิร์ฟเวอร์ตอบกลับ HTTP " + code);
+                    return resp;
+                }
+                conn.disconnect();
+            } catch (Exception exc) {
+                resp.put("ok", false);
+                resp.put("message", "เชื่อมต่อไม่สำเร็จ: " + exc.getMessage());
+                return resp;
+            }
+        }
+
+        if (imageUrls.isEmpty()) {
+            resp.put("ok", false);
+            resp.put("message", "ไม่พบไฟล์รูปภาพที่ URL นี้ (ตรวจสอบว่าเปิดแชร์ WebDAV หรือ HTTP directory แล้ว)");
+            return resp;
+        }
+
+        String safeDev = sanitizeName(deviceName == null || deviceName.trim().isEmpty() ? "PC_Mac" : deviceName.trim());
+        File targetDir = new File(externalImportRoot(), safeDev);
+        if (!targetDir.exists()) targetDir.mkdirs();
+
+        int downloaded = 0;
+        int limit = Math.min(500, imageUrls.size());
+        for (int i = 0; i < limit; i++) {
+            String[] pair = imageUrls.get(i);
+            try {
+                HttpURLConnection c = (HttpURLConnection) new URL(pair[0]).openConnection();
+                c.setRequestProperty("User-Agent", "PhotoOrganizerAI/1.1");
+                if (authHeader != null) c.setRequestProperty("Authorization", authHeader);
+                c.setConnectTimeout(10000);
+                c.setReadTimeout(20000);
+                if (c.getResponseCode() == 200) {
+                    File dest = new File(targetDir, sanitizeName(pair[1]));
+                    try (InputStream in = c.getInputStream(); FileOutputStream out = new FileOutputStream(dest)) {
+                        byte[] buf = new byte[65536];
+                        int n;
+                        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                    }
+                    downloaded++;
+                }
+                c.disconnect();
+            } catch (Exception ignored) {}
+        }
+
+        resp.put("ok", true);
+        resp.put("downloaded", downloaded);
+        resp.put("folder_path", targetDir.getAbsolutePath());
+        resp.put("message", "ดึงรูปจาก " + safeDev + " สำเร็จ " + downloaded + " รูป");
+        return resp;
+    }
+
+    private static void addRemoteImageCandidate(URL baseUrl, String href, List<String[]> out) {
+        try {
+            URL full = new URL(baseUrl, href);
+            String path = URLDecoder.decode(full.getPath(), "UTF-8");
+            String name = new File(path).getName();
+            String lower = name.toLowerCase(Locale.US);
+            if (lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png") || lower.endsWith(".webp")) {
+                out.add(new String[]{full.toString(), name});
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private static String readStreamToString(InputStream in) throws IOException {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        byte[] buf = new byte[16384];
+        int n;
+        while ((n = in.read(buf)) > 0) baos.write(buf, 0, n);
+        return baos.toString("UTF-8");
+    }
+
+    private static String sanitizeName(String s) {
+        String clean = s.replaceAll("[\\\\/:*?\"<>|]", "_").trim();
+        if (clean.isEmpty()) clean = "item";
+        return clean.length() > 80 ? clean.substring(0, 80) : clean;
     }
 
     public static String formatBytes(long bytes) {

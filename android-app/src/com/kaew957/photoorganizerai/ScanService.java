@@ -16,14 +16,20 @@ import org.json.JSONObject;
 
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.Inet4Address;
 import java.net.InetAddress;
+import java.net.NetworkInterface;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
+import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -41,6 +47,8 @@ public class ScanService extends Service {
     private ExecutorService pool;
     private Thread acceptThread;
     private volatile boolean running = false;
+    private volatile boolean lanEnabled = false;
+    private final String lanPin = String.format(Locale.US, "%06d", new SecureRandom().nextInt(1000000));
     private PowerManager.WakeLock wakeLock;
     private byte[] cachedIndexHtml;
     private long lastNotifMs = 0L;
@@ -166,16 +174,23 @@ public class ScanService extends Service {
         }
     }
 
-    private void startHttpServer() {
+    private synchronized void startHttpServer() {
+        stopHttpServerOnly();
         running = true;
-        pool = Executors.newFixedThreadPool(8);
+        if (pool == null || pool.isShutdown()) {
+            pool = Executors.newFixedThreadPool(8);
+        }
+        final String bindHost = lanEnabled ? "0.0.0.0" : "127.0.0.1";
         acceptThread = new Thread(new Runnable() {
             @Override
             public void run() {
                 try {
-                    serverSocket = new ServerSocket(PORT, 64, InetAddress.getByName("127.0.0.1"));
+                    ServerSocket ss = new ServerSocket();
+                    ss.setReuseAddress(true);
+                    ss.bind(new java.net.InetSocketAddress(InetAddress.getByName(bindHost), PORT), 64);
+                    serverSocket = ss;
                     while (running) {
-                        final Socket sock = serverSocket.accept();
+                        final Socket sock = ss.accept();
                         pool.submit(new Runnable() {
                             @Override
                             public void run() {
@@ -189,9 +204,57 @@ public class ScanService extends Service {
         acceptThread.start();
     }
 
+    private synchronized void stopHttpServerOnly() {
+        running = false;
+        try {
+            if (serverSocket != null) {
+                serverSocket.close();
+                serverSocket = null;
+            }
+        } catch (IOException ignored) {}
+    }
+
+    private JSONObject buildConnectInfoJson() throws Exception {
+        String wifiIp = "";
+        String tsIp = "";
+        try {
+            Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
+            while (ifaces != null && ifaces.hasMoreElements()) {
+                NetworkInterface nif = ifaces.nextElement();
+                if (!nif.isUp() || nif.isLoopback()) continue;
+                Enumeration<InetAddress> addrs = nif.getInetAddresses();
+                while (addrs.hasMoreElements()) {
+                    InetAddress addr = addrs.nextElement();
+                    if (!(addr instanceof Inet4Address)) continue;
+                    String ip = addr.getHostAddress();
+                    if (ip == null || ip.startsWith("127.")) continue;
+                    if (ip.startsWith("100.")) {
+                        if (tsIp.isEmpty()) tsIp = ip;
+                    } else if (ip.startsWith("192.168.") || ip.startsWith("10.") || ip.startsWith("172.")) {
+                        if (wifiIp.isEmpty()) wifiIp = ip;
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+
+        JSONArray urls = new JSONArray();
+        if (!wifiIp.isEmpty()) urls.put("http://" + wifiIp + ":" + PORT);
+        if (!tsIp.isEmpty()) urls.put("http://" + tsIp + ":" + PORT);
+
+        JSONObject o = new JSONObject();
+        o.put("lan_enabled", lanEnabled);
+        o.put("port", PORT);
+        o.put("pin", lanPin);
+        o.put("wifi_ip", wifiIp);
+        o.put("tailscale_ip", tsIp);
+        o.put("urls", urls);
+        o.put("upload_dir", PhotoEngine.externalImportRoot().getAbsolutePath());
+        return o;
+    }
+
     private void handleClient(Socket sock) {
         try (Socket s = sock) {
-            s.setSoTimeout(15000);
+            s.setSoTimeout(30000);
             BufferedInputStream in = new BufferedInputStream(s.getInputStream());
             OutputStream out = s.getOutputStream();
 
@@ -203,6 +266,7 @@ public class ScanService extends Service {
             String fullTarget = parts[1];
 
             int contentLength = 0;
+            String reqPin = "";
             String headerLine;
             while ((headerLine = readLine(in)) != null && !headerLine.isEmpty()) {
                 int colon = headerLine.indexOf(':');
@@ -211,18 +275,9 @@ public class ScanService extends Service {
                     String v = headerLine.substring(colon + 1).trim();
                     if ("content-length".equals(k)) {
                         try { contentLength = Integer.parseInt(v); } catch (Exception ignored) {}
+                    } else if ("x-app-pin".equals(k)) {
+                        reqPin = v;
                     }
-                }
-            }
-
-            byte[] bodyBytes = new byte[0];
-            if (contentLength > 0 && contentLength < 10 * 1024 * 1024) {
-                bodyBytes = new byte[contentLength];
-                int read = 0;
-                while (read < contentLength) {
-                    int n = in.read(bodyBytes, read, contentLength - read);
-                    if (n < 0) break;
-                    read += n;
                 }
             }
 
@@ -234,10 +289,44 @@ public class ScanService extends Service {
                 query = fullTarget.substring(qIdx + 1);
             }
             Map<String, String> qs = parseQuery(query);
+            if (reqPin.isEmpty() && qs.containsKey("pin")) {
+                reqPin = qs.get("pin");
+            }
+
+            // Require 6-digit PIN for remote devices (iPhone/iPad/PC/Mac) on /api/* endpoints; local WebView (127.0.0.1) bypasses PIN
+            InetAddress remoteAddr = s.getInetAddress();
+            boolean isLocal = remoteAddr != null && remoteAddr.isLoopbackAddress();
+            if (!isLocal && path.startsWith("/api/") && !"/api/health".equals(path)) {
+                if (!lanPin.equals(reqPin)) {
+                    sendJson(out, 401, new JSONObject().put("ok", false).put("pin_required", true));
+                    return;
+                }
+            }
+
+            byte[] bodyBytes = new byte[0];
+            if (contentLength > 0 && contentLength <= 80 * 1024 * 1024) {
+                bodyBytes = new byte[contentLength];
+                int read = 0;
+                while (read < contentLength) {
+                    int n = in.read(bodyBytes, read, contentLength - read);
+                    if (n < 0) break;
+                    read += n;
+                }
+            }
 
             if ("GET".equals(method)) {
                 handleGet(path, qs, out);
             } else if ("POST".equals(method)) {
+                if ("/api/external/upload".equals(path)) {
+                    JSONObject r = engine.saveUploadedPhoto(
+                        qs.get("device"),
+                        qs.get("folder"),
+                        qs.get("filename"),
+                        bodyBytes
+                    );
+                    sendJson(out, 200, r);
+                    return;
+                }
                 String bodyStr = new String(bodyBytes, StandardCharsets.UTF_8);
                 JSONObject json = bodyStr.trim().isEmpty() ? new JSONObject() : new JSONObject(bodyStr);
                 handlePost(path, json, out);
@@ -306,10 +395,71 @@ public class ScanService extends Service {
             }
             return;
         }
+        if ("/api/download".equals(path)) {
+            String fp = qs.get("path");
+            File f = (fp != null && !fp.isEmpty()) ? new File(fp) : null;
+            if (f == null || !f.isFile()) {
+                sendJson(out, 404, new JSONObject().put("error", "not found"));
+                return;
+            }
+            String headers =
+                "HTTP/1.1 200 OK\r\n" +
+                "Content-Type: application/octet-stream\r\n" +
+                "Content-Disposition: attachment; filename=\"" + f.getName().replace("\"", "_") + "\"\r\n" +
+                "Content-Length: " + f.length() + "\r\n" +
+                "Connection: close\r\n\r\n";
+            out.write(headers.getBytes(StandardCharsets.US_ASCII));
+            try (FileInputStream fis = new FileInputStream(f)) {
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = fis.read(buf)) > 0) out.write(buf, 0, n);
+            }
+            out.flush();
+            return;
+        }
+        if ("/api/external/drives".equals(path)) {
+            sendJson(out, 200, engine.getExternalDrivesJson());
+            return;
+        }
+        if ("/api/external/connect-info".equals(path)) {
+            sendJson(out, 200, buildConnectInfoJson());
+            return;
+        }
         sendJson(out, 404, new JSONObject().put("error", "not found"));
     }
 
     private void handlePost(String path, JSONObject body, OutputStream out) throws Exception {
+        if ("/api/external/lan-toggle".equals(path)) {
+            final boolean wantLan = body.optBoolean("enabled", false);
+            JSONObject resp = new JSONObject();
+            resp.put("ok", true);
+            resp.put("lan_enabled", wantLan);
+            resp.put("message", wantLan
+                ? "เปิดรับเชื่อมต่อ Wi-Fi / Tailscale แล้ว (PIN: " + lanPin + ")"
+                : "ปิดรับเชื่อมต่อจากภายนอกแล้ว");
+            sendJson(out, 200, resp);
+            if (wantLan != lanEnabled) {
+                lanEnabled = wantLan;
+                new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        try { Thread.sleep(150); } catch (InterruptedException ignored) {}
+                        startHttpServer();
+                    }
+                }, "RebindHttpServer").start();
+            }
+            return;
+        }
+        if ("/api/external/webdav-pull".equals(path)) {
+            JSONObject r = engine.pullFromRemoteHttp(
+                body.optString("url", ""),
+                body.optString("username", ""),
+                body.optString("password", ""),
+                body.optString("device_name", "PC_Mac")
+            );
+            sendJson(out, r.optBoolean("ok") ? 200 : 400, r);
+            return;
+        }
         if ("/api/scan/start".equals(path)) {
             JSONObject r = engine.startScan(body);
             sendJson(out, r.optBoolean("ok") ? 200 : 400, r);
@@ -414,7 +564,7 @@ public class ScanService extends Service {
     }
 
     private static void sendBytes(OutputStream out, int code, String contentType, byte[] data, String cacheControl) throws IOException {
-        String reason = (code == 200) ? "OK" : (code == 400 ? "Bad Request" : (code == 404 ? "Not Found" : "Error"));
+        String reason = (code == 200) ? "OK" : (code == 400 ? "Bad Request" : (code == 401 ? "Unauthorized" : (code == 404 ? "Not Found" : "Error")));
         String headers =
             "HTTP/1.1 " + code + " " + reason + "\r\n" +
             "Content-Type: " + contentType + "\r\n" +
