@@ -1779,8 +1779,33 @@ MOBILE_HTML = r"""<!doctype html>
           <label>ชื่ออุปกรณ์ / อัลบั้มปลายทาง (ตรวจจับอัตโนมัติ — แก้ไขได้)</label>
           <input type="text" id="uploadDeviceName" value="iPhone" placeholder="เช่น iPhone, iPad, GalaxyTab, MacBook">
         </div>
+        <div style="margin-top:10px;background:rgba(14,165,233,0.12);border:1px solid rgba(56,189,248,0.4);border-radius:12px;padding:11px;">
+          <div style="font-size:0.8rem;font-weight:700;color:#bae6fd;margin-bottom:6px;">🍎 แนะนำสำหรับ iPhone / iPad (ได้ชื่อจริง IMG_XXXX + ลบใน Photos ได้ 100%)</div>
+          <button class="btn btn-primary" style="width:100%;padding:10px;font-size:0.82rem;background:linear-gradient(135deg,#0ea5e9,#6366f1);" onclick="runIosSendShortcut()">🚀 ส่งรูปผ่านคำสั่งลัด "PhotoAI Send"</button>
+          <div style="font-size:0.72rem;color:#cbd5e1;margin-top:6px;line-height:1.45;">
+            Safari บน iPad/iPhone มักเปลี่ยนชื่อรูปเป็นรหัสสุ่ม (UUID) ทำให้ลบอัตโนมัติไม่เจอรูป — ส่งผ่าน <b>PhotoAI Send</b> จะได้ชื่อจริง <code>IMG_XXXX</code> + วันที่ถ่ายครบ!
+          </div>
+          <details id="iosSendGuide" style="margin-top:8px;background:rgba(15,23,42,0.55);border:1px solid var(--border);border-radius:10px;padding:9px 10px;">
+            <summary style="cursor:pointer;font-size:0.75rem;font-weight:700;color:#93c5fd;">🧩 ติดตั้ง / วิธีสร้าง "PhotoAI Send" (4 บล็อก ทำครั้งเดียว)</summary>
+            <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;">
+              <a class="btn btn-green" id="btnInstallSendShortcut" style="display:none;flex:1;text-decoration:none;padding:8px 10px;font-size:0.75rem;" href="#" target="_blank" rel="noopener" onclick="return openSavedSendShortcut(event)">📥 ติดตั้ง PhotoAI Send (1 คลิก)</a>
+              <a class="btn btn-soft" style="flex:1;text-decoration:none;padding:8px 10px;font-size:0.74rem;" href="https://apps.apple.com/app/shortcuts/id915249334" target="_blank" rel="noopener">📱 โหลดแอป Shortcuts (ฟรี)</a>
+            </div>
+            <ol style="margin:8px 0 0;padding-left:18px;font-size:0.75rem;color:#cbd5e1;line-height:1.6;">
+              <li>เปิดแอป <b>Shortcuts</b> บน iPad/iPhone → แตะ <b>+</b> → ตั้งชื่อว่า <code style="color:#93c5fd;">PhotoAI Send</code></li>
+              <li><b>บล็อก 1 — Select Photos:</b> แตะ <code>&gt;</code> → เปิดสวิตช์ <b>Select Multiple</b></li>
+              <li><b>บล็อก 2 — Repeat with Each</b> (ใน <code>Photos</code>)</li>
+              <li><b>บล็อก 3 (ในลูป) — Get Details of Images:</b> แตะ <code>Detail</code> เลือก <b>Name</b> ของ <code>Repeat Item</code></li>
+              <li><b>บล็อก 4 (ในลูป) — Get Contents of URL:</b> ช่อง URL ใส่ <code>[Shortcut Input]&amp;filename=[Name]</code> → แตะ <code>&gt;</code> → Method = <b>POST</b>, Request Body = <b>File</b> → เลือก <code>[Repeat Item]</code></li>
+            </ol>
+            <div style="display:flex;gap:6px;margin-top:8px;">
+              <input type="url" id="icloudSendUrlInput" placeholder="วางลิงก์ iCloud ของ PhotoAI Send (ถ้ามี)..." style="flex:1;padding:6px 8px;font-size:0.72rem;">
+              <button class="btn btn-soft" style="padding:6px 9px;font-size:0.72rem;white-space:nowrap;" onclick="saveIcloudSendUrl()">💾 บันทึก</button>
+            </div>
+          </details>
+        </div>
         <div class="btn-row" style="margin-top:10px;">
-          <button class="btn btn-primary" style="padding:10px;font-size:0.8rem;" onclick="document.getElementById('fileUploadPhotos').click()">📷 เลือกรูปภาพ</button>
+          <button class="btn btn-primary" style="padding:10px;font-size:0.8rem;" onclick="document.getElementById('fileUploadPhotos').click()">📷 เลือกรูปภาพ (Safari/Chrome)</button>
           <button class="btn btn-soft" style="padding:10px;font-size:0.8rem;" onclick="document.getElementById('fileUploadFolder').click()">📁 เลือกทั้งโฟลเดอร์</button>
         </div>
         <input type="file" id="fileUploadPhotos" accept="image/*" multiple style="display:none;" onchange="uploadSelectedFiles(this)">
@@ -1926,7 +1951,7 @@ MOBILE_HTML = r"""<!doctype html>
     <div class="card" id="instPlatformCard" style="margin-bottom:10px;"></div>
   </div>
   <div class="modal-foot">
-    <span style="font-size:0.75rem;color:var(--muted);" id="instFooterVer">v1.6.6 • Universal Multi-Platform</span>
+    <span style="font-size:0.75rem;color:var(--muted);" id="instFooterVer">v1.6.7 • Universal Multi-Platform</span>
     <button class="btn btn-primary" style="width:auto;padding:9px 18px;" onclick="closeInstallModal()" id="instCloseBtn">ปิด</button>
   </div>
 </div>
@@ -1992,7 +2017,8 @@ MOBILE_HTML = r"""<!doctype html>
   <div class="modal-body" style="display:block;padding:14px;overflow-y:auto;">
     <div id="iosUuidWarnBox" style="display:none;background:rgba(245,158,11,0.16);border:1px solid rgba(251,191,36,0.55);border-radius:12px;padding:11px;font-size:0.79rem;color:#fef08a;line-height:1.55;margin-bottom:12px;">
       ⚠️ <b>ตรวจพบชื่อไฟล์แบบสุ่ม (UUID) จาก Safari บน iPad/iPhone:</b> Safari เปลี่ยนชื่อจริง <code>IMG_XXXX</code> เป็นรหัสสุ่มและลบวันที่ถ่าย ทำให้แอป Photos จับคู่ชื่อลบอัตโนมัติไม่ได้<br>
-      💡 <b>วิธีแก้ให้ลบได้ 100%:</b> ส่งรูปจากแอป Photos ผ่านคำสั่งลัด <b>PhotoAI Send</b> (จะส่งชื่อจริง <code>IMG_XXXX</code> มาให้ครบ) หรือติดตั้งแอป Native iOS/iPadOS ครับ
+      💡 <b>วิธีแก้ให้ลบได้ 100%:</b> ส่งรูปจากแอป Photos ผ่านคำสั่งลัด <b>PhotoAI Send</b> ในแท็บ "เชื่อมต่อ" (จะส่งชื่อจริง <code>IMG_XXXX</code> มาให้ครบ)
+      <button class="btn btn-amber" style="width:100%;margin-top:8px;padding:8px;font-size:0.78rem;" onclick="closeIosDeleteModal();switchView('connect');">📤 ไปส่งรูปใหม่ด้วย "PhotoAI Send"</button>
     </div>
 
     <div style="background:rgba(14,165,233,0.12);border:1px solid rgba(56,189,248,0.35);border-radius:12px;padding:11px;font-size:0.8rem;color:#bae6fd;line-height:1.5;margin-bottom:12px;">
@@ -3561,6 +3587,93 @@ async function doGalAction(action) {
 }
 
 const DEFAULT_ICLOUD_SHORTCUT_URL = 'https://www.icloud.com/shortcuts/c5119f2f3482411c9b3508e022c21bbd';
+const DEFAULT_ICLOUD_SEND_URL = '';
+let pendingIosSendReturn = false;
+
+function refreshIosSendInstallUi() {
+  const u = (localStorage.getItem('photoai_icloud_send_url') || DEFAULT_ICLOUD_SEND_URL).trim();
+  const inp = document.getElementById('icloudSendUrlInput');
+  const btn = document.getElementById('btnInstallSendShortcut');
+  if (inp && !inp.value) inp.value = u;
+  if (btn) {
+    if (u) {
+      btn.href = u;
+      btn.style.display = 'inline-flex';
+    } else {
+      btn.style.display = 'none';
+    }
+  }
+}
+
+function saveIcloudSendUrl() {
+  const v = ((document.getElementById('icloudSendUrlInput') || {}).value || '').trim();
+  if (v && !v.startsWith('https://www.icloud.com/shortcuts/')) {
+    toast('ลิงก์ต้องขึ้นต้นด้วย https://www.icloud.com/shortcuts/...');
+    return;
+  }
+  localStorage.setItem('photoai_icloud_send_url', v);
+  refreshIosSendInstallUi();
+  toast(v ? 'บันทึกลิงก์ PhotoAI Send แล้ว!' : 'ล้างลิงก์แล้ว');
+}
+
+function openSavedSendShortcut(ev) {
+  const u = ((document.getElementById('icloudSendUrlInput') || {}).value || localStorage.getItem('photoai_icloud_send_url') || DEFAULT_ICLOUD_SEND_URL).trim();
+  const btn = document.getElementById('btnInstallSendShortcut');
+  if (!u) {
+    if (ev) ev.preventDefault();
+    toast('ยังไม่ได้ตั้งลิงก์ iCloud ของ PhotoAI Send');
+    return false;
+  }
+  if (btn) btn.href = u;
+  return true;
+}
+
+function runIosSendShortcut() {
+  const devEl = document.getElementById('uploadDeviceName');
+  const device = ((devEl && devEl.value) ? devEl.value.trim() : '') || detectClientDeviceName();
+  const now = new Date();
+  const pad2 = n => String(n).padStart(2, '0');
+  const batchFolder = `${pad2(now.getHours())}${pad2(now.getMinutes())}${pad2(now.getSeconds())}`;
+  const origin = window.location.origin;
+  let uploadBase = origin + '/api/external/upload?device=' + encodeURIComponent(device)
+    + '&folder=' + encodeURIComponent(batchFolder);
+  if (savedPin) {
+    uploadBase += '&pin=' + encodeURIComponent(savedPin);
+  }
+  const wrap = document.getElementById('uploadProgressWrap');
+  const fill = document.getElementById('uploadProgFill');
+  const txt = document.getElementById('uploadStatusTxt');
+  if (wrap) wrap.style.display = 'block';
+  if (fill) fill.style.width = '35%';
+  if (txt) txt.textContent = `กำลังเปิด PhotoAI Send (${device}/${batchFolder}) — เลือกรูปในแอปคำสั่งลัดแล้วรอส่งเสร็จ...`;
+  pendingIosSendReturn = true;
+  const scUrl = 'shortcuts://run-shortcut?name=' + encodeURIComponent('PhotoAI Send')
+    + '&input=text&text=' + encodeURIComponent(uploadBase);
+  toast('กำลังเปิดคำสั่งลัด "PhotoAI Send"...');
+  const startedAt = Date.now();
+  window.location.href = scUrl;
+  setTimeout(() => {
+    if (!document.hidden && (Date.now() - startedAt) < 2600) {
+      const guide = document.getElementById('iosSendGuide');
+      if (guide) guide.open = true;
+      toast('หากยังไม่เปิดคำสั่งลัด กรุณาสร้าง/ติดตั้ง "PhotoAI Send" ตามคู่มือ 4 บล็อกด้านล่างครับ');
+    }
+  }, 1600);
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && pendingIosSendReturn) {
+    pendingIosSendReturn = false;
+    const fill = document.getElementById('uploadProgFill');
+    const txt = document.getElementById('uploadStatusTxt');
+    if (fill) fill.style.width = '100%';
+    if (txt) txt.textContent = 'กลับมาจาก PhotoAI Send แล้ว — กำลังอัปเดตรายการโฟลเดอร์...';
+    loadExternalDrives();
+    pollStatus();
+    toast('🔄 อัปเดตรายการรูปที่รับจาก PhotoAI Send แล้ว!');
+  }
+});
+refreshIosSendInstallUi();
 
 async function openIosDeleteModal() {
   document.getElementById('iosDeleteModal').classList.add('open');
@@ -4057,16 +4170,16 @@ def make_handler(state: MobileAppState):
                     self._send_bytes(mf_file.read_bytes(), "application/json; charset=utf-8")
                 else:
                     self._send_json({
-                        "versionCode": 18,
-                        "versionName": "1.6.6",
+                        "versionCode": 19,
+                        "versionName": "1.6.7",
                         "downloadUrl": "/api/download-apk",
-                        "notes": "PhotoOrganizerAI v1.6.6",
+                        "notes": "PhotoOrganizerAI v1.6.7",
                     })
                 return
             if path == "/api/update/status":
                 self._send_json({
-                    "current_version_code": 18,
-                    "current_version_name": "1.6.6",
+                    "current_version_code": 19,
+                    "current_version_name": "1.6.7",
                     "can_install_packages": False,
                     "source_url": "https://api.github.com/repos/kaew957/PhotoOrganizerAI/releases/latest",
                     "has_token": False,

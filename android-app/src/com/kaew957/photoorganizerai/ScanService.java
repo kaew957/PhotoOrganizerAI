@@ -271,12 +271,15 @@ public class ScanService extends Service {
 
             String requestLine = readLine(in);
             if (requestLine == null || requestLine.isEmpty()) return;
-            String[] parts = requestLine.split(" ");
-            if (parts.length < 2) return;
-            String method = parts[0].toUpperCase(Locale.US);
-            String fullTarget = parts[1];
+            int sp1 = requestLine.indexOf(' ');
+            if (sp1 <= 0) return;
+            int sp2 = requestLine.lastIndexOf(' ');
+            String method = requestLine.substring(0, sp1).toUpperCase(Locale.US);
+            String fullTarget = (sp2 > sp1) ? requestLine.substring(sp1 + 1, sp2) : requestLine.substring(sp1 + 1);
 
             int contentLength = 0;
+            boolean isChunked = false;
+            boolean expectContinue = false;
             String reqPin = "";
             String cookiePin = "";
             String headerLine;
@@ -287,6 +290,10 @@ public class ScanService extends Service {
                     String v = headerLine.substring(colon + 1).trim();
                     if ("content-length".equals(k)) {
                         try { contentLength = Integer.parseInt(v); } catch (Exception ignored) {}
+                    } else if ("transfer-encoding".equals(k)) {
+                        if (v.toLowerCase(Locale.US).contains("chunked")) isChunked = true;
+                    } else if ("expect".equals(k)) {
+                        if (v.toLowerCase(Locale.US).contains("100-continue")) expectContinue = true;
                     } else if ("x-app-pin".equals(k)) {
                         reqPin = v;
                     } else if ("cookie".equals(k)) {
@@ -325,8 +332,15 @@ public class ScanService extends Service {
                 }
             }
 
+            if (expectContinue) {
+                out.write("HTTP/1.1 100 Continue\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+                out.flush();
+            }
+
             byte[] bodyBytes = new byte[0];
-            if (contentLength > 0 && contentLength <= 80 * 1024 * 1024) {
+            if (isChunked) {
+                bodyBytes = readChunkedBody(in, 80 * 1024 * 1024);
+            } else if (contentLength > 0 && contentLength <= 80 * 1024 * 1024) {
                 bodyBytes = new byte[contentLength];
                 int read = 0;
                 while (read < contentLength) {
@@ -334,12 +348,21 @@ public class ScanService extends Service {
                     if (n < 0) break;
                     read += n;
                 }
+                if (read < contentLength) {
+                    byte[] trimmed = new byte[read];
+                    System.arraycopy(bodyBytes, 0, trimmed, 0, read);
+                    bodyBytes = trimmed;
+                }
             }
 
             if ("GET".equals(method)) {
                 handleGet(path, qs, out);
             } else if ("POST".equals(method)) {
                 if ("/api/external/upload".equals(path)) {
+                    if (bodyBytes.length == 0) {
+                        sendJson(out, 400, new JSONObject().put("ok", false).put("message", "ไม่พบข้อมูลไฟล์รูปภาพ (0 bytes)"));
+                        return;
+                    }
                     JSONObject r = engine.saveUploadedPhoto(
                         qs.get("device"),
                         qs.get("folder"),
@@ -682,20 +705,62 @@ public class ScanService extends Service {
         return baos.toString("UTF-8");
     }
 
+    private static byte[] readChunkedBody(InputStream in, int maxBytes) throws IOException {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        while (true) {
+            String sizeLine = readLine(in);
+            if (sizeLine == null) break;
+            int semi = sizeLine.indexOf(';');
+            if (semi >= 0) sizeLine = sizeLine.substring(0, semi);
+            sizeLine = sizeLine.trim();
+            if (sizeLine.isEmpty()) continue;
+            int chunkSize;
+            try {
+                chunkSize = Integer.parseInt(sizeLine, 16);
+            } catch (NumberFormatException e) {
+                break;
+            }
+            if (chunkSize <= 0) {
+                while (true) {
+                    String tr = readLine(in);
+                    if (tr == null || tr.isEmpty()) break;
+                }
+                break;
+            }
+            if (baos.size() + chunkSize > maxBytes) {
+                throw new IOException("Upload too large");
+            }
+            byte[] buf = new byte[Math.min(chunkSize, 32768)];
+            int remaining = chunkSize;
+            while (remaining > 0) {
+                int n = in.read(buf, 0, Math.min(buf.length, remaining));
+                if (n < 0) break;
+                baos.write(buf, 0, n);
+                remaining -= n;
+            }
+            readLine(in);
+        }
+        return baos.toByteArray();
+    }
+
     private static Map<String, String> parseQuery(String q) {
         Map<String, String> map = new HashMap<>();
         if (q == null || q.isEmpty()) return map;
         for (String pair : q.split("&")) {
             int eq = pair.indexOf('=');
-            try {
-                if (eq > 0) {
-                    String k = URLDecoder.decode(pair.substring(0, eq), "UTF-8");
-                    String v = URLDecoder.decode(pair.substring(eq + 1), "UTF-8");
-                    map.put(k, v);
-                } else if (!pair.isEmpty()) {
-                    map.put(URLDecoder.decode(pair, "UTF-8"), "");
-                }
-            } catch (Exception ignored) {}
+            if (eq > 0) {
+                String rawK = pair.substring(0, eq);
+                String rawV = pair.substring(eq + 1);
+                String k = rawK;
+                String v = rawV;
+                try { k = URLDecoder.decode(rawK, "UTF-8"); } catch (Exception ignored) {}
+                try { v = URLDecoder.decode(rawV, "UTF-8"); } catch (Exception ignored) {}
+                map.put(k, v);
+            } else if (!pair.isEmpty()) {
+                String k = pair;
+                try { k = URLDecoder.decode(pair, "UTF-8"); } catch (Exception ignored) {}
+                map.put(k, "");
+            }
         }
         return map;
     }
