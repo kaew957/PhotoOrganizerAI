@@ -80,6 +80,9 @@ public class PhotoEngine {
         public double subjectSharpness;
         public double motionRatio = 1.0;
         public double bokehScore;
+        public double borderFlatRatio;
+        public double borderWhiteRatio;
+        public double borderStd = 25.0;
         public String blurType = "sharp";
         public String blurTypeLabel = "";
         public double exposureScore;
@@ -729,7 +732,8 @@ public class PhotoEngine {
             }
             final double blurThreshold = params.optDouble("blur_threshold", 100.0);
             final String blurMode = params.optString("blur_mode", "protect_bokeh");
-            final String mode = "move".equalsIgnoreCase(params.optString("mode", "copy")) ? "move" : "copy";
+            String rawMode = params.optString("mode", "inplace").trim().toLowerCase(Locale.US);
+            final String mode = ("move".equals(rawMode) || "copy".equals(rawMode) || "inplace".equals(rawMode)) ? rawMode : "inplace";
 
             currentInputDir = inDir.getAbsolutePath();
             currentOutputDir = new File(outDirStr).getAbsolutePath();
@@ -936,6 +940,9 @@ public class PhotoEngine {
                     item.subjectSharpness = Math.max(cp.centerSharpness, cp.sharpness);
                     item.motionRatio = cp.motionRatio > 0 ? cp.motionRatio : 1.0;
                     item.bokehScore = cp.bokehScore;
+                    item.borderFlatRatio = cp.borderFlatRatio;
+                    item.borderWhiteRatio = cp.borderWhiteRatio;
+                    item.borderStd = cp.borderStd;
                     item.blurType = (cp.blurType != null && !cp.blurType.isEmpty()) ? cp.blurType : "sharp";
                     item.exposureScore = cp.exposureScore;
                     item.contrastScore = cp.contrastScore;
@@ -1178,38 +1185,40 @@ public class PhotoEngine {
                 }
             }
 
-            // Stage 4: Copy / Move into output folders
-            List<PhotoItem> toOrganize = new ArrayList<>();
-            for (PhotoItem it : records) {
-                if (it.category != null && !it.category.isEmpty()) toOrganize.add(it);
-            }
-            int nOrg = toOrganize.size();
-            for (int i = 0; i < nOrg; i++) {
-                if (checkPauseOrStop(inputDir, outputDir, blurThreshold, mode, "organize", nOrg, i, sessionId)) {
-                    finishCancelled(sessionId, records);
-                    return;
+            // Stage 4: Copy / Move into output folders (skipped completely in "inplace" mode -> 0 extra space!)
+            if (!"inplace".equals(mode)) {
+                List<PhotoItem> toOrganize = new ArrayList<>();
+                for (PhotoItem it : records) {
+                    if (it.category != null && !it.category.isEmpty()) toOrganize.add(it);
                 }
-                PhotoItem it = toOrganize.get(i);
-                File targetDir = new File(outputDir, it.category);
-                if (CAT_SET.equals(it.category) && it.setId != null) {
-                    targetDir = new File(targetDir, String.format(Locale.US, "Set_%03d", it.setId));
-                }
-                File src = new File(it.path);
-                if (src.isFile()) {
-                    File dest = uniqueFile(targetDir, src.getName());
-                    if ("move".equals(mode)) {
-                        moveFile(src, dest);
-                    } else {
-                        copyFile(src, dest);
+                int nOrg = toOrganize.size();
+                for (int i = 0; i < nOrg; i++) {
+                    if (checkPauseOrStop(inputDir, outputDir, blurThreshold, mode, "organize", nOrg, i, sessionId)) {
+                        finishCancelled(sessionId, records);
+                        return;
                     }
-                    it.destinationPath = dest.getAbsolutePath();
-                    db.upsertPhotoCache(inputDir, it);
-                }
-                if (i % 10 == 0 || i == nOrg - 1) {
-                    double p = 0.88 + 0.12 * ((double) (i + 1) / Math.max(1, nOrg));
-                    progress = p;
-                    statusMessage = "จัดเก็บไฟล์ (" + (i + 1) + "/" + nOrg + "): " + it.filename;
-                    notifyService(statusMessage, p, true);
+                    PhotoItem it = toOrganize.get(i);
+                    File targetDir = new File(outputDir, it.category);
+                    if (CAT_SET.equals(it.category) && it.setId != null) {
+                        targetDir = new File(targetDir, String.format(Locale.US, "Set_%03d", it.setId));
+                    }
+                    File src = new File(it.path);
+                    if (src.isFile()) {
+                        File dest = uniqueFile(targetDir, src.getName());
+                        if ("move".equals(mode)) {
+                            moveFile(src, dest);
+                        } else {
+                            copyFile(src, dest);
+                        }
+                        it.destinationPath = dest.getAbsolutePath();
+                        db.upsertPhotoCache(inputDir, it);
+                    }
+                    if (i % 10 == 0 || i == nOrg - 1) {
+                        double p = 0.88 + 0.12 * ((double) (i + 1) / Math.max(1, nOrg));
+                        progress = p;
+                        statusMessage = "จัดเก็บไฟล์ (" + (i + 1) + "/" + nOrg + "): " + it.filename;
+                        notifyService(statusMessage, p, true);
+                    }
                 }
             }
 
@@ -1344,8 +1353,11 @@ public class PhotoEngine {
             double sumC = 0.0, sumC2 = 0.0;
             int cntC = 0;
             double sumB = 0.0, sumB2 = 0.0;
+            double sumBG = 0.0, sumBG2 = 0.0;
             int cntB = 0;
             int bokehBrightSmooth = 0;
+            int borderFlatCnt = 0;
+            int borderWhiteCnt = 0;
             double sumGx = 0.0, sumGy = 0.0;
 
             double[] pSum = new double[9];
@@ -1359,6 +1371,7 @@ public class PhotoEngine {
                     int idx = row + x;
                     double lap = 4.0 * gray[idx] - gray[idx - 1] - gray[idx + 1] - gray[idx - w] - gray[idx + w];
                     double lap2 = lap * lap;
+                    double absLap = Math.abs(lap);
                     sumL += lap;
                     sumL2 += lap2;
                     cnt++;
@@ -1380,8 +1393,14 @@ public class PhotoEngine {
                     } else {
                         sumB += lap;
                         sumB2 += lap2;
+                        double gv = gray[idx];
+                        sumBG += gv;
+                        sumBG2 += gv * gv;
                         cntB++;
-                        if (gray[idx] > 210.0 && Math.abs(lap) < 25.0) {
+                        if (absLap < 1.5) borderFlatCnt++;
+                        if (gv >= 246.0) borderWhiteCnt++;
+                        // True optical bokeh highlight orb: bright glowing smooth circle (175..245), not flat white graphic paper
+                        if (gv >= 175.0 && gv <= 245.0 && absLap >= 1.5 && absLap < 22.0) {
                             bokehBrightSmooth++;
                         }
                     }
@@ -1400,9 +1419,16 @@ public class PhotoEngine {
             if (cntB > 16) {
                 double m = sumB / cntB;
                 item.borderSharpness = Math.max(0.0, (sumB2 / cntB) - m * m);
+                double mG = sumBG / cntB;
+                item.borderStd = Math.sqrt(Math.max(0.0, (sumBG2 / cntB) - mG * mG));
+                item.borderFlatRatio = (double) borderFlatCnt / (double) cntB;
+                item.borderWhiteRatio = (double) borderWhiteCnt / (double) cntB;
                 item.bokehScore = (double) bokehBrightSmooth / (double) cntB;
             } else {
                 item.borderSharpness = item.sharpness;
+                item.borderStd = 25.0;
+                item.borderFlatRatio = 0.0;
+                item.borderWhiteRatio = 0.0;
                 item.bokehScore = 0.0;
             }
             double maxPatch = item.centerSharpness;
@@ -1436,14 +1462,18 @@ public class PhotoEngine {
         double cLap = it.centerSharpness > 0 ? it.centerSharpness : it.sharpness;
         double bLap = it.borderSharpness > 0 ? it.borderSharpness : it.sharpness;
         double subj = Math.max(cLap, it.subjectSharpness);
+
+        // Guard against white-background product shots, maps, news thumbnails, and screenshots
+        boolean isFlatGraphicBg = (it.borderFlatRatio >= 0.35) || (it.borderWhiteRatio >= 0.25) || (bLap < 4.0);
+
         String btype;
-        if (bLap >= t * 0.90 && cLap < t * 0.85 && cLap < bLap * 0.55) {
+        if (!isFlatGraphicBg && bLap >= t * 0.95 && cLap < t * 0.80 && cLap < bLap * 0.50) {
             btype = "back_focus";
-        } else if (subj >= t * 0.85 && bLap < subj * 0.52 && it.bokehScore >= 0.012) {
+        } else if (!isFlatGraphicBg && subj >= t * 1.05 && bLap < subj * 0.45 && it.bokehScore >= 0.015 && it.bokehScore <= 0.28 && it.borderStd >= 18.0) {
             btype = "bokeh";
-        } else if (subj >= t * 0.85 && bLap < subj * 0.58) {
+        } else if (!isFlatGraphicBg && subj >= t * 1.05 && bLap < subj * 0.48) {
             btype = "portrait_dof";
-        } else if (it.sharpness >= t || (cLap >= t && bLap >= t * 0.65)) {
+        } else if (it.sharpness >= t || (cLap >= t && bLap >= t * 0.65) || (isFlatGraphicBg && subj >= t)) {
             btype = "sharp";
         } else if (it.motionRatio >= 1.32) {
             btype = "motion_blur";
@@ -1583,7 +1613,23 @@ public class PhotoEngine {
             if (!galleryItems.containsKey(category)) category = CAT_BLUR;
             LinkedHashMap<String, PhotoItem> map = galleryItems.get(category);
             Set<String> checked = checkedKeys.get(category);
+            // In Review Sets (CAT_SET), ALSO include each multi-photo set's #1 Best Pick right beside #2..#N
+            // so users can directly compare #1 against the rest of the set!
             List<PhotoItem> rawAll = new ArrayList<>(map.values());
+            if (CAT_SET.equals(category) && !rawAll.isEmpty()) {
+                Set<Integer> activeSetIds = new HashSet<>();
+                for (PhotoItem pi : rawAll) {
+                    if (pi.setId != null) activeSetIds.add(pi.setId);
+                }
+                LinkedHashMap<String, PhotoItem> bestMap = galleryItems.get(CAT_BEST);
+                if (bestMap != null) {
+                    for (PhotoItem b : bestMap.values()) {
+                        if (b.setId != null && activeSetIds.contains(b.setId) && !map.containsKey(b.path)) {
+                            rawAll.add(b);
+                        }
+                    }
+                }
+            }
 
             JSONObject blurCounts = new JSONObject();
             for (PhotoItem pi : rawAll) {
@@ -1598,7 +1644,7 @@ public class PhotoEngine {
                 all.add(pi);
             }
 
-            // Sort Review Sets grouped by setId & rank so users can compare easily
+            // Sort Review Sets grouped by setId & rank (#1 Best Pick first, then #2, #3...)
             if (CAT_SET.equals(category)) {
                 Collections.sort(all, new Comparator<PhotoItem>() {
                     @Override
@@ -1626,8 +1672,12 @@ public class PhotoEngine {
                     break;
                 }
             }
+            LinkedHashMap<String, PhotoItem> bestLookup = galleryItems.get(CAT_BEST);
             for (String k : checked) {
                 PhotoItem pi = map.get(k);
+                if (pi == null && CAT_SET.equals(category) && bestLookup != null) {
+                    pi = bestLookup.get(k);
+                }
                 if (pi != null) {
                     checkedCount++;
                     estBytes += Math.max(0, pi.fileSize);
@@ -1645,6 +1695,7 @@ public class PhotoEngine {
                 o.put("active_path", r.activePath());
                 o.put("destination_path", r.destinationPath == null ? "" : r.destinationPath);
                 o.put("category", r.category);
+                o.put("is_set_best", CAT_SET.equals(category) && CAT_BEST.equals(r.category));
                 o.put("sharpness", Math.round(r.sharpness * 10.0) / 10.0);
                 o.put("center_sharpness", Math.round(r.centerSharpness * 10.0) / 10.0);
                 o.put("border_sharpness", Math.round(r.borderSharpness * 10.0) / 10.0);
@@ -1722,11 +1773,14 @@ public class PhotoEngine {
         synchronized (stateLock) {
             if (!galleryItems.containsKey(category)) return new JSONObject().put("ok", false);
             LinkedHashMap<String, PhotoItem> map = galleryItems.get(category);
+            LinkedHashMap<String, PhotoItem> bestMap = galleryItems.get(CAT_BEST);
             Set<String> set = checkedKeys.get(category);
             for (int i = 0; i < keys.length(); i++) {
                 String k = keys.optString(i, "");
                 if (checked) {
-                    if (map.containsKey(k)) set.add(k);
+                    if (map.containsKey(k) || (CAT_SET.equals(category) && bestMap != null && bestMap.containsKey(k))) {
+                        set.add(k);
+                    }
                 } else {
                     set.remove(k);
                 }
@@ -1762,9 +1816,13 @@ public class PhotoEngine {
                 return resp;
             }
             LinkedHashMap<String, PhotoItem> map = galleryItems.get(category);
+            LinkedHashMap<String, PhotoItem> bestMap = galleryItems.get(CAT_BEST);
             Set<String> set = checkedKeys.get(category);
             for (String k : set) {
                 PhotoItem rec = map.get(k);
+                if (rec == null && CAT_SET.equals(category) && bestMap != null) {
+                    rec = bestMap.get(k);
+                }
                 if (rec != null) snapshot.add(rec);
             }
             if (snapshot.isEmpty()) {
@@ -2034,6 +2092,189 @@ public class PhotoEngine {
                     }
                 }
             }
+        }
+    }
+
+    /**
+     * Return remaining photos back to original source folder and purge redundant Output copies
+     * so users never waste duplicate storage space after reviewing/deleting photos.
+     */
+    public JSONObject finalizeOutputToSource() throws Exception {
+        final String outRootStr;
+        final String inRootStr;
+        synchronized (stateLock) {
+            if (bulkActive) {
+                JSONObject r = new JSONObject();
+                r.put("ok", false);
+                r.put("message", "กำลังดำเนินการลบ/ย้ายไฟล์อื่นอยู่ กรุณารอสักครู่");
+                return r;
+            }
+            outRootStr = currentOutputDir;
+            inRootStr = currentInputDir;
+        }
+
+        // Collect all files inside organized output category folders
+        final List<File> outFiles = new ArrayList<>();
+        final LinkedHashSet<String> roots = new LinkedHashSet<>();
+        if (outRootStr != null && !outRootStr.isEmpty()) roots.add(outRootStr);
+        roots.add(new File(Environment.getExternalStorageDirectory(), "Documents/PhotoOrganizerAI_Output").getAbsolutePath());
+        for (String od : db.getDistinctOutputFolders()) {
+            if (od != null && !od.isEmpty()) roots.add(od);
+        }
+        for (String rStr : roots) {
+            File root = new File(rStr);
+            if (!root.isDirectory()) continue;
+            for (String cat : ALL_CATS) {
+                File catDir = new File(root, cat);
+                if (catDir.isDirectory()) {
+                    collectAllFilesRecursive(catDir, outFiles);
+                }
+            }
+        }
+
+        if (outFiles.isEmpty()) {
+            JSONObject resp = new JSONObject();
+            resp.put("ok", true);
+            resp.put("async", false);
+            resp.put("message", "ไม่มีไฟล์สำเนาค้างในโฟลเดอร์ Output แล้ว (พื้นที่สะอาด 100%)");
+            return resp;
+        }
+
+        // Build lookup from destinationPath -> original path across memory + DB
+        final Map<String, String> destToOrig = new HashMap<>();
+        synchronized (stateLock) {
+            for (String cat : ALL_CATS) {
+                for (PhotoItem pi : galleryItems.get(cat).values()) {
+                    if (pi.destinationPath != null && !pi.destinationPath.isEmpty()) {
+                        destToOrig.put(pi.destinationPath, pi.path);
+                    }
+                }
+            }
+            bulkActive = true;
+            bulkProcessed = 0;
+            bulkTotal = outFiles.size();
+            bulkMessage = "กำลังคืนไฟล์กลับต้นทางและล้างสำเนา (0/" + outFiles.size() + ")...";
+        }
+
+        if (outFiles.size() <= 25) {
+            return executeFinalizeOutput(outFiles, destToOrig, inRootStr, roots);
+        }
+
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    executeFinalizeOutput(outFiles, destToOrig, inRootStr, roots);
+                } catch (Exception e) {
+                    bulkDoneMessage = "เกิดข้อผิดพลาดระหว่างคืนไฟล์: " + e.getMessage();
+                    bulkDoneId++;
+                    bulkActive = false;
+                }
+            }
+        }, "FinalizeOutputWorker");
+        t.start();
+
+        JSONObject resp = new JSONObject();
+        resp.put("ok", true);
+        resp.put("async", true);
+        resp.put("total", outFiles.size());
+        resp.put("message", "กำลังคืนไฟล์กลับต้นทาง & ล้างโฟลเดอร์สำเนา " + outFiles.size() + " ไฟล์...");
+        return resp;
+    }
+
+    private JSONObject executeFinalizeOutput(List<File> outFiles, Map<String, String> destToOrig,
+                                             String fallbackInputDir, Set<String> roots) throws Exception {
+        int movedBack = 0;
+        int redundantDeleted = 0;
+        long bytesFreed = 0;
+        try {
+            int total = outFiles.size();
+            File fallbackDir = (fallbackInputDir != null && !fallbackInputDir.isEmpty()) ? new File(fallbackInputDir) : null;
+            for (int i = 0; i < total; i++) {
+                File f = outFiles.get(i);
+                if (!f.isFile()) continue;
+                long sz = f.length();
+                String origStr = destToOrig.get(f.getAbsolutePath());
+                File origFile = (origStr != null && !origStr.isEmpty()) ? new File(origStr) : null;
+                if (origFile == null && fallbackDir != null && fallbackDir.isDirectory()) {
+                    origFile = new File(fallbackDir, f.getName());
+                }
+                if (origFile != null && origFile.isFile()) {
+                    // Original still exists in source folder (Copy mode) -> delete redundant copy!
+                    if (f.delete()) {
+                        redundantDeleted++;
+                        bytesFreed += sz;
+                    }
+                } else if (origFile != null) {
+                    // Original was moved out (Move mode) -> move remaining good photo BACK to original source folder!
+                    try {
+                        File parent = origFile.getParentFile();
+                        if (parent != null && !parent.exists()) parent.mkdirs();
+                        moveFile(f, origFile);
+                        movedBack++;
+                    } catch (Exception ignored) {}
+                }
+                bulkProcessed = i + 1;
+                if ((i + 1) % 20 == 0 || i == total - 1) {
+                    bulkMessage = "กำลังคืนไฟล์และล้างสำเนา (" + (i + 1) + "/" + total + ")...";
+                }
+            }
+
+            // Clear stale destinationPath on all gallery items so thumbnails read directly from source folder
+            synchronized (stateLock) {
+                for (String cat : ALL_CATS) {
+                    for (PhotoItem pi : galleryItems.get(cat).values()) {
+                        pi.destinationPath = "";
+                    }
+                }
+            }
+
+            // Delete empty category/set subfolders inside Output roots
+            for (String rStr : roots) {
+                File root = new File(rStr);
+                if (!root.isDirectory()) continue;
+                for (String cat : ALL_CATS) {
+                    deleteEmptyDirsRecursive(new File(root, cat));
+                }
+            }
+
+            String msg = "เก็บงานเสร็จแล้ว! คืนไฟล์กลับต้นทาง " + movedBack + " ไฟล์ • ลบสำเนาซ้ำซ้อน "
+                + redundantDeleted + " ไฟล์ (ประหยัดพื้นที่ " + formatBytes(bytesFreed) + ")";
+            bulkDoneMessage = msg;
+            bulkDoneId++;
+            JSONObject resp = new JSONObject();
+            resp.put("ok", true);
+            resp.put("async", false);
+            resp.put("moved_back", movedBack);
+            resp.put("redundant_deleted", redundantDeleted);
+            resp.put("bytes_freed_fmt", formatBytes(bytesFreed));
+            resp.put("message", msg);
+            return resp;
+        } finally {
+            bulkActive = false;
+        }
+    }
+
+    private static void collectAllFilesRecursive(File dir, List<File> out) {
+        File[] children = dir.listFiles();
+        if (children == null) return;
+        for (File f : children) {
+            if (f.isDirectory()) collectAllFilesRecursive(f, out);
+            else if (f.isFile()) out.add(f);
+        }
+    }
+
+    private static void deleteEmptyDirsRecursive(File dir) {
+        if (dir == null || !dir.isDirectory()) return;
+        File[] children = dir.listFiles();
+        if (children != null) {
+            for (File c : children) {
+                if (c.isDirectory()) deleteEmptyDirsRecursive(c);
+            }
+        }
+        String[] rem = dir.list();
+        if (rem != null && rem.length == 0) {
+            dir.delete();
         }
     }
 

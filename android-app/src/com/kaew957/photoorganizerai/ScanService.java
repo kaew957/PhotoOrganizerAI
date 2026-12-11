@@ -636,6 +636,11 @@ public class ScanService extends Service {
             sendJson(out, r.optBoolean("ok") ? 200 : 400, r);
             return;
         }
+        if ("/api/organize/finalize".equals(path)) {
+            JSONObject r = engine.finalizeOutputToSource();
+            sendJson(out, r.optBoolean("ok") ? 200 : 400, r);
+            return;
+        }
         if ("/api/trash/restore".equals(path)) {
             JSONArray ids = body.optJSONArray("trash_ids");
             if (ids == null) ids = new JSONArray();

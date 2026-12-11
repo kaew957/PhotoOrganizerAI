@@ -61,7 +61,7 @@ def compute_laplacian_variance(bgr_image: np.ndarray) -> float:
 
 
 def analyze_photography_blur(bgr_image: np.ndarray) -> dict[str, float]:
-    """Compute multi-region sharpness, directional motion shake ratio, and bokeh highlight score."""
+    """Compute multi-region sharpness, directional motion shake ratio, border texture, and true bokeh orb score."""
     gray = cv2.cvtColor(bgr_image, cv2.COLOR_BGR2GRAY)
     h, w = gray.shape[:2]
     lap = cv2.Laplacian(gray, cv2.CV_64F)
@@ -96,12 +96,21 @@ def analyze_photography_blur(bgr_image: np.ndarray) -> dict[str, float]:
     ey = float(np.mean(np.abs(gy_arr))) + 1e-6
     motion_ratio = max(ex / ey, ey / ex)
 
-    # Creamy bokeh highlight orbs in border region: bright (luma > 210) AND smooth (|lap| < 25)
+    # Border naturalness & true optical bokeh detection (rejects flat white/solid graphic backgrounds!)
     border_gray = gray[~mask]
     border_abs_lap = np.abs(border_vals)
     if border_gray.size > 0:
-        bokeh_score = float(np.mean((border_gray > 210) & (border_abs_lap < 25.0)))
+        border_flat_ratio = float(np.mean(border_abs_lap < 1.5))
+        border_white_ratio = float(np.mean(border_gray >= 246))
+        border_std = float(np.std(border_gray))
+        # Real bokeh orbs: glowing bright smooth spots (175..245) that are soft (not razor-sharp text & not dead-flat white paper)
+        bokeh_score = float(
+            np.mean((border_gray >= 175) & (border_gray <= 245) & (border_abs_lap >= 1.5) & (border_abs_lap < 22.0))
+        )
     else:
+        border_flat_ratio = 0.0
+        border_white_ratio = 0.0
+        border_std = 0.0
         bokeh_score = 0.0
 
     subject_lap = max(center_lap, max_patch_lap * 0.85)
@@ -112,6 +121,9 @@ def analyze_photography_blur(bgr_image: np.ndarray) -> dict[str, float]:
         "subject_lap": subject_lap,
         "motion_ratio": motion_ratio,
         "bokeh_score": bokeh_score,
+        "border_flat_ratio": border_flat_ratio,
+        "border_white_ratio": border_white_ratio,
+        "border_std": border_std,
     }
 
 
@@ -123,21 +135,37 @@ def classify_blur_type(
     motion_ratio: float,
     bokeh_score: float,
     threshold: float,
+    border_flat_ratio: float = 0.0,
+    border_white_ratio: float = 0.0,
+    border_std: float = 25.0,
 ) -> tuple[str, str]:
-    """Classify photo into one of 6 photography focus/blur categories."""
+    """Classify photo into one of 6 photography focus/blur categories, avoiding false bokeh on flat/white graphics."""
     t = max(10.0, float(threshold))
     subj = max(center_lap, subject_lap)
-    # 1. Back-focus (background sharp, foreground/center blurry)
-    if border_lap >= t * 0.90 and center_lap < t * 0.85 and center_lap < border_lap * 0.55:
+    # Flat graphic / white studio background / screenshot / meme guard
+    is_flat_graphic_bg = (
+        border_flat_ratio >= 0.35
+        or border_white_ratio >= 0.25
+        or border_lap < 4.0
+    )
+
+    # 1. Back-focus (natural background sharp, center subject clearly soft)
+    if not is_flat_graphic_bg and border_lap >= t * 0.95 and center_lap < t * 0.80 and center_lap < border_lap * 0.50:
         return "back_focus", BLUR_TYPE_LABELS["back_focus"]
-    # 2. Intentional Bokeh (sharp subject + creamy blurred background + bright highlight orbs)
-    if subj >= t * 0.85 and border_lap < subj * 0.52 and bokeh_score >= 0.012:
+    # 2. Intentional Bokeh (sharp subject + creamy photographic blur + localized glowing orbs, NOT white/flat background)
+    if (
+        not is_flat_graphic_bg
+        and subj >= t * 1.05
+        and border_lap < subj * 0.45
+        and 0.015 <= bokeh_score <= 0.28
+        and border_std >= 18.0
+    ):
         return "bokeh", BLUR_TYPE_LABELS["bokeh"]
-    # 3. Portrait / Shallow Depth of Field (sharp subject + softer background)
-    if subj >= t * 0.85 and border_lap < subj * 0.58:
+    # 3. Portrait / Shallow Depth of Field (sharp subject + clearly softer real photographic background)
+    if not is_flat_graphic_bg and subj >= t * 1.05 and border_lap < subj * 0.48:
         return "portrait_dof", BLUR_TYPE_LABELS["portrait_dof"]
-    # 4. Sharp all over
-    if global_lap >= t or (center_lap >= t and border_lap >= t * 0.65):
+    # 4. Sharp all over (includes crisp graphics/maps/screenshots/photos)
+    if global_lap >= t or (center_lap >= t and border_lap >= t * 0.65) or (is_flat_graphic_bg and subj >= t):
         return "sharp", BLUR_TYPE_LABELS["sharp"]
     # 5. Motion blur / camera shake (soft everywhere + directional smear)
     if motion_ratio >= 1.32:
@@ -364,6 +392,9 @@ class BlurAndEyeDetector:
             motion_ratio=record.motion_ratio or 1.0,
             bokeh_score=record.bokeh_score or 0.0,
             threshold=self.blur_threshold,
+            border_flat_ratio=getattr(record, "border_flat_ratio", 0.0),
+            border_white_ratio=getattr(record, "border_white_ratio", 0.0),
+            border_std=getattr(record, "border_std", 25.0),
         )
         record.blur_type = btype
         record.blur_type_label = blabel
@@ -416,6 +447,9 @@ class BlurAndEyeDetector:
         record.border_sharpness = round(metrics["border_lap"], 2)
         record.motion_ratio = round(metrics["motion_ratio"], 3)
         record.bokeh_score = round(metrics["bokeh_score"], 4)
+        record.border_flat_ratio = round(metrics["border_flat_ratio"], 4)
+        record.border_white_ratio = round(metrics["border_white_ratio"], 4)
+        record.border_std = round(metrics["border_std"], 2)
         record.face_laplacian_var = round(face_lap, 2) if face_lap is not None else None
         effective = max(full_lap, metrics["subject_lap"], face_lap or 0.0)
         record.effective_sharpness = round(effective, 2)

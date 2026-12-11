@@ -458,21 +458,23 @@ class PhotoPipeline:
 
         # ------------------------------------------------------------------
         # Stage Final: Copy / Move files ONLY for folders of selected tasks
+        # (Skipped completely in "inplace" mode -> 0 MB extra storage!)
         # ------------------------------------------------------------------
-        self._current_stage = "organizing_files"
-        target_folders = active_tasks.selected_output_folders()
-        organize_files(
-            result=result,
-            output_dir=out_path,
-            mode=mode,
-            progress_callback=lambda i, n, m: emit_stage_progress("organize", i, n, m),
-            cancel_check=self.stop_event.is_set,
-            pause_check=pause_or_stop_check,
-            cache_manager=self.cache_manager,
-            input_dir=in_path,
-            target_folders=target_folders,
-            on_item_updated=emit_item,
-        )
+        if mode != "inplace":
+            self._current_stage = "organizing_files"
+            target_folders = active_tasks.selected_output_folders()
+            organize_files(
+                result=result,
+                output_dir=out_path,
+                mode=mode,
+                progress_callback=lambda i, n, m: emit_stage_progress("organize", i, n, m),
+                cancel_check=self.stop_event.is_set,
+                pause_check=pause_or_stop_check,
+                cache_manager=self.cache_manager,
+                input_dir=in_path,
+                target_folders=target_folders,
+                on_item_updated=emit_item,
+            )
 
         # Persist final per-file history (including destination_path, category, set_group_id)
         if self._current_session_id is not None:

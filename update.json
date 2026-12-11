@@ -1,9 +1,9 @@
 {
-  "versionCode": 13,
-  "versionName": "1.6.1",
+  "versionCode": 14,
+  "versionName": "1.6.2",
   "downloadUrl": "/api/download-apk",
-  "sha256": "303e7c753758c0345fc5dd5be5351615e2d082347e06584e6346f7e527ccaa6b",
-  "sizeBytes": 119644,
-  "publishedAt": "2026-12-11T12:09:49Z",
-  "notes": "PhotoOrganizerAI v1.6.1 (Universal Android 6.0-15+, In-App Auto/Manual Updater, 8-Language Install UI)"
+  "sha256": "3d186fccb81be29d4e6bdcd0be11ce2fd9f1cc2895634844bd725795d7ce8b8f",
+  "sizeBytes": 123740,
+  "publishedAt": "2026-12-11T13:02:54Z",
+  "notes": "PhotoOrganizerAI v1.6.2 (Universal Android 6.0-15+, In-App Auto/Manual Updater, 8-Language Install UI)"
 }

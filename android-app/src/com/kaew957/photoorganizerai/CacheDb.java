@@ -17,7 +17,7 @@ import java.util.Locale;
 public class CacheDb extends SQLiteOpenHelper {
 
     public static final String DB_NAME = "photo_organizer_cache.db";
-    public static final int DB_VERSION = 2;
+    public static final int DB_VERSION = 3;
 
     private final Object lock = new Object();
 
@@ -53,6 +53,9 @@ public class CacheDb extends SQLiteOpenHelper {
             "  border_sharpness REAL DEFAULT 0," +
             "  motion_ratio REAL DEFAULT 1," +
             "  bokeh_score REAL DEFAULT 0," +
+            "  border_flat_ratio REAL DEFAULT 0," +
+            "  border_white_ratio REAL DEFAULT 0," +
+            "  border_std REAL DEFAULT 25," +
             "  blur_type TEXT DEFAULT ''," +
             "  exposure_score REAL DEFAULT 0," +
             "  contrast_score REAL DEFAULT 0," +
@@ -145,6 +148,17 @@ public class CacheDb extends SQLiteOpenHelper {
                 try { db.execSQL(sql); } catch (Exception ignored) {}
             }
         }
+        if (oldVersion < 3) {
+            String[] alters3 = new String[]{
+                "ALTER TABLE photo_cache ADD COLUMN border_flat_ratio REAL DEFAULT 0",
+                "ALTER TABLE photo_cache ADD COLUMN border_white_ratio REAL DEFAULT 0",
+                "ALTER TABLE photo_cache ADD COLUMN border_std REAL DEFAULT 25",
+                "UPDATE photo_cache SET blur_type=''"
+            };
+            for (String sql : alters3) {
+                try { db.execSQL(sql); } catch (Exception ignored) {}
+            }
+        }
     }
 
     public static byte[] floatsToBytes(float[] arr) {
@@ -175,6 +189,9 @@ public class CacheDb extends SQLiteOpenHelper {
         public double borderSharpness;
         public double motionRatio = 1.0;
         public double bokehScore;
+        public double borderFlatRatio;
+        public double borderWhiteRatio;
+        public double borderStd = 25.0;
         public String blurType = "";
         public double exposureScore;
         public double contrastScore;
@@ -239,7 +256,8 @@ public class CacheDb extends SQLiteOpenHelper {
             Cursor c = db.rawQuery(
                 "SELECT file_size, mtime_ms, captured_ms, width, height, blur_done, sharpness, " +
                 "exposure_score, contrast_score, phash, embedding, category, destination_path, " +
-                "center_sharpness, border_sharpness, motion_ratio, bokeh_score, blur_type " +
+                "center_sharpness, border_sharpness, motion_ratio, bokeh_score, blur_type, " +
+                "border_flat_ratio, border_white_ratio, border_std " +
                 "FROM photo_cache WHERE input_dir=? AND file_path=?",
                 new String[]{inputDir, filePath}
             );
@@ -267,6 +285,9 @@ public class CacheDb extends SQLiteOpenHelper {
                 cp.motionRatio = c.isNull(15) ? 1.0 : c.getDouble(15);
                 cp.bokehScore = c.isNull(16) ? 0.0 : c.getDouble(16);
                 cp.blurType = c.isNull(17) ? "" : c.getString(17);
+                cp.borderFlatRatio = c.isNull(18) ? 0.0 : c.getDouble(18);
+                cp.borderWhiteRatio = c.isNull(19) ? 0.0 : c.getDouble(19);
+                cp.borderStd = c.isNull(20) ? 25.0 : c.getDouble(20);
                 return cp;
             } finally {
                 c.close();
@@ -311,6 +332,9 @@ public class CacheDb extends SQLiteOpenHelper {
             cv.put("border_sharpness", item.borderSharpness);
             cv.put("motion_ratio", item.motionRatio);
             cv.put("bokeh_score", item.bokehScore);
+            cv.put("border_flat_ratio", item.borderFlatRatio);
+            cv.put("border_white_ratio", item.borderWhiteRatio);
+            cv.put("border_std", item.borderStd);
             cv.put("blur_type", item.blurType == null ? "" : item.blurType);
             cv.put("exposure_score", item.exposureScore);
             cv.put("contrast_score", item.contrastScore);

@@ -485,9 +485,9 @@ class MobileAppState:
             blur_mode = str(params.get("blur_mode", "protect_bokeh")).strip().lower()
             if blur_mode not in ("protect_bokeh", "strict", "shake_only"):
                 blur_mode = "protect_bokeh"
-            mode = str(params.get("mode", "copy")).strip().lower()
-            if mode not in ("copy", "move"):
-                mode = "copy"
+            mode = str(params.get("mode", "inplace")).strip().lower()
+            if mode not in ("inplace", "copy", "move"):
+                mode = "inplace"
 
             tasks = TaskSelection(
                 run_blur=bool(params.get("run_blur", True)),
@@ -660,6 +660,14 @@ class MobileAppState:
             checked = self.checked_keys[category]
             raw_records = list(items_od.values())
 
+            # In Review Sets, ALSO include #1 Best Pick for every multi-photo set right beside #2..#N
+            best_od = self.gallery_items.get(config.FOLDER_BEST_PICKS, OrderedDict())
+            if category == config.FOLDER_REVIEW_SETS and raw_records:
+                active_sids = {r.set_id for r in raw_records if r.set_id is not None}
+                for bk, brec in best_od.items():
+                    if brec.set_id is not None and brec.set_id in active_sids and bk not in items_od:
+                        raw_records.append(brec)
+
             blur_counts: dict[str, int] = {}
             for r in raw_records:
                 bt = r.blur_type or "sharp"
@@ -679,9 +687,21 @@ class MobileAppState:
             start = (page - 1) * page_size
             slice_recs = all_records[start : start + page_size]
 
-            checked_recs = [items_od[k] for k in checked if k in items_od]
+            checked_recs = []
+            for k in checked:
+                rec = items_od.get(k)
+                if rec is None and category == config.FOLDER_REVIEW_SETS:
+                    rec = best_od.get(k)
+                if rec is not None:
+                    checked_recs.append(rec)
             est_bytes = estimate_records_total_bytes(checked_recs) if checked_recs else 0
             has_imported = any("PhotoOrganizerAI_Imports" in str(r.path) for r in raw_records)
+
+            items_out = []
+            for r in slice_recs:
+                d = _record_to_dict(r, checked=(normalize_path_key(r.path) in checked))
+                d["is_set_best"] = (category == config.FOLDER_REVIEW_SETS and r.category == config.FOLDER_BEST_PICKS)
+                items_out.append(d)
 
             return {
                 "category": category,
@@ -693,10 +713,7 @@ class MobileAppState:
                 "checked_bytes_fmt": format_bytes(est_bytes),
                 "has_imported": has_imported,
                 "blur_counts": blur_counts,
-                "items": [
-                    _record_to_dict(r, checked=(normalize_path_key(r.path) in checked))
-                    for r in slice_recs
-                ],
+                "items": items_out,
             }
 
     def get_checked_filenames_payload(self, category: str) -> dict[str, Any]:
@@ -734,6 +751,8 @@ class MobileAppState:
             if category not in self.gallery_items:
                 return {"ok": False}
             valid = set(self.gallery_items[category].keys())
+            if category == config.FOLDER_REVIEW_SETS:
+                valid |= set(self.gallery_items.get(config.FOLDER_BEST_PICKS, {}).keys())
             if checked:
                 self.checked_keys[category].update(k for k in keys if k in valid)
             else:
@@ -755,8 +774,16 @@ class MobileAppState:
             if category not in self.gallery_items:
                 return {"ok": False, "message": "หมวดหมู่ไม่ถูกต้อง"}
             items_od = self.gallery_items[category]
-            selected_keys = [k for k in list(self.checked_keys[category]) if k in items_od]
-            selected_recs = [items_od[k] for k in selected_keys]
+            best_od = self.gallery_items.get(config.FOLDER_BEST_PICKS, OrderedDict())
+            selected_keys = []
+            selected_recs = []
+            for k in list(self.checked_keys[category]):
+                rec = items_od.get(k)
+                if rec is None and category == config.FOLDER_REVIEW_SETS:
+                    rec = best_od.get(k)
+                if rec is not None:
+                    selected_keys.append(k)
+                    selected_recs.append(rec)
             if not selected_recs:
                 return {"ok": False, "message": "ยังไม่ได้เลือกรูปภาพ"}
 
@@ -794,6 +821,85 @@ class MobileAppState:
                 "bytes_fmt": format_bytes(res.bytes_affected),
                 "errors": res.errors,
                 "message": f"{verb}สำเร็จ {res.succeeded_count} ไฟล์ ({format_bytes(res.bytes_affected)})",
+            }
+
+    def finalize_output_to_source(self) -> dict[str, Any]:
+        """Return remaining moved photos back to source folder and delete redundant Output copies."""
+        with self.lock:
+            roots: list[Path] = []
+            if self.current_output_dir:
+                roots.append(Path(self.current_output_dir))
+            try:
+                for sess in self.cache_manager.list_scan_sessions(limit=20):
+                    od = sess.get("output_folder")
+                    if od:
+                        p = Path(od)
+                        if p not in roots:
+                            roots.append(p)
+            except Exception:
+                pass
+
+            dest_to_orig: dict[str, Path] = {}
+            for od_map in self.gallery_items.values():
+                for rec in od_map.values():
+                    if rec.destination_path:
+                        dest_to_orig[os.path.normcase(str(rec.destination_path))] = rec.path
+
+            fallback_in = Path(self.current_input_dir) if self.current_input_dir else None
+            moved_back = 0
+            redundant_deleted = 0
+            bytes_freed = 0
+
+            for root in roots:
+                if not root.is_dir():
+                    continue
+                for cat in config.OUTPUT_FOLDERS:
+                    cat_dir = root / cat
+                    if not cat_dir.is_dir():
+                        continue
+                    for dirpath, _dnames, fnames in os.walk(cat_dir, topdown=False):
+                        for fn in fnames:
+                            fp = Path(dirpath) / fn
+                            if not fp.is_file():
+                                continue
+                            sz = fp.stat().st_size
+                            orig = dest_to_orig.get(os.path.normcase(str(fp)))
+                            if orig is None and fallback_in is not None and fallback_in.is_dir():
+                                orig = fallback_in / fn
+                            if orig is not None and orig.is_file():
+                                try:
+                                    os.remove(str(fp))
+                                    redundant_deleted += 1
+                                    bytes_freed += sz
+                                except OSError:
+                                    pass
+                            elif orig is not None:
+                                try:
+                                    orig.parent.mkdir(parents=True, exist_ok=True)
+                                    shutil.move(str(fp), str(orig))
+                                    moved_back += 1
+                                except OSError:
+                                    pass
+                        try:
+                            if not any(Path(dirpath).iterdir()):
+                                Path(dirpath).rmdir()
+                        except OSError:
+                            pass
+
+            for od_map in self.gallery_items.values():
+                for rec in od_map.values():
+                    rec.destination_path = None
+
+            msg = (
+                f"เก็บงานเสร็จแล้ว! คืนไฟล์กลับต้นทาง {moved_back} ไฟล์ • "
+                f"ลบสำเนาซ้ำซ้อน {redundant_deleted} ไฟล์ (ประหยัดพื้นที่ {format_bytes(bytes_freed)})"
+            )
+            return {
+                "ok": True,
+                "moved_back": moved_back,
+                "redundant_deleted": redundant_deleted,
+                "bytes_freed_fmt": format_bytes(bytes_freed),
+                "message": msg,
             }
 
     def get_trash_payload(self) -> dict[str, Any]:
@@ -1143,12 +1249,12 @@ MOBILE_HTML = r"""<!doctype html>
   .switch input:checked + .slider-sw:before { transform: translateX(20px); }
 
   .seg {
-    display: grid; grid-template-columns: 1fr 1fr; gap: 6px;
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px;
     background: #0b1220; padding: 4px; border-radius: 12px; border: 1px solid var(--border);
   }
   .seg button {
     border: none; background: transparent; color: var(--muted); font-weight: 600;
-    padding: 9px; border-radius: 9px; font-size: 0.85rem; cursor: pointer;
+    padding: 8px 4px; border-radius: 9px; font-size: 0.76rem; cursor: pointer;
   }
   .seg button.active { background: var(--primary); color: #fff; }
 
@@ -1193,21 +1299,23 @@ MOBILE_HTML = r"""<!doctype html>
     position: relative; aspect-ratio: 1 / 1; border-radius: 12px; overflow: hidden;
     background: #0b1220; border: 2px solid transparent; cursor: pointer;
   }
+  .pcard.is-best { border-color: #22c55e; box-shadow: 0 0 0 1px rgba(34,197,94,0.45); }
   .pcard.checked { border-color: var(--red); }
   .pcard img { width: 100%; height: 100%; object-fit: cover; display: block; }
   .pcard-chk {
-    position: absolute; top: 6px; left: 6px; width: 26px; height: 26px; border-radius: 50%;
-    background: rgba(15,23,42,0.75); border: 2px solid rgba(255,255,255,0.85);
-    display: grid; place-items: center; color: #fff; font-size: 14px; font-weight: 800;
+    position: absolute; top: 5px; left: 5px; width: 24px; height: 24px; border-radius: 50%;
+    background: rgba(15,23,42,0.78); border: 2px solid rgba(255,255,255,0.85);
+    display: grid; place-items: center; color: #fff; font-size: 13px; font-weight: 800;
   }
   .pcard.checked .pcard-chk { background: var(--red); border-color: #fff; }
   .pcard-badge {
-    position: absolute; top: 6px; right: 5px;
-    background: rgba(15,23,42,0.86); border: 1px solid rgba(148,163,184,0.35);
-    border-radius: 999px; padding: 2px 6px; font-size: 0.62rem; font-weight: 700;
-    color: #fde68a; max-width: 72%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    position: absolute; top: 5px; right: 4px;
+    background: rgba(15,23,42,0.88); border: 1px solid rgba(148,163,184,0.35);
+    border-radius: 999px; padding: 2px 5px; font-size: 0.57rem; font-weight: 700;
+    color: #fde68a; max-width: calc(100% - 34px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
-  .pcard-badge.stars { color: #fbbf24; border-color: rgba(251,191,36,0.45); letter-spacing: 0.5px; }
+  .pcard-badge.stars { color: #fbbf24; border-color: rgba(251,191,36,0.5); letter-spacing: -0.4px; }
+  .pcard-badge.best-one { background: linear-gradient(135deg,rgba(22,163,74,0.92),rgba(202,138,4,0.92)); color: #fff; border-color: #fde047; letter-spacing: -0.4px; }
   .pcard-badge.blur-bokeh { color: #a7f3d0; border-color: rgba(52,211,153,0.45); }
   .pcard-badge.blur-warn { color: #fca5a5; border-color: rgba(248,113,113,0.45); }
   .set-group-hdr {
@@ -1411,8 +1519,12 @@ MOBILE_HTML = r"""<!doctype html>
       <div class="field">
         <label>โหมดจัดการไฟล์</label>
         <div class="seg">
-          <button type="button" id="modeCopy" class="active" onclick="setMode('copy')">Copy (ปลอดภัย)</button>
-          <button type="button" id="modeMove" onclick="setMode('move')">Move (ย้ายไฟล์)</button>
+          <button type="button" id="modeInplace" class="active" onclick="setMode('inplace')">⚡ ไม่สร้างสำเนา</button>
+          <button type="button" id="modeCopy" onclick="setMode('copy')">Copy (คัดลอก)</button>
+          <button type="button" id="modeMove" onclick="setMode('move')">Move (ย้าย)</button>
+        </div>
+        <div id="modeHintTxt" style="font-size:0.72rem;color:#86efac;margin-top:6px;">
+          ✨ แนะนำ "ไม่สร้างสำเนา" (ประหยัดพื้นที่ 100%) — ลบรูปเสียออกแล้ว รูปดีทั้งหมดจะอยู่โฟลเดอร์ต้นทางเดิมทันที
         </div>
       </div>
     </div>
@@ -1475,6 +1587,7 @@ MOBILE_HTML = r"""<!doctype html>
         <button class="btn btn-soft" style="padding:7px 11px;font-size:0.76rem;" onclick="selectAllGal(false)">ล้างที่เลือก</button>
       </div>
     </div>
+    <button class="btn btn-soft" id="btnFinalizeOutput" style="width:100%;margin-bottom:10px;padding:9px 12px;font-size:0.78rem;border-color:rgba(34,197,94,0.45);color:#86efac;" onclick="finalizeOutputToSource()">🧹 เก็บงาน: คืนรูปที่เหลือกลับต้นทาง &amp; ล้างโฟลเดอร์สำเนา</button>
     <div class="photo-grid" id="photoGrid"></div>
     <div class="gal-pager" id="galPager" style="display:none;">
       <button class="btn btn-soft" style="padding:8px 13px;font-size:0.8rem;" id="btnGalPrev" onclick="stepGalPage(-1)">◀ ก่อนหน้า</button>
@@ -1675,7 +1788,7 @@ MOBILE_HTML = r"""<!doctype html>
     <div class="card" id="instPlatformCard" style="margin-bottom:10px;"></div>
   </div>
   <div class="modal-foot">
-    <span style="font-size:0.75rem;color:var(--muted);" id="instFooterVer">v1.6.1 • Universal Multi-Platform</span>
+    <span style="font-size:0.75rem;color:var(--muted);" id="instFooterVer">v1.6.2 • Universal Multi-Platform</span>
     <button class="btn btn-primary" style="width:auto;padding:9px 18px;" onclick="closeInstallModal()" id="instCloseBtn">ปิด</button>
   </div>
 </div>
@@ -1808,7 +1921,7 @@ MOBILE_HTML = r"""<!doctype html>
 <script>
 const CATEGORIES = __CATEGORIES_JSON__;
 let currentView = 'scan';
-let currentMode = 'copy';
+let currentMode = 'inplace';
 let activeCat = CATEGORIES[0].key;
 let activeBlurFilter = 'all';
 let galPage = 1;
@@ -1906,8 +2019,40 @@ function jumpGallery(catKey) {
 
 function setMode(m) {
   currentMode = m;
+  const bIn = document.getElementById('modeInplace');
+  if (bIn) bIn.classList.toggle('active', m === 'inplace');
   document.getElementById('modeCopy').classList.toggle('active', m === 'copy');
   document.getElementById('modeMove').classList.toggle('active', m === 'move');
+  const h = document.getElementById('modeHintTxt');
+  if (h) {
+    if (m === 'inplace') {
+      h.textContent = '✨ แนะนำ "ไม่สร้างสำเนา" (ประหยัดพื้นที่ 100%) — ลบรูปเสียออกแล้ว รูปดีทั้งหมดจะอยู่โฟลเดอร์ต้นทางเดิมทันที';
+      h.style.color = '#86efac';
+    } else if (m === 'copy') {
+      h.textContent = 'โหมด Copy จะสร้างไฟล์สำเนาเพิ่มในโฟลเดอร์ Output (หลังคัดเสร็จ กดปุ่ม "🧹 เก็บงาน" ในแกลเลอรีเพื่อล้างสำเนาได้)';
+      h.style.color = '#fde68a';
+    } else {
+      h.textContent = 'โหมด Move จะย้ายไฟล์แยกโฟลเดอร์ (หลังคัดเสร็จ กดปุ่ม "🧹 เก็บงาน" เพื่อย้ายรูปที่เหลือกลับโฟลเดอร์ต้นทางได้)';
+      h.style.color = '#93c5fd';
+    }
+  }
+}
+
+async function finalizeOutputToSource() {
+  if (bulkOpActive) {
+    toast('กำลังทำงานชุดก่อนหน้าอยู่ กรุณารอสักครู่...');
+    return;
+  }
+  if (!confirm('ยืนยันเก็บงาน?\n• รูปที่เหลือจากโหมด Move จะถูกย้ายกลับไปที่โฟลเดอร์ต้นทาง\n• ไฟล์สำเนาซ้ำซ้อนในโฟลเดอร์ Output จะถูกลบทิ้งเพื่อคืนพื้นที่เครื่อง')) return;
+  const r = await api('/api/organize/finalize', {method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}'});
+  toast(r.message || 'เก็บงานเสร็จแล้ว');
+  if (r && r.async) {
+    bulkOpActive = true;
+    pollStatus();
+  } else {
+    loadGallery();
+    pollStatus();
+  }
 }
 
 async function init() {
@@ -3069,13 +3214,17 @@ async function loadGallery() {
     }
 
     const card = document.createElement('div');
-    card.className = 'pcard' + (it.checked ? ' checked' : '');
+    card.className = 'pcard' + (it.is_set_best ? ' is-best' : '') + (it.checked ? ' checked' : '');
     const thumbUrl = withPin('/api/thumb?size=300&path=' + encodeURIComponent(it.active_path));
 
     let badgeHtml = '';
     if ((activeCat === '1_Best_Picks' || activeCat === '2_Review_Sets') && it.star_rating > 0) {
-      const rankTag = it.set_rank > 0 ? `#${it.set_rank} ` : '';
-      badgeHtml = `<div class="pcard-badge stars">${rankTag}${renderStars(it.star_rating)}</div>`;
+      if (it.is_set_best) {
+        badgeHtml = `<div class="pcard-badge best-one">⭐#1 ${renderStars(it.star_rating)}</div>`;
+      } else {
+        const rankTag = it.set_rank > 0 ? `#${it.set_rank} ` : '';
+        badgeHtml = `<div class="pcard-badge stars">${rankTag}${renderStars(it.star_rating)}</div>`;
+      }
     } else {
       const bb = shortBlurBadge(it.blur_type);
       if (bb) badgeHtml = `<div class="pcard-badge ${bb.cls}">${bb.txt}</div>`;
@@ -3586,16 +3735,16 @@ def make_handler(state: MobileAppState):
                     self._send_bytes(mf_file.read_bytes(), "application/json; charset=utf-8")
                 else:
                     self._send_json({
-                        "versionCode": 13,
-                        "versionName": "1.6.1",
+                        "versionCode": 14,
+                        "versionName": "1.6.2",
                         "downloadUrl": "/api/download-apk",
-                        "notes": "PhotoOrganizerAI v1.6.1",
+                        "notes": "PhotoOrganizerAI v1.6.2",
                     })
                 return
             if path == "/api/update/status":
                 self._send_json({
-                    "current_version_code": 13,
-                    "current_version_name": "1.6.1",
+                    "current_version_code": 14,
+                    "current_version_name": "1.6.2",
                     "can_install_packages": False,
                     "source_url": "https://api.github.com/repos/kaew957/PhotoOrganizerAI/releases/latest",
                     "has_token": False,
@@ -3709,6 +3858,10 @@ def make_handler(state: MobileAppState):
                     str(body.get("category", "")),
                     str(body.get("action", "")),
                 )
+                self._send_json(res, status=200 if res.get("ok") else 400)
+                return
+            if path == "/api/organize/finalize":
+                res = state.finalize_output_to_source()
                 self._send_json(res, status=200 if res.get("ok") else 400)
                 return
             if path == "/api/trash/restore":

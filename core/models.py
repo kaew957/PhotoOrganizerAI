@@ -31,6 +31,9 @@ class PhotoRecord:
     border_sharpness: float = 0.0
     motion_ratio: float = 1.0
     bokeh_score: float = 0.0
+    border_flat_ratio: float = 0.0
+    border_white_ratio: float = 0.0
+    border_std: float = 25.0
     blur_type: str = "sharp"  # sharp, bokeh, portrait_dof, back_focus, motion_blur, soft_blur
     blur_type_label: str = ""
     faces_detected: int = 0

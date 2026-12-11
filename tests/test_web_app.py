@@ -235,19 +235,21 @@ class TestMobileWebApp(unittest.TestCase):
         from core.models import PhotoRecord, PhotoSet
         from datetime import datetime
 
-        # 1. Verify all 6 photography blur classifications
+        # 1. Verify all 6 photography blur classifications + flat/white graphic guard
         self.assertEqual(classify_blur_type(300, 320, 280, 320, 1.05, 0.0, 100)[0], "sharp")
-        self.assertEqual(classify_blur_type(80, 220, 40, 220, 1.05, 0.05, 100)[0], "bokeh")
-        self.assertEqual(classify_blur_type(80, 220, 40, 220, 1.05, 0.0, 100)[0], "portrait_dof")
-        self.assertEqual(classify_blur_type(95, 35, 220, 35, 1.05, 0.0, 100)[0], "back_focus")
-        self.assertEqual(classify_blur_type(40, 35, 42, 38, 1.55, 0.0, 100)[0], "motion_blur")
-        self.assertEqual(classify_blur_type(40, 35, 42, 38, 1.05, 0.0, 100)[0], "soft_blur")
+        self.assertEqual(classify_blur_type(80, 220, 40, 220, 1.05, 0.08, 100, 0.05, 0.02, 35.0)[0], "bokeh")
+        self.assertEqual(classify_blur_type(80, 220, 40, 220, 1.05, 0.0, 100, 0.05, 0.02, 22.0)[0], "portrait_dof")
+        # White-background map / bottle / news graphic must NOT be misclassified as bokeh or portrait_dof!
+        self.assertEqual(classify_blur_type(110, 260, 15, 260, 1.05, 0.65, 100, 0.70, 0.65, 8.0)[0], "sharp")
+        self.assertEqual(classify_blur_type(95, 35, 220, 35, 1.05, 0.0, 100, 0.05, 0.02, 30.0)[0], "back_focus")
+        self.assertEqual(classify_blur_type(40, 35, 42, 38, 1.55, 0.0, 100, 0.10, 0.0, 20.0)[0], "motion_blur")
+        self.assertEqual(classify_blur_type(40, 35, 42, 38, 1.05, 0.0, 100, 0.10, 0.0, 20.0)[0], "soft_blur")
 
-        # 2. Verify set star ratings & recommendation notes
+        # 2. Verify set star ratings & recommendation notes + #1 Best Pick shown in Review Sets
         p1 = self.input_dir / "sharp_1.jpg"
         p2 = self.input_dir / "sharp_2.jpg"
-        r1 = PhotoRecord(path=p1, captured_at=datetime.now(), effective_sharpness=450.0, laplacian_var=450.0, width=100, height=100)
-        r2 = PhotoRecord(path=p2, captured_at=datetime.now(), effective_sharpness=140.0, laplacian_var=140.0, width=100, height=100)
+        r1 = PhotoRecord(path=p1, captured_at=datetime.now(), effective_sharpness=450.0, laplacian_var=450.0, width=100, height=100, set_id=1)
+        r2 = PhotoRecord(path=p2, captured_at=datetime.now(), effective_sharpness=140.0, laplacian_var=140.0, width=100, height=100, set_id=1)
         best_list, rev_list, _ = pick_best_in_sets([PhotoSet(set_id=1, photos=[r1, r2])], [], [])
         self.assertEqual(len(best_list), 1)
         self.assertEqual(len(rev_list), 1)
@@ -257,6 +259,16 @@ class TestMobileWebApp(unittest.TestCase):
         self.assertEqual(rev_list[0].set_rank, 2)
         self.assertIn(best_list[0].path.name, rev_list[0].recommend_note)
         self.assertGreaterEqual(rev_list[0].star_rating, 1)
+
+        # Inject into state gallery and confirm Review Sets includes #1 Best Pick right ahead of #2
+        from core.cache_manager import normalize_path_key
+        self.state.gallery_items[config.FOLDER_BEST_PICKS][normalize_path_key(r1.path)] = r1
+        self.state.gallery_items[config.FOLDER_REVIEW_SETS][normalize_path_key(r2.path)] = r2
+        rev_gal = self._get_json("/api/gallery?category=" + urllib.parse.quote(config.FOLDER_REVIEW_SETS))
+        self.assertGreaterEqual(len(rev_gal["items"]), 2)
+        set1_items = [x for x in rev_gal["items"] if x["set_id"] == 1]
+        self.assertEqual([x["set_rank"] for x in set1_items], [1, 2])
+        self.assertTrue(set1_items[0]["is_set_best"])
 
         # 3. Verify cross-subfolder deletion cleans copies across ALL output subfolders
         stale_set_dir = self.output_dir / config.FOLDER_REVIEW_SETS / "Set_001"
@@ -280,7 +292,24 @@ class TestMobileWebApp(unittest.TestCase):
         self.assertFalse(orig_copy.exists())
         self.assertFalse(c1.exists())
         self.assertFalse(c2.exists())
-        self.assertFalse(stale_set_dir.exists())  # empty Set_001 auto-cleaned
+        self.assertFalse(stale_set_dir.exists())
+
+        # 4. Verify finalize_output_to_source: deletes redundant Copy-mode copies & returns Move-mode files back to source
+        self.state.current_input_dir = str(self.input_dir)
+        self.state.current_output_dir = str(self.output_dir)
+        redundant_copy = stale_best_dir / "sharp_1.jpg"
+        moved_only = stale_best_dir / "moved_back_photo.jpg"
+        stale_best_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(p1, redundant_copy)
+        shutil.copy2(p1, moved_only)
+        fin = self._post_json("/api/organize/finalize", {})
+        self.assertTrue(fin["ok"])
+        self.assertGreaterEqual(fin["redundant_deleted"], 1)
+        self.assertEqual(fin["moved_back"], 1)
+        self.assertFalse(redundant_copy.exists())
+        self.assertFalse(moved_only.exists())
+        self.assertTrue((self.input_dir / "moved_back_photo.jpg").exists())
+        self.assertTrue(p1.exists())
 
 
 if __name__ == "__main__":
