@@ -1926,7 +1926,7 @@ MOBILE_HTML = r"""<!doctype html>
     <div class="card" id="instPlatformCard" style="margin-bottom:10px;"></div>
   </div>
   <div class="modal-foot">
-    <span style="font-size:0.75rem;color:var(--muted);" id="instFooterVer">v1.6.5 • Universal Multi-Platform</span>
+    <span style="font-size:0.75rem;color:var(--muted);" id="instFooterVer">v1.6.6 • Universal Multi-Platform</span>
     <button class="btn btn-primary" style="width:auto;padding:9px 18px;" onclick="closeInstallModal()" id="instCloseBtn">ปิด</button>
   </div>
 </div>
@@ -2037,17 +2037,20 @@ MOBILE_HTML = r"""<!doctype html>
           • <b>มีแอปอยู่แล้ว?</b> ข้ามไปขั้นตอนติดตั้งคำสั่งลัดได้เลย (หากเคยติดตั้งไว้แล้ว iOS จะถามแทนที่ให้เองอย่างปลอดภัย)
         </div>
         <div class="btn-row" style="margin-top:0;">
-          <a class="btn btn-soft" style="text-decoration:none;padding:9px;font-size:0.76rem;" href="https://apps.apple.com/app/shortcuts/id915249334" target="_blank" rel="noopener">📱 โหลดแอป Shortcuts (ฟรี)</a>
-          <button class="btn btn-green" id="btnInstallIcloudShortcut" style="padding:9px;font-size:0.76rem;" onclick="openSavedIcloudShortcut()">📥 ติดตั้ง 1 คลิก (iCloud)</button>
+          <a class="btn btn-green" id="btnInstallIcloudShortcut" style="text-decoration:none;padding:10px;font-size:0.78rem;" href="https://www.icloud.com/shortcuts/c5119f2f3482411c9b3508e022c21bbd" target="_blank" rel="noopener" onclick="return openSavedIcloudShortcut(event)">📥 ติดตั้ง PhotoAI Delete (1 คลิก)</a>
+          <a class="btn btn-soft" style="text-decoration:none;padding:10px;font-size:0.76rem;" href="https://apps.apple.com/app/shortcuts/id915249334" target="_blank" rel="noopener">📱 โหลดแอป Shortcuts (ฟรี)</a>
         </div>
-        <div style="display:flex;gap:6px;margin-top:8px;">
-          <input type="url" id="icloudShortcutUrlInput" placeholder="วางลิงก์ https://www.icloud.com/shortcuts/... เพื่อติดตั้ง 1 คลิก" style="flex:1;padding:8px 10px;font-size:0.75rem;">
-          <button class="btn btn-soft" style="padding:8px 10px;font-size:0.74rem;white-space:nowrap;" onclick="saveIcloudShortcutUrl()">💾 บันทึก</button>
-        </div>
+        <details style="margin-top:8px;">
+          <summary style="cursor:pointer;font-size:0.73rem;color:var(--muted);">⚙ เปลี่ยนลิงก์ iCloud Shortcut เอง (ไม่บังคับ)</summary>
+          <div style="display:flex;gap:6px;margin-top:6px;">
+            <input type="url" id="icloudShortcutUrlInput" placeholder="https://www.icloud.com/shortcuts/..." style="flex:1;padding:7px 9px;font-size:0.74rem;">
+            <button class="btn btn-soft" style="padding:7px 10px;font-size:0.73rem;white-space:nowrap;" onclick="saveIcloudShortcutUrl()">💾 บันทึก</button>
+          </div>
+        </details>
       </div>
     </div>
 
-    <details id="iosShortcutGuide" open style="margin-top:10px;background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:12px;">
+    <details id="iosShortcutGuide" style="margin-top:10px;background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:12px;">
       <summary style="cursor:pointer;font-weight:700;font-size:0.84rem;color:#f8fafc;">📖 คู่มือสร้างคำสั่งลัดเอง (กรณีไม่มีลิงก์ iCloud)</summary>
       <ol style="margin:10px 0 0;padding-left:18px;font-size:0.78rem;color:#cbd5e1;line-height:1.65;">
         <li>เปิดแอป <b>คำสั่งลัด (Shortcuts)</b> บน iPhone/iPad → สร้างคำสั่งชื่อ <code style="color:#93c5fd;">PhotoAI Delete</code> <span style="color:#fbbf24;">(สะกดตรงตัว)</span></li>
@@ -3557,6 +3560,8 @@ async function doGalAction(action) {
   }
 }
 
+const DEFAULT_ICLOUD_SHORTCUT_URL = 'https://www.icloud.com/shortcuts/c5119f2f3482411c9b3508e022c21bbd';
+
 async function openIosDeleteModal() {
   document.getElementById('iosDeleteModal').classList.add('open');
   const chk = document.getElementById('chkDelBothSides');
@@ -3564,9 +3569,11 @@ async function openIosDeleteModal() {
     chk.checked = localStorage.getItem('photoai_del_both_sides') === '1';
     onToggleDelBothSides();
   }
-  const savedIcloud = localStorage.getItem('photoai_icloud_shortcut_url') || '';
+  const savedIcloud = localStorage.getItem('photoai_icloud_shortcut_url') || DEFAULT_ICLOUD_SHORTCUT_URL;
   const urlIn = document.getElementById('icloudShortcutUrlInput');
   if (urlIn) urlIn.value = savedIcloud;
+  const linkBtn = document.getElementById('btnInstallIcloudShortcut');
+  if (linkBtn) linkBtn.href = savedIcloud;
   applyIosSetupDoneUi();
 
   document.getElementById('iosDelCountTxt').textContent = 'กำลังดึงรายชื่อไฟล์ที่เลือกทั้งหมด...';
@@ -3592,8 +3599,8 @@ function applyIosSetupDoneUi() {
   const guide = document.getElementById('iosShortcutGuide');
   const btn = document.getElementById('btnIosSetupDone');
   if (box) box.style.display = done ? 'none' : 'block';
-  if (guide) guide.open = !done;
-  if (btn) btn.textContent = done ? '⚙ แสดงวิธีติดตั้ง' : '✓ ฉันติดตั้งไว้แล้ว';
+  if (guide) guide.open = false;
+  if (btn) btn.textContent = done ? '⚙ แสดงปุ่มติดตั้ง' : '✓ ฉันติดตั้งไว้แล้ว';
 }
 
 function toggleIosSetupDone() {
@@ -3608,19 +3615,18 @@ function saveIcloudShortcutUrl() {
     toast('ลิงก์ต้องขึ้นต้นด้วย https://www.icloud.com/shortcuts/...');
     return;
   }
-  localStorage.setItem('photoai_icloud_shortcut_url', v);
-  toast(v ? 'บันทึกลิงก์ติดตั้ง 1 คลิกแล้ว!' : 'ล้างลิงก์แล้ว');
+  const finalUrl = v || DEFAULT_ICLOUD_SHORTCUT_URL;
+  localStorage.setItem('photoai_icloud_shortcut_url', finalUrl);
+  const linkBtn = document.getElementById('btnInstallIcloudShortcut');
+  if (linkBtn) linkBtn.href = finalUrl;
+  toast(v ? 'บันทึกลิงก์ติดตั้ง 1 คลิกแล้ว!' : 'คืนค่าลิงก์เริ่มต้นแล้ว');
 }
 
-function openSavedIcloudShortcut() {
-  const v = ((document.getElementById('icloudShortcutUrlInput') || {}).value || localStorage.getItem('photoai_icloud_shortcut_url') || '').trim();
-  if (!v) {
-    toast('กรุณาวางลิงก์ iCloud Shortcut ในช่องด้านล่างก่อน (หรือดูคู่มือสร้างด้านล่าง)');
-    const inp = document.getElementById('icloudShortcutUrlInput');
-    if (inp) inp.focus();
-    return;
-  }
-  window.open(v, '_blank');
+function openSavedIcloudShortcut(ev) {
+  const v = ((document.getElementById('icloudShortcutUrlInput') || {}).value || localStorage.getItem('photoai_icloud_shortcut_url') || DEFAULT_ICLOUD_SHORTCUT_URL).trim();
+  const linkBtn = document.getElementById('btnInstallIcloudShortcut');
+  if (linkBtn) linkBtn.href = v;
+  return true;
 }
 
 function onToggleDelBothSides() {
@@ -4051,16 +4057,16 @@ def make_handler(state: MobileAppState):
                     self._send_bytes(mf_file.read_bytes(), "application/json; charset=utf-8")
                 else:
                     self._send_json({
-                        "versionCode": 17,
-                        "versionName": "1.6.5",
+                        "versionCode": 18,
+                        "versionName": "1.6.6",
                         "downloadUrl": "/api/download-apk",
-                        "notes": "PhotoOrganizerAI v1.6.5",
+                        "notes": "PhotoOrganizerAI v1.6.6",
                     })
                 return
             if path == "/api/update/status":
                 self._send_json({
-                    "current_version_code": 17,
-                    "current_version_name": "1.6.5",
+                    "current_version_code": 18,
+                    "current_version_name": "1.6.6",
                     "can_install_packages": False,
                     "source_url": "https://api.github.com/repos/kaew957/PhotoOrganizerAI/releases/latest",
                     "has_token": False,

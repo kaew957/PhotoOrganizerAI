@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.kaew957.photoorganizerai"
-    android:versionCode="17"
-    android:versionName="1.6.5">
+    android:versionCode="18"
+    android:versionName="1.6.6">
 
     <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="34" />
 

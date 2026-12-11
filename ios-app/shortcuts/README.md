@@ -1,12 +1,12 @@
-# PhotoOrganizerAI — iOS / iPadOS Shortcuts (1-Tap Install Templates)
+# PhotoOrganizerAI — iOS / iPadOS Shortcuts (1-Tap Install)
 
-Apple requires `.shortcut` files on iOS/iPadOS 15+ to be cryptographically signed via macOS `shortcuts sign` or shared as an official **iCloud Shortcut Link** (`https://www.icloud.com/shortcuts/...`).
+## Official 1-Tap iCloud Shortcut Link (Recommended)
+Tap on any **iPhone** or **iPad** to install **`PhotoAI Delete`** in 1 tap (no Mac, no manual setup):
+- **PhotoAI Delete (1-Tap Install):** https://www.icloud.com/shortcuts/c5119f2f3482411c9b3508e022c21bbd
+- **Apple Shortcuts App (Free, if uninstalled):** https://apps.apple.com/app/shortcuts/id915249334
 
-## Sign Once on macOS (10 seconds)
+## Optional: Re-sign Locally on macOS
 ```bash
 chmod +x sign_shortcuts_mac.sh
 ./sign_shortcuts_mac.sh
 ```
-1. Double-click `PhotoAI_Delete_signed.shortcut` (or drag `PhotoAI_Delete.shortcut` into macOS **Shortcuts**).
-2. Click **Share → Copy iCloud Link**.
-3. Paste the `https://www.icloud.com/shortcuts/...` link into PhotoOrganizerAI's **🍎 ลบรูปออกจากไลบรารี iPhone / iPad** dialog so every iPhone/iPad user can install it in **1 tap** (and users who uninstalled Apple Shortcuts can install it free from the App Store link right beside it).
