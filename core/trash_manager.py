@@ -83,6 +83,77 @@ def estimate_records_total_bytes(records: list[PhotoRecord]) -> int:
     return total
 
 
+def _find_output_subfolder_copies(
+    filename: str,
+    expected_size: int,
+    search_roots: Optional[list[Path]],
+    exclude_paths: set[str],
+) -> list[Path]:
+    """Find redundant copies of a photo across organized output category subfolders."""
+    if not search_roots or not filename:
+        return []
+    stem = Path(filename).stem
+    suffix = Path(filename).suffix.lower()
+    matches: list[Path] = []
+    seen: set[str] = set(exclude_paths)
+
+    for root in search_roots:
+        if root is None:
+            continue
+        for cat in config.OUTPUT_FOLDERS:
+            cat_dir = root / cat
+            if not cat_dir.is_dir():
+                continue
+            for dirpath, _dirnames, filenames in os.walk(cat_dir):
+                for fn in filenames:
+                    cand = Path(dirpath) / fn
+                    try:
+                        norm = os.path.normcase(str(cand.resolve()))
+                    except Exception:
+                        norm = os.path.normcase(str(cand))
+                    if norm in seen:
+                        continue
+                    same_exact = fn.lower() == filename.lower()
+                    same_suffixed = (
+                        cand.suffix.lower() == suffix
+                        and cand.stem.lower().startswith(stem.lower() + "_")
+                        and cand.stem[len(stem) + 1 :].isdigit()
+                    )
+                    if not (same_exact or same_suffixed):
+                        continue
+                    if same_suffixed and expected_size > 0:
+                        try:
+                            if cand.stat().st_size != expected_size:
+                                continue
+                        except OSError:
+                            continue
+                    seen.add(norm)
+                    matches.append(cand)
+    return matches
+
+
+def _cleanup_empty_set_dirs(search_roots: Optional[list[Path]]) -> None:
+    """Remove empty Set_XXX subfolders inside 2_Review_Sets after deletion."""
+    if not search_roots:
+        return
+    for root in search_roots:
+        if root is None:
+            continue
+        review_dir = root / config.FOLDER_REVIEW_SETS
+        if not review_dir.is_dir():
+            continue
+        try:
+            for sub in list(review_dir.iterdir()):
+                if sub.is_dir() and sub.name.startswith("Set_"):
+                    try:
+                        if not any(sub.iterdir()):
+                            sub.rmdir()
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+
+
 class TrashManager:
     """Manages _Trash_30Days folder, SQLite trash_items tracking, auto-purge (>30 days), and Restore."""
 
@@ -100,6 +171,7 @@ class TrashManager:
         self,
         records: list[PhotoRecord],
         now: Optional[datetime] = None,
+        extra_search_roots: Optional[list[Path]] = None,
     ) -> TrashActionResult:
         """Move selected photos to _Trash_30Days and record 30-day expiry in SQLite."""
         self.trash_dir.mkdir(parents=True, exist_ok=True)
@@ -116,14 +188,26 @@ class TrashManager:
 
             try:
                 file_size = primary.stat().st_size
+                exclude: set[str] = set()
+                try:
+                    exclude.add(os.path.normcase(str(primary.resolve())))
+                except Exception:
+                    pass
                 unique_name = f"{ts_prefix}_{idx:03d}_{rec.path.name}"
                 trash_dest = _unique_path(self.trash_dir, unique_name)
                 shutil.move(str(primary), str(trash_dest))
 
-                # If Copy mode also placed a copy in Output folder, clean up that redundant copy
+                # Clean up recorded Copy-mode destination AND any stale copies in other output subfolders
                 if extra_copy is not None and extra_copy.exists():
                     try:
+                        exclude.add(os.path.normcase(str(extra_copy.resolve())))
                         os.remove(str(extra_copy))
+                    except OSError:
+                        pass
+                for stale in _find_output_subfolder_copies(rec.path.name, file_size, extra_search_roots, exclude):
+                    try:
+                        if stale.exists():
+                            os.remove(str(stale))
                     except OSError:
                         pass
 
@@ -144,10 +228,15 @@ class TrashManager:
             except Exception as exc:
                 result.errors.append(f"ย้ายลงถังขยะไม่สำเร็จ ({rec.path.name}): {exc}")
 
+        _cleanup_empty_set_dirs(extra_search_roots)
         self.cache_manager.flush()
         return result
 
-    def delete_permanently(self, records: list[PhotoRecord]) -> TrashActionResult:
+    def delete_permanently(
+        self,
+        records: list[PhotoRecord],
+        extra_search_roots: Optional[list[Path]] = None,
+    ) -> TrashActionResult:
         """Permanently delete selected files from disk using os.remove and update cache.db."""
         result = TrashActionResult()
         for rec in records:
@@ -158,12 +247,29 @@ class TrashManager:
 
             try:
                 freed = 0
+                file_size = primary.stat().st_size if primary.exists() else 0
+                exclude: set[str] = set()
                 if primary.exists():
-                    freed += primary.stat().st_size
+                    try:
+                        exclude.add(os.path.normcase(str(primary.resolve())))
+                    except Exception:
+                        pass
+                    freed += file_size
                     os.remove(str(primary))
                 if extra_copy is not None and extra_copy.exists():
+                    try:
+                        exclude.add(os.path.normcase(str(extra_copy.resolve())))
+                    except Exception:
+                        pass
                     freed += extra_copy.stat().st_size
                     os.remove(str(extra_copy))
+                for stale in _find_output_subfolder_copies(rec.path.name, file_size, extra_search_roots, exclude):
+                    try:
+                        if stale.exists():
+                            freed += stale.stat().st_size
+                            os.remove(str(stale))
+                    except OSError:
+                        pass
 
                 self.cache_manager.mark_file_removed(rec.path, "Deleted")
                 result.succeeded_count += 1
@@ -172,6 +278,7 @@ class TrashManager:
             except Exception as exc:
                 result.errors.append(f"ลบถาวรไม่สำเร็จ ({rec.path.name}): {exc}")
 
+        _cleanup_empty_set_dirs(extra_search_roots)
         self.cache_manager.flush()
         return result
 

@@ -256,6 +256,10 @@ def _record_to_dict(rec: PhotoRecord, checked: bool = False) -> dict[str, Any]:
         "destination_path": str(rec.destination_path) if rec.destination_path else "",
         "category": rec.category,
         "sharpness": round(float(rec.effective_sharpness or 0.0), 1),
+        "center_sharpness": round(float(rec.center_sharpness or 0.0), 1),
+        "border_sharpness": round(float(rec.border_sharpness or 0.0), 1),
+        "blur_type": rec.blur_type or "sharp",
+        "blur_type_label": rec.blur_type_label or "",
         "quality_score": round(float(rec.quality_score or 0.0), 2),
         "file_size": int(rec.file_size or 0),
         "file_size_fmt": format_bytes(int(rec.file_size or 0)),
@@ -264,6 +268,11 @@ def _record_to_dict(rec: PhotoRecord, checked: bool = False) -> dict[str, Any]:
         "captured_at": rec.captured_at.strftime("%Y-%m-%d %H:%M") if rec.captured_at else "",
         "reject_reason": rec.reject_reason or "",
         "set_id": rec.set_id,
+        "set_rank": int(rec.set_rank or 0),
+        "set_size": int(rec.set_size or 0),
+        "star_rating": int(rec.star_rating or 0),
+        "recommend_note": rec.recommend_note or "",
+        "best_in_set_name": rec.best_in_set_name or "",
         "similarity": round(float(rec.similarity_to_best) * 100, 1) if rec.similarity_to_best is not None else None,
         "checked": checked,
     }
@@ -473,6 +482,9 @@ class MobileAppState:
                 return False, "ไม่พบโฟลเดอร์ Input ที่เลือก"
 
             blur_threshold = float(params.get("blur_threshold", config.DEFAULT_BLUR_THRESHOLD))
+            blur_mode = str(params.get("blur_mode", "protect_bokeh")).strip().lower()
+            if blur_mode not in ("protect_bokeh", "strict", "shake_only"):
+                blur_mode = "protect_bokeh"
             mode = str(params.get("mode", "copy")).strip().lower()
             if mode not in ("copy", "move"):
                 mode = "copy"
@@ -535,6 +547,7 @@ class MobileAppState:
                         counts_callback=on_counts,
                         state_callback=on_state,
                         item_callback=on_item,
+                        blur_mode=blur_mode,
                     )
                     with self.lock:
                         self.run_state = "idle"
@@ -633,13 +646,33 @@ class MobileAppState:
             self.cache_manager.clear_cache(input_dir)
             return self.start_scan(params)
 
-    def get_gallery_payload(self, category: str, page: int = 1, page_size: int = 60) -> dict[str, Any]:
+    def get_gallery_payload(
+        self,
+        category: str,
+        page: int = 1,
+        page_size: int = 60,
+        blur_type: str = "all",
+    ) -> dict[str, Any]:
         with self.lock:
             if category not in self.gallery_items:
                 category = config.FOLDER_BLURRY_OR_CLOSED_EYES
             items_od = self.gallery_items[category]
             checked = self.checked_keys[category]
-            all_records = list(items_od.values())
+            raw_records = list(items_od.values())
+
+            blur_counts: dict[str, int] = {}
+            for r in raw_records:
+                bt = r.blur_type or "sharp"
+                blur_counts[bt] = blur_counts.get(bt, 0) + 1
+
+            if blur_type and blur_type.lower() != "all":
+                all_records = [r for r in raw_records if (r.blur_type or "sharp").lower() == blur_type.lower()]
+            else:
+                all_records = list(raw_records)
+
+            if category == config.FOLDER_REVIEW_SETS:
+                all_records.sort(key=lambda r: (r.set_id if r.set_id is not None else 999999, r.set_rank or 999))
+
             total = len(all_records)
             page = max(1, page)
             page_size = max(12, min(120, page_size))
@@ -648,16 +681,18 @@ class MobileAppState:
 
             checked_recs = [items_od[k] for k in checked if k in items_od]
             est_bytes = estimate_records_total_bytes(checked_recs) if checked_recs else 0
-            has_imported = any("PhotoOrganizerAI_Imports" in str(r.path) for r in all_records)
+            has_imported = any("PhotoOrganizerAI_Imports" in str(r.path) for r in raw_records)
 
             return {
                 "category": category,
                 "total": total,
+                "total_unfiltered": len(raw_records),
                 "page": page,
                 "page_size": page_size,
                 "checked_count": len(checked_recs),
                 "checked_bytes_fmt": format_bytes(est_bytes),
                 "has_imported": has_imported,
+                "blur_counts": blur_counts,
                 "items": [
                     _record_to_dict(r, checked=(normalize_path_key(r.path) in checked))
                     for r in slice_recs
@@ -725,18 +760,32 @@ class MobileAppState:
             if not selected_recs:
                 return {"ok": False, "message": "ยังไม่ได้เลือกรูปภาพ"}
 
+            search_roots: list[Path] = []
+            if self.current_output_dir:
+                search_roots.append(Path(self.current_output_dir))
+            try:
+                for sess in self.cache_manager.list_scan_sessions(limit=20):
+                    od = sess.get("output_folder")
+                    if od:
+                        p = Path(od)
+                        if p not in search_roots:
+                            search_roots.append(p)
+            except Exception:
+                pass
+
             if action == "trash":
-                res = self.trash_manager.move_to_trash(selected_recs)
+                res = self.trash_manager.move_to_trash(selected_recs, extra_search_roots=search_roots)
             elif action == "delete":
-                res = self.trash_manager.delete_permanently(selected_recs)
+                res = self.trash_manager.delete_permanently(selected_recs, extra_search_roots=search_roots)
             else:
                 return {"ok": False, "message": "คำสั่งไม่ถูกต้อง"}
 
             processed_norm = {normalize_path_key(p) for p in res.processed_paths}
             for k in selected_keys:
                 if k in processed_norm:
-                    items_od.pop(k, None)
-                    self.checked_keys[category].discard(k)
+                    for c_key in self.gallery_items:
+                        self.gallery_items[c_key].pop(k, None)
+                        self.checked_keys[c_key].discard(k)
 
             verb = "ย้ายลงถังขยะ 30 วัน" if action == "trash" else "ลบถาวร"
             return {
@@ -1152,10 +1201,27 @@ MOBILE_HTML = r"""<!doctype html>
     display: grid; place-items: center; color: #fff; font-size: 14px; font-weight: 800;
   }
   .pcard.checked .pcard-chk { background: var(--red); border-color: #fff; }
+  .pcard-badge {
+    position: absolute; top: 6px; right: 5px;
+    background: rgba(15,23,42,0.86); border: 1px solid rgba(148,163,184,0.35);
+    border-radius: 999px; padding: 2px 6px; font-size: 0.62rem; font-weight: 700;
+    color: #fde68a; max-width: 72%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .pcard-badge.stars { color: #fbbf24; border-color: rgba(251,191,36,0.45); letter-spacing: 0.5px; }
+  .pcard-badge.blur-bokeh { color: #a7f3d0; border-color: rgba(52,211,153,0.45); }
+  .pcard-badge.blur-warn { color: #fca5a5; border-color: rgba(248,113,113,0.45); }
+  .set-group-hdr {
+    grid-column: 1 / -1;
+    background: linear-gradient(135deg, rgba(59,130,246,0.16), rgba(99,102,241,0.12));
+    border: 1px solid rgba(96,165,250,0.35);
+    border-radius: 12px; padding: 8px 11px; margin-top: 6px;
+    font-size: 0.76rem; color: #dbeafe; font-weight: 600;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  }
   .pcard-meta {
     position: absolute; left: 0; right: 0; bottom: 0;
-    background: linear-gradient(transparent, rgba(0,0,0,0.82));
-    padding: 16px 6px 5px; font-size: 0.66rem; color: #e2e8f0;
+    background: linear-gradient(transparent, rgba(0,0,0,0.88));
+    padding: 18px 6px 5px; font-size: 0.64rem; color: #e2e8f0;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
 
@@ -1327,6 +1393,15 @@ MOBILE_HTML = r"""<!doctype html>
       </div>
 
       <div class="field">
+        <label>ระดับการแยกประเภทภาพเบลอ (Photography Blur Mode)</label>
+        <select id="blurModeSelect" style="width:100%;background:#0b1220;color:var(--text);border:1px solid var(--border);border-radius:12px;padding:10px 12px;font-size:0.84rem;font-weight:600;outline:none;">
+          <option value="protect_bokeh">✨ ปกป้องภาพโบเก้ &amp; หน้าชัดหลังเบลอ (แนะนำ — คัดเฉพาะสั่นไหว / หลังชัดหน้าเบลอ / หลุดโฟกัส)</option>
+          <option value="strict">🎯 คัดเข้มทุกระดับ (รวมหน้าชัดหลังเบลอที่ค่าคมรวมต่ำ)</option>
+          <option value="shake_only">💨 เฉพาะภาพสั่นไหว &amp; หลุดโฟกัสทั้งภาพเท่านั้น</option>
+        </select>
+      </div>
+
+      <div class="field">
         <label>โหมดจัดการไฟล์</label>
         <div class="seg">
           <button type="button" id="modeCopy" class="active" onclick="setMode('copy')">Copy (ปลอดภัย)</button>
@@ -1385,6 +1460,7 @@ MOBILE_HTML = r"""<!doctype html>
   <!-- VIEW 2: GALLERY -->
   <section class="view" id="view-gallery">
     <div class="chips" id="galCats"></div>
+    <div class="chips" id="galBlurFilters" style="display:none;margin-top:6px;"></div>
     <div class="gal-toolbar">
       <span style="font-size:0.8rem;color:var(--muted);" id="galInfo">0 รูป</span>
       <div style="display:flex;gap:6px;">
@@ -1592,7 +1668,7 @@ MOBILE_HTML = r"""<!doctype html>
     <div class="card" id="instPlatformCard" style="margin-bottom:10px;"></div>
   </div>
   <div class="modal-foot">
-    <span style="font-size:0.75rem;color:var(--muted);" id="instFooterVer">v1.5.5 • Universal Multi-Platform</span>
+    <span style="font-size:0.75rem;color:var(--muted);" id="instFooterVer">v1.6.0 • Universal Multi-Platform</span>
     <button class="btn btn-primary" style="width:auto;padding:9px 18px;" onclick="closeInstallModal()" id="instCloseBtn">ปิด</button>
   </div>
 </div>
@@ -1727,6 +1803,7 @@ const CATEGORIES = __CATEGORIES_JSON__;
 let currentView = 'scan';
 let currentMode = 'copy';
 let activeCat = CATEGORIES[0].key;
+let activeBlurFilter = 'all';
 let galPage = 1;
 let galTotalPages = 1;
 let galItems = [];
@@ -1812,6 +1889,7 @@ function switchView(name) {
 
 function jumpGallery(catKey) {
   activeCat = catKey;
+  activeBlurFilter = 'all';
   galPage = 1;
   switchView('gallery');
 }
@@ -2693,7 +2771,7 @@ function renderCatChips(counts) {
     const btn = document.createElement('button');
     btn.className = 'chip' + (activeCat === c.key ? ' active' : '');
     btn.innerHTML = `<span>${c.short}</span><span class="cnt">${cnt}</span>`;
-    btn.onclick = () => { activeCat = c.key; galPage = 1; renderCatChips(counts); loadGallery(); };
+    btn.onclick = () => { activeCat = c.key; activeBlurFilter = 'all'; galPage = 1; renderCatChips(counts); loadGallery(); };
     wrap.appendChild(btn);
   });
 }
@@ -2767,6 +2845,7 @@ function buildScanPayload() {
     input_dir: document.getElementById('inputDir').value.trim(),
     output_dir: document.getElementById('outputDir').value.trim(),
     blur_threshold: Number(document.getElementById('blurRange').value),
+    blur_mode: (document.getElementById('blurModeSelect') || {}).value || 'protect_bokeh',
     mode: currentMode,
     run_blur: document.getElementById('chkBlur').checked,
     run_duplicates: document.getElementById('chkDup').checked,
@@ -2864,8 +2943,55 @@ async function clearCache() {
   pollStatus();
 }
 
+function renderStars(n) {
+  const s = Math.max(0, Math.min(5, Number(n) || 0));
+  if (!s) return '';
+  return '★'.repeat(s) + '☆'.repeat(5 - s);
+}
+
+function shortBlurBadge(bt) {
+  if (bt === 'bokeh') return {txt: '✨ โบเก้', cls: 'blur-bokeh'};
+  if (bt === 'portrait_dof') return {txt: '🎯 หน้าชัดหลังเบลอ', cls: 'blur-bokeh'};
+  if (bt === 'back_focus') return {txt: '🔄 หลังชัดหน้าเบลอ', cls: 'blur-warn'};
+  if (bt === 'motion_blur') return {txt: '💨 สั่นไหว', cls: 'blur-warn'};
+  if (bt === 'soft_blur') return {txt: '🌫 หลุดโฟกัส', cls: 'blur-warn'};
+  return null;
+}
+
+function renderBlurFilterChips(counts, totalUnfiltered) {
+  const wrap = document.getElementById('galBlurFilters');
+  if (!wrap) return;
+  const showCats = (activeCat === '4_Blurry_or_ClosedEyes' || activeCat === '1_Best_Picks');
+  const defs = [
+    {k: 'all', lbl: 'ทั้งหมด', cnt: totalUnfiltered || 0},
+    {k: 'motion_blur', lbl: '💨 สั่นไหว', cnt: (counts && counts.motion_blur) || 0},
+    {k: 'back_focus', lbl: '🔄 หลังชัดหน้าเบลอ', cnt: (counts && counts.back_focus) || 0},
+    {k: 'soft_blur', lbl: '🌫 หลุดโฟกัส', cnt: (counts && counts.soft_blur) || 0},
+    {k: 'bokeh', lbl: '✨ โบเก้', cnt: (counts && counts.bokeh) || 0},
+    {k: 'portrait_dof', lbl: '🎯 หน้าชัดหลังเบลอ', cnt: (counts && counts.portrait_dof) || 0},
+    {k: 'sharp', lbl: '✅ คมทั้งภาพ', cnt: (counts && counts.sharp) || 0},
+  ];
+  const nonZero = defs.filter(d => d.k !== 'all' && d.cnt > 0);
+  if (!showCats || nonZero.length === 0) {
+    wrap.style.display = 'none';
+    return;
+  }
+  wrap.style.display = 'flex';
+  wrap.innerHTML = '';
+  defs.forEach(d => {
+    if (d.k !== 'all' && d.cnt === 0) return;
+    const b = document.createElement('button');
+    b.className = 'chip' + (activeBlurFilter === d.k ? ' active' : '');
+    b.innerHTML = `<span>${d.lbl}</span><span class="cnt">${d.cnt}</span>`;
+    b.onclick = () => { activeBlurFilter = d.k; galPage = 1; loadGallery(); };
+    wrap.appendChild(b);
+  });
+}
+
 async function loadGallery() {
-  const data = await api('/api/gallery?category=' + encodeURIComponent(activeCat) + '&page=' + galPage + '&page_size=60');
+  const data = await api('/api/gallery?category=' + encodeURIComponent(activeCat)
+    + '&page=' + galPage + '&page_size=60&blur_type=' + encodeURIComponent(activeBlurFilter));
+  renderBlurFilterChips(data.blur_counts || {}, data.total_unfiltered != null ? data.total_unfiltered : data.total);
   galTotalPages = Math.max(1, Math.ceil((data.total || 0) / (data.page_size || 60)));
   if (galPage > galTotalPages) {
     galPage = galTotalPages;
@@ -2888,14 +3014,39 @@ async function loadGallery() {
     pager.style.display = 'none';
   }
 
+  let lastRenderedSetId = null;
   galItems.forEach((it, idx) => {
+    // In Review Sets, insert a clear Set Recommendation Header before each set group
+    if (activeCat === '2_Review_Sets' && it.set_id != null && it.set_id !== lastRenderedSetId) {
+      lastRenderedSetId = it.set_id;
+      const hdr = document.createElement('div');
+      hdr.className = 'set-group-hdr';
+      const bestTxt = it.best_in_set_name ? `⭐ ภาพแนะนำดีที่สุด: ${it.best_in_set_name}` : 'เปรียบเทียบภาพในชุด';
+      hdr.innerHTML = `<span>📸 ชุดที่ #${it.set_id}${it.set_size ? ' (' + it.set_size + ' รูป)' : ''}</span><span style="color:#fde68a;">${bestTxt}</span>`;
+      grid.appendChild(hdr);
+    }
+
     const card = document.createElement('div');
     card.className = 'pcard' + (it.checked ? ' checked' : '');
     const thumbUrl = withPin('/api/thumb?size=300&path=' + encodeURIComponent(it.active_path));
+
+    let badgeHtml = '';
+    if ((activeCat === '1_Best_Picks' || activeCat === '2_Review_Sets') && it.star_rating > 0) {
+      const rankTag = it.set_rank > 0 ? `#${it.set_rank} ` : '';
+      badgeHtml = `<div class="pcard-badge stars">${rankTag}${renderStars(it.star_rating)}</div>`;
+    } else {
+      const bb = shortBlurBadge(it.blur_type);
+      if (bb) badgeHtml = `<div class="pcard-badge ${bb.cls}">${bb.txt}</div>`;
+    }
+
+    const metaExtra = (activeCat === '2_Review_Sets' || activeCat === '1_Best_Picks') && it.recommend_note
+      ? it.recommend_note
+      : `คม ${it.sharpness}`;
     card.innerHTML = `
       <img loading="lazy" src="${thumbUrl}" alt="">
       <div class="pcard-chk">${it.checked ? '✓' : ''}</div>
-      <div class="pcard-meta">${it.filename} • คม ${it.sharpness}</div>
+      ${badgeHtml}
+      <div class="pcard-meta">${it.filename} • ${metaExtra}</div>
     `;
     card.querySelector('.pcard-chk').onclick = (ev) => {
       ev.stopPropagation();
@@ -3079,8 +3230,17 @@ function stepZoom(delta) {
 }
 function renderZoom() {
   const it = galItems[zoomIndex];
-  document.getElementById('zoomTitle').textContent = `${zoomIndex + 1}/${galItems.length} • ${it.filename}`;
-  document.getElementById('zoomSub').textContent = `ความคม ${it.sharpness} • ${it.width}×${it.height} • ${it.file_size_fmt}${it.reject_reason ? ' • ' + it.reject_reason : ''}`;
+  const starsTxt = it.star_rating > 0 ? ' • ' + renderStars(it.star_rating) : '';
+  document.getElementById('zoomTitle').textContent = `${zoomIndex + 1}/${galItems.length} • ${it.filename}${starsTxt}`;
+  const parts = [`คม ${it.sharpness}`];
+  if (it.center_sharpness > 0 || it.border_sharpness > 0) {
+    parts.push(`หน้า ${it.center_sharpness}/หลัง ${it.border_sharpness}`);
+  }
+  if (it.blur_type_label) parts.push(it.blur_type_label);
+  if (it.recommend_note) parts.push(it.recommend_note);
+  else if (it.reject_reason) parts.push(it.reject_reason);
+  parts.push(`${it.width}×${it.height} • ${it.file_size_fmt}`);
+  document.getElementById('zoomSub').textContent = parts.join(' • ');
   document.getElementById('zoomImg').src = withPin('/api/thumb?size=1280&path=' + encodeURIComponent(it.active_path));
   const btn = document.getElementById('zoomToggleBtn');
   btn.textContent = it.checked ? '✓ เลือกอยู่ (แตะเพื่อยกเลิก)' : 'ติ๊กเลือกรูปนี้';
@@ -3300,7 +3460,8 @@ def make_handler(state: MobileAppState):
                 cat = qs.get("category", [config.FOLDER_BLURRY_OR_CLOSED_EYES])[0]
                 page = int(qs.get("page", ["1"])[0])
                 page_size = int(qs.get("page_size", ["60"])[0])
-                self._send_json(state.get_gallery_payload(cat, page=page, page_size=page_size))
+                blur_type = qs.get("blur_type", ["all"])[0]
+                self._send_json(state.get_gallery_payload(cat, page=page, page_size=page_size, blur_type=blur_type))
                 return
             if path == "/api/gallery/checked":
                 cat = qs.get("category", [config.FOLDER_BLURRY_OR_CLOSED_EYES])[0]
@@ -3363,16 +3524,16 @@ def make_handler(state: MobileAppState):
                     self._send_bytes(mf_file.read_bytes(), "application/json; charset=utf-8")
                 else:
                     self._send_json({
-                        "versionCode": 11,
-                        "versionName": "1.5.5",
+                        "versionCode": 12,
+                        "versionName": "1.6.0",
                         "downloadUrl": "/api/download-apk",
-                        "notes": "PhotoOrganizerAI v1.5.5",
+                        "notes": "PhotoOrganizerAI v1.6.0",
                     })
                 return
             if path == "/api/update/status":
                 self._send_json({
-                    "current_version_code": 11,
-                    "current_version_name": "1.5.5",
+                    "current_version_code": 12,
+                    "current_version_name": "1.6.0",
                     "can_install_packages": False,
                     "source_url": "https://api.github.com/repos/kaew957/PhotoOrganizerAI/releases/latest",
                     "has_token": False,

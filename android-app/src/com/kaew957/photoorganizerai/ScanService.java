@@ -408,7 +408,8 @@ public class ScanService extends Service {
             String cat = qs.containsKey("category") ? qs.get("category") : PhotoEngine.CAT_BLUR;
             int page = parseInt(qs.get("page"), 1);
             int pageSize = parseInt(qs.get("page_size"), 60);
-            sendJson(out, 200, engine.getGalleryJson(cat, page, pageSize));
+            String blurType = qs.containsKey("blur_type") ? qs.get("blur_type") : "all";
+            sendJson(out, 200, engine.getGalleryJson(cat, page, pageSize, blurType));
             return;
         }
         if ("/api/gallery/checked".equals(path)) {

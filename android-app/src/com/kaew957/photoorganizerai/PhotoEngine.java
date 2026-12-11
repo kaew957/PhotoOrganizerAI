@@ -75,6 +75,13 @@ public class PhotoEngine {
         public int height;
         public boolean blurDone;
         public double sharpness;
+        public double centerSharpness;
+        public double borderSharpness;
+        public double subjectSharpness;
+        public double motionRatio = 1.0;
+        public double bokehScore;
+        public String blurType = "sharp";
+        public String blurTypeLabel = "";
         public double exposureScore;
         public double contrastScore;
         public String phash;
@@ -83,6 +90,11 @@ public class PhotoEngine {
         public String destinationPath = "";
         public String rejectReason = "";
         public Integer setId;
+        public int setRank;
+        public int setSize;
+        public int starRating;
+        public String recommendNote = "";
+        public String bestInSetName = "";
         public Double similarityToBest;
         public double qualityScore;
 
@@ -699,6 +711,7 @@ public class PhotoEngine {
                 return resp;
             }
             final double blurThreshold = params.optDouble("blur_threshold", 100.0);
+            final String blurMode = params.optString("blur_mode", "protect_bokeh");
             final String mode = "move".equalsIgnoreCase(params.optString("mode", "copy")) ? "move" : "copy";
 
             currentInputDir = inDir.getAbsolutePath();
@@ -725,7 +738,7 @@ public class PhotoEngine {
             workerThread = new Thread(new Runnable() {
                 @Override
                 public void run() {
-                    runPipelineWorker(currentInputDir, currentOutputDir, blurThreshold, mode,
+                    runPipelineWorker(currentInputDir, currentOutputDir, blurThreshold, blurMode, mode,
                         runBlur, runDup, runGroup, tasksLabel);
                 }
             }, "PhotoOrganizerWorker");
@@ -855,7 +868,7 @@ public class PhotoEngine {
     // Native Android Photo Processing Pipeline
     // ------------------------------------------------------------------
     private void runPipelineWorker(String inputDir, String outputDir, double blurThreshold,
-                                   String mode, boolean runBlur, boolean runDup, boolean runGroup,
+                                   String blurMode, String mode, boolean runBlur, boolean runDup, boolean runGroup,
                                    String tasksLabel) {
         long sessionId = db.createScanSession(inputDir, outputDir, tasksLabel, mode, 0);
         try {
@@ -898,8 +911,15 @@ public class PhotoEngine {
                     item.capturedMs = cp.capturedMs > 0 ? cp.capturedMs : item.mtimeMs;
                     item.width = cp.width;
                     item.height = cp.height;
-                    item.blurDone = cp.blurDone;
+                    // Recompute blur once if cached by old DB v1 without multi-level blur metrics
+                    item.blurDone = cp.blurDone && cp.blurType != null && !cp.blurType.isEmpty();
                     item.sharpness = cp.sharpness;
+                    item.centerSharpness = cp.centerSharpness;
+                    item.borderSharpness = cp.borderSharpness;
+                    item.subjectSharpness = Math.max(cp.centerSharpness, cp.sharpness);
+                    item.motionRatio = cp.motionRatio > 0 ? cp.motionRatio : 1.0;
+                    item.bokehScore = cp.bokehScore;
+                    item.blurType = (cp.blurType != null && !cp.blurType.isEmpty()) ? cp.blurType : "sharp";
                     item.exposureScore = cp.exposureScore;
                     item.contrastScore = cp.contrastScore;
                     item.phash = cp.phash;
@@ -936,11 +956,12 @@ public class PhotoEngine {
                     } else {
                         computeSharpnessAndQuality(it);
                         it.blurDone = true;
+                        classifyBlurType(it, blurThreshold, blurMode);
                         db.upsertPhotoCache(inputDir, it);
                     }
-                    if (it.sharpness < blurThreshold) {
+                    boolean rejectedBlur = classifyBlurType(it, blurThreshold, blurMode);
+                    if (rejectedBlur) {
                         it.category = CAT_BLUR;
-                        it.rejectReason = String.format(Locale.US, "ภาพเบลอ (ความคม %.1f < %.0f)", it.sharpness, blurThreshold);
                         addGalleryItem(it);
                     } else {
                         survivors.add(it);
@@ -1077,24 +1098,63 @@ public class PhotoEngine {
                 }
                 for (List<PhotoItem> group : sets) {
                     int sid = nextSetId++;
-                    PhotoItem best = null;
-                    double bestScore = -1.0;
+                    int groupSize = group.size();
                     for (PhotoItem it : group) {
                         it.setId = sid;
-                        it.qualityScore = it.sharpness * 0.7 + it.contrastScore * 0.2 + it.exposureScore * 0.1;
-                        if (best == null || it.qualityScore > bestScore) {
-                            best = it;
-                            bestScore = it.qualityScore;
-                        }
+                        double subjSharp = Math.max(it.subjectSharpness, it.sharpness);
+                        double styleBonus = ("bokeh".equals(it.blurType) || "portrait_dof".equals(it.blurType)) ? 1.12 : 1.0;
+                        it.qualityScore = (subjSharp * 0.7 + it.contrastScore * 0.2 + it.exposureScore * 0.1) * styleBonus;
                     }
+                    Collections.sort(group, new Comparator<PhotoItem>() {
+                        @Override
+                        public int compare(PhotoItem a, PhotoItem b) {
+                            int c = Double.compare(b.qualityScore, a.qualityScore);
+                            if (c != 0) return c;
+                            return Double.compare(b.sharpness, a.sharpness);
+                        }
+                    });
+                    PhotoItem best = group.isEmpty() ? null : group.get(0);
                     if (best != null) {
+                        double bestScore = Math.max(1.0, best.qualityScore);
                         best.category = CAT_BEST;
+                        best.setRank = 1;
+                        best.setSize = groupSize;
+                        best.bestInSetName = best.filename;
                         best.similarityToBest = 1.0;
+                        best.starRating = (Math.max(best.subjectSharpness, best.sharpness) >= blurThreshold * 1.3 && best.exposureScore >= 55.0) ? 5 : 4;
+                        if (groupSize > 1) {
+                            PhotoItem second = group.get(1);
+                            int diffPct = (int) Math.round(Math.max(0.0, (best.qualityScore - second.qualityScore) / Math.max(1.0, second.qualityScore) * 100.0));
+                            best.recommendNote = (diffPct >= 5)
+                                ? ("⭐ แนะนำดีที่สุดในชุด #" + sid + " (ดีกว่าอันดับ 2 +" + diffPct + "%)")
+                                : ("⭐ แนะนำดีที่สุดในชุด #" + sid + " (คมชัดและแสงสมดุลสุด)");
+                        } else {
+                            best.recommendNote = "⭐ ภาพเดี่ยวคมชัดแนะนำเก็บไว้";
+                        }
                         addGalleryItem(best);
-                        for (PhotoItem it : group) {
-                            if (it == best) continue;
+
+                        for (int rIdx = 1; rIdx < groupSize; rIdx++) {
+                            PhotoItem it = group.get(rIdx);
                             it.category = CAT_SET;
+                            it.setRank = rIdx + 1;
+                            it.setSize = groupSize;
+                            it.bestInSetName = best.filename;
                             it.similarityToBest = cosineSim(best.embedding, it.embedding);
+                            double ratio = it.qualityScore / bestScore;
+                            int gapPct = (int) Math.round(Math.max(0.0, (1.0 - ratio) * 100.0));
+                            if (ratio >= 0.92) {
+                                it.starRating = 4;
+                                it.recommendNote = "ใกล้เคียงภาพแนะนำ (" + best.filename + ") ต่างเพียง " + gapPct + "% • เก็บสำรองได้";
+                            } else if (ratio >= 0.78) {
+                                it.starRating = 3;
+                                it.recommendNote = "รองจาก " + best.filename + " (-" + gapPct + "%) • พิจารณาคัดออก";
+                            } else if (ratio >= 0.60) {
+                                it.starRating = 2;
+                                it.recommendNote = "คมชัด/แสงน้อยกว่า " + best.filename + " (-" + gapPct + "%) • แนะนำลบ";
+                            } else {
+                                it.starRating = 1;
+                                it.recommendNote = "ด้อยสุดในชุดเทียบกับ " + best.filename + " (-" + gapPct + "%) • แนะนำลบ";
+                            }
                             addGalleryItem(it);
                         }
                     }
@@ -1255,26 +1315,144 @@ public class PhotoEngine {
             item.exposureScore = Math.max(0.0, 100.0 - Math.abs(meanG - 128.0) * 0.8);
             item.contrastScore = Math.min(100.0, stdG * 1.4);
 
-            // Discrete Laplacian variance
+            // Multi-region Laplacian variance (Global, Center/Subject, Border/Background, 3x3 patches),
+            // directional motion shake anisotropy, and bokeh highlight orb detection.
+            int cx1 = Math.max(1, (int) (w * 0.28));
+            int cx2 = Math.min(w - 1, (int) (w * 0.72));
+            int cy1 = Math.max(1, (int) (h * 0.22));
+            int cy2 = Math.min(h - 1, (int) (h * 0.78));
+
             double sumL = 0.0, sumL2 = 0.0;
             int cnt = 0;
+            double sumC = 0.0, sumC2 = 0.0;
+            int cntC = 0;
+            double sumB = 0.0, sumB2 = 0.0;
+            int cntB = 0;
+            int bokehBrightSmooth = 0;
+            double sumGx = 0.0, sumGy = 0.0;
+
+            double[] pSum = new double[9];
+            double[] pSum2 = new double[9];
+            int[] pCnt = new int[9];
+
             for (int y = 1; y < h - 1; y++) {
                 int row = y * w;
+                int py = Math.min(2, (y * 3) / h);
                 for (int x = 1; x < w - 1; x++) {
                     int idx = row + x;
                     double lap = 4.0 * gray[idx] - gray[idx - 1] - gray[idx + 1] - gray[idx - w] - gray[idx + w];
+                    double lap2 = lap * lap;
                     sumL += lap;
-                    sumL2 += lap * lap;
+                    sumL2 += lap2;
                     cnt++;
+
+                    sumGx += Math.abs(gray[idx + 1] - gray[idx - 1]);
+                    sumGy += Math.abs(gray[idx + w] - gray[idx - w]);
+
+                    int pxIdx = Math.min(2, (x * 3) / w);
+                    int pId = py * 3 + pxIdx;
+                    pSum[pId] += lap;
+                    pSum2[pId] += lap2;
+                    pCnt[pId]++;
+
+                    boolean inCenter = (x >= cx1 && x < cx2 && y >= cy1 && y < cy2);
+                    if (inCenter) {
+                        sumC += lap;
+                        sumC2 += lap2;
+                        cntC++;
+                    } else {
+                        sumB += lap;
+                        sumB2 += lap2;
+                        cntB++;
+                        if (gray[idx] > 210.0 && Math.abs(lap) < 25.0) {
+                            bokehBrightSmooth++;
+                        }
+                    }
                 }
             }
             if (cnt > 0) {
                 double meanL = sumL / cnt;
                 item.sharpness = Math.max(0.0, (sumL2 / cnt) - meanL * meanL);
             }
+            if (cntC > 16) {
+                double m = sumC / cntC;
+                item.centerSharpness = Math.max(0.0, (sumC2 / cntC) - m * m);
+            } else {
+                item.centerSharpness = item.sharpness;
+            }
+            if (cntB > 16) {
+                double m = sumB / cntB;
+                item.borderSharpness = Math.max(0.0, (sumB2 / cntB) - m * m);
+                item.bokehScore = (double) bokehBrightSmooth / (double) cntB;
+            } else {
+                item.borderSharpness = item.sharpness;
+                item.bokehScore = 0.0;
+            }
+            double maxPatch = item.centerSharpness;
+            for (int p = 0; p < 9; p++) {
+                if (pCnt[p] > 16) {
+                    double m = pSum[p] / pCnt[p];
+                    double v = Math.max(0.0, (pSum2[p] / pCnt[p]) - m * m);
+                    if (v > maxPatch) maxPatch = v;
+                }
+            }
+            item.subjectSharpness = Math.max(item.centerSharpness, maxPatch * 0.85);
+            double ex = (sumGx / Math.max(1, cnt)) + 1e-6;
+            double ey = (sumGy / Math.max(1, cnt)) + 1e-6;
+            item.motionRatio = Math.max(ex / ey, ey / ex);
         } finally {
             bmp.recycle();
         }
+    }
+
+    private static String blurTypeLabelFor(String blurType) {
+        if ("bokeh".equals(blurType)) return "✨ โบเก้ (หน้าชัดหลังละลาย)";
+        if ("portrait_dof".equals(blurType)) return "🎯 หน้าชัดหลังเบลอ";
+        if ("back_focus".equals(blurType)) return "🔄 หลังชัดหน้าเบลอ";
+        if ("motion_blur".equals(blurType)) return "💨 เบลอเพราะสั่นไหว";
+        if ("soft_blur".equals(blurType)) return "🌫 หลุดโฟกัส / เบลอทั้งภาพ";
+        return "✅ คมชัดทั้งภาพ";
+    }
+
+    private static boolean classifyBlurType(PhotoItem it, double threshold, String blurMode) {
+        double t = Math.max(10.0, threshold);
+        double cLap = it.centerSharpness > 0 ? it.centerSharpness : it.sharpness;
+        double bLap = it.borderSharpness > 0 ? it.borderSharpness : it.sharpness;
+        double subj = Math.max(cLap, it.subjectSharpness);
+        String btype;
+        if (bLap >= t * 0.90 && cLap < t * 0.85 && cLap < bLap * 0.55) {
+            btype = "back_focus";
+        } else if (subj >= t * 0.85 && bLap < subj * 0.52 && it.bokehScore >= 0.012) {
+            btype = "bokeh";
+        } else if (subj >= t * 0.85 && bLap < subj * 0.58) {
+            btype = "portrait_dof";
+        } else if (it.sharpness >= t || (cLap >= t && bLap >= t * 0.65)) {
+            btype = "sharp";
+        } else if (it.motionRatio >= 1.32) {
+            btype = "motion_blur";
+        } else {
+            btype = "soft_blur";
+        }
+        it.blurType = btype;
+        it.blurTypeLabel = blurTypeLabelFor(btype);
+
+        boolean rejected;
+        if ("strict".equals(blurMode)) {
+            rejected = (it.sharpness < t) || "back_focus".equals(btype) || "motion_blur".equals(btype) || "soft_blur".equals(btype);
+        } else if ("shake_only".equals(blurMode)) {
+            rejected = "motion_blur".equals(btype) || "soft_blur".equals(btype);
+        } else {
+            // protect_bokeh (default)
+            rejected = "back_focus".equals(btype) || "motion_blur".equals(btype) || "soft_blur".equals(btype);
+        }
+        if (rejected) {
+            if ("back_focus".equals(btype)) {
+                it.rejectReason = String.format(Locale.US, "%s (หน้า %.0f / หลัง %.0f)", it.blurTypeLabel, cLap, bLap);
+            } else {
+                it.rejectReason = String.format(Locale.US, "%s (คม %.0f < %.0f)", it.blurTypeLabel, it.sharpness, t);
+            }
+        }
+        return rejected;
     }
 
     private static String computeDHashHex(String path) {
@@ -1380,11 +1558,42 @@ public class PhotoEngine {
     // Gallery, Selection, Trash & History APIs
     // ------------------------------------------------------------------
     public JSONObject getGalleryJson(String category, int page, int pageSize) throws Exception {
+        return getGalleryJson(category, page, pageSize, "all");
+    }
+
+    public JSONObject getGalleryJson(String category, int page, int pageSize, String blurFilter) throws Exception {
         synchronized (stateLock) {
             if (!galleryItems.containsKey(category)) category = CAT_BLUR;
             LinkedHashMap<String, PhotoItem> map = galleryItems.get(category);
             Set<String> checked = checkedKeys.get(category);
-            List<PhotoItem> all = new ArrayList<>(map.values());
+            List<PhotoItem> rawAll = new ArrayList<>(map.values());
+
+            JSONObject blurCounts = new JSONObject();
+            for (PhotoItem pi : rawAll) {
+                String bt = (pi.blurType != null && !pi.blurType.isEmpty()) ? pi.blurType : "sharp";
+                blurCounts.put(bt, blurCounts.optInt(bt, 0) + 1);
+            }
+
+            List<PhotoItem> all = new ArrayList<>();
+            boolean filterActive = blurFilter != null && !blurFilter.isEmpty() && !"all".equalsIgnoreCase(blurFilter);
+            for (PhotoItem pi : rawAll) {
+                if (filterActive && !blurFilter.equalsIgnoreCase(pi.blurType)) continue;
+                all.add(pi);
+            }
+
+            // Sort Review Sets grouped by setId & rank so users can compare easily
+            if (CAT_SET.equals(category)) {
+                Collections.sort(all, new Comparator<PhotoItem>() {
+                    @Override
+                    public int compare(PhotoItem a, PhotoItem b) {
+                        int sa = a.setId == null ? 999999 : a.setId;
+                        int sb = b.setId == null ? 999999 : b.setId;
+                        if (sa != sb) return Integer.compare(sa, sb);
+                        return Integer.compare(a.setRank, b.setRank);
+                    }
+                });
+            }
+
             int total = all.size();
             page = Math.max(1, page);
             pageSize = Math.max(12, Math.min(120, pageSize));
@@ -1394,7 +1603,7 @@ public class PhotoEngine {
             long estBytes = 0;
             int checkedCount = 0;
             boolean hasImported = false;
-            for (PhotoItem pi : all) {
+            for (PhotoItem pi : rawAll) {
                 if (pi.path != null && pi.path.contains("PhotoOrganizerAI_Imports")) {
                     hasImported = true;
                     break;
@@ -1420,6 +1629,16 @@ public class PhotoEngine {
                 o.put("destination_path", r.destinationPath == null ? "" : r.destinationPath);
                 o.put("category", r.category);
                 o.put("sharpness", Math.round(r.sharpness * 10.0) / 10.0);
+                o.put("center_sharpness", Math.round(r.centerSharpness * 10.0) / 10.0);
+                o.put("border_sharpness", Math.round(r.borderSharpness * 10.0) / 10.0);
+                o.put("blur_type", r.blurType == null ? "" : r.blurType);
+                o.put("blur_type_label", (r.blurTypeLabel != null && !r.blurTypeLabel.isEmpty()) ? r.blurTypeLabel : blurTypeLabelFor(r.blurType));
+                o.put("set_id", r.setId == null ? JSONObject.NULL : r.setId);
+                o.put("set_rank", r.setRank);
+                o.put("set_size", r.setSize);
+                o.put("star_rating", r.starRating);
+                o.put("recommend_note", r.recommendNote == null ? "" : r.recommendNote);
+                o.put("best_in_set_name", r.bestInSetName == null ? "" : r.bestInSetName);
                 o.put("file_size", r.fileSize);
                 o.put("file_size_fmt", formatBytes(r.fileSize));
                 o.put("width", r.width);
@@ -1433,11 +1652,13 @@ public class PhotoEngine {
             JSONObject out = new JSONObject();
             out.put("category", category);
             out.put("total", total);
+            out.put("total_unfiltered", rawAll.size());
             out.put("page", page);
             out.put("page_size", pageSize);
             out.put("checked_count", checkedCount);
             out.put("checked_bytes_fmt", formatBytes(estBytes));
             out.put("has_imported", hasImported);
+            out.put("blur_counts", blurCounts);
             out.put("items", arr);
             return out;
         }
@@ -1525,9 +1746,18 @@ public class PhotoEngine {
             }
 
             int okCount = 0;
+            int extraCopiesCleaned = 0;
             long totalBytes = 0;
             long expiresAtMs = System.currentTimeMillis() + TRASH_RETENTION_MS;
             String tsPrefix = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
+
+            // Collect all known organized output roots so deleting removes copies across ALL output subfolders
+            LinkedHashSet<String> outputRoots = new LinkedHashSet<>();
+            if (currentOutputDir != null && !currentOutputDir.isEmpty()) outputRoots.add(currentOutputDir);
+            outputRoots.add(new File(Environment.getExternalStorageDirectory(), "Documents/PhotoOrganizerAI_Output").getAbsolutePath());
+            for (String od : db.getDistinctOutputFolders()) {
+                if (od != null && !od.isEmpty()) outputRoots.add(od);
+            }
 
             for (int idx = 0; idx < keys.size(); idx++) {
                 String k = keys.get(idx);
@@ -1537,8 +1767,9 @@ public class PhotoEngine {
                 File dest = (rec.destinationPath != null && !rec.destinationPath.isEmpty()) ? new File(rec.destinationPath) : null;
                 File primary = orig.isFile() ? orig : ((dest != null && dest.isFile()) ? dest : null);
                 if (primary == null) {
-                    map.remove(k);
-                    set.remove(k);
+                    int c = purgeOutputSubfolderCopies(rec.filename, rec.fileSize, outputRoots, null);
+                    extraCopiesCleaned += c;
+                    removeKeyFromAllCategories(k);
                     continue;
                 }
                 long sz = primary.length();
@@ -1547,39 +1778,114 @@ public class PhotoEngine {
                         File tDest = uniqueFile(trashDir, tsPrefix + "_" + idx + "_" + primary.getName());
                         moveFile(primary, tDest);
                         if (dest != null && dest.isFile() && !dest.getAbsolutePath().equals(primary.getAbsolutePath())) {
-                            dest.delete();
+                            if (dest.delete()) extraCopiesCleaned++;
                         }
+                        extraCopiesCleaned += purgeOutputSubfolderCopies(rec.filename, sz, outputRoots, tDest.getAbsolutePath());
                         db.insertTrashItem(rec.filename, rec.path, tDest.getAbsolutePath(), rec.category, sz, expiresAtMs);
                         db.markFileRemoved(rec.path, "Trashed");
                         okCount++;
                         totalBytes += sz;
-                        map.remove(k);
-                        set.remove(k);
+                        removeKeyFromAllCategories(k);
                     } else if ("delete".equals(action)) {
                         if (primary.delete()) {
                             if (dest != null && dest.isFile() && !dest.getAbsolutePath().equals(primary.getAbsolutePath())) {
-                                dest.delete();
+                                if (dest.delete()) extraCopiesCleaned++;
                             }
+                            extraCopiesCleaned += purgeOutputSubfolderCopies(rec.filename, sz, outputRoots, null);
                             db.markFileRemoved(rec.path, "Deleted");
                             okCount++;
                             totalBytes += sz;
-                            map.remove(k);
-                            set.remove(k);
+                            removeKeyFromAllCategories(k);
                         }
                     }
                 } catch (Exception ignored) {}
             }
+            cleanupEmptySetSubfolders(outputRoots);
             cntBlur = galleryItems.get(CAT_BLUR).size();
             cntDup = galleryItems.get(CAT_DUP).size();
             cntSet = galleryItems.get(CAT_SET).size();
             cntBest = galleryItems.get(CAT_BEST).size();
 
             String verb = "trash".equals(action) ? "ย้ายลงถังขยะ 30 วัน" : "ลบถาวร";
+            String extraMsg = extraCopiesCleaned > 0 ? (" • ลบสำเนาในโฟลเดอร์ย่อยอื่นอีก " + extraCopiesCleaned + " ไฟล์") : "";
             resp.put("ok", true);
             resp.put("succeeded", okCount);
+            resp.put("extra_copies_cleaned", extraCopiesCleaned);
             resp.put("bytes_fmt", formatBytes(totalBytes));
-            resp.put("message", verb + "สำเร็จ " + okCount + " ไฟล์ (" + formatBytes(totalBytes) + ")");
+            resp.put("message", verb + "สำเร็จ " + okCount + " ไฟล์ (" + formatBytes(totalBytes) + ")" + extraMsg);
             return resp;
+        }
+    }
+
+    private void removeKeyFromAllCategories(String key) {
+        for (String cat : ALL_CATS) {
+            galleryItems.get(cat).remove(key);
+            checkedKeys.get(cat).remove(key);
+        }
+    }
+
+    private static int purgeOutputSubfolderCopies(String filename, long expectedSize, Set<String> outputRoots, String excludePath) {
+        if (filename == null || filename.isEmpty() || outputRoots == null) return 0;
+        int dot = filename.lastIndexOf('.');
+        String stem = (dot > 0) ? filename.substring(0, dot) : filename;
+        String ext = (dot > 0) ? filename.substring(dot).toLowerCase(Locale.US) : "";
+        int removed = 0;
+        for (String rootStr : outputRoots) {
+            File root = new File(rootStr);
+            if (!root.isDirectory()) continue;
+            for (String cat : ALL_CATS) {
+                File catDir = new File(root, cat);
+                if (catDir.isDirectory()) {
+                    removed += deleteMatchingCopiesRecursive(catDir, filename, stem, ext, expectedSize, excludePath);
+                }
+            }
+        }
+        return removed;
+    }
+
+    private static int deleteMatchingCopiesRecursive(File dir, String exactName, String stem, String ext, long expectedSize, String excludePath) {
+        File[] children = dir.listFiles();
+        if (children == null) return 0;
+        int removed = 0;
+        for (File f : children) {
+            if (f.isDirectory()) {
+                removed += deleteMatchingCopiesRecursive(f, exactName, stem, ext, expectedSize, excludePath);
+            } else if (f.isFile()) {
+                if (excludePath != null && excludePath.equals(f.getAbsolutePath())) continue;
+                String fn = f.getName();
+                boolean exact = fn.equalsIgnoreCase(exactName);
+                boolean suffixed = false;
+                if (!exact && !ext.isEmpty() && fn.toLowerCase(Locale.US).endsWith(ext)) {
+                    String fStem = fn.substring(0, fn.length() - ext.length());
+                    if (fStem.toLowerCase(Locale.US).startsWith(stem.toLowerCase(Locale.US) + "_")) {
+                        String tail = fStem.substring(stem.length() + 1);
+                        if (!tail.isEmpty() && tail.matches("\\d+")) {
+                            suffixed = (expectedSize <= 0 || f.length() == expectedSize);
+                        }
+                    }
+                }
+                if ((exact || suffixed) && f.delete()) {
+                    removed++;
+                }
+            }
+        }
+        return removed;
+    }
+
+    private static void cleanupEmptySetSubfolders(Set<String> outputRoots) {
+        if (outputRoots == null) return;
+        for (String rootStr : outputRoots) {
+            File reviewDir = new File(rootStr, CAT_SET);
+            File[] subs = reviewDir.listFiles();
+            if (subs == null) continue;
+            for (File sub : subs) {
+                if (sub.isDirectory() && sub.getName().startsWith("Set_")) {
+                    String[] inside = sub.list();
+                    if (inside != null && inside.length == 0) {
+                        sub.delete();
+                    }
+                }
+            }
         }
     }
 

@@ -44,10 +44,106 @@ def _resize_for_analysis(image: np.ndarray, max_dim: int = 1280) -> np.ndarray:
     )
 
 
+BLUR_TYPE_LABELS: dict[str, str] = {
+    "sharp": "✅ คมชัดทั้งภาพ",
+    "bokeh": "✨ โบเก้ (หน้าชัดหลังละลาย)",
+    "portrait_dof": "🎯 หน้าชัดหลังเบลอ",
+    "back_focus": "🔄 หลังชัดหน้าเบลอ",
+    "motion_blur": "💨 เบลอเพราะสั่นไหว",
+    "soft_blur": "🌫 หลุดโฟกัส / เบลอทั้งภาพ",
+}
+
+
 def compute_laplacian_variance(bgr_image: np.ndarray) -> float:
     """Calculate focus/sharpness metric using the variance of the Laplacian."""
     gray = cv2.cvtColor(bgr_image, cv2.COLOR_BGR2GRAY)
     return float(cv2.Laplacian(gray, cv2.CV_64F).var())
+
+
+def analyze_photography_blur(bgr_image: np.ndarray) -> dict[str, float]:
+    """Compute multi-region sharpness, directional motion shake ratio, and bokeh highlight score."""
+    gray = cv2.cvtColor(bgr_image, cv2.COLOR_BGR2GRAY)
+    h, w = gray.shape[:2]
+    lap = cv2.Laplacian(gray, cv2.CV_64F)
+    global_lap = float(lap.var())
+
+    # Center / Subject box (inner 44% width x 56% height) vs Border / Background ring
+    x1, x2 = max(1, int(w * 0.28)), min(w - 1, int(w * 0.72))
+    y1, y2 = max(1, int(h * 0.22)), min(h - 1, int(h * 0.78))
+    mask = np.zeros((h, w), dtype=bool)
+    mask[y1:y2, x1:x2] = True
+
+    center_vals = lap[mask]
+    border_vals = lap[~mask]
+    center_lap = float(center_vals.var()) if center_vals.size > 16 else global_lap
+    border_lap = float(border_vals.var()) if border_vals.size > 16 else global_lap
+
+    # Rule-of-thirds / off-center subject: max variance among 3x3 patches
+    max_patch_lap = center_lap
+    ph, pw = max(1, h // 3), max(1, w // 3)
+    for gy in range(3):
+        for gx in range(3):
+            patch = lap[gy * ph : (gy + 1) * ph, gx * pw : (gx + 1) * pw]
+            if patch.size > 16:
+                pv = float(patch.var())
+                if pv > max_patch_lap:
+                    max_patch_lap = pv
+
+    # Directional motion-blur / camera-shake anisotropy using Sobel gradients
+    gx_arr = cv2.Sobel(gray, cv2.CV_64F, 1, 0, ksize=3)
+    gy_arr = cv2.Sobel(gray, cv2.CV_64F, 0, 1, ksize=3)
+    ex = float(np.mean(np.abs(gx_arr))) + 1e-6
+    ey = float(np.mean(np.abs(gy_arr))) + 1e-6
+    motion_ratio = max(ex / ey, ey / ex)
+
+    # Creamy bokeh highlight orbs in border region: bright (luma > 210) AND smooth (|lap| < 25)
+    border_gray = gray[~mask]
+    border_abs_lap = np.abs(border_vals)
+    if border_gray.size > 0:
+        bokeh_score = float(np.mean((border_gray > 210) & (border_abs_lap < 25.0)))
+    else:
+        bokeh_score = 0.0
+
+    subject_lap = max(center_lap, max_patch_lap * 0.85)
+    return {
+        "global_lap": global_lap,
+        "center_lap": center_lap,
+        "border_lap": border_lap,
+        "subject_lap": subject_lap,
+        "motion_ratio": motion_ratio,
+        "bokeh_score": bokeh_score,
+    }
+
+
+def classify_blur_type(
+    global_lap: float,
+    center_lap: float,
+    border_lap: float,
+    subject_lap: float,
+    motion_ratio: float,
+    bokeh_score: float,
+    threshold: float,
+) -> tuple[str, str]:
+    """Classify photo into one of 6 photography focus/blur categories."""
+    t = max(10.0, float(threshold))
+    subj = max(center_lap, subject_lap)
+    # 1. Back-focus (background sharp, foreground/center blurry)
+    if border_lap >= t * 0.90 and center_lap < t * 0.85 and center_lap < border_lap * 0.55:
+        return "back_focus", BLUR_TYPE_LABELS["back_focus"]
+    # 2. Intentional Bokeh (sharp subject + creamy blurred background + bright highlight orbs)
+    if subj >= t * 0.85 and border_lap < subj * 0.52 and bokeh_score >= 0.012:
+        return "bokeh", BLUR_TYPE_LABELS["bokeh"]
+    # 3. Portrait / Shallow Depth of Field (sharp subject + softer background)
+    if subj >= t * 0.85 and border_lap < subj * 0.58:
+        return "portrait_dof", BLUR_TYPE_LABELS["portrait_dof"]
+    # 4. Sharp all over
+    if global_lap >= t or (center_lap >= t and border_lap >= t * 0.65):
+        return "sharp", BLUR_TYPE_LABELS["sharp"]
+    # 5. Motion blur / camera shake (soft everywhere + directional smear)
+    if motion_ratio >= 1.32:
+        return "motion_blur", BLUR_TYPE_LABELS["motion_blur"]
+    # 6. Out-of-focus / general soft blur
+    return "soft_blur", BLUR_TYPE_LABELS["soft_blur"]
 
 
 def _compute_ear(landmarks: list, indices: tuple[int, int, int, int, int, int], w: int, h: int) -> float:
@@ -89,11 +185,13 @@ class BlurAndEyeDetector:
         blur_threshold: float = config.DEFAULT_BLUR_THRESHOLD,
         blink_threshold: float = config.EYE_BLINK_BLENDSHAPE_THRESHOLD,
         ear_threshold: float = config.EYE_AR_THRESHOLD,
+        blur_mode: str = "protect_bokeh",
         status_callback: Optional[Callable[[str], None]] = None,
     ) -> None:
         self.blur_threshold = float(blur_threshold)
         self.blink_threshold = float(blink_threshold)
         self.ear_threshold = float(ear_threshold)
+        self.blur_mode = blur_mode or "protect_bokeh"
 
         self._mp = None
         self._backend = "none"
@@ -249,13 +347,41 @@ class BlurAndEyeDetector:
         return faces_detected, any_eyes_closed, max_blink_score, best_face_lap
 
     def _apply_thresholds(self, record: PhotoRecord) -> PhotoRecord:
-        """Apply blur & closed-eye thresholds to already-computed measurements."""
+        """Apply multi-level blur & closed-eye thresholds to already-computed measurements."""
         reasons: list[str] = []
-        if record.effective_sharpness < self.blur_threshold:
-            record.is_blurry = True
-            reasons.append(f"Blurry (sharpness {record.effective_sharpness:.1f} < {self.blur_threshold:.1f})")
+        subject_lap = max(
+            record.center_sharpness or 0.0,
+            record.face_laplacian_var or 0.0,
+            record.effective_sharpness or 0.0,
+        )
+        c_lap = record.center_sharpness if record.center_sharpness > 0 else record.effective_sharpness
+        b_lap = record.border_sharpness if record.border_sharpness > 0 else record.laplacian_var
+        btype, blabel = classify_blur_type(
+            global_lap=record.laplacian_var,
+            center_lap=c_lap,
+            border_lap=b_lap,
+            subject_lap=subject_lap,
+            motion_ratio=record.motion_ratio or 1.0,
+            bokeh_score=record.bokeh_score or 0.0,
+            threshold=self.blur_threshold,
+        )
+        record.blur_type = btype
+        record.blur_type_label = blabel
+
+        if self.blur_mode == "strict":
+            is_blur = (record.laplacian_var < self.blur_threshold) or (btype in ("back_focus", "motion_blur", "soft_blur"))
+        elif self.blur_mode == "shake_only":
+            is_blur = btype in ("motion_blur", "soft_blur")
         else:
-            record.is_blurry = False
+            # protect_bokeh (default): keep bokeh & portrait_dof, reject back_focus / motion_blur / soft_blur
+            is_blur = btype in ("back_focus", "motion_blur", "soft_blur")
+
+        record.is_blurry = is_blur
+        if is_blur:
+            if btype == "back_focus":
+                reasons.append(f"{blabel} (หน้า {c_lap:.0f} / หลัง {b_lap:.0f})")
+            else:
+                reasons.append(f"{blabel} (ความคม {record.effective_sharpness:.1f} < {self.blur_threshold:.1f})")
 
         if record.eyes_closed:
             reasons.append("Closed eyes detected")
@@ -269,22 +395,29 @@ class BlurAndEyeDetector:
         return record
 
     def analyze_photo(self, record: PhotoRecord) -> PhotoRecord:
-        """Analyze a single PhotoRecord for blur and closed eyes."""
+        """Analyze a single PhotoRecord for multi-level photography blur and closed eyes."""
         bgr = _read_bgr_image(record.path)
         if bgr is None:
             record.is_blurry = True
             record.is_blurry_or_closed_eyes = True
+            record.blur_type = "soft_blur"
+            record.blur_type_label = BLUR_TYPE_LABELS["soft_blur"]
             record.reject_reason = "Unreadable image"
             record.category = config.FOLDER_BLURRY_OR_CLOSED_EYES
             return record
 
         resized = _resize_for_analysis(bgr, max_dim=1280)
-        full_lap = compute_laplacian_variance(resized)
+        metrics = analyze_photography_blur(resized)
+        full_lap = metrics["global_lap"]
         faces_detected, eyes_closed, blink_score, face_lap = self._analyze_faces(resized)
 
         record.laplacian_var = round(full_lap, 2)
+        record.center_sharpness = round(metrics["center_lap"], 2)
+        record.border_sharpness = round(metrics["border_lap"], 2)
+        record.motion_ratio = round(metrics["motion_ratio"], 3)
+        record.bokeh_score = round(metrics["bokeh_score"], 4)
         record.face_laplacian_var = round(face_lap, 2) if face_lap is not None else None
-        effective = max(full_lap, face_lap) if face_lap is not None else full_lap
+        effective = max(full_lap, metrics["subject_lap"], face_lap or 0.0)
         record.effective_sharpness = round(effective, 2)
         record.faces_detected = faces_detected
         record.eyes_closed = eyes_closed

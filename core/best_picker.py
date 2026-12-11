@@ -150,8 +150,24 @@ def pick_best_in_sets(
             key=lambda r: (r.quality_score, r.effective_sharpness),
             reverse=True,
         )
+        set_size = len(ranked)
         best = ranked[0]
+        best_score = max(1.0, best.quality_score)
         best.category = config.FOLDER_BEST_PICKS
+        best.set_rank = 1
+        best.set_size = set_size
+        best.best_in_set_name = best.path.name
+        best.star_rating = 5 if (best.effective_sharpness >= 120.0 and best.exposure_score >= 0.45) else 4
+        if set_size > 1:
+            second = ranked[1]
+            diff_pct = int(round(max(0.0, (best.quality_score - second.quality_score) / max(1.0, second.quality_score) * 100.0)))
+            best.recommend_note = (
+                f"⭐ แนะนำดีที่สุดในชุด #{photo_set.set_id} (ดีกว่าอันดับ 2 +{diff_pct}%)"
+                if diff_pct >= 5
+                else f"⭐ แนะนำดีที่สุดในชุด #{photo_set.set_id} (คมชัดและแสงสมดุลสุด)"
+            )
+        else:
+            best.recommend_note = "⭐ ภาพเดี่ยวคมชัดแนะนำเก็บไว้"
         photo_set.best_photo = best
         best_picks.append(best)
         if cache_manager is not None and input_dir is not None:
@@ -161,8 +177,25 @@ def pick_best_in_sets(
 
         others = ranked[1:]
         photo_set.review_photos = others
-        for other in others:
+        for rank_idx, other in enumerate(others, start=2):
             other.category = config.FOLDER_REVIEW_SETS
+            other.set_rank = rank_idx
+            other.set_size = set_size
+            other.best_in_set_name = best.path.name
+            ratio = other.quality_score / best_score
+            gap_pct = int(round(max(0.0, (1.0 - ratio) * 100.0)))
+            if ratio >= 0.92:
+                other.star_rating = 4
+                other.recommend_note = f"ใกล้เคียงภาพแนะนำ ({best.path.name}) ต่างเพียง {gap_pct}% • เก็บสำรองได้"
+            elif ratio >= 0.78:
+                other.star_rating = 3
+                other.recommend_note = f"รองจาก {best.path.name} (-{gap_pct}%) • พิจารณาคัดออก"
+            elif ratio >= 0.60:
+                other.star_rating = 2
+                other.recommend_note = f"คมชัด/แสงน้อยกว่า {best.path.name} (-{gap_pct}%) • แนะนำลบ"
+            else:
+                other.star_rating = 1
+                other.recommend_note = f"ด้อยสุดในชุดเทียบกับ {best.path.name} (-{gap_pct}%) • แนะนำลบ"
             review_sets.append(other)
             if cache_manager is not None and input_dir is not None:
                 cache_manager.save_final_classification(input_dir, other)

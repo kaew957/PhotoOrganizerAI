@@ -229,6 +229,59 @@ class TestMobileWebApp(unittest.TestCase):
                 break
             time.sleep(0.1)
 
+    def test_v160_blur_levels_cross_subfolder_delete_and_set_stars(self) -> None:
+        from core.blur_detector import classify_blur_type
+        from core.best_picker import pick_best_in_sets
+        from core.models import PhotoRecord, PhotoSet
+        from datetime import datetime
+
+        # 1. Verify all 6 photography blur classifications
+        self.assertEqual(classify_blur_type(300, 320, 280, 320, 1.05, 0.0, 100)[0], "sharp")
+        self.assertEqual(classify_blur_type(80, 220, 40, 220, 1.05, 0.05, 100)[0], "bokeh")
+        self.assertEqual(classify_blur_type(80, 220, 40, 220, 1.05, 0.0, 100)[0], "portrait_dof")
+        self.assertEqual(classify_blur_type(95, 35, 220, 35, 1.05, 0.0, 100)[0], "back_focus")
+        self.assertEqual(classify_blur_type(40, 35, 42, 38, 1.55, 0.0, 100)[0], "motion_blur")
+        self.assertEqual(classify_blur_type(40, 35, 42, 38, 1.05, 0.0, 100)[0], "soft_blur")
+
+        # 2. Verify set star ratings & recommendation notes
+        p1 = self.input_dir / "sharp_1.jpg"
+        p2 = self.input_dir / "sharp_2.jpg"
+        r1 = PhotoRecord(path=p1, captured_at=datetime.now(), effective_sharpness=450.0, laplacian_var=450.0, width=100, height=100)
+        r2 = PhotoRecord(path=p2, captured_at=datetime.now(), effective_sharpness=140.0, laplacian_var=140.0, width=100, height=100)
+        best_list, rev_list, _ = pick_best_in_sets([PhotoSet(set_id=1, photos=[r1, r2])], [], [])
+        self.assertEqual(len(best_list), 1)
+        self.assertEqual(len(rev_list), 1)
+        self.assertGreaterEqual(best_list[0].star_rating, 4)
+        self.assertEqual(best_list[0].set_rank, 1)
+        self.assertIn("แนะนำ", best_list[0].recommend_note)
+        self.assertEqual(rev_list[0].set_rank, 2)
+        self.assertIn(best_list[0].path.name, rev_list[0].recommend_note)
+        self.assertGreaterEqual(rev_list[0].star_rating, 1)
+
+        # 3. Verify cross-subfolder deletion cleans copies across ALL output subfolders
+        stale_set_dir = self.output_dir / config.FOLDER_REVIEW_SETS / "Set_001"
+        stale_best_dir = self.output_dir / config.FOLDER_BEST_PICKS
+        stale_set_dir.mkdir(parents=True, exist_ok=True)
+        stale_best_dir.mkdir(parents=True, exist_ok=True)
+        orig_copy = self.input_dir / "cross_test.jpg"
+        shutil.copy2(p1, orig_copy)
+        c1 = stale_set_dir / "cross_test.jpg"
+        c2 = stale_best_dir / "cross_test.jpg"
+        shutil.copy2(orig_copy, c1)
+        shutil.copy2(orig_copy, c2)
+        rec_del = PhotoRecord(
+            path=orig_copy,
+            captured_at=datetime.now(),
+            category=config.FOLDER_BLURRY_OR_CLOSED_EYES,
+            destination_path=c2,
+        )
+        res = self.state.trash_manager.delete_permanently([rec_del], extra_search_roots=[self.output_dir])
+        self.assertEqual(res.succeeded_count, 1)
+        self.assertFalse(orig_copy.exists())
+        self.assertFalse(c1.exists())
+        self.assertFalse(c2.exists())
+        self.assertFalse(stale_set_dir.exists())  # empty Set_001 auto-cleaned
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

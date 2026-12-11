@@ -27,6 +27,12 @@ class PhotoRecord:
     laplacian_var: float = 0.0
     face_laplacian_var: Optional[float] = None
     effective_sharpness: float = 0.0
+    center_sharpness: float = 0.0
+    border_sharpness: float = 0.0
+    motion_ratio: float = 1.0
+    bokeh_score: float = 0.0
+    blur_type: str = "sharp"  # sharp, bokeh, portrait_dof, back_focus, motion_blur, soft_blur
+    blur_type_label: str = ""
     faces_detected: int = 0
     eyes_closed: bool = False
     eye_blink_score: Optional[float] = None
@@ -40,6 +46,11 @@ class PhotoRecord:
     duplicate_of: Optional[Path] = None
     phash_distance: Optional[int] = None
     set_id: Optional[int] = None
+    set_rank: int = 0
+    set_size: int = 0
+    star_rating: int = 0  # 1..5 stars
+    recommend_note: str = ""
+    best_in_set_name: str = ""
     similarity_to_best: Optional[float] = None
 
     # Best-picker quality score

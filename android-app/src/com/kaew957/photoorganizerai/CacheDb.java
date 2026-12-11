@@ -17,7 +17,7 @@ import java.util.Locale;
 public class CacheDb extends SQLiteOpenHelper {
 
     public static final String DB_NAME = "photo_organizer_cache.db";
-    public static final int DB_VERSION = 1;
+    public static final int DB_VERSION = 2;
 
     private final Object lock = new Object();
 
@@ -49,6 +49,11 @@ public class CacheDb extends SQLiteOpenHelper {
             "  height INTEGER DEFAULT 0," +
             "  blur_done INTEGER DEFAULT 0," +
             "  sharpness REAL DEFAULT 0," +
+            "  center_sharpness REAL DEFAULT 0," +
+            "  border_sharpness REAL DEFAULT 0," +
+            "  motion_ratio REAL DEFAULT 1," +
+            "  bokeh_score REAL DEFAULT 0," +
+            "  blur_type TEXT DEFAULT ''," +
             "  exposure_score REAL DEFAULT 0," +
             "  contrast_score REAL DEFAULT 0," +
             "  phash TEXT," +
@@ -128,6 +133,18 @@ public class CacheDb extends SQLiteOpenHelper {
 
     @Override
     public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
+        if (oldVersion < 2) {
+            String[] alters = new String[]{
+                "ALTER TABLE photo_cache ADD COLUMN center_sharpness REAL DEFAULT 0",
+                "ALTER TABLE photo_cache ADD COLUMN border_sharpness REAL DEFAULT 0",
+                "ALTER TABLE photo_cache ADD COLUMN motion_ratio REAL DEFAULT 1",
+                "ALTER TABLE photo_cache ADD COLUMN bokeh_score REAL DEFAULT 0",
+                "ALTER TABLE photo_cache ADD COLUMN blur_type TEXT DEFAULT ''"
+            };
+            for (String sql : alters) {
+                try { db.execSQL(sql); } catch (Exception ignored) {}
+            }
+        }
     }
 
     public static byte[] floatsToBytes(float[] arr) {
@@ -154,6 +171,11 @@ public class CacheDb extends SQLiteOpenHelper {
         public int height;
         public boolean blurDone;
         public double sharpness;
+        public double centerSharpness;
+        public double borderSharpness;
+        public double motionRatio = 1.0;
+        public double bokehScore;
+        public String blurType = "";
         public double exposureScore;
         public double contrastScore;
         public String phash;
@@ -216,7 +238,8 @@ public class CacheDb extends SQLiteOpenHelper {
             SQLiteDatabase db = getReadableDatabase();
             Cursor c = db.rawQuery(
                 "SELECT file_size, mtime_ms, captured_ms, width, height, blur_done, sharpness, " +
-                "exposure_score, contrast_score, phash, embedding, category, destination_path " +
+                "exposure_score, contrast_score, phash, embedding, category, destination_path, " +
+                "center_sharpness, border_sharpness, motion_ratio, bokeh_score, blur_type " +
                 "FROM photo_cache WHERE input_dir=? AND file_path=?",
                 new String[]{inputDir, filePath}
             );
@@ -239,10 +262,35 @@ public class CacheDb extends SQLiteOpenHelper {
                 cp.embedding = c.isNull(10) ? null : bytesToFloats(c.getBlob(10));
                 cp.category = c.isNull(11) ? "" : c.getString(11);
                 cp.destinationPath = c.isNull(12) ? "" : c.getString(12);
+                cp.centerSharpness = c.isNull(13) ? 0.0 : c.getDouble(13);
+                cp.borderSharpness = c.isNull(14) ? 0.0 : c.getDouble(14);
+                cp.motionRatio = c.isNull(15) ? 1.0 : c.getDouble(15);
+                cp.bokehScore = c.isNull(16) ? 0.0 : c.getDouble(16);
+                cp.blurType = c.isNull(17) ? "" : c.getString(17);
                 return cp;
             } finally {
                 c.close();
             }
+        }
+    }
+
+    public List<String> getDistinctOutputFolders() {
+        synchronized (lock) {
+            List<String> out = new ArrayList<>();
+            SQLiteDatabase db = getReadableDatabase();
+            Cursor c = db.rawQuery(
+                "SELECT DISTINCT output_folder FROM scan_sessions WHERE output_folder IS NOT NULL AND output_folder != '' ORDER BY session_id DESC LIMIT 20",
+                null
+            );
+            try {
+                while (c.moveToNext()) {
+                    String s = c.getString(0);
+                    if (s != null && !s.isEmpty()) out.add(s);
+                }
+            } finally {
+                c.close();
+            }
+            return out;
         }
     }
 
@@ -259,6 +307,11 @@ public class CacheDb extends SQLiteOpenHelper {
             cv.put("height", item.height);
             cv.put("blur_done", item.blurDone ? 1 : 0);
             cv.put("sharpness", item.sharpness);
+            cv.put("center_sharpness", item.centerSharpness);
+            cv.put("border_sharpness", item.borderSharpness);
+            cv.put("motion_ratio", item.motionRatio);
+            cv.put("bokeh_score", item.bokehScore);
+            cv.put("blur_type", item.blurType == null ? "" : item.blurType);
             cv.put("exposure_score", item.exposureScore);
             cv.put("contrast_score", item.contrastScore);
             if (item.phash != null) cv.put("phash", item.phash);
