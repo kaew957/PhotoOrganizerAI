@@ -97,50 +97,114 @@ def _lightweight_visual_embed(items: list[Any]) -> np.ndarray:
     return np.vstack(vecs) if vecs else np.zeros((0, 80), dtype=np.float32)
 
 
-def _discover_quick_folders() -> list[dict[str, Any]]:
-    """Return quick-access photo folders available on Android or Desktop."""
-    candidates: list[tuple[str, Path]] = []
-    android_root = Path("/storage/emulated/0")
-    if android_root.exists():
-        candidates.extend([
-            ("กล้อง (DCIM/Camera)", android_root / "DCIM" / "Camera"),
-            ("ภาพหน้าจอ (Screenshots)", android_root / "DCIM" / "Screenshots"),
-            ("Pictures", android_root / "Pictures"),
-            ("Canon EOS 80D", android_root / "Pictures" / "Canon EOS 80D"),
-            ("LINE", android_root / "Pictures" / "LINE"),
-            ("Instagram", android_root / "Pictures" / "Instagram"),
-            ("Facebook", android_root / "DCIM" / "Facebook"),
-            ("Download", android_root / "Download"),
-            ("Documents", android_root / "Documents"),
-        ])
-    else:
-        home = Path.home()
-        candidates.extend([
-            ("Pictures", home / "Pictures"),
-            ("Downloads", home / "Downloads"),
-            ("Desktop", home / "Desktop"),
-            ("Documents", home / "Documents"),
-        ])
+def _count_images_quick(path: Path, depth: int = 0) -> int:
+    if depth > 2 or not path.is_dir():
+        return 0
+    cnt = 0
+    try:
+        for entry in path.iterdir():
+            if entry.name.startswith("."):
+                continue
+            if entry.is_file() and entry.suffix.lower() in config.SUPPORTED_EXTENSIONS:
+                cnt += 1
+                if cnt >= 9999:
+                    return cnt
+            elif entry.is_dir() and depth < 2:
+                cnt += _count_images_quick(entry, depth + 1)
+                if cnt >= 9999:
+                    return 9999
+    except OSError:
+        pass
+    return cnt
 
-    results: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    for label, path in candidates:
-        if not path.exists() or not path.is_dir():
-            continue
-        key = str(path.resolve())
-        if key in seen:
-            continue
-        seen.add(key)
-        count = 0
+
+def _discover_quick_folders(base_root: Optional[Path] = None) -> list[dict[str, Any]]:
+    """Dynamically discover all photo folders, disambiguating duplicate names (e.g. DCIM/Facebook & Pictures/Facebook)."""
+    skip_names = {
+        "photoorganizerai_output",
+        "photoorganizerai_external",
+        "photoorganizerai_imports",
+        "photoorganizerai",
+        ".thumbnails",
+        ".trash",
+        "android",
+    }
+    root = base_root if base_root is not None else (Path("/storage/emulated/0") if Path("/storage/emulated/0").exists() else Path.home())
+    is_android = (base_root is not None) or (str(root) == "/storage/emulated/0")
+
+    discovered: dict[str, Path] = {}
+    if is_android:
+        priority_rels = ("DCIM/Camera", "DCIM/Screenshots", "Pictures/Screenshots", "Pictures", "DCIM", "Download", "Documents")
+        for rel in priority_rels:
+            p = root / rel
+            if p.is_dir():
+                discovered[str(p.resolve())] = p
+        for scan_root_name in ("DCIM", "Pictures", "Download", "Documents"):
+            sr = root / scan_root_name
+            if not sr.is_dir():
+                continue
+            try:
+                for sub in sorted(sr.iterdir(), key=lambda x: x.name.lower()):
+                    if not sub.is_dir():
+                        continue
+                    nl = sub.name.lower()
+                    if nl.startswith(".") or nl in skip_names:
+                        continue
+                    if _count_images_quick(sub, 0) > 0:
+                        discovered[str(sub.resolve())] = sub
+            except OSError:
+                pass
+    else:
+        for name in ("Pictures", "Downloads", "Desktop", "Documents"):
+            p = root / name
+            if p.is_dir():
+                discovered[str(p.resolve())] = p
+
+    root_resolved = root.resolve()
+    kept: list[tuple[Path, str, int]] = []
+    name_freq: dict[str, int] = {}
+    core_rels = {"dcim/camera", "pictures", "download", "documents"}
+    for _key, p in discovered.items():
         try:
-            for entry in path.iterdir():
-                if entry.is_file() and entry.suffix.lower() in config.SUPPORTED_EXTENSIONS:
-                    count += 1
-                    if count >= 9999:
-                        break
-        except OSError:
-            pass
-        results.append({"label": label, "path": key, "photo_count": count})
+            rel = p.resolve().relative_to(root_resolved).as_posix()
+        except Exception:
+            rel = p.name
+        cnt = _count_images_quick(p, 0)
+        if is_android and rel.lower() not in core_rels and cnt == 0:
+            continue
+        kept.append((p, rel, cnt))
+        bn = p.name.lower()
+        name_freq[bn] = name_freq.get(bn, 0) + 1
+
+    def _prio(item: tuple[Path, str, int]) -> tuple[int, int, str]:
+        _p, rel, cnt = item
+        rl = rel.lower()
+        if rl == "dcim/camera":
+            pr = 0
+        elif rl == "dcim/screenshots":
+            pr = 1
+        elif rl == "pictures/screenshots":
+            pr = 2
+        elif "/" in rel:
+            pr = 3
+        else:
+            pr = 4
+        return (pr, -cnt, rl)
+
+    kept.sort(key=_prio)
+    results: list[dict[str, Any]] = []
+    for p, rel, cnt in kept:
+        bn = p.name
+        is_dup = name_freq.get(bn.lower(), 0) > 1
+        if rel.lower() == "dcim/camera":
+            label = "กล้อง (DCIM/Camera)"
+        elif bn.lower() == "screenshots":
+            label = f"ภาพหน้าจอ ({rel})"
+        elif is_dup or "/" in rel:
+            label = f"{bn} ({rel})"
+        else:
+            label = bn
+        results.append({"label": label, "path": str(p.resolve()), "photo_count": cnt})
     return results
 
 
@@ -161,10 +225,11 @@ def _external_import_root() -> Path:
     return root
 
 
-def _discover_external_drives() -> list[dict[str, Any]]:
+def _discover_external_drives(session_imports: Optional[set[str]] = None) -> list[dict[str, Any]]:
     """Detect mounted USB/SSD/external drives & imported cross-device folders."""
     drives: list[dict[str, Any]] = []
     seen: set[str] = set()
+    active_set = session_imports or set()
 
     def add_drive(name: str, path: Path, source_type: str, removable: bool = True) -> None:
         try:
@@ -182,20 +247,13 @@ def _discover_external_drives() -> list[dict[str, Any]]:
             total_fmt = format_bytes(usage.total)
         except OSError:
             pass
-        photo_count = 0
-        try:
-            for entry in path.iterdir():
-                if entry.is_file() and entry.suffix.lower() in config.SUPPORTED_EXTENSIONS:
-                    photo_count += 1
-                    if photo_count >= 9999:
-                        break
-        except OSError:
-            pass
+        photo_count = _count_images_quick(path, 0)
         drives.append({
             "name": name,
             "path": key,
             "removable": removable,
             "source_type": source_type,
+            "active_in_session": removable or (key in active_set),
             "free_fmt": free_fmt,
             "total_fmt": total_fmt,
             "photo_count": photo_count,
@@ -328,6 +386,7 @@ class MobileAppState:
         self.lan_enabled = False
         self.lan_pin = f"{secrets.randbelow(900000) + 100000}"
         self.port = 8080
+        self.session_imported_paths: set[str] = set()
 
     def get_connect_info(self) -> dict[str, Any]:
         wifi_ip, ts_ip = _get_local_ips()
@@ -351,10 +410,12 @@ class MobileAppState:
         safe_sub = re.sub(r"[^A-Za-z0-9ก-๙._ -]", "_", (folder or "").strip())[:50]
         safe_name = Path(filename or f"photo_{int(time.time()*1000)}.jpg").name
         safe_name = re.sub(r"[^A-Za-z0-9ก-๙._ -]", "_", safe_name)
-        target_dir = _external_import_root() / safe_dev
+        top_dir = _external_import_root() / safe_dev
+        target_dir = top_dir
         if safe_sub:
             target_dir = target_dir / safe_sub
         target_dir.mkdir(parents=True, exist_ok=True)
+        self.session_imported_paths.add(str(top_dir.resolve()))
         dest = target_dir / safe_name
         if dest.exists():
             stem, suf = dest.stem, dest.suffix
@@ -364,6 +425,27 @@ class MobileAppState:
                 idx += 1
         dest.write_bytes(data)
         return {"ok": True, "saved_path": str(dest), "folder_path": str(target_dir)}
+
+    def clear_imported_folder(self, req_path: str = "") -> dict[str, Any]:
+        imp_root = _external_import_root().resolve()
+        removed = 0
+        if req_path.strip():
+            target = Path(req_path.strip()).resolve()
+            if target.exists() and imp_root in target.parents:
+                shutil.rmtree(target, ignore_errors=True)
+                self.session_imported_paths.discard(str(target))
+                removed = 1
+        else:
+            for c in list(imp_root.iterdir()):
+                if c.is_dir() and not c.name.startswith("."):
+                    shutil.rmtree(c, ignore_errors=True)
+                    removed += 1
+            self.session_imported_paths.clear()
+        return {
+            "ok": True,
+            "removed": removed,
+            "message": f"ล้างโฟลเดอร์นำเข้าแล้ว {removed} รายการ" if removed else "ไม่มีโฟลเดอร์นำเข้าค้างอยู่",
+        }
 
     def pull_from_remote_http(self, base_url: str, username: str = "", password: str = "", device_name: str = "RemotePC") -> dict[str, Any]:
         base_url = (base_url or "").strip()
@@ -1788,7 +1870,7 @@ MOBILE_HTML = r"""<!doctype html>
     <div class="card" id="instPlatformCard" style="margin-bottom:10px;"></div>
   </div>
   <div class="modal-foot">
-    <span style="font-size:0.75rem;color:var(--muted);" id="instFooterVer">v1.6.2 • Universal Multi-Platform</span>
+    <span style="font-size:0.75rem;color:var(--muted);" id="instFooterVer">v1.6.3 • Universal Multi-Platform</span>
     <button class="btn btn-primary" style="width:auto;padding:9px 18px;" onclick="closeInstallModal()" id="instCloseBtn">ปิด</button>
   </div>
 </div>
@@ -2558,12 +2640,14 @@ async function loadExternalDrives() {
   try {
     const data = await api('/api/external/drives');
     const drives = data.drives || [];
-    // Update quick USB chips in Scan view
+    // Scan tab quick chips: show ONLY plugged-in USB/SSD drives OR folders imported in THIS active session
+    // (old imports from previous app runs stay cleared on reopen so UI stays clean; past scans are in History!)
+    const activeChips = drives.filter(d => d.removable || d.active_in_session);
     const chipWrap = document.getElementById('externalChips');
     chipWrap.innerHTML = '';
-    if (drives.length) {
+    if (activeChips.length) {
       chipWrap.style.display = 'flex';
-      drives.forEach(d => {
+      activeChips.forEach(d => {
         const btn = document.createElement('button');
         btn.className = 'chip';
         btn.style.borderColor = 'rgba(34,197,94,0.45)';
@@ -2575,7 +2659,7 @@ async function loadExternalDrives() {
       chipWrap.style.display = 'none';
     }
 
-    // Update full list in Connect view
+    // Update full list in Connect view (with quick Delete button for old imported folders)
     const listWrap = document.getElementById('externalDriveList');
     if (!drives.length) {
       listWrap.innerHTML = '<div style="font-size:0.8rem;color:var(--muted);padding:10px 4px;">ยังไม่พบ USB / SSD / External Disk ที่เสียบอยู่ (หรือแตะปุ่มด้านล่างเพื่อเลือกผ่านระบบ Android)</div>';
@@ -2586,6 +2670,11 @@ async function loadExternalDrives() {
       const row = document.createElement('div');
       row.className = 'list-row';
       const space = d.free_fmt ? ` • ว่าง ${d.free_fmt}/${d.total_fmt}` : '';
+      const escPath = d.path.replace(/'/g, "\\'");
+      const escName = d.name.replace(/'/g, "\\'");
+      const delBtn = !d.removable
+        ? `<button class="btn btn-danger" style="padding:8px 9px;font-size:0.74rem;" onclick="clearImportedDrive('${escPath}', '${escName}')">🗑</button>`
+        : '';
       row.innerHTML = `
         <span style="font-size:1.5rem;">${d.removable ? '💾' : '📲'}</span>
         <div class="list-body">
@@ -2593,11 +2682,23 @@ async function loadExternalDrives() {
           <div class="list-sub">${d.photo_count} รูป${space}</div>
           <div class="list-sub">${d.path}</div>
         </div>
-        <button class="btn btn-green" style="padding:8px 11px;font-size:0.76rem;" onclick="selectExternalPath('${d.path.replace(/'/g, "\\'")}', '${d.name.replace(/'/g, "\\'")}')">เลือก</button>
+        <div style="display:flex;gap:5px;flex:0 0 auto;">
+          <button class="btn btn-green" style="padding:8px 11px;font-size:0.76rem;" onclick="selectExternalPath('${escPath}', '${escName}')">เลือก</button>
+          ${delBtn}
+        </div>
       `;
       listWrap.appendChild(row);
     });
   } catch (e) {}
+}
+
+async function clearImportedDrive(path, name) {
+  if (!confirm(`ลบโฟลเดอร์นำเข้า "${name}" ออกจากเครื่องนี้หรือไม่? (ไฟล์ต้นฉบับบนเครื่องที่ส่งมายังอยู่ครบ)`)) return;
+  const r = await api('/api/external/clear-imports', {
+    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({path})
+  });
+  toast(r.message || 'ล้างแล้ว');
+  loadExternalDrives();
 }
 
 function selectExternalPath(path, label) {
@@ -3735,16 +3836,16 @@ def make_handler(state: MobileAppState):
                     self._send_bytes(mf_file.read_bytes(), "application/json; charset=utf-8")
                 else:
                     self._send_json({
-                        "versionCode": 14,
-                        "versionName": "1.6.2",
+                        "versionCode": 15,
+                        "versionName": "1.6.3",
                         "downloadUrl": "/api/download-apk",
-                        "notes": "PhotoOrganizerAI v1.6.2",
+                        "notes": "PhotoOrganizerAI v1.6.3",
                     })
                 return
             if path == "/api/update/status":
                 self._send_json({
-                    "current_version_code": 14,
-                    "current_version_name": "1.6.2",
+                    "current_version_code": 15,
+                    "current_version_name": "1.6.3",
                     "can_install_packages": False,
                     "source_url": "https://api.github.com/repos/kaew957/PhotoOrganizerAI/releases/latest",
                     "has_token": False,
@@ -3754,7 +3855,7 @@ def make_handler(state: MobileAppState):
                 })
                 return
             if path == "/api/external/drives":
-                self._send_json({"drives": _discover_external_drives(), "has_android_saf": False})
+                self._send_json({"drives": _discover_external_drives(state.session_imported_paths), "has_android_saf": False})
                 return
             if path == "/api/external/connect-info":
                 self._send_json(state.get_connect_info())
@@ -3862,6 +3963,10 @@ def make_handler(state: MobileAppState):
                 return
             if path == "/api/organize/finalize":
                 res = state.finalize_output_to_source()
+                self._send_json(res, status=200 if res.get("ok") else 400)
+                return
+            if path == "/api/external/clear-imports":
+                res = state.clear_imported_folder(str(body.get("path", "")))
                 self._send_json(res, status=200 if res.get("ok") else 400)
                 return
             if path == "/api/trash/restore":

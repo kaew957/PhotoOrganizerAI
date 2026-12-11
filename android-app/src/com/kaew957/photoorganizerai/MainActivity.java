@@ -19,6 +19,7 @@ import android.os.Looper;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.view.ViewGroup;
+import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.JsResult;
 import android.webkit.RenderProcessGoneDetail;
@@ -140,7 +141,14 @@ public class MainActivity extends Activity {
             startService(svc);
         }
 
+        // Start clean on fresh launch: clear transient session cookies, import chips & WebView HTTP cache (SQLite history/trash stay intact)
+        PhotoEngine.clearSessionImports();
+        try {
+            CookieManager.getInstance().removeSessionCookies(null);
+            CookieManager.getInstance().flush();
+        } catch (Exception ignored) {}
         initWebView();
+        try { webView.clearCache(false); } catch (Exception ignored) {}
         requestRequiredPermissions();
         loadAppWhenReady(0);
         handleShareIntent(getIntent());
@@ -279,6 +287,7 @@ public class MainActivity extends Activity {
             public void run() {
                 File destDir = new File(PhotoEngine.externalImportRoot(), "Bluetooth_Share");
                 if (!destDir.exists()) destDir.mkdirs();
+                PhotoEngine.markSessionImport(destDir);
                 int saved = 0;
                 for (int i = 0; i < uris.size(); i++) {
                     Uri u = uris.get(i);
@@ -381,6 +390,7 @@ public class MainActivity extends Activity {
                         String cleanName = (seg != null ? seg : "USB_Drive").replaceAll("[^A-Za-z0-9._-]", "_");
                         if (cleanName.length() > 36) cleanName = cleanName.substring(0, 36);
                         File destDir = new File(PhotoEngine.externalImportRoot(), "USB_" + cleanName);
+                        PhotoEngine.markSessionImport(destDir);
                         int count = PhotoEngine.importSafTreeToFolder(MainActivity.this, treeUri, destDir, 3000);
                         notifyExternalPicked(destDir.getAbsolutePath(), "USB/External (" + cleanName + ")", count);
                     }

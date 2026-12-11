@@ -311,6 +311,56 @@ class TestMobileWebApp(unittest.TestCase):
         self.assertTrue((self.input_dir / "moved_back_photo.jpg").exists())
         self.assertTrue(p1.exists())
 
+    def test_v163_duplicate_folder_names_and_session_import_reset(self) -> None:
+        from web_app import _discover_quick_folders
+
+        # 1. Duplicate folder names (DCIM/Facebook & Pictures/Facebook) must BOTH appear with distinct labels
+        sim_root = self.input_dir.parent / "sim_android"
+        fb1 = sim_root / "DCIM" / "Facebook"
+        fb2 = sim_root / "Pictures" / "Facebook"
+        fb1.mkdir(parents=True)
+        fb2.mkdir(parents=True)
+        shutil.copy2(self.input_dir / "sharp_1.jpg", fb1 / "fb_a.jpg")
+        shutil.copy2(self.input_dir / "sharp_2.jpg", fb2 / "fb_b.jpg")
+
+        folders = _discover_quick_folders(base_root=sim_root)
+        labels = [f["label"] for f in folders]
+        paths = [f["path"] for f in folders]
+        self.assertIn(str(fb1.resolve()), paths)
+        self.assertIn(str(fb2.resolve()), paths)
+        self.assertIn("Facebook (DCIM/Facebook)", labels)
+        self.assertIn("Facebook (Pictures/Facebook)", labels)
+
+        # 2. Imported folder is active_in_session only during the current session (cleared when session resets)
+        self.state.session_imported_paths.clear()
+        up_req = urllib.request.Request(
+            self.base_url + "/api/external/upload?device=TestResetDev&filename=img1.jpg",
+            data=(self.input_dir / "sharp_1.jpg").read_bytes(),
+            headers={"Content-Type": "application/octet-stream"},
+            method="POST",
+        )
+        with urllib.request.urlopen(up_req, timeout=5) as resp:
+            up_res = json.loads(resp.read().decode("utf-8"))
+        self.assertTrue(up_res["ok"])
+        saved_dir = Path(up_res["folder_path"]).resolve()
+
+        drives_now = self._get_json("/api/external/drives")["drives"]
+        match_now = [d for d in drives_now if d["path"] == str(saved_dir)]
+        self.assertEqual(len(match_now), 1)
+        self.assertTrue(match_now[0]["active_in_session"])
+
+        # Simulate app reopen (session_imported_paths cleared) -> active_in_session becomes False
+        self.state.session_imported_paths.clear()
+        drives_reopen = self._get_json("/api/external/drives")["drives"]
+        match_reopen = [d for d in drives_reopen if d["path"] == str(saved_dir)]
+        self.assertEqual(len(match_reopen), 1)
+        self.assertFalse(match_reopen[0]["active_in_session"])
+
+        # Clean up test imported folder via new clear-imports endpoint
+        cl = self._post_json("/api/external/clear-imports", {"path": str(saved_dir)})
+        self.assertTrue(cl["ok"])
+        self.assertFalse(saved_dir.exists())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

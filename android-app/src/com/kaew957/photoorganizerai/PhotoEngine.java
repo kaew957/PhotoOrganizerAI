@@ -138,6 +138,17 @@ public class PhotoEngine {
 
     private final Map<String, LinkedHashMap<String, PhotoItem>> galleryItems = new HashMap<>();
     private final Map<String, Set<String>> checkedKeys = new HashMap<>();
+    // Only folders imported during the CURRENT app session show up as quick chips on Scan screen;
+    // automatically cleared whenever MainActivity opens fresh (past scans remain in History!).
+    private static final Set<String> sessionImportedPaths = Collections.synchronizedSet(new HashSet<String>());
+
+    public static void markSessionImport(File dir) {
+        if (dir != null) sessionImportedPaths.add(dir.getAbsolutePath());
+    }
+
+    public static void clearSessionImports() {
+        sessionImportedPaths.clear();
+    }
 
     // Bounded LRU JPEG thumbnail cache
     private final LinkedHashMap<String, byte[]> thumbCache = new LinkedHashMap<String, byte[]>(120, 0.75f, true) {
@@ -260,10 +271,52 @@ public class PhotoEngine {
         o.put("path", dir.getAbsolutePath());
         o.put("removable", removable);
         o.put("source_type", sourceType);
+        o.put("active_in_session", removable || sessionImportedPaths.contains(dir.getAbsolutePath()));
         o.put("free_fmt", freeFmt);
         o.put("total_fmt", totalFmt);
         o.put("photo_count", cnt);
         return o;
+    }
+
+    public JSONObject clearImportedFolder(String reqPath) throws Exception {
+        JSONObject resp = new JSONObject();
+        File impRoot = externalImportRoot();
+        String rootCanon = impRoot.getCanonicalPath();
+        int removedDirs = 0;
+        if (reqPath != null && !reqPath.trim().isEmpty()) {
+            File target = new File(reqPath.trim());
+            if (target.exists() && target.getCanonicalPath().startsWith(rootCanon + File.separator)) {
+                deleteRecursive(target);
+                sessionImportedPaths.remove(target.getAbsolutePath());
+                removedDirs = 1;
+            }
+        } else {
+            File[] children = impRoot.listFiles();
+            if (children != null) {
+                for (File c : children) {
+                    if (c.isDirectory() && !c.getName().startsWith(".")) {
+                        deleteRecursive(c);
+                        removedDirs++;
+                    }
+                }
+            }
+            sessionImportedPaths.clear();
+        }
+        resp.put("ok", true);
+        resp.put("removed", removedDirs);
+        resp.put("message", removedDirs > 0 ? ("ล้างโฟลเดอร์นำเข้าแล้ว " + removedDirs + " รายการ") : "ไม่มีโฟลเดอร์นำเข้าค้างอยู่");
+        return resp;
+    }
+
+    private static void deleteRecursive(File f) {
+        if (f == null || !f.exists()) return;
+        if (f.isDirectory()) {
+            File[] ch = f.listFiles();
+            if (ch != null) {
+                for (File c : ch) deleteRecursive(c);
+            }
+        }
+        f.delete();
     }
 
     private static int countImagesQuick(File dir, int depth) {
@@ -363,11 +416,13 @@ public class PhotoEngine {
 
     public JSONObject saveUploadedPhoto(String device, String folder, String filename, byte[] data) throws Exception {
         String safeDev = sanitizeName(device == null || device.trim().isEmpty() ? "External" : device.trim());
-        File targetDir = new File(externalImportRoot(), safeDev);
+        File topDevDir = new File(externalImportRoot(), safeDev);
+        File targetDir = topDevDir;
         if (folder != null && !folder.trim().isEmpty()) {
             targetDir = new File(targetDir, sanitizeName(folder.trim()));
         }
         if (!targetDir.exists()) targetDir.mkdirs();
+        sessionImportedPaths.add(topDevDir.getAbsolutePath());
         String safeName = sanitizeName(filename == null || filename.trim().isEmpty() ? ("photo_" + System.currentTimeMillis() + ".jpg") : new File(filename).getName());
         File dest = uniqueFile(targetDir, safeName);
         try (FileOutputStream fos = new FileOutputStream(dest)) {
@@ -459,6 +514,7 @@ public class PhotoEngine {
         String safeDev = sanitizeName(deviceName == null || deviceName.trim().isEmpty() ? "PC_Mac" : deviceName.trim());
         File targetDir = new File(externalImportRoot(), safeDev);
         if (!targetDir.exists()) targetDir.mkdirs();
+        sessionImportedPaths.add(targetDir.getAbsolutePath());
 
         int downloaded = 0;
         int limit = Math.min(500, imageUrls.size());
@@ -551,38 +607,130 @@ public class PhotoEngine {
     // ------------------------------------------------------------------
     public JSONObject getQuickFoldersJson() throws Exception {
         File ext = Environment.getExternalStorageDirectory();
-        String[][] presets = new String[][]{
-            {"กล้อง (DCIM/Camera)", new File(ext, "DCIM/Camera").getAbsolutePath()},
-            {"ภาพหน้าจอ (Screenshots)", new File(ext, "DCIM/Screenshots").getAbsolutePath()},
-            {"Pictures", new File(ext, "Pictures").getAbsolutePath()},
-            {"Canon EOS 80D", new File(ext, "Pictures/Canon EOS 80D").getAbsolutePath()},
-            {"LINE", new File(ext, "Pictures/LINE").getAbsolutePath()},
-            {"Instagram", new File(ext, "Pictures/Instagram").getAbsolutePath()},
-            {"Facebook", new File(ext, "DCIM/Facebook").getAbsolutePath()},
-            {"Download", new File(ext, "Download").getAbsolutePath()},
-            {"Documents", new File(ext, "Documents").getAbsolutePath()},
+        String extAbs = ext.getAbsolutePath();
+        final Set<String> skipNames = new HashSet<>(Arrays.asList(
+            "photoorganizerai_output", "photoorganizerai_external", "photoorganizerai_imports",
+            "photoorganizerai", ".thumbnails", ".trash", "android"
+        ));
+
+        // 1. Dynamically discover ALL photo folders across DCIM, Pictures, Download, Documents (incl. duplicate names like DCIM/Facebook & Pictures/Facebook)
+        LinkedHashMap<String, File> discovered = new LinkedHashMap<>();
+        String[] priorityPaths = new String[]{
+            "DCIM/Camera", "DCIM/Screenshots", "Pictures/Screenshots",
+            "Pictures", "DCIM", "Download", "Documents"
         };
-        JSONArray arr = new JSONArray();
-        for (String[] p : presets) {
-            File dir = new File(p[1]);
-            if (!dir.isDirectory()) continue;
-            int cnt = 0;
-            File[] children = dir.listFiles();
-            if (children != null) {
-                for (File c : children) {
-                    if (isSupportedImage(c)) cnt++;
+        for (String rel : priorityPaths) {
+            File d = new File(ext, rel);
+            if (d.isDirectory()) discovered.put(d.getAbsolutePath(), d);
+        }
+
+        String[] scanRoots = new String[]{"DCIM", "Pictures", "Download", "Documents"};
+        for (String rootRel : scanRoots) {
+            File rootDir = new File(ext, rootRel);
+            if (!rootDir.isDirectory()) continue;
+            File[] subs = rootDir.listFiles();
+            if (subs == null) continue;
+            Arrays.sort(subs, new Comparator<File>() {
+                @Override
+                public int compare(File a, File b) {
+                    return a.getName().compareToIgnoreCase(b.getName());
+                }
+            });
+            for (File sub : subs) {
+                if (!sub.isDirectory()) continue;
+                String nameL = sub.getName().toLowerCase(Locale.US);
+                if (nameL.startsWith(".") || skipNames.contains(nameL)) continue;
+                // Include subfolder if it contains images (up to depth 2)
+                if (countImagesQuick(sub, 0) > 0) {
+                    discovered.put(sub.getAbsolutePath(), sub);
                 }
             }
+        }
+
+        // 2. Count duplicate folder basenames so e.g. DCIM/Facebook & Pictures/Facebook BOTH show with distinct parent paths
+        Map<String, Integer> nameFreq = new HashMap<>();
+        List<File> keptDirs = new ArrayList<>();
+        Map<String, Integer> counts = new HashMap<>();
+        for (File dir : discovered.values()) {
+            int cnt = countDirectImages(dir);
+            // Keep priority dirs even if 0 direct photos, or any subfolder with images (direct or nested)
+            int deepCnt = (cnt > 0) ? cnt : countImagesQuick(dir, 0);
+            String rel = dir.getAbsolutePath().startsWith(extAbs + "/")
+                ? dir.getAbsolutePath().substring(extAbs.length() + 1)
+                : dir.getName();
+            boolean isCore = "DCIM/Camera".equalsIgnoreCase(rel) || "Pictures".equalsIgnoreCase(rel)
+                || "Download".equalsIgnoreCase(rel) || "Documents".equalsIgnoreCase(rel);
+            if (!isCore && deepCnt == 0) continue;
+            keptDirs.add(dir);
+            counts.put(dir.getAbsolutePath(), deepCnt);
+            String bn = dir.getName().toLowerCase(Locale.US);
+            nameFreq.put(bn, (nameFreq.containsKey(bn) ? nameFreq.get(bn) : 0) + 1);
+        }
+
+        // 3. Sort: Camera first, Screenshots next, then duplicate/photo folders by photo count descending
+        Collections.sort(keptDirs, new Comparator<File>() {
+            @Override
+            public int compare(File a, File b) {
+                int pa = folderPriority(a, extAbs);
+                int pb = folderPriority(b, extAbs);
+                if (pa != pb) return Integer.compare(pa, pb);
+                int ca = counts.containsKey(a.getAbsolutePath()) ? counts.get(a.getAbsolutePath()) : 0;
+                int cb = counts.containsKey(b.getAbsolutePath()) ? counts.get(b.getAbsolutePath()) : 0;
+                if (ca != cb) return Integer.compare(cb, ca);
+                return a.getAbsolutePath().compareToIgnoreCase(b.getAbsolutePath());
+            }
+        });
+
+        JSONArray arr = new JSONArray();
+        for (File dir : keptDirs) {
+            String abs = dir.getAbsolutePath();
+            String rel = abs.startsWith(extAbs + "/") ? abs.substring(extAbs.length() + 1) : dir.getName();
+            String bn = dir.getName();
+            boolean isDupName = (nameFreq.containsKey(bn.toLowerCase(Locale.US)) && nameFreq.get(bn.toLowerCase(Locale.US)) > 1);
+            String label;
+            if ("DCIM/Camera".equalsIgnoreCase(rel)) {
+                label = "กล้อง (DCIM/Camera)";
+            } else if ("Screenshots".equalsIgnoreCase(bn)) {
+                label = "ภาพหน้าจอ (" + rel + ")";
+            } else if (isDupName || rel.contains("/")) {
+                label = bn + " (" + rel + ")";
+            } else {
+                label = bn;
+            }
             JSONObject o = new JSONObject();
-            o.put("label", p[0]);
-            o.put("path", dir.getAbsolutePath());
-            o.put("photo_count", cnt);
+            o.put("label", label);
+            o.put("path", abs);
+            o.put("photo_count", counts.containsKey(abs) ? counts.get(abs) : 0);
             arr.put(o);
         }
         JSONObject out = new JSONObject();
         out.put("folders", arr);
         out.put("default_output_dir", defaultOutputDir());
         return out;
+    }
+
+    private static int countDirectImages(File dir) {
+        File[] children = dir.listFiles();
+        if (children == null) return 0;
+        int cnt = 0;
+        for (File c : children) {
+            if (c.isFile() && isSupportedImage(c)) {
+                cnt++;
+                if (cnt >= 9999) break;
+            }
+        }
+        return cnt;
+    }
+
+    private static int folderPriority(File dir, String extAbs) {
+        String rel = dir.getAbsolutePath().startsWith(extAbs + "/")
+            ? dir.getAbsolutePath().substring(extAbs.length() + 1)
+            : dir.getName();
+        if ("DCIM/Camera".equalsIgnoreCase(rel)) return 0;
+        if ("DCIM/Screenshots".equalsIgnoreCase(rel)) return 1;
+        if ("Pictures/Screenshots".equalsIgnoreCase(rel)) return 2;
+        if (rel.contains("/")) return 3;
+        return 4;
     }
 
     public JSONObject browseJson(String reqPath) throws Exception {
