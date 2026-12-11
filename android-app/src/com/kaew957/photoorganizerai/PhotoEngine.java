@@ -141,13 +141,34 @@ public class PhotoEngine {
     // Only folders imported during the CURRENT app session show up as quick chips on Scan screen;
     // automatically cleared whenever MainActivity opens fresh (past scans remain in History!).
     private static final Set<String> sessionImportedPaths = Collections.synchronizedSet(new HashSet<String>());
+    private static final java.util.concurrent.atomic.AtomicLong externalImportVersion = new java.util.concurrent.atomic.AtomicLong(0);
+    private static volatile String lastImportedPath = "";
+    private static volatile String lastImportedLabel = "";
 
     public static void markSessionImport(File dir) {
-        if (dir != null) sessionImportedPaths.add(dir.getAbsolutePath());
+        if (dir != null) {
+            sessionImportedPaths.add(dir.getAbsolutePath());
+            lastImportedPath = dir.getAbsolutePath();
+            lastImportedLabel = dir.getName();
+            externalImportVersion.incrementAndGet();
+        }
     }
 
     public static void clearSessionImports() {
         sessionImportedPaths.clear();
+        lastImportedPath = "";
+        lastImportedLabel = "";
+        externalImportVersion.incrementAndGet();
+    }
+
+    public JSONObject dismissSessionImport(String path) throws Exception {
+        if (path != null && !path.trim().isEmpty()) {
+            sessionImportedPaths.remove(path.trim());
+        } else {
+            sessionImportedPaths.clear();
+        }
+        externalImportVersion.incrementAndGet();
+        return new JSONObject().put("ok", true).put("message", "ซ่อนป้ายนำเข้าแล้ว");
     }
 
     // Bounded LRU JPEG thumbnail cache
@@ -234,18 +255,41 @@ public class PhotoEngine {
             }
         } catch (Exception ignored) {}
 
-        // 2. Also list imported cross-device folders (iPhone, iPad, PC, Mac, SAF USB imports)
+        // 2. Also list imported cross-device folders (including per-batch subfolders under each device!)
         File impRoot = externalImportRoot();
         File[] impDirs = impRoot.listFiles();
         if (impDirs != null) {
             Arrays.sort(impDirs, new Comparator<File>() {
                 @Override
                 public int compare(File a, File b) {
-                    return a.getName().compareToIgnoreCase(b.getName());
+                    return Long.compare(b.lastModified(), a.lastModified());
                 }
             });
             for (File d : impDirs) {
-                if (d.isDirectory() && !d.getName().startsWith(".") && seen.add(d.getAbsolutePath())) {
+                if (!d.isDirectory() || d.getName().startsWith(".")) continue;
+                // Check if device folder has timestamped batch subfolders (e.g. iPad/20261211_2150)
+                File[] subDirs = d.listFiles();
+                List<File> batchSubs = new ArrayList<>();
+                if (subDirs != null) {
+                    for (File sd : subDirs) {
+                        if (sd.isDirectory() && !sd.getName().startsWith(".") && countImagesQuick(sd, 0) > 0) {
+                            batchSubs.add(sd);
+                        }
+                    }
+                }
+                if (!batchSubs.isEmpty()) {
+                    Collections.sort(batchSubs, new Comparator<File>() {
+                        @Override
+                        public int compare(File a, File b) {
+                            return Long.compare(b.lastModified(), a.lastModified());
+                        }
+                    });
+                    for (File sd : batchSubs) {
+                        if (seen.add(sd.getAbsolutePath())) {
+                            arr.put(buildDriveJson("นำเข้า: " + d.getName() + "/" + sd.getName(), sd, false, "imported"));
+                        }
+                    }
+                } else if (countImagesQuick(d, 0) > 0 && seen.add(d.getAbsolutePath())) {
                     arr.put(buildDriveJson("นำเข้า: " + d.getName(), d, false, "imported"));
                 }
             }
@@ -422,7 +466,10 @@ public class PhotoEngine {
             targetDir = new File(targetDir, sanitizeName(folder.trim()));
         }
         if (!targetDir.exists()) targetDir.mkdirs();
-        sessionImportedPaths.add(topDevDir.getAbsolutePath());
+        markSessionImport(targetDir);
+        if (!targetDir.getAbsolutePath().equals(topDevDir.getAbsolutePath())) {
+            sessionImportedPaths.add(topDevDir.getAbsolutePath());
+        }
         String safeName = sanitizeName(filename == null || filename.trim().isEmpty() ? ("photo_" + System.currentTimeMillis() + ".jpg") : new File(filename).getName());
         File dest = uniqueFile(targetDir, safeName);
         try (FileOutputStream fos = new FileOutputStream(dest)) {
@@ -514,7 +561,7 @@ public class PhotoEngine {
         String safeDev = sanitizeName(deviceName == null || deviceName.trim().isEmpty() ? "PC_Mac" : deviceName.trim());
         File targetDir = new File(externalImportRoot(), safeDev);
         if (!targetDir.exists()) targetDir.mkdirs();
-        sessionImportedPaths.add(targetDir.getAbsolutePath());
+        markSessionImport(targetDir);
 
         int downloaded = 0;
         int limit = Math.min(500, imageUrls.size());
@@ -805,6 +852,9 @@ public class PhotoEngine {
             bulk.put("done_id", bulkDoneId);
             bulk.put("done_message", bulkDoneMessage);
             out.put("bulk_op", bulk);
+            out.put("external_import_ver", externalImportVersion.get());
+            out.put("last_imported_path", lastImportedPath);
+            out.put("last_imported_label", lastImportedLabel);
 
             List<CacheDb.SessionInfo> latest = db.listScanSessions("", 1);
             if (!latest.isEmpty()) {
@@ -1815,7 +1865,7 @@ public class PhotoEngine {
             int checkedCount = 0;
             boolean hasImported = false;
             for (PhotoItem pi : rawAll) {
-                if (pi.path != null && pi.path.contains("PhotoOrganizerAI_Imports")) {
+                if (pi.path != null && (pi.path.contains("PhotoOrganizerAI_Imports") || pi.path.contains("PhotoOrganizerAI_External"))) {
                     hasImported = true;
                     break;
                 }
@@ -1893,7 +1943,7 @@ public class PhotoEngine {
                 if (!checked.contains(en.getKey())) continue;
                 PhotoItem pi = en.getValue();
                 if (pi == null) continue;
-                if (pi.path != null && pi.path.contains("PhotoOrganizerAI_Imports")) {
+                if (pi.path != null && (pi.path.contains("PhotoOrganizerAI_Imports") || pi.path.contains("PhotoOrganizerAI_External"))) {
                     hasImported = true;
                 }
                 String fn = pi.filename != null ? pi.filename : "";
@@ -2604,6 +2654,23 @@ public class PhotoEngine {
         JSONObject out = new JSONObject();
         out.put("sessions", arr);
         out.put("files", new JSONArray());
+        return out;
+    }
+
+    public JSONObject deleteHistorySessionJson(long sessionId, boolean clearAll) throws Exception {
+        int deleted;
+        String msg;
+        if (clearAll) {
+            deleted = db.clearAllScanSessions();
+            msg = "ล้างประวัติการสแกนทั้งหมดแล้ว (" + deleted + " รายการ)";
+        } else {
+            deleted = db.deleteScanSession(sessionId);
+            msg = deleted > 0 ? ("ลบประวัติ #" + sessionId + " แล้ว") : "ไม่พบประวัติที่ต้องการลบ";
+        }
+        JSONObject out = new JSONObject();
+        out.put("ok", true);
+        out.put("deleted", deleted);
+        out.put("message", msg);
         return out;
     }
 

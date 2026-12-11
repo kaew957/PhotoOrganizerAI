@@ -551,6 +551,22 @@ public class CacheDb extends SQLiteOpenHelper {
         }
     }
 
+    public int deleteScanSession(long sessionId) {
+        synchronized (lock) {
+            SQLiteDatabase db = getWritableDatabase();
+            db.delete("scan_session_files", "session_id=?", new String[]{String.valueOf(sessionId)});
+            return db.delete("scan_sessions", "session_id=?", new String[]{String.valueOf(sessionId)});
+        }
+    }
+
+    public int clearAllScanSessions() {
+        synchronized (lock) {
+            SQLiteDatabase db = getWritableDatabase();
+            db.delete("scan_session_files", null, null);
+            return db.delete("scan_sessions", null, null);
+        }
+    }
+
     public void markFileRemoved(String originalPath, String newCategory) {
         synchronized (lock) {
             SQLiteDatabase db = getWritableDatabase();

@@ -646,6 +646,16 @@ public class ScanService extends Service {
             sendJson(out, r.optBoolean("ok") ? 200 : 400, r);
             return;
         }
+        if ("/api/external/dismiss-import".equals(path)) {
+            JSONObject r = engine.dismissSessionImport(body.optString("path", ""));
+            sendJson(out, r.optBoolean("ok") ? 200 : 400, r);
+            return;
+        }
+        if ("/api/history/delete".equals(path)) {
+            JSONObject r = engine.deleteHistorySessionJson(body.optLong("session_id", -1L), body.optBoolean("clear_all", false));
+            sendJson(out, r.optBoolean("ok") ? 200 : 400, r);
+            return;
+        }
         if ("/api/trash/restore".equals(path)) {
             JSONArray ids = body.optJSONArray("trash_ids");
             if (ids == null) ids = new JSONArray();

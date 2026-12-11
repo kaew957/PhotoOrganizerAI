@@ -361,6 +361,57 @@ class TestMobileWebApp(unittest.TestCase):
         self.assertTrue(cl["ok"])
         self.assertFalse(saved_dir.exists())
 
+    def test_v164_history_delete_and_multi_device_iphone_ipad_isolation(self) -> None:
+        # 1. History delete single & clear_all
+        s1 = self.state.cache_manager.create_scan_session(str(self.input_dir), str(self.output_dir), "Blur", "inplace", 3)
+        s2 = self.state.cache_manager.create_scan_session(str(self.input_dir), str(self.output_dir), "Blur", "inplace", 5)
+        h0 = self._get_json("/api/history")["sessions"]
+        self.assertGreaterEqual(len(h0), 2)
+        del1 = self._post_json("/api/history/delete", {"session_id": s1})
+        self.assertTrue(del1["ok"])
+        self.assertEqual(del1["deleted"], 1)
+        h1_ids = [s["session_id"] for s in self._get_json("/api/history")["sessions"]]
+        self.assertNotIn(s1, h1_ids)
+        self.assertIn(s2, h1_ids)
+        del_all = self._post_json("/api/history/delete", {"clear_all": True})
+        self.assertTrue(del_all["ok"])
+        self.assertEqual(len(self._get_json("/api/history")["sessions"]), 0)
+
+        # 2. Switching from iPhone to iPad uploads into separate per-device/per-batch folders and bumps external_import_ver
+        v0 = self._get_json("/api/status")["external_import_ver"]
+        r_iphone = urllib.request.Request(
+            self.base_url + "/api/external/upload?device=iPhone&folder=100101&filename=ip1.jpg",
+            data=(self.input_dir / "sharp_1.jpg").read_bytes(),
+            headers={"Content-Type": "application/octet-stream"},
+            method="POST",
+        )
+        with urllib.request.urlopen(r_iphone, timeout=5) as resp:
+            j_ip = json.loads(resp.read().decode("utf-8"))
+        r_ipad = urllib.request.Request(
+            self.base_url + "/api/external/upload?device=iPad&folder=100202&filename=pad1.jpg",
+            data=(self.input_dir / "sharp_2.jpg").read_bytes(),
+            headers={"Content-Type": "application/octet-stream"},
+            method="POST",
+        )
+        with urllib.request.urlopen(r_ipad, timeout=5) as resp:
+            j_pad = json.loads(resp.read().decode("utf-8"))
+        self.assertNotEqual(j_ip["folder_path"], j_pad["folder_path"])
+        st = self._get_json("/api/status")
+        self.assertGreater(st["external_import_ver"], v0)
+        self.assertEqual(st["last_imported_path"], str(Path(j_pad["folder_path"]).resolve()))
+
+        # Dismiss iPhone chip -> iPad remains active_in_session
+        dis = self._post_json("/api/external/dismiss-import", {"path": j_ip["folder_path"]})
+        self.assertTrue(dis["ok"])
+        drives = self._get_json("/api/external/drives")["drives"]
+        pad_match = [d for d in drives if d["path"] == str(Path(j_pad["folder_path"]).resolve())]
+        self.assertEqual(len(pad_match), 1)
+        self.assertTrue(pad_match[0]["active_in_session"])
+
+        # Clean up test folders
+        self._post_json("/api/external/clear-imports", {"path": str(Path(j_ip["folder_path"]).parent)})
+        self._post_json("/api/external/clear-imports", {"path": str(Path(j_pad["folder_path"]).parent)})
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

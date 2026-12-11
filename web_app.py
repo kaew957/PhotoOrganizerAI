@@ -279,8 +279,21 @@ def _discover_external_drives(session_imports: Optional[set[str]] = None) -> lis
 
     imp_root = _external_import_root()
     try:
-        for entry in sorted(imp_root.iterdir(), key=lambda x: x.name.lower()):
-            if entry.is_dir() and not entry.name.startswith("."):
+        top_dirs = sorted(
+            [e for e in imp_root.iterdir() if e.is_dir() and not e.name.startswith(".")],
+            key=lambda x: x.stat().st_mtime,
+            reverse=True,
+        )
+        for entry in top_dirs:
+            sub_batches = [
+                sd for sd in entry.iterdir()
+                if sd.is_dir() and not sd.name.startswith(".") and _count_images_quick(sd, 0) > 0
+            ]
+            if sub_batches:
+                sub_batches.sort(key=lambda x: x.stat().st_mtime, reverse=True)
+                for sd in sub_batches:
+                    add_drive(f"นำเข้า: {entry.name}/{sd.name}", sd, "imported", False)
+            elif _count_images_quick(entry, 0) > 0:
                 add_drive(f"นำเข้า: {entry.name}", entry, "imported", False)
     except OSError:
         pass
@@ -387,6 +400,9 @@ class MobileAppState:
         self.lan_pin = f"{secrets.randbelow(900000) + 100000}"
         self.port = 8080
         self.session_imported_paths: set[str] = set()
+        self.external_import_ver: int = 0
+        self.last_imported_path: str = ""
+        self.last_imported_label: str = ""
 
     def get_connect_info(self) -> dict[str, Any]:
         wifi_ip, ts_ip = _get_local_ips()
@@ -415,7 +431,12 @@ class MobileAppState:
         if safe_sub:
             target_dir = target_dir / safe_sub
         target_dir.mkdir(parents=True, exist_ok=True)
+        resolved_target = str(target_dir.resolve())
+        self.session_imported_paths.add(resolved_target)
         self.session_imported_paths.add(str(top_dir.resolve()))
+        self.last_imported_path = resolved_target
+        self.last_imported_label = f"{safe_dev}/{safe_sub}" if safe_sub else safe_dev
+        self.external_import_ver += 1
         dest = target_dir / safe_name
         if dest.exists():
             stem, suf = dest.stem, dest.suffix
@@ -445,6 +466,25 @@ class MobileAppState:
             "ok": True,
             "removed": removed,
             "message": f"ล้างโฟลเดอร์นำเข้าแล้ว {removed} รายการ" if removed else "ไม่มีโฟลเดอร์นำเข้าค้างอยู่",
+        }
+
+    def dismiss_session_import(self, req_path: str = "") -> dict[str, Any]:
+        if req_path.strip():
+            self.session_imported_paths.discard(str(Path(req_path.strip()).resolve()))
+        else:
+            self.session_imported_paths.clear()
+        self.external_import_ver += 1
+        return {"ok": True, "message": "ซ่อนป้ายนำเข้าแล้ว"}
+
+    def delete_history_session(self, session_id: int = -1, clear_all: bool = False) -> dict[str, Any]:
+        if clear_all:
+            deleted = self.cache_manager.clear_all_scan_sessions()
+            return {"ok": True, "deleted": deleted, "message": f"ล้างประวัติการสแกนทั้งหมดแล้ว ({deleted} รายการ)"}
+        deleted = self.cache_manager.delete_scan_session(session_id)
+        return {
+            "ok": True,
+            "deleted": deleted,
+            "message": f"ลบประวัติ #{session_id} แล้ว" if deleted else "ไม่พบประวัติที่ต้องการลบ",
         }
 
     def pull_from_remote_http(self, base_url: str, username: str = "", password: str = "", device_name: str = "RemotePC") -> dict[str, Any]:
@@ -525,6 +565,9 @@ class MobileAppState:
                 "input_dir": self.current_input_dir,
                 "output_dir": self.current_output_dir,
                 "grouping_engine": "SigLIP AI" if self.has_siglip else "Fast Visual (Mobile)",
+                "external_import_ver": self.external_import_ver,
+                "last_imported_path": self.last_imported_path,
+                "last_imported_label": self.last_imported_label,
                 "trash_summary": {
                     "item_count": trash_sum.item_count,
                     "total_bytes": trash_sum.total_bytes,
@@ -1540,9 +1583,10 @@ MOBILE_HTML = r"""<!doctype html>
     <div class="card">
       <div class="card-title">
         <span>📁 เลือกโฟลเดอร์รูปภาพ</span>
-        <div style="display:flex;gap:6px;">
-          <button class="btn btn-soft" style="padding:5px 9px;font-size:0.72rem;" onclick="pickExternalUsb()">🔌 USB/SSD</button>
-          <button class="btn btn-soft" style="padding:5px 9px;font-size:0.72rem;" onclick="openBrowser()">เรียกดู</button>
+        <div style="display:flex;gap:5px;flex-wrap:wrap;justify-content:flex-end;">
+          <button class="btn btn-soft" style="padding:5px 8px;font-size:0.71rem;border-color:rgba(56,189,248,0.45);color:#7dd3fc;" onclick="openRemoteImportQuick()">📲 iPhone/iPad</button>
+          <button class="btn btn-soft" style="padding:5px 8px;font-size:0.71rem;" onclick="pickExternalUsb()">🔌 USB/SSD</button>
+          <button class="btn btn-soft" style="padding:5px 8px;font-size:0.71rem;" onclick="openBrowser()">เรียกดู</button>
         </div>
       </div>
       <div class="chips" id="externalChips" style="display:none;margin-bottom:4px;"></div>
@@ -1723,15 +1767,15 @@ MOBILE_HTML = r"""<!doctype html>
       <div style="margin-top:14px;border-top:1px solid var(--border);padding-top:12px;">
         <div style="font-size:0.84rem;font-weight:700;margin-bottom:8px;">📤 ส่งรูปจาก iPhone / iPad / มือถืออื่น / Tablet / PC / Mac เข้ามาสแกน</div>
         <div class="field" style="margin-top:0;">
-          <label>ชื่ออุปกรณ์ / อัลบั้มปลายทาง</label>
-          <input type="text" id="uploadDeviceName" value="iPhone_iPad_PC" placeholder="เช่น iPhone15, iPad, GalaxyTab, MacBook">
+          <label>ชื่ออุปกรณ์ / อัลบั้มปลายทาง (ตรวจจับอัตโนมัติ — แก้ไขได้)</label>
+          <input type="text" id="uploadDeviceName" value="iPhone" placeholder="เช่น iPhone, iPad, GalaxyTab, MacBook">
         </div>
         <div class="btn-row" style="margin-top:10px;">
           <button class="btn btn-primary" style="padding:10px;font-size:0.8rem;" onclick="document.getElementById('fileUploadPhotos').click()">📷 เลือกรูปภาพ</button>
           <button class="btn btn-soft" style="padding:10px;font-size:0.8rem;" onclick="document.getElementById('fileUploadFolder').click()">📁 เลือกทั้งโฟลเดอร์</button>
         </div>
-        <input type="file" id="fileUploadPhotos" accept="image/*" multiple style="display:none;" onchange="uploadSelectedFiles(this.files)">
-        <input type="file" id="fileUploadFolder" webkitdirectory multiple style="display:none;" onchange="uploadSelectedFiles(this.files)">
+        <input type="file" id="fileUploadPhotos" accept="image/*" multiple style="display:none;" onchange="uploadSelectedFiles(this)">
+        <input type="file" id="fileUploadFolder" webkitdirectory multiple style="display:none;" onchange="uploadSelectedFiles(this)">
         <div id="uploadProgressWrap" style="display:none;margin-top:10px;">
           <div class="prog-track"><div class="prog-fill" id="uploadProgFill"></div></div>
           <div class="status-txt" id="uploadStatusTxt">กำลังอัปโหลด...</div>
@@ -1807,7 +1851,10 @@ MOBILE_HTML = r"""<!doctype html>
   <!-- VIEW 4: HISTORY -->
   <section class="view" id="view-history">
     <div class="card">
-      <input type="search" id="histSearch" placeholder="🔍 ค้นหาชื่อโฟลเดอร์หรือไฟล์..." oninput="loadHistory()">
+      <div style="display:flex;gap:8px;align-items:center;">
+        <input type="search" id="histSearch" placeholder="🔍 ค้นหาชื่อโฟลเดอร์หรือไฟล์..." oninput="loadHistory()" style="flex:1;">
+        <button class="btn btn-danger" style="padding:10px 12px;font-size:0.76rem;white-space:nowrap;" onclick="clearAllHistory()">🗑 ล้างทั้งหมด</button>
+      </div>
     </div>
     <div id="historyList"></div>
   </section>
@@ -1870,7 +1917,7 @@ MOBILE_HTML = r"""<!doctype html>
     <div class="card" id="instPlatformCard" style="margin-bottom:10px;"></div>
   </div>
   <div class="modal-foot">
-    <span style="font-size:0.75rem;color:var(--muted);" id="instFooterVer">v1.6.3 • Universal Multi-Platform</span>
+    <span style="font-size:0.75rem;color:var(--muted);" id="instFooterVer">v1.6.4 • Universal Multi-Platform</span>
     <button class="btn btn-primary" style="width:auto;padding:9px 18px;" onclick="closeInstallModal()" id="instCloseBtn">ปิด</button>
   </div>
 </div>
@@ -2021,6 +2068,7 @@ let pollFailCount = 0;
 let pollInFlight = false;
 let bulkOpActive = false;
 let lastBulkDoneId = -1;
+let lastExtImportVer = -1;
 let folderResumeInfo = null;
 let latestSessionInfo = null;
 let loadedSessionId = null;
@@ -2137,7 +2185,31 @@ async function finalizeOutputToSource() {
   }
 }
 
+function detectClientDeviceName() {
+  const ua = navigator.userAgent || '';
+  if (/iPad/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) return 'iPad';
+  if (/iPhone/i.test(ua)) return 'iPhone';
+  if (/iPod/i.test(ua)) return 'iPod';
+  if (/Macintosh|Mac OS X/i.test(ua)) return 'Mac';
+  if (/Windows/i.test(ua)) return 'Windows_PC';
+  if (/Android/i.test(ua)) return 'Android_Phone';
+  return 'External_Device';
+}
+
+async function openRemoteImportQuick() {
+  switchView('connect');
+  const chk = document.getElementById('chkLanShare');
+  if (chk && !chk.checked) {
+    chk.checked = true;
+    await toggleLanShare(true);
+  }
+  const el = document.getElementById('lanInfoBox');
+  if (el) el.scrollIntoView({behavior: 'smooth', block: 'center'});
+}
+
 async function init() {
+  const devEl = document.getElementById('uploadDeviceName');
+  if (devEl) devEl.value = detectClientDeviceName();
   const data = await api('/api/quick-folders');
   document.getElementById('outputDir').value = data.default_output_dir;
   const wrap = document.getElementById('quickFolders');
@@ -2648,10 +2720,14 @@ async function loadExternalDrives() {
     if (activeChips.length) {
       chipWrap.style.display = 'flex';
       activeChips.forEach(d => {
-        const btn = document.createElement('button');
+        const btn = document.createElement('div');
         btn.className = 'chip';
-        btn.style.borderColor = 'rgba(34,197,94,0.45)';
-        btn.innerHTML = `<span>${d.removable ? '💾' : '📲'} ${d.name}</span><span class="cnt">${d.photo_count}</span>`;
+        btn.style.cssText = 'border-color:rgba(34,197,94,0.55);cursor:pointer;';
+        const escPath = d.path.replace(/'/g, "\\'");
+        const dismissHtml = !d.removable
+          ? `<span onclick="event.stopPropagation();dismissImportChip('${escPath}')" style="margin-left:4px;padding:0 4px;color:#fca5a5;font-weight:800;">✕</span>`
+          : '';
+        btn.innerHTML = `<span>${d.removable ? '💾' : '📲'} ${d.name}</span><span class="cnt">${d.photo_count}</span>${dismissHtml}`;
         btn.onclick = () => selectExternalPath(d.path, d.name);
         chipWrap.appendChild(btn);
       });
@@ -2698,6 +2774,13 @@ async function clearImportedDrive(path, name) {
     method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({path})
   });
   toast(r.message || 'ล้างแล้ว');
+  loadExternalDrives();
+}
+
+async function dismissImportChip(path) {
+  await api('/api/external/dismiss-import', {
+    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({path})
+  });
   loadExternalDrives();
 }
 
@@ -2924,42 +3007,64 @@ async function toggleLanShare(enabled) {
   } catch (e) {}
 }
 
-async function uploadSelectedFiles(fileList) {
-  const files = Array.from(fileList || []).filter(f => /\.(jpe?g|png|webp|heic|heif)$/i.test(f.name));
+async function uploadSelectedFiles(inputEl) {
+  const rawList = inputEl && inputEl.files ? Array.from(inputEl.files) : Array.from(inputEl || []);
+  if (inputEl && 'value' in inputEl) {
+    try { inputEl.value = ''; } catch (e) {}
+  }
+  const files = rawList.filter(f => (f.type && f.type.startsWith('image/')) || /\.(jpe?g|png|webp|heic|heif)$/i.test(f.name || ''));
   if (!files.length) {
-    toast('ไม่พบไฟล์รูปภาพ (.jpg, .png, .webp) ที่เลือก');
+    toast('ไม่พบไฟล์รูปภาพที่เลือก');
     return;
   }
-  const device = document.getElementById('uploadDeviceName').value.trim() || 'ExternalDevice';
+  const device = (document.getElementById('uploadDeviceName').value.trim()) || detectClientDeviceName();
+  const now = new Date();
+  const pad2 = n => String(n).padStart(2, '0');
+  const batchFolder = `${pad2(now.getHours())}${pad2(now.getMinutes())}${pad2(now.getSeconds())}`;
   const wrap = document.getElementById('uploadProgressWrap');
   const fill = document.getElementById('uploadProgFill');
   const txt = document.getElementById('uploadStatusTxt');
   wrap.style.display = 'block';
   let ok = 0;
+  let failed = 0;
   let folderPath = '';
   for (let i = 0; i < files.length; i++) {
     const f = files[i];
-    txt.textContent = `กำลังอัปโหลด (${i + 1}/${files.length}): ${f.name}`;
+    const fname = f.name || `photo_${i + 1}.jpg`;
+    txt.textContent = `กำลังอัปโหลดจาก ${device} (${i + 1}/${files.length}): ${fname}`;
     fill.style.width = Math.round(((i + 1) / files.length) * 100) + '%';
     try {
       const headers = {'Content-Type': 'application/octet-stream'};
       if (savedPin) headers['X-App-Pin'] = savedPin;
-      const url = '/api/external/upload?device=' + encodeURIComponent(device) + '&filename=' + encodeURIComponent(f.name);
+      const url = withPin('/api/external/upload?device=' + encodeURIComponent(device)
+        + '&folder=' + encodeURIComponent(batchFolder)
+        + '&filename=' + encodeURIComponent(fname));
       const res = await fetch(url, {method: 'POST', headers, body: f});
+      if (res.status === 401) {
+        document.getElementById('pinModal').classList.add('open');
+        txt.textContent = 'ต้องใส่รหัส PIN 6 หลักก่อนอัปโหลด';
+        toast('กรุณาใส่รหัส PIN 6 หลักใหม่');
+        return;
+      }
       const jr = await res.json();
-      if (jr.ok) {
+      if (jr && jr.ok) {
         ok++;
         folderPath = jr.folder_path || folderPath;
+      } else {
+        failed++;
       }
-    } catch (e) {}
+    } catch (e) {
+      failed++;
+    }
   }
-  txt.textContent = `อัปโหลดเสร็จสิ้น ${ok}/${files.length} รูป`;
+  txt.textContent = `อัปโหลดจาก ${device} เสร็จสิ้น ${ok}/${files.length} รูป` + (failed ? ` (ล้มเหลว ${failed})` : '');
   if (folderPath) {
     lastUploadedFolder = folderPath;
+    document.getElementById('inputDir').value = folderPath;
     document.getElementById('btnScanUploaded').style.display = 'inline-flex';
     loadExternalDrives();
   }
-  toast(`รับรูปเข้าเครื่องแล้ว ${ok} รูป`);
+  toast(ok > 0 ? `รับรูปจาก ${device} เข้าเครื่องแล้ว ${ok} รูป` : 'อัปโหลดไม่สำเร็จ กรุณาเช็ก Wi-Fi และรหัส PIN');
 }
 
 function scanUploadedFolder() {
@@ -3068,6 +3173,19 @@ async function pollStatus() {
         if (bo.done_message) toast(bo.done_message);
         if (currentView === 'gallery') loadGallery();
         if (currentView === 'trash') loadTrash();
+      }
+    }
+
+    // Live real-time refresh whenever iPhone/iPad/PC/USB uploads new photos
+    if (s.external_import_ver != null) {
+      if (lastExtImportVer === -1) {
+        lastExtImportVer = s.external_import_ver;
+      } else if (s.external_import_ver !== lastExtImportVer) {
+        lastExtImportVer = s.external_import_ver;
+        loadExternalDrives();
+        if (s.last_imported_label) {
+          toast('📥 รับรูปใหม่จาก ' + s.last_imported_label + ' แล้ว — เลือกสแกนได้ทันที');
+        }
       }
     }
 
@@ -3630,13 +3748,34 @@ async function loadHistory() {
       <div style="font-size:0.74rem;color:var(--muted);margin-top:6px;">
         ทั้งหมด ${s.total_files} • Best ${s.best_count} • ชุด ${s.set_count} • ซ้ำ ${s.duplicate_count} • เบลอ ${s.blurry_count}
       </div>
-      <div class="btn-row" style="margin-top:10px;">
-        <button class="btn btn-green" style="padding:9px 10px;font-size:0.78rem;" onclick="loadSessionById(${s.session_id}, false)">▶ โหลดมาทำต่อ</button>
-        <button class="btn btn-soft" style="padding:9px 10px;font-size:0.78rem;" onclick="loadSessionById(${s.session_id}, true)">🖼 เปิดแกลเลอรี</button>
+      <div style="display:flex;gap:6px;margin-top:10px;">
+        <button class="btn btn-green" style="flex:1;padding:9px 8px;font-size:0.76rem;" onclick="loadSessionById(${s.session_id}, false)">▶ โหลดมาทำต่อ</button>
+        <button class="btn btn-soft" style="flex:1;padding:9px 8px;font-size:0.76rem;" onclick="loadSessionById(${s.session_id}, true)">🖼 เปิดแกลเลอรี</button>
+        <button class="btn btn-danger" style="flex:0 0 auto;padding:9px 11px;font-size:0.76rem;" onclick="deleteHistorySession(${s.session_id})">🗑 ลบ</button>
       </div>
     `;
     wrap.appendChild(row);
   });
+}
+
+async function deleteHistorySession(sessionId) {
+  if (!confirm(`ยืนยันลบประวัติการสแกน #${sessionId} ออกจากรายการหรือไม่? (ไม่ลบไฟล์รูปจริงในเครื่อง)`)) return;
+  const r = await api('/api/history/delete', {
+    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({session_id: sessionId})
+  });
+  toast(r.message || 'ลบประวัติแล้ว');
+  loadHistory();
+  pollStatus();
+}
+
+async function clearAllHistory() {
+  if (!confirm('ยืนยันล้างประวัติการสแกนทั้งหมดหรือไม่? (ไม่ลบไฟล์รูปจริงในเครื่อง)')) return;
+  const r = await api('/api/history/delete', {
+    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({clear_all: true})
+  });
+  toast(r.message || 'ล้างประวัติทั้งหมดแล้ว');
+  loadHistory();
+  pollStatus();
 }
 
 async function openBrowser(path) {
@@ -3836,16 +3975,16 @@ def make_handler(state: MobileAppState):
                     self._send_bytes(mf_file.read_bytes(), "application/json; charset=utf-8")
                 else:
                     self._send_json({
-                        "versionCode": 15,
-                        "versionName": "1.6.3",
+                        "versionCode": 16,
+                        "versionName": "1.6.4",
                         "downloadUrl": "/api/download-apk",
-                        "notes": "PhotoOrganizerAI v1.6.3",
+                        "notes": "PhotoOrganizerAI v1.6.4",
                     })
                 return
             if path == "/api/update/status":
                 self._send_json({
-                    "current_version_code": 15,
-                    "current_version_name": "1.6.3",
+                    "current_version_code": 16,
+                    "current_version_name": "1.6.4",
                     "can_install_packages": False,
                     "source_url": "https://api.github.com/repos/kaew957/PhotoOrganizerAI/releases/latest",
                     "has_token": False,
@@ -3967,6 +4106,17 @@ def make_handler(state: MobileAppState):
                 return
             if path == "/api/external/clear-imports":
                 res = state.clear_imported_folder(str(body.get("path", "")))
+                self._send_json(res, status=200 if res.get("ok") else 400)
+                return
+            if path == "/api/external/dismiss-import":
+                res = state.dismiss_session_import(str(body.get("path", "")))
+                self._send_json(res, status=200 if res.get("ok") else 400)
+                return
+            if path == "/api/history/delete":
+                res = state.delete_history_session(
+                    session_id=int(body.get("session_id", -1)),
+                    clear_all=bool(body.get("clear_all", False)),
+                )
                 self._send_json(res, status=200 if res.get("ok") else 400)
                 return
             if path == "/api/trash/restore":

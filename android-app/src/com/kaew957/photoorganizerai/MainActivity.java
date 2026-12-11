@@ -141,8 +141,7 @@ public class MainActivity extends Activity {
             startService(svc);
         }
 
-        // Start clean on fresh launch: clear transient session cookies, import chips & WebView HTTP cache (SQLite history/trash stay intact)
-        PhotoEngine.clearSessionImports();
+        // Clear transient WebView HTTP cache & session cookies on launch without wiping active ScanService imports
         try {
             CookieManager.getInstance().removeSessionCookies(null);
             CookieManager.getInstance().flush();

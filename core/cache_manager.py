@@ -844,6 +844,22 @@ class CacheManager:
             for r in rows
         ]
 
+    def delete_scan_session(self, session_id: int) -> int:
+        """Delete a single scan session and its per-file history rows."""
+        with self._lock:
+            self._conn.execute("DELETE FROM scan_session_files WHERE session_id = ?", (int(session_id),))
+            cur = self._conn.execute("DELETE FROM scan_sessions WHERE session_id = ?", (int(session_id),))
+            self._conn.commit()
+            return int(cur.rowcount or 0)
+
+    def clear_all_scan_sessions(self) -> int:
+        """Delete all historical scan sessions and their per-file rows."""
+        with self._lock:
+            self._conn.execute("DELETE FROM scan_session_files")
+            cur = self._conn.execute("DELETE FROM scan_sessions")
+            self._conn.commit()
+            return int(cur.rowcount or 0)
+
     def search_session_files(
         self,
         session_id: Optional[int] = None,
