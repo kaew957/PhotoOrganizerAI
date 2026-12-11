@@ -1559,7 +1559,7 @@ MOBILE_HTML = r"""<!doctype html>
     <div class="card" id="instPlatformCard" style="margin-bottom:10px;"></div>
   </div>
   <div class="modal-foot">
-    <span style="font-size:0.75rem;color:var(--muted);" id="instFooterVer">v1.5.2 • Universal Multi-Platform</span>
+    <span style="font-size:0.75rem;color:var(--muted);" id="instFooterVer">v1.5.3 • Universal Multi-Platform</span>
     <button class="btn btn-primary" style="width:auto;padding:9px 18px;" onclick="closeInstallModal()" id="instCloseBtn">ปิด</button>
   </div>
 </div>
@@ -1634,10 +1634,20 @@ let savedPin = (() => {
   const qp = new URLSearchParams(window.location.search).get('pin');
   if (qp && /^\d{6}$/.test(qp)) {
     localStorage.setItem('photoai_pin', qp);
+    document.cookie = 'photoai_pin=' + encodeURIComponent(qp) + '; path=/; SameSite=Lax';
     return qp;
   }
-  return localStorage.getItem('photoai_pin') || '';
+  const stored = localStorage.getItem('photoai_pin') || '';
+  if (stored) {
+    document.cookie = 'photoai_pin=' + encodeURIComponent(stored) + '; path=/; SameSite=Lax';
+  }
+  return stored;
 })();
+
+function withPin(url) {
+  if (!savedPin) return url;
+  return url + (url.includes('?') ? '&' : '?') + 'pin=' + encodeURIComponent(savedPin);
+}
 
 function toast(msg) {
   const el = document.getElementById('toast');
@@ -1665,6 +1675,7 @@ async function submitRemotePin() {
     const r = await api('/api/status');
     if (r && r.run_state) {
       localStorage.setItem('photoai_pin', pin);
+      document.cookie = 'photoai_pin=' + encodeURIComponent(pin) + '; path=/; SameSite=Lax';
       document.getElementById('pinModal').classList.remove('open');
       document.getElementById('pinErrTxt').textContent = '';
       init();
@@ -2164,12 +2175,11 @@ function renderInstallPlatformCard() {
   }
 
   let title = '', steps = [], extra = '';
-  const pinQ = savedPin ? '?pin=' + encodeURIComponent(savedPin) : '';
 
   if (installPlatform === 'android') {
     title = t.android_title;
     steps = t.android_steps;
-    extra = `<a class="btn btn-primary" style="text-decoration:none;margin-top:12px;" href="/api/download-apk${pinQ}">${t.dl_apk}</a>`;
+    extra = `<a class="btn btn-primary" style="text-decoration:none;margin-top:12px;" href="${withPin('/api/download-apk')}">${t.dl_apk}</a>`;
   } else if (installPlatform === 'ios') {
     title = t.ios_title;
     steps = t.ios_steps;
@@ -2194,8 +2204,7 @@ function renderInstallPlatformCard() {
 function downloadZoomPhoto() {
   const it = galItems[zoomIndex];
   if (!it) return;
-  const pinQ = savedPin ? '&pin=' + encodeURIComponent(savedPin) : '';
-  window.location.href = '/api/download?path=' + encodeURIComponent(it.active_path) + pinQ;
+  window.location.href = withPin('/api/download?path=' + encodeURIComponent(it.active_path));
 }
 
 async function loadExternalDrives() {
@@ -2284,7 +2293,7 @@ async function loadConnectInfo() {
     const qrWrap = document.getElementById('lanQrWrap');
     if (info.lan_enabled && urls.length) {
       const qrTarget = urls[0] + '/?pin=' + encodeURIComponent(info.pin || '');
-      document.getElementById('lanQrImg').src = '/api/external/qr.svg?text=' + encodeURIComponent(qrTarget);
+      document.getElementById('lanQrImg').src = withPin('/api/external/qr.svg?text=' + encodeURIComponent(qrTarget));
       qrWrap.style.display = 'block';
     } else {
       qrWrap.style.display = 'none';
@@ -2748,7 +2757,7 @@ async function loadGallery() {
   galItems.forEach((it, idx) => {
     const card = document.createElement('div');
     card.className = 'pcard' + (it.checked ? ' checked' : '');
-    const thumbUrl = '/api/thumb?size=300&path=' + encodeURIComponent(it.active_path);
+    const thumbUrl = withPin('/api/thumb?size=300&path=' + encodeURIComponent(it.active_path));
     card.innerHTML = `
       <img loading="lazy" src="${thumbUrl}" alt="">
       <div class="pcard-chk">${it.checked ? '✓' : ''}</div>
@@ -2819,7 +2828,7 @@ function renderZoom() {
   const it = galItems[zoomIndex];
   document.getElementById('zoomTitle').textContent = `${zoomIndex + 1}/${galItems.length} • ${it.filename}`;
   document.getElementById('zoomSub').textContent = `ความคม ${it.sharpness} • ${it.width}×${it.height} • ${it.file_size_fmt}${it.reject_reason ? ' • ' + it.reject_reason : ''}`;
-  document.getElementById('zoomImg').src = '/api/thumb?size=1280&path=' + encodeURIComponent(it.active_path);
+  document.getElementById('zoomImg').src = withPin('/api/thumb?size=1280&path=' + encodeURIComponent(it.active_path));
   const btn = document.getElementById('zoomToggleBtn');
   btn.textContent = it.checked ? '✓ เลือกอยู่ (แตะเพื่อยกเลิก)' : 'ติ๊กเลือกรูปนี้';
   btn.className = 'btn ' + (it.checked ? 'btn-danger' : 'btn-amber');
@@ -2846,7 +2855,7 @@ async function loadTrash() {
     const row = document.createElement('div');
     row.className = 'list-row';
     row.innerHTML = `
-      <img class="list-thumb" src="/api/thumb?size=160&path=${encodeURIComponent(it.trash_path)}" alt="">
+      <img class="list-thumb" src="${withPin('/api/thumb?size=160&path=' + encodeURIComponent(it.trash_path))}" alt="">
       <div class="list-body">
         <div class="list-title">${it.filename}</div>
         <div class="list-sub">${it.file_size_fmt} • เหลือ ${it.days_remaining} วัน</div>
@@ -3097,16 +3106,16 @@ def make_handler(state: MobileAppState):
                     self._send_bytes(mf_file.read_bytes(), "application/json; charset=utf-8")
                 else:
                     self._send_json({
-                        "versionCode": 8,
-                        "versionName": "1.5.2",
+                        "versionCode": 9,
+                        "versionName": "1.5.3",
                         "downloadUrl": "/api/download-apk",
-                        "notes": "PhotoOrganizerAI v1.5.2",
+                        "notes": "PhotoOrganizerAI v1.5.3",
                     })
                 return
             if path == "/api/update/status":
                 self._send_json({
-                    "current_version_code": 8,
-                    "current_version_name": "1.5.2",
+                    "current_version_code": 9,
+                    "current_version_name": "1.5.3",
                     "can_install_packages": False,
                     "source_url": "https://api.github.com/repos/kaew957/PhotoOrganizerAI/releases/latest",
                     "has_token": False,

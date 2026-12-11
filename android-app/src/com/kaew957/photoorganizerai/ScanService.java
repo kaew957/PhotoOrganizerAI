@@ -278,6 +278,7 @@ public class ScanService extends Service {
 
             int contentLength = 0;
             String reqPin = "";
+            String cookiePin = "";
             String headerLine;
             while ((headerLine = readLine(in)) != null && !headerLine.isEmpty()) {
                 int colon = headerLine.indexOf(':');
@@ -288,6 +289,13 @@ public class ScanService extends Service {
                         try { contentLength = Integer.parseInt(v); } catch (Exception ignored) {}
                     } else if ("x-app-pin".equals(k)) {
                         reqPin = v;
+                    } else if ("cookie".equals(k)) {
+                        for (String part : v.split(";")) {
+                            String kv = part.trim();
+                            if (kv.startsWith("photoai_pin=")) {
+                                cookiePin = kv.substring("photoai_pin=".length()).trim();
+                            }
+                        }
                     }
                 }
             }
@@ -302,6 +310,9 @@ public class ScanService extends Service {
             Map<String, String> qs = parseQuery(query);
             if (reqPin.isEmpty() && qs.containsKey("pin")) {
                 reqPin = qs.get("pin");
+            }
+            if (reqPin.isEmpty() && !cookiePin.isEmpty()) {
+                reqPin = cookiePin;
             }
 
             // Require 6-digit PIN for remote devices (iPhone/iPad/PC/Mac) on /api/* endpoints; local WebView (127.0.0.1) bypasses PIN
@@ -357,7 +368,11 @@ public class ScanService extends Service {
 
     private void handleGet(String path, Map<String, String> qs, OutputStream out) throws Exception {
         if ("/".equals(path) || "/index.html".equals(path)) {
-            sendBytes(out, 200, "text/html; charset=utf-8", cachedIndexHtml, "no-store");
+            String extraHeaders = null;
+            if (lanPin.equals(qs.get("pin"))) {
+                extraHeaders = "Set-Cookie: photoai_pin=" + lanPin + "; Path=/; SameSite=Lax\r\n";
+            }
+            sendBytes(out, 200, "text/html; charset=utf-8", cachedIndexHtml, "no-store", extraHeaders);
             return;
         }
         if ("/apple-touch-icon.png".equals(path)) {
@@ -669,12 +684,17 @@ public class ScanService extends Service {
     }
 
     private static void sendBytes(OutputStream out, int code, String contentType, byte[] data, String cacheControl) throws IOException {
+        sendBytes(out, code, contentType, data, cacheControl, null);
+    }
+
+    private static void sendBytes(OutputStream out, int code, String contentType, byte[] data, String cacheControl, String extraHeaders) throws IOException {
         String reason = (code == 200) ? "OK" : (code == 400 ? "Bad Request" : (code == 401 ? "Unauthorized" : (code == 404 ? "Not Found" : "Error")));
         String headers =
             "HTTP/1.1 " + code + " " + reason + "\r\n" +
             "Content-Type: " + contentType + "\r\n" +
             "Content-Length: " + data.length + "\r\n" +
             "Cache-Control: " + cacheControl + "\r\n" +
+            (extraHeaders != null ? extraHeaders : "") +
             "Connection: close\r\n\r\n";
         out.write(headers.getBytes(StandardCharsets.US_ASCII));
         out.write(data);
