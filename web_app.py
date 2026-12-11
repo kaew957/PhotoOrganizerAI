@@ -1332,6 +1332,13 @@ MOBILE_HTML = r"""<!doctype html>
 <div class="toast" id="toast"></div>
 
 <main>
+  <div id="bulkProgressBanner" style="display:none;background:linear-gradient(135deg,rgba(239,68,68,0.18),rgba(245,158,11,0.16));border:1px solid rgba(248,113,113,0.5);border-radius:14px;padding:10px 12px;margin-bottom:12px;">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
+      <div style="font-size:0.82rem;font-weight:700;color:#fecaca;" id="bulkProgressText">🗑 กำลังลบไฟล์...</div>
+      <div style="font-size:0.76rem;font-weight:700;color:#fde68a;" id="bulkProgressPct">0%</div>
+    </div>
+    <div class="prog-track" style="margin:0;height:8px;"><div class="prog-fill" id="bulkProgressFill" style="background:linear-gradient(90deg,#f59e0b,#ef4444);"></div></div>
+  </div>
   <div id="appUpdateBanner" style="display:none;background:linear-gradient(135deg,rgba(34,197,94,0.18),rgba(59,130,246,0.18));border:1px solid rgba(34,197,94,0.5);border-radius:14px;padding:10px 12px;margin-bottom:12px;">
     <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
       <div style="font-size:0.82rem;font-weight:700;color:#bbf7d0;" id="appUpdateBannerText">🎉 พบอัปเดตเวอร์ชันใหม่!</div>
@@ -1618,8 +1625,8 @@ MOBILE_HTML = r"""<!doctype html>
     <span id="selBytes">0 B</span>
   </div>
   <div class="btn-row" style="margin-top:0;">
-    <button class="btn btn-amber" style="padding:10px;font-size:0.82rem;" onclick="doGalAction('trash')">🗑 ลงถังขยะ 30 วัน</button>
-    <button class="btn btn-danger" style="padding:10px;font-size:0.82rem;" onclick="doGalAction('delete')">❌ ลบถาวร</button>
+    <button id="btnGalTrash" class="btn btn-amber" style="padding:10px;font-size:0.82rem;" onclick="doGalAction('trash')">🗑 ลงถังขยะ 30 วัน</button>
+    <button id="btnGalDelete" class="btn btn-danger" style="padding:10px;font-size:0.82rem;" onclick="doGalAction('delete')">❌ ลบถาวร</button>
   </div>
   <button id="btnIosDelete" class="btn btn-primary" style="display:none;width:100%;margin-top:8px;padding:10px;font-size:0.82rem;background:linear-gradient(135deg,#0ea5e9,#6366f1);" onclick="openIosDeleteModal()">🍎 ลบออกจากไลบรารี iPhone (Shortcuts)</button>
 </div>
@@ -1668,7 +1675,7 @@ MOBILE_HTML = r"""<!doctype html>
     <div class="card" id="instPlatformCard" style="margin-bottom:10px;"></div>
   </div>
   <div class="modal-foot">
-    <span style="font-size:0.75rem;color:var(--muted);" id="instFooterVer">v1.6.0 • Universal Multi-Platform</span>
+    <span style="font-size:0.75rem;color:var(--muted);" id="instFooterVer">v1.6.1 • Universal Multi-Platform</span>
     <button class="btn btn-primary" style="width:auto;padding:9px 18px;" onclick="closeInstallModal()" id="instCloseBtn">ปิด</button>
   </div>
 </div>
@@ -1816,6 +1823,9 @@ let zoomIndex = 0;
 let browserCurPath = '';
 let lastRunState = 'idle';
 let pollFailCount = 0;
+let pollInFlight = false;
+let bulkOpActive = false;
+let lastBulkDoneId = -1;
 let folderResumeInfo = null;
 let latestSessionInfo = null;
 let loadedSessionId = null;
@@ -2777,6 +2787,8 @@ function renderCatChips(counts) {
 }
 
 async function pollStatus() {
+  if (pollInFlight) return;
+  pollInFlight = true;
   try {
     const s = await api('/api/status');
     pollFailCount = 0;
@@ -2784,6 +2796,34 @@ async function pollStatus() {
     const pill = document.getElementById('runStatePill');
     const stateLabel = {idle:'พร้อม', running:'กำลังสแกน...', paused:'หยุดชั่วคราว', stopping:'กำลังหยุด...'}[s.run_state] || s.run_state;
     pill.textContent = stateLabel;
+
+    // Live non-blocking background bulk delete / empty trash progress
+    const bo = s.bulk_op || null;
+    const bBanner = document.getElementById('bulkProgressBanner');
+    if (bo && bBanner) {
+      bulkOpActive = !!bo.active;
+      const bTr = document.getElementById('btnGalTrash');
+      const bDel = document.getElementById('btnGalDelete');
+      if (bTr) bTr.disabled = bulkOpActive;
+      if (bDel) bDel.disabled = bulkOpActive;
+      if (bo.active) {
+        const pct = bo.total > 0 ? Math.min(100, Math.round((bo.processed / bo.total) * 100)) : 0;
+        bBanner.style.display = 'block';
+        document.getElementById('bulkProgressText').textContent = '🗑 ' + (bo.message || 'กำลังลบไฟล์...');
+        document.getElementById('bulkProgressPct').textContent = pct + '%';
+        document.getElementById('bulkProgressFill').style.width = pct + '%';
+      } else {
+        bBanner.style.display = 'none';
+      }
+      if (lastBulkDoneId === -1) {
+        lastBulkDoneId = bo.done_id || 0;
+      } else if ((bo.done_id || 0) > lastBulkDoneId) {
+        lastBulkDoneId = bo.done_id;
+        if (bo.done_message) toast(bo.done_message);
+        if (currentView === 'gallery') loadGallery();
+        if (currentView === 'trash') loadTrash();
+      }
+    }
 
     document.getElementById('progFill').style.width = Math.round((s.progress || 0) * 100) + '%';
     document.getElementById('statusTxt').textContent = s.status_message;
@@ -2837,6 +2877,8 @@ async function pollStatus() {
       document.getElementById('runStatePill').textContent = 'ขาดการเชื่อมต่อ...';
       document.getElementById('statusTxt').textContent = 'กำลังเชื่อมต่อเซิร์ฟเวอร์ใหม่... (ข้อมูลที่สแกนไปแล้วถูกบันทึกไว้ใน cache.db แล้ว)';
     }
+  } finally {
+    pollInFlight = false;
   }
 }
 
@@ -3090,19 +3132,39 @@ function stepGalPage(delta) {
 }
 
 async function doGalAction(action) {
+  if (bulkOpActive) {
+    toast('กำลังลบไฟล์ชุดก่อนหน้าอยู่ กรุณารอสักครู่...');
+    return;
+  }
   if (action === 'delete') {
     const msg = galHasImported
       ? 'หมายเหตุ: ปุ่มนี้จะลบเฉพาะไฟล์สำเนาบนเครื่อง Android เท่านั้น (ถ้าต้องการลบรูปต้นฉบับออกจาก iPhone ให้กดปุ่ม "🍎 ลบออกจากไลบรารี iPhone" ด้านล่าง)\n\nยืนยันลบไฟล์สำเนาที่เลือกแบบถาวรหรือไม่?'
       : 'ยืนยันลบไฟล์ที่เลือกแบบถาวร? (ไม่สามารถกู้คืนได้)';
     if (!confirm(msg)) return;
   }
-  const r = await api('/api/gallery/action', {
-    method: 'POST', headers: {'Content-Type':'application/json'},
-    body: JSON.stringify({category: activeCat, action})
-  });
-  toast(r.message || 'ดำเนินการแล้ว');
-  loadGallery();
-  pollStatus();
+  const bTr = document.getElementById('btnGalTrash');
+  const bDel = document.getElementById('btnGalDelete');
+  if (bTr) bTr.disabled = true;
+  if (bDel) bDel.disabled = true;
+  try {
+    const r = await api('/api/gallery/action', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({category: activeCat, action})
+    });
+    toast(r.message || 'ดำเนินการแล้ว');
+    if (r && r.async) {
+      bulkOpActive = true;
+      pollStatus();
+    } else {
+      loadGallery();
+      pollStatus();
+    }
+  } finally {
+    if (!bulkOpActive) {
+      if (bTr) bTr.disabled = false;
+      if (bDel) bDel.disabled = false;
+    }
+  }
 }
 
 async function openIosDeleteModal() {
@@ -3524,16 +3586,16 @@ def make_handler(state: MobileAppState):
                     self._send_bytes(mf_file.read_bytes(), "application/json; charset=utf-8")
                 else:
                     self._send_json({
-                        "versionCode": 12,
-                        "versionName": "1.6.0",
+                        "versionCode": 13,
+                        "versionName": "1.6.1",
                         "downloadUrl": "/api/download-apk",
-                        "notes": "PhotoOrganizerAI v1.6.0",
+                        "notes": "PhotoOrganizerAI v1.6.1",
                     })
                 return
             if path == "/api/update/status":
                 self._send_json({
-                    "current_version_code": 12,
-                    "current_version_name": "1.6.0",
+                    "current_version_code": 13,
+                    "current_version_name": "1.6.1",
                     "can_install_packages": False,
                     "source_url": "https://api.github.com/repos/kaew957/PhotoOrganizerAI/releases/latest",
                     "has_token": False,

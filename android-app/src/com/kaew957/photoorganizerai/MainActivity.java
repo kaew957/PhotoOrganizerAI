@@ -21,6 +21,7 @@ import android.provider.Settings;
 import android.view.ViewGroup;
 import android.webkit.JavascriptInterface;
 import android.webkit.JsResult;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
@@ -139,6 +140,21 @@ public class MainActivity extends Activity {
             startService(svc);
         }
 
+        initWebView();
+        requestRequiredPermissions();
+        loadAppWhenReady(0);
+        handleShareIntent(getIntent());
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private void initWebView() {
+        if (webView != null) {
+            try {
+                ViewGroup parent = (ViewGroup) webView.getParent();
+                if (parent != null) parent.removeView(webView);
+                webView.destroy();
+            } catch (Exception ignored) {}
+        }
         webView = new WebView(this);
         webView.setBackgroundColor(Color.parseColor("#090d16"));
         webView.setLayoutParams(new ViewGroup.LayoutParams(
@@ -154,7 +170,21 @@ public class MainActivity extends Activity {
         settings.setUseWideViewPort(true);
         webView.addJavascriptInterface(new AndroidJsBridge(), "AndroidBridge");
 
-        webView.setWebViewClient(new WebViewClient());
+        webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                // Auto-recover from Android WebView renderer OOM/crash instead of showing a blank white screen
+                handler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        pageLoaded = false;
+                        initWebView();
+                        loadAppWhenReady(0);
+                    }
+                });
+                return true;
+            }
+        });
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
             public boolean onShowFileChooser(WebView webView, ValueCallback<Uri[]> filePathCallback, FileChooserParams fileChooserParams) {
@@ -222,9 +252,6 @@ public class MainActivity extends Activity {
         });
 
         setContentView(webView);
-        requestRequiredPermissions();
-        loadAppWhenReady(0);
-        handleShareIntent(getIntent());
     }
 
     @Override

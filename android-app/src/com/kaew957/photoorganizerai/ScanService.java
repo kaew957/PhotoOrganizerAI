@@ -189,7 +189,7 @@ public class ScanService extends Service {
         stopHttpServerOnly();
         running = true;
         if (pool == null || pool.isShutdown()) {
-            pool = Executors.newFixedThreadPool(8);
+            pool = Executors.newFixedThreadPool(16);
         }
         final String bindHost = lanEnabled ? "0.0.0.0" : "127.0.0.1";
         acceptThread = new Thread(new Runnable() {

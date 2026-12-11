@@ -537,6 +537,71 @@ public class CacheDb extends SQLiteOpenHelper {
         }
     }
 
+    public static class TrashInsert {
+        public String filename;
+        public String originalPath;
+        public String trashPath;
+        public String category;
+        public long fileSize;
+        public long expiresAtMs;
+    }
+
+    public void commitRemovalBatch(List<String> removedPaths, String newCategory, List<TrashInsert> trashInserts) {
+        if ((removedPaths == null || removedPaths.isEmpty()) && (trashInserts == null || trashInserts.isEmpty())) {
+            return;
+        }
+        synchronized (lock) {
+            SQLiteDatabase db = getWritableDatabase();
+            db.beginTransaction();
+            try {
+                String now = nowIso();
+                if (trashInserts != null) {
+                    for (TrashInsert t : trashInserts) {
+                        ContentValues cv = new ContentValues();
+                        cv.put("original_filename", t.filename);
+                        cv.put("original_path", t.originalPath);
+                        cv.put("trash_path", t.trashPath);
+                        cv.put("category", t.category == null ? "" : t.category);
+                        cv.put("file_size", t.fileSize);
+                        cv.put("trashed_at", now);
+                        cv.put("expires_at_ms", t.expiresAtMs);
+                        cv.put("status", "trashed");
+                        db.insert("trash_items", null, cv);
+                    }
+                }
+                if (removedPaths != null) {
+                    ContentValues cv = new ContentValues();
+                    cv.put("category", newCategory);
+                    for (String p : removedPaths) {
+                        db.update("scan_session_files", cv, "original_path=?", new String[]{p});
+                        db.delete("photo_cache", "file_path=?", new String[]{p});
+                    }
+                }
+                db.setTransactionSuccessful();
+            } finally {
+                db.endTransaction();
+            }
+        }
+    }
+
+    public void updateTrashStatusBatch(List<Long> trashIds, String status) {
+        if (trashIds == null || trashIds.isEmpty()) return;
+        synchronized (lock) {
+            SQLiteDatabase db = getWritableDatabase();
+            db.beginTransaction();
+            try {
+                ContentValues cv = new ContentValues();
+                cv.put("status", status);
+                for (Long id : trashIds) {
+                    db.update("trash_items", cv, "trash_id=?", new String[]{String.valueOf(id)});
+                }
+                db.setTransactionSuccessful();
+            } finally {
+                db.endTransaction();
+            }
+        }
+    }
+
     public long insertTrashItem(String filename, String originalPath, String trashPath,
                                 String category, long fileSize, long expiresAtMs) {
         synchronized (lock) {

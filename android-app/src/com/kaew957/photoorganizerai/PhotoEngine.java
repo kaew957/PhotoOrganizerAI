@@ -125,6 +125,14 @@ public class PhotoEngine {
 
     private int cntBest = 0, cntSet = 0, cntDup = 0, cntBlur = 0;
 
+    // Non-blocking background bulk delete/trash progress
+    private volatile boolean bulkActive = false;
+    private volatile int bulkProcessed = 0;
+    private volatile int bulkTotal = 0;
+    private volatile String bulkMessage = "";
+    private volatile long bulkDoneId = 0;
+    private volatile String bulkDoneMessage = "";
+
     private final Map<String, LinkedHashMap<String, PhotoItem>> galleryItems = new HashMap<>();
     private final Map<String, Set<String>> checkedKeys = new HashMap<>();
 
@@ -637,6 +645,15 @@ public class PhotoEngine {
             out.put("gallery_counts", gCounts);
             out.put("checked_counts", cCounts);
             out.put("trash_summary", buildTrashSummaryJson());
+
+            JSONObject bulk = new JSONObject();
+            bulk.put("active", bulkActive);
+            bulk.put("processed", bulkProcessed);
+            bulk.put("total", bulkTotal);
+            bulk.put("message", bulkMessage);
+            bulk.put("done_id", bulkDoneId);
+            bulk.put("done_message", bulkDoneMessage);
+            out.put("bulk_op", bulk);
 
             List<CacheDb.SessionInfo> latest = db.listScanSessions("", 1);
             if (!latest.isEmpty()) {
@@ -1728,9 +1745,17 @@ public class PhotoEngine {
         }
     }
 
-    public JSONObject performGalleryAction(String category, String action) throws Exception {
-        JSONObject resp = new JSONObject();
+    public JSONObject performGalleryAction(final String category, final String action) throws Exception {
+        final JSONObject resp = new JSONObject();
+        final List<PhotoItem> snapshot = new ArrayList<>();
+        final String outputSnapshot;
+
         synchronized (stateLock) {
+            if (bulkActive) {
+                resp.put("ok", false);
+                resp.put("message", "กำลังดำเนินการลบ/ย้ายไฟล์ชุดก่อนหน้าอยู่ (" + bulkProcessed + "/" + bulkTotal + ") กรุณารอสักครู่");
+                return resp;
+            }
             if (!galleryItems.containsKey(category)) {
                 resp.put("ok", false);
                 resp.put("message", "หมวดหมู่ไม่ถูกต้อง");
@@ -1738,82 +1763,166 @@ public class PhotoEngine {
             }
             LinkedHashMap<String, PhotoItem> map = galleryItems.get(category);
             Set<String> set = checkedKeys.get(category);
-            List<String> keys = new ArrayList<>(set);
-            if (keys.isEmpty()) {
+            for (String k : set) {
+                PhotoItem rec = map.get(k);
+                if (rec != null) snapshot.add(rec);
+            }
+            if (snapshot.isEmpty()) {
                 resp.put("ok", false);
                 resp.put("message", "ยังไม่ได้เลือกรูปภาพ");
                 return resp;
             }
+            outputSnapshot = currentOutputDir;
+            bulkActive = true;
+            bulkProcessed = 0;
+            bulkTotal = snapshot.size();
+            bulkMessage = ("trash".equals(action) ? "กำลังย้ายลงถังขยะ" : "กำลังลบถาวร") + " (0/" + snapshot.size() + ")...";
+        }
 
-            int okCount = 0;
-            int extraCopiesCleaned = 0;
-            long totalBytes = 0;
-            long expiresAtMs = System.currentTimeMillis() + TRASH_RETENTION_MS;
-            String tsPrefix = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
+        // Small batches (<= 20): execute immediately outside stateLock (<50ms) so UI updates instantly.
+        // Large batches (> 20): run on background thread so HTTP/WebView NEVER freezes or times out!
+        if (snapshot.size() <= 20) {
+            return executeBulkGalleryAction(snapshot, action, outputSnapshot);
+        }
 
-            // Collect all known organized output roots so deleting removes copies across ALL output subfolders
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    executeBulkGalleryAction(snapshot, action, outputSnapshot);
+                } catch (Exception e) {
+                    bulkDoneMessage = "เกิดข้อผิดพลาดระหว่างลบไฟล์: " + e.getMessage();
+                    bulkDoneId++;
+                    bulkActive = false;
+                }
+            }
+        }, "BulkDeleteWorker");
+        t.start();
+
+        String verb = "trash".equals(action) ? "กำลังย้ายลงถังขยะ 30 วัน" : "กำลังลบถาวร";
+        resp.put("ok", true);
+        resp.put("async", true);
+        resp.put("total", snapshot.size());
+        resp.put("message", verb + " " + snapshot.size() + " ไฟล์ในเบื้องหลัง...");
+        return resp;
+    }
+
+    private JSONObject executeBulkGalleryAction(List<PhotoItem> items, String action, String outputSnapshot) throws Exception {
+        int okCount = 0;
+        int extraCopiesCleaned = 0;
+        long totalBytes = 0;
+        long expiresAtMs = System.currentTimeMillis() + TRASH_RETENTION_MS;
+        String tsPrefix = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
+        String verb = "trash".equals(action) ? "ย้ายลงถังขยะ 30 วัน" : "ลบถาวร";
+        String dbCat = "trash".equals(action) ? "Trashed" : "Deleted";
+
+        try {
+            // 1. Collect all output roots and build ONE single-pass O(M) index (never O(N*M)!)
             LinkedHashSet<String> outputRoots = new LinkedHashSet<>();
-            if (currentOutputDir != null && !currentOutputDir.isEmpty()) outputRoots.add(currentOutputDir);
+            if (outputSnapshot != null && !outputSnapshot.isEmpty()) outputRoots.add(outputSnapshot);
             outputRoots.add(new File(Environment.getExternalStorageDirectory(), "Documents/PhotoOrganizerAI_Output").getAbsolutePath());
             for (String od : db.getDistinctOutputFolders()) {
                 if (od != null && !od.isEmpty()) outputRoots.add(od);
             }
+            Map<String, List<File>> subfolderIndex = buildOutputSubfolderIndex(outputRoots);
 
-            for (int idx = 0; idx < keys.size(); idx++) {
-                String k = keys.get(idx);
-                PhotoItem rec = map.get(k);
-                if (rec == null) continue;
+            List<String> chunkRemovedKeys = new ArrayList<>(64);
+            List<String> chunkDbPaths = new ArrayList<>(64);
+            List<CacheDb.TrashInsert> chunkTrash = new ArrayList<>(64);
+
+            int total = items.size();
+            for (int idx = 0; idx < total; idx++) {
+                PhotoItem rec = items.get(idx);
                 File orig = new File(rec.path);
                 File dest = (rec.destinationPath != null && !rec.destinationPath.isEmpty()) ? new File(rec.destinationPath) : null;
                 File primary = orig.isFile() ? orig : ((dest != null && dest.isFile()) ? dest : null);
+
                 if (primary == null) {
-                    int c = purgeOutputSubfolderCopies(rec.filename, rec.fileSize, outputRoots, null);
-                    extraCopiesCleaned += c;
-                    removeKeyFromAllCategories(k);
-                    continue;
-                }
-                long sz = primary.length();
-                try {
-                    if ("trash".equals(action)) {
-                        File tDest = uniqueFile(trashDir, tsPrefix + "_" + idx + "_" + primary.getName());
-                        moveFile(primary, tDest);
-                        if (dest != null && dest.isFile() && !dest.getAbsolutePath().equals(primary.getAbsolutePath())) {
-                            if (dest.delete()) extraCopiesCleaned++;
-                        }
-                        extraCopiesCleaned += purgeOutputSubfolderCopies(rec.filename, sz, outputRoots, tDest.getAbsolutePath());
-                        db.insertTrashItem(rec.filename, rec.path, tDest.getAbsolutePath(), rec.category, sz, expiresAtMs);
-                        db.markFileRemoved(rec.path, "Trashed");
-                        okCount++;
-                        totalBytes += sz;
-                        removeKeyFromAllCategories(k);
-                    } else if ("delete".equals(action)) {
-                        if (primary.delete()) {
+                    extraCopiesCleaned += purgeIndexedCopies(rec.filename, rec.fileSize, subfolderIndex, null);
+                    chunkRemovedKeys.add(rec.path);
+                } else {
+                    long sz = primary.length();
+                    try {
+                        if ("trash".equals(action)) {
+                            File tDest = uniqueFile(trashDir, tsPrefix + "_" + idx + "_" + primary.getName());
+                            moveFile(primary, tDest);
                             if (dest != null && dest.isFile() && !dest.getAbsolutePath().equals(primary.getAbsolutePath())) {
                                 if (dest.delete()) extraCopiesCleaned++;
                             }
-                            extraCopiesCleaned += purgeOutputSubfolderCopies(rec.filename, sz, outputRoots, null);
-                            db.markFileRemoved(rec.path, "Deleted");
+                            extraCopiesCleaned += purgeIndexedCopies(rec.filename, sz, subfolderIndex, tDest.getAbsolutePath());
+                            CacheDb.TrashInsert ti = new CacheDb.TrashInsert();
+                            ti.filename = rec.filename;
+                            ti.originalPath = rec.path;
+                            ti.trashPath = tDest.getAbsolutePath();
+                            ti.category = rec.category;
+                            ti.fileSize = sz;
+                            ti.expiresAtMs = expiresAtMs;
+                            chunkTrash.add(ti);
+                            chunkDbPaths.add(rec.path);
+                            chunkRemovedKeys.add(rec.path);
                             okCount++;
                             totalBytes += sz;
-                            removeKeyFromAllCategories(k);
+                        } else if ("delete".equals(action)) {
+                            if (primary.delete()) {
+                                if (dest != null && dest.isFile() && !dest.getAbsolutePath().equals(primary.getAbsolutePath())) {
+                                    if (dest.delete()) extraCopiesCleaned++;
+                                }
+                                extraCopiesCleaned += purgeIndexedCopies(rec.filename, sz, subfolderIndex, null);
+                                chunkDbPaths.add(rec.path);
+                                chunkRemovedKeys.add(rec.path);
+                                okCount++;
+                                totalBytes += sz;
+                            }
                         }
-                    }
-                } catch (Exception ignored) {}
-            }
-            cleanupEmptySetSubfolders(outputRoots);
-            cntBlur = galleryItems.get(CAT_BLUR).size();
-            cntDup = galleryItems.get(CAT_DUP).size();
-            cntSet = galleryItems.get(CAT_SET).size();
-            cntBest = galleryItems.get(CAT_BEST).size();
+                    } catch (Exception ignored) {}
+                }
 
-            String verb = "trash".equals(action) ? "ย้ายลงถังขยะ 30 วัน" : "ลบถาวร";
+                bulkProcessed = idx + 1;
+                if ((idx + 1) % 15 == 0 || idx == total - 1) {
+                    bulkMessage = verb + " (" + (idx + 1) + "/" + total + ")...";
+                    if (total > 20) {
+                        notifyService(bulkMessage, (double) (idx + 1) / Math.max(1, total), true);
+                    }
+                }
+
+                // Commit SQLite & prune memory state in batches of 50 (single fast transaction!)
+                if (chunkRemovedKeys.size() >= 50 || idx == total - 1) {
+                    db.commitRemovalBatch(chunkDbPaths, dbCat, chunkTrash);
+                    synchronized (stateLock) {
+                        for (String rk : chunkRemovedKeys) {
+                            removeKeyFromAllCategories(rk);
+                        }
+                        cntBlur = galleryItems.get(CAT_BLUR).size();
+                        cntDup = galleryItems.get(CAT_DUP).size();
+                        cntSet = galleryItems.get(CAT_SET).size();
+                        cntBest = galleryItems.get(CAT_BEST).size();
+                    }
+                    chunkRemovedKeys.clear();
+                    chunkDbPaths.clear();
+                    chunkTrash.clear();
+                }
+            }
+
+            cleanupEmptySetSubfolders(outputRoots);
+
             String extraMsg = extraCopiesCleaned > 0 ? (" • ลบสำเนาในโฟลเดอร์ย่อยอื่นอีก " + extraCopiesCleaned + " ไฟล์") : "";
+            String finalMsg = verb + "สำเร็จ " + okCount + " ไฟล์ (" + formatBytes(totalBytes) + ")" + extraMsg;
+            if (total > 20) {
+                notifyService(finalMsg, 1.0, false);
+            }
+
+            JSONObject resp = new JSONObject();
             resp.put("ok", true);
+            resp.put("async", false);
             resp.put("succeeded", okCount);
             resp.put("extra_copies_cleaned", extraCopiesCleaned);
             resp.put("bytes_fmt", formatBytes(totalBytes));
-            resp.put("message", verb + "สำเร็จ " + okCount + " ไฟล์ (" + formatBytes(totalBytes) + ")" + extraMsg);
+            resp.put("message", finalMsg);
+            bulkDoneMessage = finalMsg;
+            bulkDoneId++;
             return resp;
+        } finally {
+            bulkActive = false;
         }
     }
 
@@ -1824,49 +1933,88 @@ public class PhotoEngine {
         }
     }
 
-    private static int purgeOutputSubfolderCopies(String filename, long expectedSize, Set<String> outputRoots, String excludePath) {
-        if (filename == null || filename.isEmpty() || outputRoots == null) return 0;
-        int dot = filename.lastIndexOf('.');
-        String stem = (dot > 0) ? filename.substring(0, dot) : filename;
-        String ext = (dot > 0) ? filename.substring(dot).toLowerCase(Locale.US) : "";
-        int removed = 0;
+    private static Map<String, List<File>> buildOutputSubfolderIndex(Set<String> outputRoots) {
+        Map<String, List<File>> index = new HashMap<>();
+        if (outputRoots == null) return index;
         for (String rootStr : outputRoots) {
             File root = new File(rootStr);
             if (!root.isDirectory()) continue;
             for (String cat : ALL_CATS) {
                 File catDir = new File(root, cat);
                 if (catDir.isDirectory()) {
-                    removed += deleteMatchingCopiesRecursive(catDir, filename, stem, ext, expectedSize, excludePath);
+                    indexDirRecursive(catDir, index);
                 }
             }
         }
-        return removed;
+        return index;
     }
 
-    private static int deleteMatchingCopiesRecursive(File dir, String exactName, String stem, String ext, long expectedSize, String excludePath) {
+    private static void indexDirRecursive(File dir, Map<String, List<File>> index) {
         File[] children = dir.listFiles();
-        if (children == null) return 0;
-        int removed = 0;
+        if (children == null) return;
         for (File f : children) {
             if (f.isDirectory()) {
-                removed += deleteMatchingCopiesRecursive(f, exactName, stem, ext, expectedSize, excludePath);
+                indexDirRecursive(f, index);
             } else if (f.isFile()) {
-                if (excludePath != null && excludePath.equals(f.getAbsolutePath())) continue;
                 String fn = f.getName();
-                boolean exact = fn.equalsIgnoreCase(exactName);
-                boolean suffixed = false;
-                if (!exact && !ext.isEmpty() && fn.toLowerCase(Locale.US).endsWith(ext)) {
-                    String fStem = fn.substring(0, fn.length() - ext.length());
-                    if (fStem.toLowerCase(Locale.US).startsWith(stem.toLowerCase(Locale.US) + "_")) {
-                        String tail = fStem.substring(stem.length() + 1);
-                        if (!tail.isEmpty() && tail.matches("\\d+")) {
-                            suffixed = (expectedSize <= 0 || f.length() == expectedSize);
-                        }
+                int dot = fn.lastIndexOf('.');
+                String stemL = ((dot > 0) ? fn.substring(0, dot) : fn).toLowerCase(Locale.US);
+                addIndexEntry(index, stemL, f);
+                int us = stemL.lastIndexOf('_');
+                if (us > 0 && us < stemL.length() - 1) {
+                    String tail = stemL.substring(us + 1);
+                    if (isAllDigits(tail)) {
+                        String baseL = stemL.substring(0, us);
+                        if (!baseL.equals(stemL)) addIndexEntry(index, baseL, f);
                     }
                 }
-                if ((exact || suffixed) && f.delete()) {
-                    removed++;
+            }
+        }
+    }
+
+    private static boolean isAllDigits(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < '0' || c > '9') return false;
+        }
+        return !s.isEmpty();
+    }
+
+    private static void addIndexEntry(Map<String, List<File>> index, String key, File f) {
+        List<File> list = index.get(key);
+        if (list == null) {
+            list = new ArrayList<>(2);
+            index.put(key, list);
+        }
+        list.add(f);
+    }
+
+    private static int purgeIndexedCopies(String filename, long expectedSize, Map<String, List<File>> index, String excludePath) {
+        if (filename == null || filename.isEmpty() || index == null || index.isEmpty()) return 0;
+        int dot = filename.lastIndexOf('.');
+        String stem = (dot > 0) ? filename.substring(0, dot) : filename;
+        String stemL = stem.toLowerCase(Locale.US);
+        String ext = (dot > 0) ? filename.substring(dot).toLowerCase(Locale.US) : "";
+        List<File> cands = index.get(stemL);
+        if (cands == null || cands.isEmpty()) return 0;
+        int removed = 0;
+        for (File f : cands) {
+            if (!f.isFile()) continue;
+            if (excludePath != null && excludePath.equals(f.getAbsolutePath())) continue;
+            String fn = f.getName();
+            boolean exact = fn.equalsIgnoreCase(filename);
+            boolean suffixed = false;
+            if (!exact && !ext.isEmpty() && fn.toLowerCase(Locale.US).endsWith(ext)) {
+                String fStemL = fn.substring(0, fn.length() - ext.length()).toLowerCase(Locale.US);
+                if (fStemL.startsWith(stemL + "_")) {
+                    String tail = fStemL.substring(stemL.length() + 1);
+                    if (isAllDigits(tail)) {
+                        suffixed = (expectedSize <= 0 || f.length() == expectedSize);
+                    }
                 }
+            }
+            if ((exact || suffixed) && f.delete()) {
+                removed++;
             }
         }
         return removed;
@@ -1972,23 +2120,77 @@ public class PhotoEngine {
     }
 
     public JSONObject emptyTrash() throws Exception {
-        List<CacheDb.TrashRow> rows = db.getActiveTrashRows();
-        int ok = 0;
-        long bytes = 0;
-        for (CacheDb.TrashRow r : rows) {
-            File f = new File(r.trashPath);
-            if (f.isFile()) {
-                bytes += f.length();
-                f.delete();
-            }
-            db.updateTrashStatus(r.trashId, "purged");
-            ok++;
+        final List<CacheDb.TrashRow> rows = db.getActiveTrashRows();
+        if (rows.size() <= 25) {
+            return executeEmptyTrash(rows);
         }
+        synchronized (stateLock) {
+            if (bulkActive) {
+                JSONObject r = new JSONObject();
+                r.put("ok", false);
+                r.put("message", "กำลังดำเนินการลบไฟล์อื่นอยู่ กรุณารอสักครู่");
+                return r;
+            }
+            bulkActive = true;
+            bulkProcessed = 0;
+            bulkTotal = rows.size();
+            bulkMessage = "กำลังล้างถังขยะ (0/" + rows.size() + ")...";
+        }
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    executeEmptyTrash(rows);
+                } catch (Exception e) {
+                    bulkDoneMessage = "ล้างถังขยะไม่สำเร็จ: " + e.getMessage();
+                    bulkDoneId++;
+                    bulkActive = false;
+                }
+            }
+        }, "EmptyTrashWorker");
+        t.start();
         JSONObject resp = new JSONObject();
         resp.put("ok", true);
-        resp.put("succeeded", ok);
-        resp.put("message", "ล้างถังขยะแล้ว " + ok + " ไฟล์ (" + formatBytes(bytes) + ")");
+        resp.put("async", true);
+        resp.put("total", rows.size());
+        resp.put("message", "กำลังล้างถังขยะ " + rows.size() + " ไฟล์ในเบื้องหลัง...");
         return resp;
+    }
+
+    private JSONObject executeEmptyTrash(List<CacheDb.TrashRow> rows) throws Exception {
+        int ok = 0;
+        long bytes = 0;
+        List<Long> batchIds = new ArrayList<>(64);
+        try {
+            int total = rows.size();
+            for (int i = 0; i < total; i++) {
+                CacheDb.TrashRow r = rows.get(i);
+                File f = new File(r.trashPath);
+                if (f.isFile()) {
+                    bytes += f.length();
+                    f.delete();
+                }
+                batchIds.add(r.trashId);
+                ok++;
+                bulkProcessed = i + 1;
+                if (batchIds.size() >= 50 || i == total - 1) {
+                    db.updateTrashStatusBatch(batchIds, "purged");
+                    batchIds.clear();
+                    bulkMessage = "กำลังล้างถังขยะ (" + (i + 1) + "/" + total + ")...";
+                }
+            }
+            String msg = "ล้างถังขยะแล้ว " + ok + " ไฟล์ (" + formatBytes(bytes) + ")";
+            bulkDoneMessage = msg;
+            bulkDoneId++;
+            JSONObject resp = new JSONObject();
+            resp.put("ok", true);
+            resp.put("async", false);
+            resp.put("succeeded", ok);
+            resp.put("message", msg);
+            return resp;
+        } finally {
+            bulkActive = false;
+        }
     }
 
     public JSONObject getHistoryJson(String query) throws Exception {

@@ -83,23 +83,19 @@ def estimate_records_total_bytes(records: list[PhotoRecord]) -> int:
     return total
 
 
-def _find_output_subfolder_copies(
-    filename: str,
-    expected_size: int,
-    search_roots: Optional[list[Path]],
-    exclude_paths: set[str],
-) -> list[Path]:
-    """Find redundant copies of a photo across organized output category subfolders."""
-    if not search_roots or not filename:
-        return []
-    stem = Path(filename).stem
-    suffix = Path(filename).suffix.lower()
-    matches: list[Path] = []
-    seen: set[str] = set(exclude_paths)
-
+def _build_output_subfolder_index(search_roots: Optional[list[Path]]) -> dict[str, list[Path]]:
+    """Build a single-pass O(M) index of files inside organized output subfolders keyed by lowercase stem."""
+    index: dict[str, list[Path]] = {}
+    if not search_roots:
+        return index
+    seen_roots: set[str] = set()
     for root in search_roots:
         if root is None:
             continue
+        rkey = os.path.normcase(str(root))
+        if rkey in seen_roots:
+            continue
+        seen_roots.add(rkey)
         for cat in config.OUTPUT_FOLDERS:
             cat_dir = root / cat
             if not cat_dir.is_dir():
@@ -107,28 +103,65 @@ def _find_output_subfolder_copies(
             for dirpath, _dirnames, filenames in os.walk(cat_dir):
                 for fn in filenames:
                     cand = Path(dirpath) / fn
-                    try:
-                        norm = os.path.normcase(str(cand.resolve()))
-                    except Exception:
-                        norm = os.path.normcase(str(cand))
-                    if norm in seen:
-                        continue
-                    same_exact = fn.lower() == filename.lower()
-                    same_suffixed = (
-                        cand.suffix.lower() == suffix
-                        and cand.stem.lower().startswith(stem.lower() + "_")
-                        and cand.stem[len(stem) + 1 :].isdigit()
-                    )
-                    if not (same_exact or same_suffixed):
-                        continue
-                    if same_suffixed and expected_size > 0:
-                        try:
-                            if cand.stat().st_size != expected_size:
-                                continue
-                        except OSError:
-                            continue
-                    seen.add(norm)
-                    matches.append(cand)
+                    stem_l = cand.stem.lower()
+                    index.setdefault(stem_l, []).append(cand)
+                    # Also index base stem if suffixed like IMG_1234_1
+                    us = stem_l.rfind("_")
+                    if us > 0 and stem_l[us + 1 :].isdigit():
+                        base_l = stem_l[:us]
+                        if base_l != stem_l:
+                            index.setdefault(base_l, []).append(cand)
+    return index
+
+
+def _find_output_subfolder_copies(
+    filename: str,
+    expected_size: int,
+    search_roots: Optional[list[Path]],
+    exclude_paths: set[str],
+    precomputed_index: Optional[dict[str, list[Path]]] = None,
+) -> list[Path]:
+    """Find redundant copies of a photo across organized output category subfolders in O(1) using precomputed index."""
+    if not filename:
+        return []
+    index = precomputed_index if precomputed_index is not None else _build_output_subfolder_index(search_roots)
+    if not index:
+        return []
+    stem = Path(filename).stem
+    stem_l = stem.lower()
+    suffix = Path(filename).suffix.lower()
+    candidates = index.get(stem_l, [])
+    if not candidates:
+        return []
+    matches: list[Path] = []
+    seen: set[str] = set(exclude_paths)
+
+    for cand in candidates:
+        if not cand.exists():
+            continue
+        fn = cand.name
+        try:
+            norm = os.path.normcase(str(cand.resolve()))
+        except Exception:
+            norm = os.path.normcase(str(cand))
+        if norm in seen:
+            continue
+        same_exact = fn.lower() == filename.lower()
+        same_suffixed = (
+            cand.suffix.lower() == suffix
+            and cand.stem.lower().startswith(stem_l + "_")
+            and cand.stem[len(stem) + 1 :].isdigit()
+        )
+        if not (same_exact or same_suffixed):
+            continue
+        if same_suffixed and expected_size > 0:
+            try:
+                if cand.stat().st_size != expected_size:
+                    continue
+            except OSError:
+                continue
+        seen.add(norm)
+        matches.append(cand)
     return matches
 
 
@@ -180,6 +213,7 @@ class TrashManager:
         ts_prefix = ts_now.strftime("%Y%m%d_%H%M%S")
 
         result = TrashActionResult()
+        subfolder_index = _build_output_subfolder_index(extra_search_roots) if extra_search_roots else {}
         for idx, rec in enumerate(records, start=1):
             primary, extra_copy = _resolve_active_paths(rec)
             if primary is None:
@@ -204,7 +238,7 @@ class TrashManager:
                         os.remove(str(extra_copy))
                     except OSError:
                         pass
-                for stale in _find_output_subfolder_copies(rec.path.name, file_size, extra_search_roots, exclude):
+                for stale in _find_output_subfolder_copies(rec.path.name, file_size, extra_search_roots, exclude, precomputed_index=subfolder_index):
                     try:
                         if stale.exists():
                             os.remove(str(stale))
@@ -239,6 +273,7 @@ class TrashManager:
     ) -> TrashActionResult:
         """Permanently delete selected files from disk using os.remove and update cache.db."""
         result = TrashActionResult()
+        subfolder_index = _build_output_subfolder_index(extra_search_roots) if extra_search_roots else {}
         for rec in records:
             primary, extra_copy = _resolve_active_paths(rec)
             if primary is None:
@@ -263,7 +298,7 @@ class TrashManager:
                         pass
                     freed += extra_copy.stat().st_size
                     os.remove(str(extra_copy))
-                for stale in _find_output_subfolder_copies(rec.path.name, file_size, extra_search_roots, exclude):
+                for stale in _find_output_subfolder_copies(rec.path.name, file_size, extra_search_roots, exclude, precomputed_index=subfolder_index):
                     try:
                         if stale.exists():
                             freed += stale.stat().st_size
