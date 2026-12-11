@@ -1592,7 +1592,7 @@ MOBILE_HTML = r"""<!doctype html>
     <div class="card" id="instPlatformCard" style="margin-bottom:10px;"></div>
   </div>
   <div class="modal-foot">
-    <span style="font-size:0.75rem;color:var(--muted);" id="instFooterVer">v1.5.4 • Universal Multi-Platform</span>
+    <span style="font-size:0.75rem;color:var(--muted);" id="instFooterVer">v1.5.5 • Universal Multi-Platform</span>
     <button class="btn btn-primary" style="width:auto;padding:9px 18px;" onclick="closeInstallModal()" id="instCloseBtn">ปิด</button>
   </div>
 </div>
@@ -1671,23 +1671,53 @@ MOBILE_HTML = r"""<!doctype html>
 
     <textarea id="iosDelNamesBox" readonly rows="4" style="width:100%;background:#0b1220;color:#cbd5e1;border:1px solid var(--border);border-radius:10px;padding:9px;font-family:monospace;font-size:0.76rem;resize:vertical;"></textarea>
 
-    <button class="btn btn-primary" style="margin-top:10px;background:linear-gradient(135deg,#0ea5e9,#6366f1);" onclick="runIosDeleteShortcut()">🚀 สั่งลบใน iPhone ผ่านคำสั่งลัด "PhotoAI Delete"</button>
-    <div class="btn-row" style="margin-top:8px;">
-      <button class="btn btn-soft" style="padding:10px;font-size:0.8rem;" onclick="copyIosDeleteList()">📋 คัดลอกรายชื่อ</button>
-      <button class="btn btn-danger" style="padding:10px;font-size:0.8rem;" onclick="deleteAndroidCopiesToo()">🗑 ลบสำเนาบน Android ด้วย</button>
+    <div class="toggle-row" style="margin-top:10px;background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:10px 12px;">
+      <div class="toggle-text">
+        <div class="t">🗑 ลบสำเนาบนเครื่อง Android พร้อมกันด้วย</div>
+        <div class="d" id="delBothSidesHint">ปิด = ลบเฉพาะใน iPhone (เก็บสำเนาบน Android ไว้ก่อน)</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="chkDelBothSides" onchange="onToggleDelBothSides()"><span class="slider"></span></label>
     </div>
 
+    <button class="btn btn-primary" style="margin-top:10px;background:linear-gradient(135deg,#0ea5e9,#6366f1);" onclick="runIosDeleteShortcut(false)">🚀 สั่งลบใน iPhone ผ่านคำสั่งลัด "PhotoAI Delete"</button>
+    <div class="btn-row" style="margin-top:8px;">
+      <button class="btn btn-amber" style="padding:10px;font-size:0.78rem;" onclick="runIosDeleteShortcut(true)">🧪 ทดสอบลบ 1 รูปแรก</button>
+      <button class="btn btn-soft" style="padding:10px;font-size:0.78rem;" onclick="copyIosDeleteList()">📋 คัดลอกรายชื่อ</button>
+    </div>
+    <button class="btn btn-danger" style="width:100%;margin-top:8px;padding:9px;font-size:0.78rem;" onclick="deleteAndroidCopiesToo()">🗑 ลบเฉพาะสำเนาบน Android ตอนนี้</button>
+
     <details id="iosShortcutGuide" open style="margin-top:14px;background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:12px;">
-      <summary style="cursor:pointer;font-weight:700;font-size:0.85rem;color:#f8fafc;">📖 วิธีตั้งค่าคำสั่งลัด "PhotoAI Delete" (ทำครั้งแรกครั้งเดียว)</summary>
-      <ol style="margin:10px 0 0;padding-left:18px;font-size:0.79rem;color:#cbd5e1;line-height:1.6;">
-        <li>เปิดแอป <b>คำสั่งลัด (Shortcuts)</b> บน iPhone → กด <b>+</b> สร้างใหม่ → ตั้งชื่อว่า <code style="color:#93c5fd;">PhotoAI Delete</code> <span style="color:#fbbf24;">(สะกดตรงตัว)</span></li>
-        <li>เพิ่มคำสั่งที่ 1: <b>แยกข้อความ (Split Text)</b> → ตั้งเป็นแยก <b>ข้อมูลนำเข้าคำสั่งลัด (Shortcut Input)</b> ด้วย <b>บรรทัดใหม่ (New Lines)</b></li>
-        <li>เพิ่มคำสั่งที่ 2: <b>ทำซ้ำกับแต่ละรายการ (Repeat with Each)</b> ใน <b>ข้อความที่แยกแล้ว (Split Text)</b><br>
-          ด้านในลูป เพิ่ม <b>ค้นหารูปภาพ (Find Photos)</b> → กด <i>เพิ่มตัวกรอง</i> เลือก <b>ชื่อ (Name)</b> → <b>คือ (is)</b> → <b>รายการที่ทำซ้ำ (Repeat Item)</b></li>
-        <li>เพิ่มคำสั่งที่ 3 <i>(วางต่อท้าย สิ้นสุดการทำซ้ำ)</i>: <b>ลบรูปภาพ (Delete Photos)</b> → เลือก <b>ผลลัพธ์การทำซ้ำ (Repeat Results)</b></li>
-        <li><span style="color:#fbbf24;">สำคัญ (ถ้าลบหลายรูปพร้อมกัน):</span> ไปที่ <b>การตั้งค่า (Settings) → แอป → คำสั่งลัด (Shortcuts) → ขั้นสูง (Advanced)</b> → เปิด <b>อนุญาตการลบข้อมูลจำนวนมาก (Allow Deleting Large Amounts of Data)</b></li>
-        <li>หลังสั่งลบเสร็จ เข้าแอป <b>รูปภาพ → อัลบั้ม "เพิ่งลบล่าสุด" (Recently Deleted) → เลือก → ลบทั้งหมด</b> เพื่อคืนพื้นที่เมมโมรี iPhone ทันทีครับ</li>
+      <summary style="cursor:pointer;font-weight:700;font-size:0.85rem;color:#f8fafc;">📖 วิธีตั้งค่าคำสั่งลัด "PhotoAI Delete" ให้ลบได้จริง (สำคัญ!)</summary>
+      <div style="margin-top:8px;font-size:0.77rem;color:#fde68a;line-height:1.5;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.3);border-radius:10px;padding:8px 10px;">
+        ⚠️ <b>หากก่อนหน้านี้กดลบแล้วรูปยังอยู่ในแอป Photos:</b> เกิดจาก iOS Shortcuts ไม่รองรับการส่ง <i>ผลลัพธ์การทำซ้ำ (Repeat Results)</i> เข้า <i>ลบรูปภาพ</i> โดยตรง — ให้แก้คำสั่งลัดให้เก็บลงตัวแปร <b>ToDelete</b> ตาม 5 ขั้นตอนนี้ครับ:
+      </div>
+      <ol style="margin:10px 0 0;padding-left:18px;font-size:0.79rem;color:#cbd5e1;line-height:1.65;">
+        <li>เปิดแอป <b>คำสั่งลัด (Shortcuts)</b> บน iPhone → สร้างหรือแก้คำสั่งชื่อ <code style="color:#93c5fd;">PhotoAI Delete</code> <span style="color:#fbbf24;">(สะกดตรงตัว)</span></li>
+        <li><b>บล็อกที่ 1 — แยกข้อความ (Split Text):</b><br>
+          แตะช่องข้อความเลือก <b>ข้อมูลนำเข้าคำสั่งลัด (Shortcut Input)</b> → แยกด้วย <b>บรรทัดใหม่ (New Lines)</b></li>
+        <li><b>บล็อกที่ 2 — ทำซ้ำกับแต่ละรายการ (Repeat with Each)</b> ใน <b>ข้อความที่แยกแล้ว</b> → ด้านในใส่ <b>2 บล็อก</b>:
+          <ul style="margin:4px 0;padding-left:16px;">
+            <li><b>ค้นหารูปภาพ (Find Photos):</b> กด <i>เพิ่มตัวกรอง</i> → เลือก <b>ชื่อ (Name)</b> → <b>เริ่มต้นด้วย (begins with)</b> → <b>รายการที่ทำซ้ำ (Repeat Item)</b></li>
+            <li><b>เพิ่มลงในตัวแปร (Add to Variable):</b> เพิ่ม <b>รูปภาพ (Photos)</b> ลงในตัวแปรชื่อ <code style="color:#86efac;">ToDelete</code></li>
+          </ul>
+        </li>
+        <li><b>บล็อกที่ 3–4 (วางต่อท้าย <i>สิ้นสุดการทำซ้ำ</i>):</b>
+          <ul style="margin:4px 0;padding-left:16px;">
+            <li><i>(แนะนำไว้เช็กว่าเจอรูปจริง)</i> <b>นับจำนวน (Count)</b> ของ <code style="color:#86efac;">ToDelete</code> → <b>แสดงการแจ้งเตือน (Show Alert)</b> ใส่ข้อความ <i>"พบ [จำนวน] รูป"</i></li>
+            <li><b>ลบรูปภาพ (Delete Photos):</b> แตะเลือกตัวแปร <code style="color:#86efac;">ToDelete</code> <span style="color:#fca5a5;">(ห้ามใช้ Repeat Results)</span></li>
+          </ul>
+        </li>
+        <li><b>เช็กสิทธิ์บน iPhone 2 จุด:</b>
+          <ul style="margin:4px 0;padding-left:16px;">
+            <li><b>การตั้งค่า → แอป → คำสั่งลัด → ขั้นสูง</b> → เปิด <b>อนุญาตการลบข้อมูลจำนวนมาก</b> (Allow Deleting Large Amounts of Data)</li>
+            <li><b>การตั้งค่า → ความเป็นส่วนตัวและความปลอดภัย → รูปภาพ → คำสั่งลัด</b> → เลือก <b>เข้าถึงทั้งหมด (Full Access)</b></li>
+          </ul>
+        </li>
+        <li><b>วิธีสำรอง (ถ้า iOS ยังไม่ยอมลบ):</b> เปลี่ยนบล็อกสุดท้ายจาก <i>ลบรูปภาพ</i> เป็น <b>บันทึกลงอัลบั้มรูปภาพ (Save to Photo Album)</b> ลงอัลบั้มชื่อ <i>PhotoAI_Delete</i> แทน แล้วเปิดแอป <b>รูปภาพ → อัลบั้ม PhotoAI_Delete → เลือกทั้งหมด → ลบ</b> ได้ 100% ทุกเวอร์ชัน iOS ครับ!</li>
       </ol>
+      <div style="margin-top:8px;font-size:0.76rem;color:#93c5fd;">
+        💡 หลังลบสำเร็จ อย่าลืมเข้าแอป <b>รูปภาพ → เพิ่งลบล่าสุด (Recently Deleted) → ลบทั้งหมด</b> เพื่อคืนพื้นที่เมมโมรี iPhone ทันที
+      </div>
     </details>
   </div>
 </div>
@@ -2525,8 +2555,28 @@ async function pullFromBt(address, name) {
 }
 
 function copyText(t) {
-  if (navigator.clipboard) navigator.clipboard.writeText(t);
-  toast('คัดลอกแล้ว: ' + t);
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(t).catch(() => fallbackCopyText(t));
+  } else {
+    fallbackCopyText(t);
+  }
+  const preview = t.length > 48 ? t.slice(0, 48) + '...' : t;
+  toast('คัดลอกแล้ว: ' + preview);
+}
+
+function fallbackCopyText(t) {
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = t;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '-9999px';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    document.execCommand('copy');
+    document.body.removeChild(ta);
+  } catch (e) {}
 }
 
 async function toggleLanShare(enabled) {
@@ -2541,7 +2591,7 @@ async function toggleLanShare(enabled) {
 }
 
 async function uploadSelectedFiles(fileList) {
-  const files = Array.from(fileList || []).filter(f => /\.(jpe?g|png|webp)$/i.test(f.name));
+  const files = Array.from(fileList || []).filter(f => /\.(jpe?g|png|webp|heic|heif)$/i.test(f.name));
   if (!files.length) {
     toast('ไม่พบไฟล์รูปภาพ (.jpg, .png, .webp) ที่เลือก');
     return;
@@ -2906,6 +2956,11 @@ async function doGalAction(action) {
 
 async function openIosDeleteModal() {
   document.getElementById('iosDeleteModal').classList.add('open');
+  const chk = document.getElementById('chkDelBothSides');
+  if (chk) {
+    chk.checked = localStorage.getItem('photoai_del_both_sides') === '1';
+    onToggleDelBothSides();
+  }
   document.getElementById('iosDelCountTxt').textContent = 'กำลังดึงรายชื่อไฟล์ที่เลือกทั้งหมด...';
   document.getElementById('iosDelNamesBox').value = '';
   try {
@@ -2915,6 +2970,19 @@ async function openIosDeleteModal() {
     renderIosDeleteBatch();
   } catch (e) {
     document.getElementById('iosDelCountTxt').textContent = 'โหลดรายชื่อไม่สำเร็จ';
+  }
+}
+
+function onToggleDelBothSides() {
+  const chk = document.getElementById('chkDelBothSides');
+  const hint = document.getElementById('delBothSidesHint');
+  const on = !!(chk && chk.checked);
+  localStorage.setItem('photoai_del_both_sides', on ? '1' : '0');
+  if (hint) {
+    hint.textContent = on
+      ? 'เปิด = ลบทั้ง 2 ฝั่ง (ลบสำเนาบน Android + สั่งลบต้นฉบับใน iPhone พร้อมกัน)'
+      : 'ปิด = ลบเฉพาะใน iPhone (เก็บสำเนาบน Android ไว้เป็นแบ็กอัปก่อน)';
+    hint.style.color = on ? '#fca5a5' : 'var(--muted)';
   }
 }
 
@@ -2954,16 +3022,34 @@ function copyIosDeleteList() {
   copyText(txt);
 }
 
-function runIosDeleteShortcut() {
-  const batch = getIosCurrentBatch();
+function runIosDeleteShortcut(testOneOnly = false) {
+  const batch = testOneOnly ? iosDeleteStems.slice(0, 1) : getIosCurrentBatch();
   if (!batch.length) { toast('ยังไม่ได้เลือกรูป'); return; }
   const payload = batch.join('\n');
+  fallbackCopyText(payload);
   if (navigator.clipboard && navigator.clipboard.writeText) {
     navigator.clipboard.writeText(payload).catch(() => {});
   }
+  const delBoth = !testOneOnly && !!(document.getElementById('chkDelBothSides') && document.getElementById('chkDelBothSides').checked);
+  if (delBoth) {
+    const totalBatches = Math.ceil(iosDeleteStems.length / IOS_DELETE_BATCH_SIZE);
+    const okMsg = totalBatches > 1
+      ? `คุณเลือก "ลบทั้ง 2 ฝั่ง" แต่มีหลายชุด (${totalBatches} ชุด) — หากลบสำเนาบน Android ตอนนี้ ชุดที่เหลือจะหายจากรายการ\n\nยืนยันลบสำเนาบน Android ทั้งหมดพร้อมสั่งลบชุดนี้ใน iPhone หรือไม่?`
+      : `ยืนยันลบทั้ง 2 ฝั่ง (ลบสำเนาบน Android + เปิดคำสั่งลัดลบ ${batch.length} รูปใน iPhone)?`;
+    if (!confirm(okMsg)) return;
+    const hdrs = {'Content-Type':'application/json'};
+    if (savedPin) hdrs['X-App-Pin'] = savedPin;
+    fetch('/api/gallery/action', {
+      method: 'POST', headers: hdrs, keepalive: true,
+      body: JSON.stringify({category: activeCat, action: 'delete'})
+    }).then(() => { loadGallery(); pollStatus(); }).catch(() => {});
+    setTimeout(() => { closeIosDeleteModal(); loadGallery(); pollStatus(); }, 900);
+  }
   const url = 'shortcuts://run-shortcut?name=' + encodeURIComponent('PhotoAI Delete')
     + '&input=text&text=' + encodeURIComponent(payload);
-  toast(`กำลังเปิดคำสั่งลัด PhotoAI Delete (${batch.length} รูป)...`);
+  toast(testOneOnly
+    ? `กำลังทดสอบลบรูปแรก (${batch[0]}) ใน PhotoAI Delete...`
+    : `กำลังเปิดคำสั่งลัด PhotoAI Delete (${batch.length} รูป)...`);
   window.location.href = url;
 }
 
@@ -3277,16 +3363,16 @@ def make_handler(state: MobileAppState):
                     self._send_bytes(mf_file.read_bytes(), "application/json; charset=utf-8")
                 else:
                     self._send_json({
-                        "versionCode": 10,
-                        "versionName": "1.5.4",
+                        "versionCode": 11,
+                        "versionName": "1.5.5",
                         "downloadUrl": "/api/download-apk",
-                        "notes": "PhotoOrganizerAI v1.5.4",
+                        "notes": "PhotoOrganizerAI v1.5.5",
                     })
                 return
             if path == "/api/update/status":
                 self._send_json({
-                    "current_version_code": 10,
-                    "current_version_name": "1.5.4",
+                    "current_version_code": 11,
+                    "current_version_name": "1.5.5",
                     "can_install_packages": False,
                     "source_url": "https://api.github.com/repos/kaew957/PhotoOrganizerAI/releases/latest",
                     "has_token": False,

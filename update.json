@@ -1,9 +1,9 @@
 {
-  "versionCode": 10,
-  "versionName": "1.5.4",
+  "versionCode": 11,
+  "versionName": "1.5.5",
   "downloadUrl": "/api/download-apk",
-  "sha256": "d5228f3c8a0ac442be8cc9b55b9284e6b085b060d2d1455b425b7e17125d7275",
-  "sizeBytes": 107356,
-  "publishedAt": "2026-12-11T03:54:55Z",
-  "notes": "PhotoOrganizerAI v1.5.4 (Universal Android 6.0-15+, In-App Auto/Manual Updater, 8-Language Install UI)"
+  "sha256": "a787e04051c00c0c4385990000cd1e600df3ba7d7c3439bafe88824101798918",
+  "sizeBytes": 111452,
+  "publishedAt": "2026-12-11T04:31:40Z",
+  "notes": "PhotoOrganizerAI v1.5.5 (Universal Android 6.0-15+, In-App Auto/Manual Updater, 8-Language Install UI)"
 }
