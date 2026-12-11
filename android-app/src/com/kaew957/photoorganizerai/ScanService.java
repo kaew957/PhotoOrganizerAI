@@ -411,6 +411,11 @@ public class ScanService extends Service {
             sendJson(out, 200, engine.getGalleryJson(cat, page, pageSize));
             return;
         }
+        if ("/api/gallery/checked".equals(path)) {
+            String cat = qs.containsKey("category") ? qs.get("category") : PhotoEngine.CAT_BLUR;
+            sendJson(out, 200, engine.getCheckedFilenamesJson(cat));
+            return;
+        }
         if ("/api/trash".equals(path)) {
             sendJson(out, 200, engine.getTrashJson());
             return;

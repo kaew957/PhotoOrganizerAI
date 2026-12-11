@@ -648,6 +648,7 @@ class MobileAppState:
 
             checked_recs = [items_od[k] for k in checked if k in items_od]
             est_bytes = estimate_records_total_bytes(checked_recs) if checked_recs else 0
+            has_imported = any("PhotoOrganizerAI_Imports" in str(r.path) for r in all_records)
 
             return {
                 "category": category,
@@ -656,10 +657,41 @@ class MobileAppState:
                 "page_size": page_size,
                 "checked_count": len(checked_recs),
                 "checked_bytes_fmt": format_bytes(est_bytes),
+                "has_imported": has_imported,
                 "items": [
                     _record_to_dict(r, checked=(normalize_path_key(r.path) in checked))
                     for r in slice_recs
                 ],
+            }
+
+    def get_checked_filenames_payload(self, category: str) -> dict[str, Any]:
+        with self.lock:
+            if category not in self.gallery_items:
+                category = config.FOLDER_BLURRY_OR_CLOSED_EYES
+            items_od = self.gallery_items[category]
+            checked = self.checked_keys[category]
+            filenames: list[str] = []
+            stems: list[str] = []
+            seen: set[str] = set()
+            has_imported = False
+            for k, rec in items_od.items():
+                if k not in checked:
+                    continue
+                if "PhotoOrganizerAI_Imports" in str(rec.path):
+                    has_imported = True
+                fn = rec.path.name
+                filenames.append(fn)
+                stem = rec.path.stem
+                stem = re.sub(r"^(IMG_E?\d{4,})_\d+$", r"\1", stem)
+                if stem and stem not in seen:
+                    seen.add(stem)
+                    stems.append(stem)
+            return {
+                "category": category,
+                "count": len(filenames),
+                "has_imported": has_imported,
+                "filenames": filenames,
+                "stems": stems,
             }
 
     def toggle_selection(self, category: str, keys: list[str], checked: bool) -> dict[str, Any]:
@@ -1128,7 +1160,7 @@ MOBILE_HTML = r"""<!doctype html>
   }
 
   #view-gallery {
-    padding-bottom: 136px;
+    padding-bottom: 186px;
   }
   .gal-pager {
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -1513,6 +1545,7 @@ MOBILE_HTML = r"""<!doctype html>
     <button class="btn btn-amber" style="padding:10px;font-size:0.82rem;" onclick="doGalAction('trash')">🗑 ลงถังขยะ 30 วัน</button>
     <button class="btn btn-danger" style="padding:10px;font-size:0.82rem;" onclick="doGalAction('delete')">❌ ลบถาวร</button>
   </div>
+  <button id="btnIosDelete" class="btn btn-primary" style="display:none;width:100%;margin-top:8px;padding:10px;font-size:0.82rem;background:linear-gradient(135deg,#0ea5e9,#6366f1);" onclick="openIosDeleteModal()">🍎 ลบออกจากไลบรารี iPhone (Shortcuts)</button>
 </div>
 
 <!-- Bottom Navigation -->
@@ -1559,7 +1592,7 @@ MOBILE_HTML = r"""<!doctype html>
     <div class="card" id="instPlatformCard" style="margin-bottom:10px;"></div>
   </div>
   <div class="modal-foot">
-    <span style="font-size:0.75rem;color:var(--muted);" id="instFooterVer">v1.5.3 • Universal Multi-Platform</span>
+    <span style="font-size:0.75rem;color:var(--muted);" id="instFooterVer">v1.5.4 • Universal Multi-Platform</span>
     <button class="btn btn-primary" style="width:auto;padding:9px 18px;" onclick="closeInstallModal()" id="instCloseBtn">ปิด</button>
   </div>
 </div>
@@ -1613,6 +1646,52 @@ MOBILE_HTML = r"""<!doctype html>
   </div>
 </div>
 
+<!-- iPhone Remote Delete via Apple Shortcuts Modal -->
+<div class="modal" id="iosDeleteModal">
+  <div class="modal-head">
+    <div style="min-width:0;padding-right:10px;">
+      <div style="font-weight:700;font-size:0.95rem;">🍎 ลบรูปออกจากไลบรารี iPhone</div>
+      <div style="font-size:0.72rem;color:var(--muted);">ใช้แอป "คำสั่งลัด (Shortcuts)" ที่มากับ iPhone • ใช้พื้นที่ 0 MB</div>
+    </div>
+    <button class="btn btn-soft" style="padding:7px 12px;" onclick="closeIosDeleteModal()">✕ ปิด</button>
+  </div>
+  <div class="modal-body" style="display:block;padding:14px;overflow-y:auto;">
+    <div style="background:rgba(14,165,233,0.12);border:1px solid rgba(56,189,248,0.35);border-radius:12px;padding:11px;font-size:0.8rem;color:#bae6fd;line-height:1.5;margin-bottom:12px;">
+      <b>ทำไมต้องใช้คำสั่งลัด?</b> Apple ห้ามเว็บ Safari ลบรูปใน Photos Library โดยตรง การใช้ <b>คำสั่งลัด (Shortcuts)</b> จะสั่งให้ iPhone ค้นหาและลบต้นฉบับในไลบรารีได้จริง เหมาะมากเมื่อ <b>iPhone เมมโมรีเต็ม</b> ครับ
+    </div>
+
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
+      <span id="iosDelCountTxt" style="font-size:0.84rem;font-weight:700;color:#f8fafc;">กำลังโหลดรายชื่อ...</span>
+      <span id="iosDelBatchWrap" style="display:none;gap:6px;align-items:center;">
+        <button class="btn btn-soft" style="padding:4px 9px;font-size:0.74rem;" onclick="stepIosBatch(-1)">◀</button>
+        <span id="iosDelBatchTxt" style="font-size:0.75rem;color:#93c5fd;font-weight:700;">ชุด 1/1</span>
+        <button class="btn btn-soft" style="padding:4px 9px;font-size:0.74rem;" onclick="stepIosBatch(1)">▶</button>
+      </span>
+    </div>
+
+    <textarea id="iosDelNamesBox" readonly rows="4" style="width:100%;background:#0b1220;color:#cbd5e1;border:1px solid var(--border);border-radius:10px;padding:9px;font-family:monospace;font-size:0.76rem;resize:vertical;"></textarea>
+
+    <button class="btn btn-primary" style="margin-top:10px;background:linear-gradient(135deg,#0ea5e9,#6366f1);" onclick="runIosDeleteShortcut()">🚀 สั่งลบใน iPhone ผ่านคำสั่งลัด "PhotoAI Delete"</button>
+    <div class="btn-row" style="margin-top:8px;">
+      <button class="btn btn-soft" style="padding:10px;font-size:0.8rem;" onclick="copyIosDeleteList()">📋 คัดลอกรายชื่อ</button>
+      <button class="btn btn-danger" style="padding:10px;font-size:0.8rem;" onclick="deleteAndroidCopiesToo()">🗑 ลบสำเนาบน Android ด้วย</button>
+    </div>
+
+    <details id="iosShortcutGuide" open style="margin-top:14px;background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:12px;">
+      <summary style="cursor:pointer;font-weight:700;font-size:0.85rem;color:#f8fafc;">📖 วิธีตั้งค่าคำสั่งลัด "PhotoAI Delete" (ทำครั้งแรกครั้งเดียว)</summary>
+      <ol style="margin:10px 0 0;padding-left:18px;font-size:0.79rem;color:#cbd5e1;line-height:1.6;">
+        <li>เปิดแอป <b>คำสั่งลัด (Shortcuts)</b> บน iPhone → กด <b>+</b> สร้างใหม่ → ตั้งชื่อว่า <code style="color:#93c5fd;">PhotoAI Delete</code> <span style="color:#fbbf24;">(สะกดตรงตัว)</span></li>
+        <li>เพิ่มคำสั่งที่ 1: <b>แยกข้อความ (Split Text)</b> → ตั้งเป็นแยก <b>ข้อมูลนำเข้าคำสั่งลัด (Shortcut Input)</b> ด้วย <b>บรรทัดใหม่ (New Lines)</b></li>
+        <li>เพิ่มคำสั่งที่ 2: <b>ทำซ้ำกับแต่ละรายการ (Repeat with Each)</b> ใน <b>ข้อความที่แยกแล้ว (Split Text)</b><br>
+          ด้านในลูป เพิ่ม <b>ค้นหารูปภาพ (Find Photos)</b> → กด <i>เพิ่มตัวกรอง</i> เลือก <b>ชื่อ (Name)</b> → <b>คือ (is)</b> → <b>รายการที่ทำซ้ำ (Repeat Item)</b></li>
+        <li>เพิ่มคำสั่งที่ 3 <i>(วางต่อท้าย สิ้นสุดการทำซ้ำ)</i>: <b>ลบรูปภาพ (Delete Photos)</b> → เลือก <b>ผลลัพธ์การทำซ้ำ (Repeat Results)</b></li>
+        <li><span style="color:#fbbf24;">สำคัญ (ถ้าลบหลายรูปพร้อมกัน):</span> ไปที่ <b>การตั้งค่า (Settings) → แอป → คำสั่งลัด (Shortcuts) → ขั้นสูง (Advanced)</b> → เปิด <b>อนุญาตการลบข้อมูลจำนวนมาก (Allow Deleting Large Amounts of Data)</b></li>
+        <li>หลังสั่งลบเสร็จ เข้าแอป <b>รูปภาพ → อัลบั้ม "เพิ่งลบล่าสุด" (Recently Deleted) → เลือก → ลบทั้งหมด</b> เพื่อคืนพื้นที่เมมโมรี iPhone ทันทีครับ</li>
+      </ol>
+    </details>
+  </div>
+</div>
+
 <script>
 const CATEGORIES = __CATEGORIES_JSON__;
 let currentView = 'scan';
@@ -1621,6 +1700,11 @@ let activeCat = CATEGORIES[0].key;
 let galPage = 1;
 let galTotalPages = 1;
 let galItems = [];
+let galHasImported = false;
+let iosDeleteStems = [];
+let iosDeleteBatchIdx = 0;
+const IOS_DELETE_BATCH_SIZE = 150;
+const isIOSClient = /iPhone|iPad|iPod/i.test(navigator.userAgent || '') || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 let zoomIndex = 0;
 let browserCurPath = '';
 let lastRunState = 'idle';
@@ -2771,9 +2855,12 @@ async function loadGallery() {
     grid.appendChild(card);
   });
 
+  galHasImported = !!data.has_imported;
   const bar = document.getElementById('galActionBar');
   document.getElementById('selSummary').textContent = `เลือกไว้ ${data.checked_count} รูป`;
   document.getElementById('selBytes').textContent = `ประหยัดพื้นที่ ${data.checked_bytes_fmt}`;
+  const btnIos = document.getElementById('btnIosDelete');
+  if (btnIos) btnIos.style.display = (isIOSClient || galHasImported) ? 'flex' : 'none';
   bar.classList.toggle('show', currentView === 'gallery' && data.checked_count > 0);
 }
 
@@ -2802,12 +2889,92 @@ function stepGalPage(delta) {
 }
 
 async function doGalAction(action) {
-  if (action === 'delete' && !confirm('ยืนยันลบไฟล์ที่เลือกแบบถาวร? (ไม่สามารถกู้คืนได้)')) return;
+  if (action === 'delete') {
+    const msg = galHasImported
+      ? 'หมายเหตุ: ปุ่มนี้จะลบเฉพาะไฟล์สำเนาบนเครื่อง Android เท่านั้น (ถ้าต้องการลบรูปต้นฉบับออกจาก iPhone ให้กดปุ่ม "🍎 ลบออกจากไลบรารี iPhone" ด้านล่าง)\n\nยืนยันลบไฟล์สำเนาที่เลือกแบบถาวรหรือไม่?'
+      : 'ยืนยันลบไฟล์ที่เลือกแบบถาวร? (ไม่สามารถกู้คืนได้)';
+    if (!confirm(msg)) return;
+  }
   const r = await api('/api/gallery/action', {
     method: 'POST', headers: {'Content-Type':'application/json'},
     body: JSON.stringify({category: activeCat, action})
   });
   toast(r.message || 'ดำเนินการแล้ว');
+  loadGallery();
+  pollStatus();
+}
+
+async function openIosDeleteModal() {
+  document.getElementById('iosDeleteModal').classList.add('open');
+  document.getElementById('iosDelCountTxt').textContent = 'กำลังดึงรายชื่อไฟล์ที่เลือกทั้งหมด...';
+  document.getElementById('iosDelNamesBox').value = '';
+  try {
+    const data = await api('/api/gallery/checked?category=' + encodeURIComponent(activeCat));
+    iosDeleteStems = data.stems || [];
+    iosDeleteBatchIdx = 0;
+    renderIosDeleteBatch();
+  } catch (e) {
+    document.getElementById('iosDelCountTxt').textContent = 'โหลดรายชื่อไม่สำเร็จ';
+  }
+}
+
+function closeIosDeleteModal() {
+  document.getElementById('iosDeleteModal').classList.remove('open');
+}
+
+function getIosCurrentBatch() {
+  const start = iosDeleteBatchIdx * IOS_DELETE_BATCH_SIZE;
+  return iosDeleteStems.slice(start, start + IOS_DELETE_BATCH_SIZE);
+}
+
+function renderIosDeleteBatch() {
+  const total = iosDeleteStems.length;
+  const totalBatches = Math.max(1, Math.ceil(total / IOS_DELETE_BATCH_SIZE));
+  iosDeleteBatchIdx = Math.max(0, Math.min(totalBatches - 1, iosDeleteBatchIdx));
+  const batch = getIosCurrentBatch();
+  const startNo = iosDeleteBatchIdx * IOS_DELETE_BATCH_SIZE + 1;
+  const endNo = startNo + batch.length - 1;
+  document.getElementById('iosDelCountTxt').textContent = total
+    ? `พร้อมลบใน iPhone: ${total} รูป` + (totalBatches > 1 ? ` (ชุดนี้ #${startNo}-${endNo})` : '')
+    : 'ยังไม่ได้ติ๊กเลือกรูป';
+  const wrap = document.getElementById('iosDelBatchWrap');
+  wrap.style.display = totalBatches > 1 ? 'inline-flex' : 'none';
+  document.getElementById('iosDelBatchTxt').textContent = `ชุด ${iosDeleteBatchIdx + 1}/${totalBatches}`;
+  document.getElementById('iosDelNamesBox').value = batch.join('\n');
+}
+
+function stepIosBatch(delta) {
+  iosDeleteBatchIdx += delta;
+  renderIosDeleteBatch();
+}
+
+function copyIosDeleteList() {
+  const txt = iosDeleteStems.join('\n');
+  if (!txt) { toast('ไม่มีรายชื่อรูป'); return; }
+  copyText(txt);
+}
+
+function runIosDeleteShortcut() {
+  const batch = getIosCurrentBatch();
+  if (!batch.length) { toast('ยังไม่ได้เลือกรูป'); return; }
+  const payload = batch.join('\n');
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(payload).catch(() => {});
+  }
+  const url = 'shortcuts://run-shortcut?name=' + encodeURIComponent('PhotoAI Delete')
+    + '&input=text&text=' + encodeURIComponent(payload);
+  toast(`กำลังเปิดคำสั่งลัด PhotoAI Delete (${batch.length} รูป)...`);
+  window.location.href = url;
+}
+
+async function deleteAndroidCopiesToo() {
+  if (!confirm('ยืนยันลบไฟล์สำเนาที่อัปโหลดมาบนเครื่อง Android ด้วยหรือไม่?')) return;
+  const r = await api('/api/gallery/action', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({category: activeCat, action: 'delete'})
+  });
+  toast(r.message || 'ลบสำเนาบน Android แล้ว');
+  closeIosDeleteModal();
   loadGallery();
   pollStatus();
 }
@@ -3049,6 +3216,10 @@ def make_handler(state: MobileAppState):
                 page_size = int(qs.get("page_size", ["60"])[0])
                 self._send_json(state.get_gallery_payload(cat, page=page, page_size=page_size))
                 return
+            if path == "/api/gallery/checked":
+                cat = qs.get("category", [config.FOLDER_BLURRY_OR_CLOSED_EYES])[0]
+                self._send_json(state.get_checked_filenames_payload(cat))
+                return
             if path == "/api/trash":
                 self._send_json(state.get_trash_payload())
                 return
@@ -3106,16 +3277,16 @@ def make_handler(state: MobileAppState):
                     self._send_bytes(mf_file.read_bytes(), "application/json; charset=utf-8")
                 else:
                     self._send_json({
-                        "versionCode": 9,
-                        "versionName": "1.5.3",
+                        "versionCode": 10,
+                        "versionName": "1.5.4",
                         "downloadUrl": "/api/download-apk",
-                        "notes": "PhotoOrganizerAI v1.5.3",
+                        "notes": "PhotoOrganizerAI v1.5.4",
                     })
                 return
             if path == "/api/update/status":
                 self._send_json({
-                    "current_version_code": 9,
-                    "current_version_name": "1.5.3",
+                    "current_version_code": 10,
+                    "current_version_name": "1.5.4",
                     "can_install_packages": False,
                     "source_url": "https://api.github.com/repos/kaew957/PhotoOrganizerAI/releases/latest",
                     "has_token": False,

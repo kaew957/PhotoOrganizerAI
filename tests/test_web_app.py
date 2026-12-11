@@ -131,6 +131,13 @@ class TestMobileWebApp(unittest.TestCase):
         self.assertEqual(gal["total"], 1)
         self.assertEqual(gal["checked_count"], 1)
 
+        # Checked filenames endpoint (used by iPhone Shortcuts remote delete)
+        chk = self._get_json(
+            "/api/gallery/checked?category=" + urllib.parse.quote(config.FOLDER_BLURRY_OR_CLOSED_EYES)
+        )
+        self.assertEqual(chk["count"], 1)
+        self.assertEqual(chk["stems"], ["blurry_1"])
+
         # Thumbnail endpoint returns valid JPEG bytes
         thumb = self._get("/api/thumb?size=160&path=" + urllib.parse.quote(gal["items"][0]["active_path"]))
         self.assertTrue(thumb.startswith(b"\xff\xd8"))

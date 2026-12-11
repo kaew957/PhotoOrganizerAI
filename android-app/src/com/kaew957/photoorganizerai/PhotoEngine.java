@@ -40,6 +40,7 @@ import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -54,7 +55,7 @@ public class PhotoEngine {
     public static final String CAT_BLUR = "4_Blurry_or_ClosedEyes";
     public static final String[] ALL_CATS = new String[]{CAT_BLUR, CAT_DUP, CAT_SET, CAT_BEST};
 
-    private static final Set<String> SUPPORTED_EXT = new HashSet<>(Arrays.asList(".jpg", ".jpeg", ".png", ".webp"));
+    private static final Set<String> SUPPORTED_EXT = new HashSet<>(Arrays.asList(".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif"));
     private static final long TRASH_RETENTION_MS = 30L * 24L * 3600L * 1000L;
     private static final int PHASH_MAX_DISTANCE = 5;
     private static final double SIMILARITY_THRESHOLD = 0.90;
@@ -1392,6 +1393,13 @@ public class PhotoEngine {
 
             long estBytes = 0;
             int checkedCount = 0;
+            boolean hasImported = false;
+            for (PhotoItem pi : all) {
+                if (pi.path != null && pi.path.contains("PhotoOrganizerAI_Imports")) {
+                    hasImported = true;
+                    break;
+                }
+            }
             for (String k : checked) {
                 PhotoItem pi = map.get(k);
                 if (pi != null) {
@@ -1429,7 +1437,45 @@ public class PhotoEngine {
             out.put("page_size", pageSize);
             out.put("checked_count", checkedCount);
             out.put("checked_bytes_fmt", formatBytes(estBytes));
+            out.put("has_imported", hasImported);
             out.put("items", arr);
+            return out;
+        }
+    }
+
+    public JSONObject getCheckedFilenamesJson(String category) throws Exception {
+        synchronized (stateLock) {
+            if (!galleryItems.containsKey(category)) category = CAT_BLUR;
+            LinkedHashMap<String, PhotoItem> map = galleryItems.get(category);
+            Set<String> checked = checkedKeys.get(category);
+            JSONArray filenames = new JSONArray();
+            JSONArray stems = new JSONArray();
+            LinkedHashSet<String> seenStems = new LinkedHashSet<>();
+            boolean hasImported = false;
+            for (Map.Entry<String, PhotoItem> en : map.entrySet()) {
+                if (!checked.contains(en.getKey())) continue;
+                PhotoItem pi = en.getValue();
+                if (pi == null) continue;
+                if (pi.path != null && pi.path.contains("PhotoOrganizerAI_Imports")) {
+                    hasImported = true;
+                }
+                String fn = pi.filename != null ? pi.filename : "";
+                if (fn.isEmpty()) continue;
+                filenames.put(fn);
+                int dot = fn.lastIndexOf('.');
+                String stem = (dot > 0) ? fn.substring(0, dot) : fn;
+                // Strip duplicate upload suffix like IMG_3930_1 -> IMG_3930
+                stem = stem.replaceFirst("^(IMG_E?\\d{4,})_\\d+$", "$1");
+                if (!stem.isEmpty() && seenStems.add(stem)) {
+                    stems.put(stem);
+                }
+            }
+            JSONObject out = new JSONObject();
+            out.put("category", category);
+            out.put("count", filenames.length());
+            out.put("has_imported", hasImported);
+            out.put("filenames", filenames);
+            out.put("stems", stems);
             return out;
         }
     }
