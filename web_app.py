@@ -97,8 +97,8 @@ def _lightweight_visual_embed(items: list[Any]) -> np.ndarray:
     return np.vstack(vecs) if vecs else np.zeros((0, 80), dtype=np.float32)
 
 
-def _count_images_quick(path: Path, depth: int = 0) -> int:
-    if depth > 2 or not path.is_dir():
+def _count_images_quick(path: Path, depth: int = 0, max_depth: int = 2) -> int:
+    if depth > max_depth or not path.is_dir():
         return 0
     cnt = 0
     try:
@@ -109,8 +109,8 @@ def _count_images_quick(path: Path, depth: int = 0) -> int:
                 cnt += 1
                 if cnt >= 9999:
                     return cnt
-            elif entry.is_dir() and depth < 2:
-                cnt += _count_images_quick(entry, depth + 1)
+            elif entry.is_dir() and depth < max_depth:
+                cnt += _count_images_quick(entry, depth + 1, max_depth=max_depth)
                 if cnt >= 9999:
                     return 9999
     except OSError:
@@ -247,7 +247,7 @@ def _discover_external_drives(session_imports: Optional[set[str]] = None) -> lis
             total_fmt = format_bytes(usage.total)
         except OSError:
             pass
-        photo_count = _count_images_quick(path, 0)
+        photo_count = _count_images_quick(path, 0, max_depth=0 if removable else 1)
         drives.append({
             "name": name,
             "path": key,
@@ -426,6 +426,15 @@ class MobileAppState:
         safe_sub = re.sub(r"[^A-Za-z0-9ก-๙._ -]", "_", (folder or "").strip())[:50]
         safe_name = Path(filename or f"photo_{int(time.time()*1000)}.jpg").name
         safe_name = re.sub(r"[^A-Za-z0-9ก-๙._ -]", "_", safe_name)
+        if Path(safe_name).suffix.lower() not in config.SUPPORTED_EXTENSIONS:
+            ext = ".jpg"
+            if data[:4] == b"\x89PNG":
+                ext = ".png"
+            elif data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+                ext = ".webp"
+            elif len(data) >= 12 and data[4:8] == b"ftyp" and data[8:11].lower() in (b"hei", b"mif", b"msf"):
+                ext = ".heic"
+            safe_name = safe_name + ext
         top_dir = _external_import_root() / safe_dev
         target_dir = top_dir
         if safe_sub:
@@ -1917,7 +1926,7 @@ MOBILE_HTML = r"""<!doctype html>
     <div class="card" id="instPlatformCard" style="margin-bottom:10px;"></div>
   </div>
   <div class="modal-foot">
-    <span style="font-size:0.75rem;color:var(--muted);" id="instFooterVer">v1.6.4 • Universal Multi-Platform</span>
+    <span style="font-size:0.75rem;color:var(--muted);" id="instFooterVer">v1.6.5 • Universal Multi-Platform</span>
     <button class="btn btn-primary" style="width:auto;padding:9px 18px;" onclick="closeInstallModal()" id="instCloseBtn">ปิด</button>
   </div>
 </div>
@@ -1975,14 +1984,19 @@ MOBILE_HTML = r"""<!doctype html>
 <div class="modal" id="iosDeleteModal">
   <div class="modal-head">
     <div style="min-width:0;padding-right:10px;">
-      <div style="font-weight:700;font-size:0.95rem;">🍎 ลบรูปออกจากไลบรารี iPhone</div>
-      <div style="font-size:0.72rem;color:var(--muted);">ใช้แอป "คำสั่งลัด (Shortcuts)" ที่มากับ iPhone • ใช้พื้นที่ 0 MB</div>
+      <div style="font-weight:700;font-size:0.95rem;">🍎 ลบรูปออกจากไลบรารี iPhone / iPad</div>
+      <div style="font-size:0.72rem;color:var(--muted);">รองรับทั้งคนที่มีและยังไม่มีแอปคำสั่งลัด (Shortcuts) • ใช้พื้นที่ 0 MB</div>
     </div>
     <button class="btn btn-soft" style="padding:7px 12px;" onclick="closeIosDeleteModal()">✕ ปิด</button>
   </div>
   <div class="modal-body" style="display:block;padding:14px;overflow-y:auto;">
+    <div id="iosUuidWarnBox" style="display:none;background:rgba(245,158,11,0.16);border:1px solid rgba(251,191,36,0.55);border-radius:12px;padding:11px;font-size:0.79rem;color:#fef08a;line-height:1.55;margin-bottom:12px;">
+      ⚠️ <b>ตรวจพบชื่อไฟล์แบบสุ่ม (UUID) จาก Safari บน iPad/iPhone:</b> Safari เปลี่ยนชื่อจริง <code>IMG_XXXX</code> เป็นรหัสสุ่มและลบวันที่ถ่าย ทำให้แอป Photos จับคู่ชื่อลบอัตโนมัติไม่ได้<br>
+      💡 <b>วิธีแก้ให้ลบได้ 100%:</b> ส่งรูปจากแอป Photos ผ่านคำสั่งลัด <b>PhotoAI Send</b> (จะส่งชื่อจริง <code>IMG_XXXX</code> มาให้ครบ) หรือติดตั้งแอป Native iOS/iPadOS ครับ
+    </div>
+
     <div style="background:rgba(14,165,233,0.12);border:1px solid rgba(56,189,248,0.35);border-radius:12px;padding:11px;font-size:0.8rem;color:#bae6fd;line-height:1.5;margin-bottom:12px;">
-      <b>ทำไมต้องใช้คำสั่งลัด?</b> Apple ห้ามเว็บ Safari ลบรูปใน Photos Library โดยตรง การใช้ <b>คำสั่งลัด (Shortcuts)</b> จะสั่งให้ iPhone ค้นหาและลบต้นฉบับในไลบรารีได้จริง เหมาะมากเมื่อ <b>iPhone เมมโมรีเต็ม</b> ครับ
+      <b>ทำไมต้องใช้คำสั่งลัด?</b> Apple ห้ามเว็บ Safari ลบรูปใน Photos Library โดยตรง การใช้ <b>คำสั่งลัด (Shortcuts)</b> จะสั่งให้ iPhone/iPad ค้นหาและลบต้นฉบับได้จริง เหมาะมากเมื่อ <b>เมมโมรีเต็ม</b> ครับ
     </div>
 
     <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
@@ -1999,49 +2013,57 @@ MOBILE_HTML = r"""<!doctype html>
     <div class="toggle-row" style="margin-top:10px;background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:10px 12px;">
       <div class="toggle-text">
         <div class="t">🗑 ลบสำเนาบนเครื่อง Android พร้อมกันด้วย</div>
-        <div class="d" id="delBothSidesHint">ปิด = ลบเฉพาะใน iPhone (เก็บสำเนาบน Android ไว้ก่อน)</div>
+        <div class="d" id="delBothSidesHint">ปิด = ลบเฉพาะใน iPhone/iPad (เก็บสำเนาบน Android ไว้ก่อน)</div>
       </div>
       <label class="switch"><input type="checkbox" id="chkDelBothSides" onchange="onToggleDelBothSides()"><span class="slider"></span></label>
     </div>
 
-    <button class="btn btn-primary" style="margin-top:10px;background:linear-gradient(135deg,#0ea5e9,#6366f1);" onclick="runIosDeleteShortcut(false)">🚀 สั่งลบใน iPhone ผ่านคำสั่งลัด "PhotoAI Delete"</button>
+    <button class="btn btn-primary" style="margin-top:10px;background:linear-gradient(135deg,#0ea5e9,#6366f1);" onclick="runIosDeleteShortcut(false)">🚀 สั่งลบใน iPhone / iPad ผ่านคำสั่งลัด "PhotoAI Delete"</button>
     <div class="btn-row" style="margin-top:8px;">
       <button class="btn btn-amber" style="padding:10px;font-size:0.78rem;" onclick="runIosDeleteShortcut(true)">🧪 ทดสอบลบ 1 รูปแรก</button>
       <button class="btn btn-soft" style="padding:10px;font-size:0.78rem;" onclick="copyIosDeleteList()">📋 คัดลอกรายชื่อ</button>
     </div>
     <button class="btn btn-danger" style="width:100%;margin-top:8px;padding:9px;font-size:0.78rem;" onclick="deleteAndroidCopiesToo()">🗑 ลบเฉพาะสำเนาบน Android ตอนนี้</button>
 
-    <details id="iosShortcutGuide" open style="margin-top:14px;background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:12px;">
-      <summary style="cursor:pointer;font-weight:700;font-size:0.85rem;color:#f8fafc;">📖 วิธีตั้งค่าคำสั่งลัด "PhotoAI Delete" ให้ลบได้จริง (สำคัญ!)</summary>
-      <div style="margin-top:8px;font-size:0.77rem;color:#fde68a;line-height:1.5;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.3);border-radius:10px;padding:8px 10px;">
-        ⚠️ <b>หากก่อนหน้านี้กดลบแล้วรูปยังอยู่ในแอป Photos:</b> เกิดจาก iOS Shortcuts ไม่รองรับการส่ง <i>ผลลัพธ์การทำซ้ำ (Repeat Results)</i> เข้า <i>ลบรูปภาพ</i> โดยตรง — ให้แก้คำสั่งลัดให้เก็บลงตัวแปร <b>ToDelete</b> ตาม 5 ขั้นตอนนี้ครับ:
+    <!-- User-Friendly First-Time & Returning User Setup Card -->
+    <div style="margin-top:14px;background:var(--surface);border:1px solid rgba(56,189,248,0.35);border-radius:14px;padding:12px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+        <div style="font-weight:700;font-size:0.84rem;color:#f8fafc;">🧩 เตรียมพร้อมบน iPhone / iPad (ทำครั้งแรกครั้งเดียว)</div>
+        <button class="btn btn-soft" id="btnIosSetupDone" style="padding:4px 9px;font-size:0.7rem;" onclick="toggleIosSetupDone()">✓ ติดตั้งแล้ว</button>
       </div>
-      <ol style="margin:10px 0 0;padding-left:18px;font-size:0.79rem;color:#cbd5e1;line-height:1.65;">
-        <li>เปิดแอป <b>คำสั่งลัด (Shortcuts)</b> บน iPhone → สร้างหรือแก้คำสั่งชื่อ <code style="color:#93c5fd;">PhotoAI Delete</code> <span style="color:#fbbf24;">(สะกดตรงตัว)</span></li>
-        <li><b>บล็อกที่ 1 — แยกข้อความ (Split Text):</b><br>
-          แตะช่องข้อความเลือก <b>ข้อมูลนำเข้าคำสั่งลัด (Shortcut Input)</b> → แยกด้วย <b>บรรทัดใหม่ (New Lines)</b></li>
-        <li><b>บล็อกที่ 2 — ทำซ้ำกับแต่ละรายการ (Repeat with Each)</b> ใน <b>ข้อความที่แยกแล้ว</b> → ด้านในใส่ <b>2 บล็อก</b>:
+      <div id="iosQuickInstallBox">
+        <div style="font-size:0.77rem;color:#cbd5e1;line-height:1.5;margin-bottom:8px;">
+          • <b>ยังไม่มีแอปคำสั่งลัด (Shortcuts)?</b> (บางเครื่องอาจเคยลบออก) โหลดฟรีจาก App Store ก่อน:<br>
+          • <b>มีแอปอยู่แล้ว?</b> ข้ามไปขั้นตอนติดตั้งคำสั่งลัดได้เลย (หากเคยติดตั้งไว้แล้ว iOS จะถามแทนที่ให้เองอย่างปลอดภัย)
+        </div>
+        <div class="btn-row" style="margin-top:0;">
+          <a class="btn btn-soft" style="text-decoration:none;padding:9px;font-size:0.76rem;" href="https://apps.apple.com/app/shortcuts/id915249334" target="_blank" rel="noopener">📱 โหลดแอป Shortcuts (ฟรี)</a>
+          <button class="btn btn-green" id="btnInstallIcloudShortcut" style="padding:9px;font-size:0.76rem;" onclick="openSavedIcloudShortcut()">📥 ติดตั้ง 1 คลิก (iCloud)</button>
+        </div>
+        <div style="display:flex;gap:6px;margin-top:8px;">
+          <input type="url" id="icloudShortcutUrlInput" placeholder="วางลิงก์ https://www.icloud.com/shortcuts/... เพื่อติดตั้ง 1 คลิก" style="flex:1;padding:8px 10px;font-size:0.75rem;">
+          <button class="btn btn-soft" style="padding:8px 10px;font-size:0.74rem;white-space:nowrap;" onclick="saveIcloudShortcutUrl()">💾 บันทึก</button>
+        </div>
+      </div>
+    </div>
+
+    <details id="iosShortcutGuide" open style="margin-top:10px;background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:12px;">
+      <summary style="cursor:pointer;font-weight:700;font-size:0.84rem;color:#f8fafc;">📖 คู่มือสร้างคำสั่งลัดเอง (กรณีไม่มีลิงก์ iCloud)</summary>
+      <ol style="margin:10px 0 0;padding-left:18px;font-size:0.78rem;color:#cbd5e1;line-height:1.65;">
+        <li>เปิดแอป <b>คำสั่งลัด (Shortcuts)</b> บน iPhone/iPad → สร้างคำสั่งชื่อ <code style="color:#93c5fd;">PhotoAI Delete</code> <span style="color:#fbbf24;">(สะกดตรงตัว)</span></li>
+        <li><b>บล็อก 1 — แยกข้อความ (Split Text):</b> แยก <b>ข้อมูลนำเข้าคำสั่งลัด (Shortcut Input)</b> ด้วย <b>บรรทัดใหม่ (New Lines)</b></li>
+        <li><b>บล็อก 2 — ทำซ้ำกับแต่ละรายการ (Repeat with Each)</b> ใน <b>ข้อความที่แยกแล้ว</b> → ด้านในใส่:
           <ul style="margin:4px 0;padding-left:16px;">
-            <li><b>ค้นหารูปภาพ (Find Photos):</b> กด <i>เพิ่มตัวกรอง</i> → เลือก <b>ชื่อ (Name)</b> → <b>เริ่มต้นด้วย (begins with)</b> → <b>รายการที่ทำซ้ำ (Repeat Item)</b></li>
-            <li><b>เพิ่มลงในตัวแปร (Add to Variable):</b> เพิ่ม <b>รูปภาพ (Photos)</b> ลงในตัวแปรชื่อ <code style="color:#86efac;">ToDelete</code></li>
+            <li><b>ค้นหารูปภาพ (Find Photos):</b> เพิ่มตัวกรอง <b>ชื่อ (Name)</b> → <b>เริ่มต้นด้วย (begins with)</b> → <b>รายการที่ทำซ้ำ (Repeat Item)</b></li>
+            <li><b>เพิ่มลงในตัวแปร (Add to Variable):</b> เพิ่ม <b>รูปภาพ (Photos)</b> ลงตัวแปร <code style="color:#86efac;">ToDelete</code></li>
           </ul>
         </li>
-        <li><b>บล็อกที่ 3–4 (วางต่อท้าย <i>สิ้นสุดการทำซ้ำ</i>):</b>
-          <ul style="margin:4px 0;padding-left:16px;">
-            <li><i>(แนะนำไว้เช็กว่าเจอรูปจริง)</i> <b>นับจำนวน (Count)</b> ของ <code style="color:#86efac;">ToDelete</code> → <b>แสดงการแจ้งเตือน (Show Alert)</b> ใส่ข้อความ <i>"พบ [จำนวน] รูป"</i></li>
-            <li><b>ลบรูปภาพ (Delete Photos):</b> แตะเลือกตัวแปร <code style="color:#86efac;">ToDelete</code> <span style="color:#fca5a5;">(ห้ามใช้ Repeat Results)</span></li>
-          </ul>
-        </li>
-        <li><b>เช็กสิทธิ์บน iPhone 2 จุด:</b>
-          <ul style="margin:4px 0;padding-left:16px;">
-            <li><b>การตั้งค่า → แอป → คำสั่งลัด → ขั้นสูง</b> → เปิด <b>อนุญาตการลบข้อมูลจำนวนมาก</b> (Allow Deleting Large Amounts of Data)</li>
-            <li><b>การตั้งค่า → ความเป็นส่วนตัวและความปลอดภัย → รูปภาพ → คำสั่งลัด</b> → เลือก <b>เข้าถึงทั้งหมด (Full Access)</b></li>
-          </ul>
-        </li>
-        <li><b>วิธีสำรอง (ถ้า iOS ยังไม่ยอมลบ):</b> เปลี่ยนบล็อกสุดท้ายจาก <i>ลบรูปภาพ</i> เป็น <b>บันทึกลงอัลบั้มรูปภาพ (Save to Photo Album)</b> ลงอัลบั้มชื่อ <i>PhotoAI_Delete</i> แทน แล้วเปิดแอป <b>รูปภาพ → อัลบั้ม PhotoAI_Delete → เลือกทั้งหมด → ลบ</b> ได้ 100% ทุกเวอร์ชัน iOS ครับ!</li>
+        <li><b>บล็อก 3–4 (หลัง <i>สิ้นสุดการทำซ้ำ</i>):</b> <b>นับจำนวน (Count)</b> ของ <code style="color:#86efac;">ToDelete</code> → <b>แสดงการแจ้งเตือน (Show Alert)</b> → <b>ลบรูปภาพ (Delete Photos)</b> เลือก <code style="color:#86efac;">ToDelete</code> <span style="color:#fca5a5;">(ห้ามใช้ Repeat Results)</span></li>
+        <li><b>เช็กสิทธิ์ 2 จุด:</b> <i>การตั้งค่า → แอป → คำสั่งลัด → ขั้นสูง → อนุญาตการลบข้อมูลจำนวนมาก</i> และ <i>ความเป็นส่วนตัว → รูปภาพ → คำสั่งลัด = เข้าถึงทั้งหมด</i></li>
+        <li><b>แชร์เป็นปุ่ม 1 คลิกให้เครื่องอื่น:</b> ทำเสร็จแล้วกด <b>แชร์ → คัดลอกลิงก์ iCloud</b> นำมาวางในช่องด้านบน เครื่อง iPhone/iPad อื่นจะติดตั้งได้ใน 1 คลิกทันที!</li>
       </ol>
       <div style="margin-top:8px;font-size:0.76rem;color:#93c5fd;">
-        💡 หลังลบสำเร็จ อย่าลืมเข้าแอป <b>รูปภาพ → เพิ่งลบล่าสุด (Recently Deleted) → ลบทั้งหมด</b> เพื่อคืนพื้นที่เมมโมรี iPhone ทันที
+        💡 หลังลบสำเร็จ เข้าแอป <b>รูปภาพ → เพิ่งลบล่าสุด (Recently Deleted) → ลบทั้งหมด</b> เพื่อคืนพื้นที่ทันที
       </div>
     </details>
   </div>
@@ -3542,16 +3564,63 @@ async function openIosDeleteModal() {
     chk.checked = localStorage.getItem('photoai_del_both_sides') === '1';
     onToggleDelBothSides();
   }
+  const savedIcloud = localStorage.getItem('photoai_icloud_shortcut_url') || '';
+  const urlIn = document.getElementById('icloudShortcutUrlInput');
+  if (urlIn) urlIn.value = savedIcloud;
+  applyIosSetupDoneUi();
+
   document.getElementById('iosDelCountTxt').textContent = 'กำลังดึงรายชื่อไฟล์ที่เลือกทั้งหมด...';
   document.getElementById('iosDelNamesBox').value = '';
   try {
     const data = await api('/api/gallery/checked?category=' + encodeURIComponent(activeCat));
     iosDeleteStems = data.stems || [];
     iosDeleteBatchIdx = 0;
+    // Detect random UUID filenames generated by iOS/iPadOS Safari picker (cannot match Apple Photos Name)
+    const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const hasUuid = iosDeleteStems.some(s => uuidRe.test(s));
+    const warnEl = document.getElementById('iosUuidWarnBox');
+    if (warnEl) warnEl.style.display = hasUuid ? 'block' : 'none';
     renderIosDeleteBatch();
   } catch (e) {
     document.getElementById('iosDelCountTxt').textContent = 'โหลดรายชื่อไม่สำเร็จ';
   }
+}
+
+function applyIosSetupDoneUi() {
+  const done = localStorage.getItem('photoai_ios_setup_done') === '1';
+  const box = document.getElementById('iosQuickInstallBox');
+  const guide = document.getElementById('iosShortcutGuide');
+  const btn = document.getElementById('btnIosSetupDone');
+  if (box) box.style.display = done ? 'none' : 'block';
+  if (guide) guide.open = !done;
+  if (btn) btn.textContent = done ? '⚙ แสดงวิธีติดตั้ง' : '✓ ฉันติดตั้งไว้แล้ว';
+}
+
+function toggleIosSetupDone() {
+  const cur = localStorage.getItem('photoai_ios_setup_done') === '1';
+  localStorage.setItem('photoai_ios_setup_done', cur ? '0' : '1');
+  applyIosSetupDoneUi();
+}
+
+function saveIcloudShortcutUrl() {
+  const v = (document.getElementById('icloudShortcutUrlInput').value || '').trim();
+  if (v && !v.startsWith('https://www.icloud.com/shortcuts/')) {
+    toast('ลิงก์ต้องขึ้นต้นด้วย https://www.icloud.com/shortcuts/...');
+    return;
+  }
+  localStorage.setItem('photoai_icloud_shortcut_url', v);
+  toast(v ? 'บันทึกลิงก์ติดตั้ง 1 คลิกแล้ว!' : 'ล้างลิงก์แล้ว');
+}
+
+function openSavedIcloudShortcut() {
+  const v = ((document.getElementById('icloudShortcutUrlInput') || {}).value || localStorage.getItem('photoai_icloud_shortcut_url') || '').trim();
+  if (!v) {
+    toast('กรุณาวางลิงก์ iCloud Shortcut ในช่องด้านล่างก่อน (หรือดูคู่มือสร้างด้านล่าง)');
+    const inp = document.getElementById('icloudShortcutUrlInput');
+    if (inp) inp.focus();
+    return;
+  }
+  window.open(v, '_blank');
 }
 
 function onToggleDelBothSides() {
@@ -3631,7 +3700,14 @@ function runIosDeleteShortcut(testOneOnly = false) {
   toast(testOneOnly
     ? `กำลังทดสอบลบรูปแรก (${batch[0]}) ใน PhotoAI Delete...`
     : `กำลังเปิดคำสั่งลัด PhotoAI Delete (${batch.length} รูป)...`);
+  const startedAt = Date.now();
   window.location.href = url;
+  // Helpful hint if user does NOT have Apple Shortcuts installed (page stayed visible)
+  setTimeout(() => {
+    if (!document.hidden && (Date.now() - startedAt) < 2600) {
+      toast('หากไม่เปิดแอปคำสั่งลัด ให้กดปุ่ม "📱 โหลดแอป Shortcuts (ฟรี)" หรือติดตั้งคำสั่งลัดด้านล่างครับ');
+    }
+  }, 1600);
 }
 
 async function deleteAndroidCopiesToo() {
@@ -3975,16 +4051,16 @@ def make_handler(state: MobileAppState):
                     self._send_bytes(mf_file.read_bytes(), "application/json; charset=utf-8")
                 else:
                     self._send_json({
-                        "versionCode": 16,
-                        "versionName": "1.6.4",
+                        "versionCode": 17,
+                        "versionName": "1.6.5",
                         "downloadUrl": "/api/download-apk",
-                        "notes": "PhotoOrganizerAI v1.6.4",
+                        "notes": "PhotoOrganizerAI v1.6.5",
                     })
                 return
             if path == "/api/update/status":
                 self._send_json({
-                    "current_version_code": 16,
-                    "current_version_name": "1.6.4",
+                    "current_version_code": 17,
+                    "current_version_name": "1.6.5",
                     "can_install_packages": False,
                     "source_url": "https://api.github.com/repos/kaew957/PhotoOrganizerAI/releases/latest",
                     "has_token": False,

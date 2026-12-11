@@ -471,6 +471,7 @@ public class PhotoEngine {
             sessionImportedPaths.add(topDevDir.getAbsolutePath());
         }
         String safeName = sanitizeName(filename == null || filename.trim().isEmpty() ? ("photo_" + System.currentTimeMillis() + ".jpg") : new File(filename).getName());
+        safeName = ensureImageExtension(safeName, data);
         File dest = uniqueFile(targetDir, safeName);
         try (FileOutputStream fos = new FileOutputStream(dest)) {
             fos.write(data);
@@ -480,6 +481,28 @@ public class PhotoEngine {
         resp.put("saved_path", dest.getAbsolutePath());
         resp.put("folder_path", targetDir.getAbsolutePath());
         return resp;
+    }
+
+    private static String ensureImageExtension(String name, byte[] data) {
+        int dot = name.lastIndexOf('.');
+        if (dot > 0 && SUPPORTED_EXT.contains(name.substring(dot).toLowerCase(Locale.US))) {
+            return name;
+        }
+        String ext = ".jpg";
+        if (data != null && data.length >= 12) {
+            if ((data[0] & 0xFF) == 0x89 && data[1] == 0x50 && data[2] == 0x4E && data[3] == 0x47) {
+                ext = ".png";
+            } else if (data[0] == 'R' && data[1] == 'I' && data[2] == 'F' && data[3] == 'F'
+                && data[8] == 'W' && data[9] == 'E' && data[10] == 'B' && data[11] == 'P') {
+                ext = ".webp";
+            } else if (data[4] == 'f' && data[5] == 't' && data[6] == 'y' && data[7] == 'p') {
+                String brand = new String(data, 8, 4, StandardCharsets.US_ASCII).toLowerCase(Locale.US);
+                if (brand.startsWith("hei") || brand.startsWith("mif") || brand.startsWith("msf")) {
+                    ext = ".heic";
+                }
+            }
+        }
+        return name + ext;
     }
 
     public JSONObject pullFromRemoteHttp(String baseUrl, String username, String password, String deviceName) throws Exception {
