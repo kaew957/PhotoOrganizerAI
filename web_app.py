@@ -91,6 +91,58 @@ def _fetch_json_url(url: str, auth_token: str = "", timeout: float = 5.0) -> Opt
     return parsed if isinstance(parsed, dict) else None
 
 
+_COUNTRY_TO_LANG: dict[str, tuple[str, str]] = {
+    "TH": ("th", "🇹🇭 ภาษาไทย (Thai)"),
+    "CN": ("zh", "🇨🇳 简体中文 (Chinese)"),
+    "TW": ("zh", "🇨🇳 中文 (Chinese)"),
+    "HK": ("zh", "🇨🇳 中文 (Chinese)"),
+    "MO": ("zh", "🇨🇳 中文 (Chinese)"),
+    "SG": ("zh", "🇨🇳 中文 (Chinese)"),
+    "JP": ("ja", "🇯🇵 日本語 (Japanese)"),
+    "KR": ("ko", "🇰🇷 한국어 (Korean)"),
+    "ES": ("es", "🇪🇸 Español (Spanish)"),
+    "MX": ("es", "🇪🇸 Español (Spanish)"),
+    "AR": ("es", "🇪🇸 Español (Spanish)"),
+    "CO": ("es", "🇪🇸 Español (Spanish)"),
+    "CL": ("es", "🇪🇸 Español (Spanish)"),
+    "PE": ("es", "🇪🇸 Español (Spanish)"),
+    "FR": ("fr", "🇫🇷 Français (French)"),
+    "BE": ("fr", "🇫🇷 Français (French)"),
+    "LU": ("fr", "🇫🇷 Français (French)"),
+    "MC": ("fr", "🇫🇷 Français (French)"),
+    "DE": ("de", "🇩🇪 Deutsch (German)"),
+    "AT": ("de", "🇩🇪 Deutsch (German)"),
+    "CH": ("de", "🇩🇪 Deutsch (German)"),
+}
+
+
+def _detect_geo_language() -> dict[str, Any]:
+    """Detect approximate country/language from public IP (best-effort, fast timeout, offline-safe)."""
+    endpoints = (
+        ("http://ip-api.com/json/?fields=status,country,countryCode", "countryCode", "country"),
+        ("https://ipwho.is/?fields=success,country,country_code", "country_code", "country"),
+    )
+    for url, code_key, country_key in endpoints:
+        try:
+            data = _fetch_json_url(url, timeout=3.0)
+            if not data:
+                continue
+            cc = str(data.get(code_key) or "").upper().strip()
+            country = str(data.get(country_key) or "").strip()
+            if cc and len(cc) == 2:
+                lang, native_name = _COUNTRY_TO_LANG.get(cc, ("en", "🇺🇸 English"))
+                return {
+                    "ok": True,
+                    "country_code": cc,
+                    "country": country or cc,
+                    "lang": lang,
+                    "native_name": native_name,
+                }
+        except Exception:
+            continue
+    return {"ok": False, "country_code": "", "country": "", "lang": "en", "native_name": "🇺🇸 English"}
+
+
 def _has_siglip_stack() -> bool:
     try:
         return (
@@ -457,6 +509,16 @@ class MobileAppState:
         self.update_latest: Optional[dict[str, Any]] = None
         self.update_last_message: str = f"พร้อมตรวจสอบอัปเดตอัตโนมัติ (เวอร์ชันปัจจุบัน v{config.APP_VERSION_NAME})"
         self.update_last_checked: float = 0.0
+        self._geo_cache: Optional[dict[str, Any]] = None
+
+    def get_geo_language(self) -> dict[str, Any]:
+        with self.lock:
+            if self._geo_cache is not None:
+                return dict(self._geo_cache)
+        res = _detect_geo_language()
+        with self.lock:
+            self._geo_cache = dict(res)
+        return res
 
     def get_update_status(self) -> dict[str, Any]:
         with self.lock:
@@ -1480,7 +1542,7 @@ ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
 
 
 MOBILE_HTML = r"""<!doctype html>
-<html lang="th" translate="no" class="notranslate">
+<html lang="en" translate="no" class="notranslate">
 <head>
 <meta charset="utf-8">
 <meta name="google" content="notranslate">
@@ -1970,17 +2032,17 @@ MOBILE_HTML = r"""<!doctype html>
       <div class="brand-icon">📸</div>
       <div class="brand-text">
         <div class="brand-title">PhotoOrganizerAI</div>
-        <div class="brand-sub" id="engineSub">กำลังเตรียมพร้อม...</div>
+        <div class="brand-sub" id="engineSub">Loading...</div>
       </div>
     </div>
-    <span class="pill-badge" id="runStatePill">พร้อม</span>
+    <span class="pill-badge" id="runStatePill">Ready</span>
   </div>
   <div class="topbar-row2">
-    <button class="btn btn-soft" style="padding:7px 11px;font-size:0.78rem;border-radius:10px;white-space:nowrap;" onclick="toggleTheme()" id="btnThemeToggle" title="สลับโหมดมืด/สว่าง">☀️ สว่าง</button>
-    <button class="btn btn-soft" style="padding:7px 12px;font-size:0.76rem;border-radius:10px;white-space:nowrap;flex:1;" onclick="openInstallModal()" id="btnTopInstall">📲 ติดตั้ง / อัปเดต</button>
+    <button class="btn btn-soft" style="padding:7px 11px;font-size:0.78rem;border-radius:10px;white-space:nowrap;" onclick="toggleTheme()" id="btnThemeToggle" title="Toggle Dark/Light Theme">☀️ Light</button>
+    <button class="btn btn-soft" style="padding:7px 12px;font-size:0.76rem;border-radius:10px;white-space:nowrap;flex:1;" onclick="openInstallModal()" id="btnTopInstall">📲 Install / Update</button>
     <select id="langSelect" onchange="setLanguage(this.value)" style="width:auto;background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:7px 10px;font-size:0.76rem;font-weight:600;outline:none;flex:0 0 auto;">
-      <option value="th">🇹🇭 ภาษาไทย</option>
       <option value="en">🇺🇸 English</option>
+      <option value="th">🇹🇭 ภาษาไทย</option>
       <option value="zh">🇨🇳 中文</option>
       <option value="ja">🇯🇵 日本語</option>
       <option value="ko">🇰🇷 한국어</option>
@@ -1988,24 +2050,33 @@ MOBILE_HTML = r"""<!doctype html>
       <option value="fr">🇫🇷 Français</option>
       <option value="de">🇩🇪 Deutsch</option>
     </select>
-    <button class="btn btn-soft" id="btnDesktopQuit" style="display:none;padding:7px 11px;font-size:0.76rem;border-radius:10px;border-color:rgba(239,68,68,0.4);color:#f87171;white-space:nowrap;" onclick="quitDesktopApp()" title="ปิดโปรแกรม"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg> ปิด</button>
+    <button class="btn btn-soft" id="btnDesktopQuit" style="display:none;padding:7px 11px;font-size:0.76rem;border-radius:10px;border-color:rgba(239,68,68,0.4);color:#f87171;white-space:nowrap;" onclick="quitDesktopApp()" title="Quit"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg> <span data-i18n="quit_btn">Quit</span></button>
   </div>
 </header>
 
 <div class="toast" id="toast"></div>
 
 <main>
+  <div id="geoLangBanner" style="display:none;background:linear-gradient(135deg,rgba(59,130,246,0.16),rgba(99,102,241,0.16));border:1px solid rgba(96,165,250,0.45);border-radius:14px;padding:11px 14px;margin-bottom:12px;">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+      <div style="font-size:0.84rem;font-weight:700;color:var(--text);" id="geoLangText">🌐 Detected your region — switch language?</div>
+      <div style="display:flex;gap:8px;flex:0 0 auto;">
+        <button class="btn btn-primary" style="width:auto;padding:7px 13px;font-size:0.78rem;" id="btnGeoAccept" onclick="acceptGeoLang()">✓ Switch</button>
+        <button class="btn btn-soft" style="padding:7px 12px;font-size:0.78rem;" onclick="dismissGeoLang()">Keep English</button>
+      </div>
+    </div>
+  </div>
   <div id="bulkProgressBanner" style="display:none;background:linear-gradient(135deg,rgba(239,68,68,0.18),rgba(245,158,11,0.16));border:1px solid rgba(248,113,113,0.5);border-radius:14px;padding:10px 12px;margin-bottom:12px;">
     <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
-      <div style="font-size:0.82rem;font-weight:700;color:#fecaca;" id="bulkProgressText">🗑 กำลังลบไฟล์...</div>
+      <div style="font-size:0.82rem;font-weight:700;color:#fecaca;" id="bulkProgressText">🗑 Deleting files...</div>
       <div style="font-size:0.76rem;font-weight:700;color:#fde68a;" id="bulkProgressPct">0%</div>
     </div>
     <div class="prog-track" style="margin:0;height:8px;"><div class="prog-fill" id="bulkProgressFill" style="background:linear-gradient(90deg,#f59e0b,#ef4444);"></div></div>
   </div>
   <div id="appUpdateBanner" style="display:none;background:linear-gradient(135deg,rgba(34,197,94,0.18),rgba(59,130,246,0.18));border:1px solid rgba(34,197,94,0.5);border-radius:14px;padding:10px 12px;margin-bottom:12px;">
     <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-      <div style="font-size:0.82rem;font-weight:700;color:#bbf7d0;" id="appUpdateBannerText">🎉 พบอัปเดตเวอร์ชันใหม่!</div>
-      <button class="btn btn-green" style="padding:7px 12px;font-size:0.76rem;flex:0 0 auto;" onclick="triggerApkUpdate()">⬇ อัปเดตเลย</button>
+      <div style="font-size:0.82rem;font-weight:700;color:#bbf7d0;" id="appUpdateBannerText">🎉 New version available!</div>
+      <button class="btn btn-green" style="padding:7px 12px;font-size:0.76rem;flex:0 0 auto;" onclick="triggerApkUpdate()" data-i18n="upd_now_btn">⬇ Update Now</button>
     </div>
   </div>
   <!-- VIEW 1: SCAN -->
@@ -2014,88 +2085,88 @@ MOBILE_HTML = r"""<!doctype html>
     <div class="scan-col-left">
     <div class="card">
       <div class="card-title">
-        <span>📁 1. เลือกโฟลเดอร์รูปภาพ</span>
+        <span data-i18n="sec_folder">📁 1. Select Photo Folder</span>
         <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
           <button class="btn btn-soft" style="padding:6px 10px;font-size:0.73rem;border-color:rgba(56,189,248,0.45);color:#38bdf8;" onclick="openRemoteImportQuick()">📲 iPhone/iPad</button>
           <button class="btn btn-soft" style="padding:6px 10px;font-size:0.73rem;" onclick="pickExternalUsb()">🔌 USB/SSD</button>
-          <button class="btn btn-soft" style="padding:6px 10px;font-size:0.73rem;" onclick="pickFolderSmart('input')">📂 เรียกดู</button>
+          <button class="btn btn-soft" style="padding:6px 10px;font-size:0.73rem;" onclick="pickFolderSmart('input')" data-i18n="btn_browse">📂 Browse</button>
         </div>
       </div>
       <div class="chips" id="externalChips" style="display:none;margin-bottom:4px;"></div>
       <div class="chips" id="quickFolders"></div>
       <div class="field">
-        <label>โฟลเดอร์ต้นทางที่เก็บรูป (Input)</label>
+        <label data-i18n="lbl_input_dir">Source Photo Folder (Input)</label>
         <div class="input-row">
-          <input type="text" id="inputDir" placeholder="เลือกโฟลเดอร์รูปภาพ เช่น C:\Users\...\Pictures">
-          <button class="btn btn-soft" style="white-space:nowrap;padding:10px 12px;" onclick="pickFolderSmart('input')" title="เลือกโฟลเดอร์ต้นทาง">📂 เลือก</button>
-          <button class="btn btn-soft desktop-only" id="btnOpenInExplorer" style="white-space:nowrap;padding:10px 11px;" onclick="openFolderInExplorer('input')" title="เปิดโฟลเดอร์ใน Explorer">↗</button>
+          <input type="text" id="inputDir" placeholder="Select a photo folder, e.g. C:\Users\...\Pictures" data-i18n-placeholder="ph_input_dir">
+          <button class="btn btn-soft" style="white-space:nowrap;padding:10px 12px;" onclick="pickFolderSmart('input')" data-i18n="btn_choose">📂 Choose</button>
+          <button class="btn btn-soft desktop-only" id="btnOpenInExplorer" style="white-space:nowrap;padding:10px 11px;" onclick="openFolderInExplorer('input')" title="Open in Explorer">↗</button>
         </div>
       </div>
       <div class="field">
-        <label>โฟลเดอร์ปลายทาง (Output — ใช้เมื่อเลือกโหมด Copy / Move)</label>
+        <label data-i18n="lbl_output_dir">Output Folder (used for Copy / Move mode)</label>
         <div class="input-row">
           <input type="text" id="outputDir">
-          <button class="btn btn-soft" style="white-space:nowrap;padding:10px 12px;" onclick="pickFolderSmart('output')" title="เลือกโฟลเดอร์ปลายทาง">📂 เลือก</button>
-          <button class="btn btn-soft desktop-only" id="btnOpenOutExplorer" style="white-space:nowrap;padding:10px 11px;" onclick="openFolderInExplorer('output')" title="เปิดโฟลเดอร์ปลายทางใน Explorer">↗</button>
+          <button class="btn btn-soft" style="white-space:nowrap;padding:10px 12px;" onclick="pickFolderSmart('output')" data-i18n="btn_choose">📂 Choose</button>
+          <button class="btn btn-soft desktop-only" id="btnOpenOutExplorer" style="white-space:nowrap;padding:10px 11px;" onclick="openFolderInExplorer('output')" title="Open in Explorer">↗</button>
         </div>
       </div>
     </div>
 
     <div class="card">
-      <div class="card-title"><span>⚡ 2. ขั้นตอนและการตั้งค่า AI</span></div>
+      <div class="card-title"><span data-i18n="sec_ai">⚡ 2. AI Tasks &amp; Settings</span></div>
       <div class="task-item">
         <div class="task-info">
-          <div class="task-name">1. คัดแยกภาพเบลอ / หลับตา</div>
-          <div class="task-desc">วิเคราะห์ความคมชัดด้วย OpenCV และตรวจจับดวงตาด้วย MediaPipe AI</div>
+          <div class="task-name" data-i18n="task1_name">1. Detect Blurry &amp; Closed-Eye Photos</div>
+          <div class="task-desc" data-i18n="task1_desc">Analyze sharpness with OpenCV &amp; detect closed eyes with MediaPipe AI</div>
         </div>
         <label class="switch"><input type="checkbox" id="chkBlur" checked><span class="slider-sw"></span></label>
       </div>
       <div class="task-item">
         <div class="task-info">
-          <div class="task-name">2. ค้นหารูปซ้ำ (Duplicates)</div>
-          <div class="task-desc">ตรวจจับภาพซ้ำและภาพคล้ายกันด้วย Perceptual Hash</div>
+          <div class="task-name" data-i18n="task2_name">2. Find Duplicate Photos</div>
+          <div class="task-desc" data-i18n="task2_desc">Detect exact and near-duplicate photos using Perceptual Hash</div>
         </div>
         <label class="switch"><input type="checkbox" id="chkDup" checked><span class="slider-sw"></span></label>
       </div>
       <div class="task-item">
         <div class="task-info">
-          <div class="task-name">3. จัดกลุ่มภาพชุด &amp; คัด Best Pick</div>
-          <div class="task-desc">รวมภาพถ่ายรัวด้วย AI และให้ดาวเลือกภาพที่คมชัดที่สุดอัตโนมัติ</div>
+          <div class="task-name" data-i18n="task3_name">3. Group Burst Sets &amp; Best Picks</div>
+          <div class="task-desc" data-i18n="task3_desc">Cluster similar burst shots with AI and auto-rank the sharpest Best Pick</div>
         </div>
         <label class="switch"><input type="checkbox" id="chkGroup" checked><span class="slider-sw"></span></label>
       </div>
 
       <div class="field" style="margin-top:14px;">
-        <label>เกณฑ์ความเบลอ (ค่าสูง = คัดออกเข้มงวดขึ้น)</label>
+        <label data-i18n="lbl_blur_thresh">Blur Threshold (higher = stricter filtering)</label>
         <div class="range-row">
           <input type="range" id="blurRange" min="20" max="500" step="5" value="100" oninput="onBlurRangeChange(this.value)">
           <span class="range-val" id="blurVal">100</span>
         </div>
         <div class="preset-row">
-          <button type="button" class="preset-pill" data-blur="60" onclick="setBlurPreset(60)">🟢 ผ่อนปรน (60)</button>
-          <button type="button" class="preset-pill active" data-blur="100" onclick="setBlurPreset(100)">🔵 มาตรฐาน (100)</button>
-          <button type="button" class="preset-pill" data-blur="160" onclick="setBlurPreset(160)">🟠 เข้มงวด (160)</button>
+          <button type="button" class="preset-pill" data-blur="60" onclick="setBlurPreset(60)" data-i18n="preset_relaxed">🟢 Relaxed (60)</button>
+          <button type="button" class="preset-pill active" data-blur="100" onclick="setBlurPreset(100)" data-i18n="preset_standard">🔵 Standard (100)</button>
+          <button type="button" class="preset-pill" data-blur="160" onclick="setBlurPreset(160)" data-i18n="preset_strict">🟠 Strict (160)</button>
         </div>
       </div>
 
       <div class="field">
-        <label>ระดับการแยกประเภทภาพเบลอ (Photography Blur Mode)</label>
+        <label data-i18n="lbl_blur_mode">Photography Blur Mode</label>
         <select id="blurModeSelect" style="width:100%;font-size:0.84rem;font-weight:600;">
-          <option value="protect_bokeh">✨ ปกป้องภาพโบเก้ &amp; หน้าชัดหลังเบลอ (แนะนำ — คัดเฉพาะสั่นไหว / หลังชัดหน้าเบลอ / หลุดโฟกัส)</option>
-          <option value="strict">🎯 คัดเข้มทุกระดับ (รวมหน้าชัดหลังเบลอที่ค่าคมรวมต่ำ)</option>
-          <option value="shake_only">💨 เฉพาะภาพสั่นไหว &amp; หลุดโฟกัสทั้งภาพเท่านั้น</option>
+          <option value="protect_bokeh" data-i18n="blur_opt_bokeh">✨ Protect Bokeh &amp; Portrait DOF (Recommended — only flag shake / back-focus / out-of-focus)</option>
+          <option value="strict" data-i18n="blur_opt_strict">🎯 Strict All Levels (also flag low-sharpness shallow-DOF shots)</option>
+          <option value="shake_only" data-i18n="blur_opt_shake">💨 Camera Shake &amp; Full Out-of-Focus Only</option>
         </select>
       </div>
 
       <div class="field">
-        <label>โหมดจัดการไฟล์</label>
+        <label data-i18n="lbl_file_mode">File Handling Mode</label>
         <div class="seg">
-          <button type="button" id="modeInplace" class="active" onclick="setMode('inplace')">⚡ ไม่สร้างสำเนา</button>
-          <button type="button" id="modeCopy" onclick="setMode('copy')">Copy (คัดลอก)</button>
-          <button type="button" id="modeMove" onclick="setMode('move')">Move (ย้าย)</button>
+          <button type="button" id="modeInplace" class="active" onclick="setMode('inplace')" data-i18n="mode_inplace">⚡ In-Place (No Copy)</button>
+          <button type="button" id="modeCopy" onclick="setMode('copy')" data-i18n="mode_copy">Copy</button>
+          <button type="button" id="modeMove" onclick="setMode('move')" data-i18n="mode_move">Move</button>
         </div>
         <div id="modeHintTxt" style="font-size:0.74rem;color:#22c55e;margin-top:7px;line-height:1.45;">
-          ✨ แนะนำ "ไม่สร้างสำเนา" (ประหยัดพื้นที่ 100%) — ลบรูปเสียออกแล้ว รูปดีทั้งหมดจะอยู่โฟลเดอร์ต้นทางเดิมทันที
+          ✨ Recommended: "In-Place" saves 100% disk space — delete bad shots and keep good photos right in your original folder.
         </div>
       </div>
     </div>
@@ -2103,62 +2174,62 @@ MOBILE_HTML = r"""<!doctype html>
 
     <div class="scan-col-right">
     <div class="card">
-      <div class="card-title"><span>🚀 3. เริ่มสแกนและติดตามผล</span></div>
+      <div class="card-title"><span data-i18n="sec_run">🚀 3. Scan Controls &amp; Progress</span></div>
       <div id="resumeBanner" style="display:none;background:rgba(245,158,11,0.14);border:1px solid rgba(245,158,11,0.45);color:#f59e0b;border-radius:12px;padding:10px 12px;font-size:0.8rem;font-weight:600;margin-bottom:10px;line-height:1.45;"></div>
       <div id="latestSessionBanner" style="display:none;background:rgba(34,197,94,0.12);border:1px solid rgba(34,197,94,0.4);color:#22c55e;border-radius:12px;padding:10px 12px;font-size:0.8rem;margin-bottom:10px;">
         <div id="latestSessionText" style="font-weight:600;margin-bottom:8px;"></div>
         <div style="display:flex;gap:8px;">
-          <button class="btn btn-green" style="padding:8px 12px;font-size:0.78rem;flex:1;" onclick="loadLatestSession(false)">📂 โหลดแคชมาทำต่อ</button>
-          <button class="btn btn-soft" style="padding:8px 12px;font-size:0.78rem;flex:1;" onclick="loadLatestSession(true)">🖼 เปิดแกลเลอรี</button>
+          <button class="btn btn-green" style="padding:8px 12px;font-size:0.78rem;flex:1;" onclick="loadLatestSession(false)" data-i18n="btn_load_cache">📂 Load Cache</button>
+          <button class="btn btn-soft" style="padding:8px 12px;font-size:0.78rem;flex:1;" onclick="loadLatestSession(true)" data-i18n="btn_open_gallery">🖼 Open Gallery</button>
         </div>
       </div>
 
       <div class="btn-row" style="margin-top:0;">
-        <button class="btn btn-primary" id="btnStart" onclick="startScan()">▶ เริ่มสแกน</button>
-        <button class="btn btn-amber" id="btnPause" onclick="pauseScan()" disabled>⏸ หยุดชั่วคราว</button>
+        <button class="btn btn-primary" id="btnStart" onclick="startScan()">▶ Start</button>
+        <button class="btn btn-amber" id="btnPause" onclick="pauseScan()" disabled>⏸ Pause</button>
       </div>
       <div class="btn-row">
-        <button class="btn btn-green" id="btnResume" onclick="resumeScan()" disabled>▶ ทำต่อ</button>
-        <button class="btn btn-danger" id="btnStop" onclick="stopScan()" disabled>⏹ หยุด</button>
+        <button class="btn btn-green" id="btnResume" onclick="resumeScan()" disabled>▶ Resume</button>
+        <button class="btn btn-danger" id="btnStop" onclick="stopScan()" disabled>⏹ Stop</button>
       </div>
       <div class="btn-row">
-        <button class="btn btn-soft" id="btnRescan" onclick="rescanFolder()">🔄 สแกนใหม่</button>
-        <button class="btn btn-soft" id="btnClearCache" style="border-color:rgba(239,68,68,0.45);color:#ef4444;" onclick="clearCache()">🗑 ล้างแคช</button>
+        <button class="btn btn-soft" id="btnRescan" onclick="rescanFolder()">🔄 Rescan</button>
+        <button class="btn btn-soft" id="btnClearCache" style="border-color:rgba(239,68,68,0.45);color:#ef4444;" onclick="clearCache()">🗑 Clear Cache</button>
       </div>
 
       <div class="prog-head">
-        <span>ความคืบหน้าการสแกน</span>
+        <span data-i18n="lbl_progress">Scan Progress</span>
         <span class="prog-pct" id="progPctTxt">0%</span>
       </div>
       <div class="prog-track"><div class="prog-fill" id="progFill"></div></div>
-      <div class="status-txt" id="statusTxt">พร้อมใช้งาน — เลือกโฟลเดอร์ด้านซ้ายแล้วกดเริ่มสแกน</div>
+      <div class="status-txt" id="statusTxt" data-i18n="status_ready_hint">Ready — select a photo folder on the left and click Start.</div>
 
       <div class="stats-grid">
         <div class="stat-box" style="border-top:3px solid #ef4444;" onclick="jumpGallery('4_Blurry_or_ClosedEyes')">
           <div class="stat-num" style="color:#ef4444;" id="cntBlurry">0</div>
-          <div class="stat-lbl">เบลอ/หลับตา</div>
+          <div class="stat-lbl" data-i18n="stat_blurry">Blurry / Eyes</div>
         </div>
         <div class="stat-box" style="border-top:3px solid #f59e0b;" onclick="jumpGallery('3_Duplicates')">
           <div class="stat-num" style="color:#f59e0b;" id="cntDup">0</div>
-          <div class="stat-lbl">รูปซ้ำ</div>
+          <div class="stat-lbl" data-i18n="stat_dup">Duplicates</div>
         </div>
         <div class="stat-box" style="border-top:3px solid #3b82f6;" onclick="jumpGallery('2_Review_Sets')">
           <div class="stat-num" style="color:#3b82f6;" id="cntSet">0</div>
-          <div class="stat-lbl">จัดชุด</div>
+          <div class="stat-lbl" data-i18n="stat_set">Review Sets</div>
         </div>
         <div class="stat-box" style="border-top:3px solid #22c55e;" onclick="jumpGallery('1_Best_Picks')">
           <div class="stat-num" style="color:#22c55e;" id="cntBest">0</div>
-          <div class="stat-lbl">Best Picks</div>
+          <div class="stat-lbl" data-i18n="stat_best">Best Picks</div>
         </div>
       </div>
     </div>
 
     <div class="guide-card">
-      <div style="font-weight:700;font-size:0.84rem;color:var(--text);">💡 วิธีใช้งานง่ายๆ ใน 3 ขั้นตอน</div>
+      <div style="font-weight:700;font-size:0.84rem;color:var(--text);" data-i18n="guide_title">💡 Quick Guide in 3 Easy Steps</div>
       <div class="guide-steps">
-        <div class="guide-step"><strong>1. เลือกโฟลเดอร์</strong>กดปุ่ม "📂 เลือก" หรือเลือกโฟลเดอร์ด่วนด้านบน</div>
-        <div class="guide-step"><strong>2. กดเริ่มสแกน</strong>AI จะคัดรูปเบลอ รูปซ้ำ และจัดชุดให้ดาวอัตโนมัติ</div>
-        <div class="guide-step"><strong>3. ตรวจดูและลบ</strong>คลิกการ์ดตัวเลขเพื่อเปิดแกลเลอรีและย้ายลงถังขยะ 30 วัน</div>
+        <div class="guide-step"><strong data-i18n="guide_s1_t">1. Pick Folder</strong><span data-i18n="guide_s1_d">Click "📂 Choose" or pick a quick folder above</span></div>
+        <div class="guide-step"><strong data-i18n="guide_s2_t">2. Start Scan</strong><span data-i18n="guide_s2_d">AI detects blurry shots, duplicates &amp; burst sets</span></div>
+        <div class="guide-step"><strong data-i18n="guide_s3_t">3. Review &amp; Clean</strong><span data-i18n="guide_s3_d">Click any card to open Gallery &amp; move unwanted photos to 30-day Trash</span></div>
       </div>
     </div>
     </div>
@@ -2170,20 +2241,20 @@ MOBILE_HTML = r"""<!doctype html>
     <div class="chips" id="galCats"></div>
     <div class="chips" id="galBlurFilters" style="display:none;margin-top:6px;"></div>
     <div class="gal-toolbar">
-      <span style="font-size:0.8rem;color:var(--muted);" id="galInfo">0 รูป</span>
+      <span style="font-size:0.8rem;color:var(--muted);" id="galInfo">0 photos</span>
       <div style="display:flex;gap:6px;">
-        <button class="btn btn-soft" style="padding:7px 11px;font-size:0.76rem;" onclick="selectAllGal(true)">เลือกทั้งหมด</button>
-        <button class="btn btn-soft" style="padding:7px 11px;font-size:0.76rem;" onclick="selectAllGal(false)">ล้างที่เลือก</button>
+        <button class="btn btn-soft" style="padding:7px 11px;font-size:0.76rem;" onclick="selectAllGal(true)" data-i18n="gal_sel_all">Select All</button>
+        <button class="btn btn-soft" style="padding:7px 11px;font-size:0.76rem;" onclick="selectAllGal(false)" data-i18n="gal_sel_none">Clear Selection</button>
       </div>
     </div>
-    <button class="btn btn-soft" id="btnFinalizeOutput" style="width:100%;margin-bottom:10px;padding:9px 12px;font-size:0.78rem;border-color:rgba(34,197,94,0.45);color:#86efac;" onclick="finalizeOutputToSource()">🧹 เก็บงาน: คืนรูปที่เหลือกลับต้นทาง &amp; ล้างโฟลเดอร์สำเนา</button>
+    <button class="btn btn-soft" id="btnFinalizeOutput" style="width:100%;margin-bottom:10px;padding:9px 12px;font-size:0.78rem;border-color:rgba(34,197,94,0.45);color:#86efac;" onclick="finalizeOutputToSource()" data-i18n="gal_finalize">🧹 Finalize: Return remaining photos to source &amp; clean output copies</button>
     <div class="photo-grid" id="photoGrid"></div>
     <div class="gal-pager" id="galPager" style="display:none;">
-      <button class="btn btn-soft" style="padding:8px 13px;font-size:0.8rem;" id="btnGalPrev" onclick="stepGalPage(-1)">◀ ก่อนหน้า</button>
-      <span class="gal-pager-info" id="galPageInfo">หน้า 1 / 1</span>
-      <button class="btn btn-soft" style="padding:8px 13px;font-size:0.8rem;" id="btnGalNext" onclick="stepGalPage(1)">ถัดไป ▶</button>
+      <button class="btn btn-soft" style="padding:8px 13px;font-size:0.8rem;" id="btnGalPrev" onclick="stepGalPage(-1)" data-i18n="gal_prev">◀ Prev</button>
+      <span class="gal-pager-info" id="galPageInfo">1 / 1</span>
+      <button class="btn btn-soft" style="padding:8px 13px;font-size:0.8rem;" id="btnGalNext" onclick="stepGalPage(1)" data-i18n="gal_next">Next ▶</button>
     </div>
-    <div class="empty" id="galEmpty" style="display:none;">ยังไม่มีรูปในหมวดหมู่นี้<br>กดสแกนในแท็บ "คัดแยก" เพื่อดูผลลัพธ์แบบเรียลไทม์</div>
+    <div class="empty" id="galEmpty" style="display:none;" data-i18n="gal_empty">No photos in this category yet. Start a scan in the Scan tab to see real-time results.</div>
   </section>
 
   <!-- VIEW 5: CONNECT & EXTERNAL SOURCES -->
@@ -2330,10 +2401,10 @@ MOBILE_HTML = r"""<!doctype html>
   <section class="view" id="view-trash">
     <div class="card" style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
       <div>
-        <div style="font-weight:700;font-size:0.95rem;">🗑 ถังขยะ 30 วัน</div>
-        <div style="font-size:0.76rem;color:var(--muted);margin-top:2px;" id="trashSummaryTxt">ว่างเปล่า</div>
+        <div style="font-weight:700;font-size:0.95rem;" data-i18n="trash_title">🗑 30-Day Trash</div>
+        <div style="font-size:0.76rem;color:var(--muted);margin-top:2px;" id="trashSummaryTxt" data-i18n="trash_empty_short">Empty</div>
       </div>
-      <button class="btn btn-danger" style="padding:9px 13px;font-size:0.78rem;" id="btnEmptyTrash" onclick="emptyTrash()">ล้างถังขยะ</button>
+      <button class="btn btn-danger" style="padding:9px 13px;font-size:0.78rem;" id="btnEmptyTrash" onclick="emptyTrash()" data-i18n="trash_empty_btn">Empty Trash</button>
     </div>
     <div id="trashList"></div>
   </section>
@@ -2342,8 +2413,8 @@ MOBILE_HTML = r"""<!doctype html>
   <section class="view" id="view-history">
     <div class="card">
       <div style="display:flex;gap:8px;align-items:center;">
-        <input type="search" id="histSearch" placeholder="🔍 ค้นหาชื่อโฟลเดอร์หรือไฟล์..." oninput="loadHistory()" style="flex:1;">
-        <button class="btn btn-danger" style="padding:10px 12px;font-size:0.76rem;white-space:nowrap;" onclick="clearAllHistory()">🗑 ล้างทั้งหมด</button>
+        <input type="search" id="histSearch" placeholder="🔍 Search folder or filename..." data-i18n-placeholder="hist_search_ph" oninput="loadHistory()" style="flex:1;">
+        <button class="btn btn-danger" style="padding:10px 12px;font-size:0.76rem;white-space:nowrap;" onclick="clearAllHistory()" data-i18n="hist_clear_all">🗑 Clear All</button>
       </div>
     </div>
     <div id="historyList" class="history-grid"></div>
@@ -2353,14 +2424,14 @@ MOBILE_HTML = r"""<!doctype html>
 <!-- Sticky Gallery Action Sheet -->
 <div class="sticky-action" id="galActionBar">
   <div class="sticky-top">
-    <span id="selSummary">เลือกไว้ 0 รูป</span>
+    <span id="selSummary">0 selected</span>
     <span id="selBytes">0 B</span>
   </div>
   <div class="btn-row" style="margin-top:0;">
-    <button id="btnGalTrash" class="btn btn-amber" style="padding:10px;font-size:0.82rem;" onclick="doGalAction('trash')">🗑 ลงถังขยะ 30 วัน</button>
-    <button id="btnGalDelete" class="btn btn-danger" style="padding:10px;font-size:0.82rem;" onclick="doGalAction('delete')">❌ ลบถาวร</button>
+    <button id="btnGalTrash" class="btn btn-amber" style="padding:10px;font-size:0.82rem;" onclick="doGalAction('trash')" data-i18n="gal_to_trash">🗑 Move to 30-Day Trash</button>
+    <button id="btnGalDelete" class="btn btn-danger" style="padding:10px;font-size:0.82rem;" onclick="doGalAction('delete')" data-i18n="gal_del_perm">❌ Delete Permanently</button>
   </div>
-  <button id="btnIosDelete" class="btn btn-primary" style="display:none;width:100%;margin-top:8px;padding:10px;font-size:0.82rem;background:linear-gradient(135deg,#0ea5e9,#6366f1);" onclick="openIosDeleteModal()">🍎 ลบออกจากไลบรารี iPhone (Shortcuts)</button>
+  <button id="btnIosDelete" class="btn btn-primary" style="display:none;width:100%;margin-top:8px;padding:10px;font-size:0.82rem;background:linear-gradient(135deg,#0ea5e9,#6366f1);" onclick="openIosDeleteModal()" data-i18n="gal_ios_del">🍎 Delete from iPhone Library (Shortcuts)</button>
 </div>
 
 <!-- Bottom Navigation (Mobile) / Left Sidebar (Desktop) -->
@@ -2369,34 +2440,34 @@ MOBILE_HTML = r"""<!doctype html>
     <div class="brand-icon">📸</div>
     <div class="brand-text">
       <div class="brand-title">PhotoOrganizerAI</div>
-      <div class="brand-sub">Windows Edition • v1.7.1</div>
+      <div class="brand-sub">Windows Edition • v1.7.2</div>
     </div>
   </div>
-  <button class="nav-btn active" data-view="scan" onclick="switchView('scan')"><span class="ico">✨</span><span data-i18n="nav_scan">คัดแยก</span></button>
-  <button class="nav-btn" data-view="gallery" onclick="switchView('gallery')"><span class="ico">🖼</span><span data-i18n="nav_gallery">แกลเลอรี</span></button>
-  <button class="nav-btn" data-view="connect" onclick="switchView('connect')"><span class="ico">🔗</span><span data-i18n="nav_connect">เชื่อมต่อ</span></button>
+  <button class="nav-btn active" data-view="scan" onclick="switchView('scan')"><span class="ico">✨</span><span data-i18n="nav_scan">Scan</span></button>
+  <button class="nav-btn" data-view="gallery" onclick="switchView('gallery')"><span class="ico">🖼</span><span data-i18n="nav_gallery">Gallery</span></button>
+  <button class="nav-btn" data-view="connect" onclick="switchView('connect')"><span class="ico">🔗</span><span data-i18n="nav_connect">Connect</span></button>
   <button class="nav-btn" data-view="trash" onclick="switchView('trash')">
-    <span class="ico">🗑</span><span data-i18n="nav_trash">ถังขยะ</span>
+    <span class="ico">🗑</span><span data-i18n="nav_trash">Trash</span>
     <span class="nav-badge" id="trashNavBadge">0</span>
   </button>
-  <button class="nav-btn" data-view="history" onclick="switchView('history')"><span class="ico">🕘</span><span data-i18n="nav_history">ประวัติ</span></button>
+  <button class="nav-btn" data-view="history" onclick="switchView('history')"><span class="ico">🕘</span><span data-i18n="nav_history">History</span></button>
   <div class="sidebar-footer">
-    <div>⌨️ คีย์ลัดดูรูป: <b>← / →</b> เลื่อน • <b>Space</b> เลือก • <b>Esc</b> ปิด</div>
+    <div data-i18n="kbd_hint">⌨️ Viewer keys: ← / → Next • Space Select • Esc Close</div>
   </div>
 </nav>
 
 <!-- Multilingual Multi-Platform Install Wizard Modal -->
 <div class="modal" id="installModal">
   <div class="modal-head">
-    <div style="font-weight:700;font-size:0.95rem;" id="instModalTitle">📲 ติดตั้ง PhotoOrganizerAI บนอุปกรณ์ต่างๆ</div>
+    <div style="font-weight:700;font-size:0.95rem;" id="instModalTitle">📲 Install PhotoOrganizerAI on Any Device</div>
     <button class="btn btn-soft" style="padding:7px 12px;" onclick="closeInstallModal()">✕</button>
   </div>
   <div class="modal-body" style="display:block;padding:14px;max-width:640px;margin:0 auto;width:100%;">
     <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px;">
-      <span style="font-size:0.8rem;color:var(--muted);" id="instLangLbl">🌐 เลือกภาษา / Language</span>
+      <span style="font-size:0.8rem;color:var(--muted);" id="instLangLbl">🌐 Language</span>
       <select id="instLangSelect" onchange="setLanguage(this.value)" style="background:#111827;color:#f8fafc;border:1px solid var(--border);border-radius:10px;padding:7px 10px;font-size:0.82rem;font-weight:600;">
-        <option value="th">🇹🇭 ภาษาไทย (Thai)</option>
         <option value="en">🇺🇸 English</option>
+        <option value="th">🇹🇭 ภาษาไทย (Thai)</option>
         <option value="zh">🇨🇳 简体中文 (Chinese)</option>
         <option value="ja">🇯🇵 日本語 (Japanese)</option>
         <option value="ko">🇰🇷 한국어 (Korean)</option>
@@ -2407,7 +2478,7 @@ MOBILE_HTML = r"""<!doctype html>
     </div>
 
     <div class="chips" id="instPlatformTabs" style="margin-bottom:12px;">
-      <button class="chip active" data-plat="update" onclick="selectInstallPlatform('update')">🔄 อัปเดตแอป (Auto/Manual)</button>
+      <button class="chip active" data-plat="update" onclick="selectInstallPlatform('update')" data-i18n="tab_update">🔄 App Update (Auto/Manual)</button>
       <button class="chip" data-plat="android" onclick="selectInstallPlatform('android')">🤖 Android (.apk)</button>
       <button class="chip" data-plat="ios" onclick="selectInstallPlatform('ios')">🍎 iPhone / iPad</button>
       <button class="chip" data-plat="mac" onclick="selectInstallPlatform('mac')">💻 macOS</button>
@@ -2417,8 +2488,8 @@ MOBILE_HTML = r"""<!doctype html>
     <div class="card" id="instPlatformCard" style="margin-bottom:10px;"></div>
   </div>
   <div class="modal-foot">
-    <span style="font-size:0.75rem;color:var(--muted);" id="instFooterVer">v1.7.1 • Universal Multi-Platform</span>
-    <button class="btn btn-primary" style="width:auto;padding:9px 18px;" onclick="closeInstallModal()" id="instCloseBtn">ปิด</button>
+    <span style="font-size:0.75rem;color:var(--muted);" id="instFooterVer">v1.7.2 • Universal Multi-Platform</span>
+    <button class="btn btn-primary" style="width:auto;padding:9px 18px;" onclick="closeInstallModal()" id="instCloseBtn">Close</button>
   </div>
 </div>
 
@@ -2426,25 +2497,25 @@ MOBILE_HTML = r"""<!doctype html>
 <div class="modal" id="updateAlertModal">
   <div class="browser-shell" style="height:auto;max-height:82vh;max-width:520px;">
     <div class="modal-head">
-      <div style="font-weight:800;font-size:1rem;">🎉 พบเวอร์ชันใหม่ของ PhotoOrganizerAI!</div>
+      <div style="font-weight:800;font-size:1rem;" data-i18n="upd_modal_title">🎉 New Version Available!</div>
       <button class="btn btn-soft" style="padding:7px 12px;" onclick="closeUpdateAlertModal()">✕</button>
     </div>
     <div class="modal-body" style="display:block;padding:18px;">
       <div style="display:flex;align-items:center;justify-content:center;gap:12px;margin-bottom:14px;background:rgba(34,197,94,0.12);border:1px solid rgba(34,197,94,0.38);border-radius:14px;padding:12px;">
-        <span style="font-size:0.86rem;color:var(--muted);">ปัจจุบัน <strong id="updAlertCurVer" style="color:var(--text);">v1.7.0</strong></span>
+        <span style="font-size:0.86rem;color:var(--muted);"><span data-i18n="upd_current">Current</span> <strong id="updAlertCurVer" style="color:var(--text);">v1.7.2</strong></span>
         <span style="font-size:1.1rem;color:#22c55e;">→</span>
-        <span style="font-size:0.95rem;color:#22c55e;font-weight:800;" id="updAlertNewVer">v1.7.1</span>
+        <span style="font-size:0.95rem;color:#22c55e;font-weight:800;" id="updAlertNewVer">v1.7.3</span>
       </div>
       <div style="font-size:0.82rem;color:var(--text-soft);line-height:1.55;background:var(--input-bg);border:1px solid var(--border);border-radius:12px;padding:12px;white-space:pre-line;max-height:200px;overflow:auto;" id="updAlertNotes"></div>
-      <div style="font-size:0.76rem;color:var(--muted);margin-top:10px;line-height:1.45;">
-        แนะนำให้อัปเดตเพื่อรับการแก้ไขบั๊กและฟีเจอร์ล่าสุดครับ
+      <div style="font-size:0.76rem;color:var(--muted);margin-top:10px;line-height:1.45;" data-i18n="upd_recommend">
+        Updating is recommended to receive the latest bug fixes and features.
       </div>
     </div>
     <div class="modal-foot" style="justify-content:space-between;">
-      <button class="btn btn-soft" onclick="closeUpdateAlertModal()">ไว้ทีหลัง</button>
+      <button class="btn btn-soft" onclick="closeUpdateAlertModal()" data-i18n="upd_later">Later</button>
       <div style="display:flex;gap:8px;">
-        <button class="btn btn-soft" onclick="closeUpdateAlertModal();openInstallModal();">⚙ ตั้งค่า</button>
-        <button class="btn btn-green" onclick="closeUpdateAlertModal();triggerApkUpdate();">⬇ อัปเดตเลย</button>
+        <button class="btn btn-soft" onclick="closeUpdateAlertModal();openInstallModal();" data-i18n="upd_settings">⚙ Settings</button>
+        <button class="btn btn-green" onclick="closeUpdateAlertModal();triggerApkUpdate();" data-i18n="upd_now_btn">⬇ Update Now</button>
       </div>
     </div>
   </div>
@@ -2453,14 +2524,14 @@ MOBILE_HTML = r"""<!doctype html>
 <!-- Remote PIN Unlock Modal (shown only to remote PC/Mac/iPhone/iPad browsers) -->
 <div class="modal" id="pinModal">
   <div class="modal-head">
-    <div style="font-weight:700;font-size:0.95rem;">🔐 ใส่รหัส PIN เชื่อมต่อ</div>
+    <div style="font-weight:700;font-size:0.95rem;">🔐 Enter Connection PIN</div>
   </div>
   <div class="modal-body" style="display:block;padding:24px 18px;max-width:420px;margin:0 auto;width:100%;">
     <div style="font-size:0.86rem;color:#cbd5e1;margin-bottom:14px;line-height:1.5;">
-      ใส่รหัส PIN 6 หลักที่แสดงในแท็บ <strong>"🔗 เชื่อมต่อ"</strong> บนหน้าจอมือถือ เพื่ออัปโหลดรูปหรือควบคุม PhotoOrganizerAI จากอุปกรณ์นี้
+      Enter the 6-digit PIN shown in the <strong>"🔗 Connect"</strong> tab to upload photos or control PhotoOrganizerAI from this device.
     </div>
     <input type="text" id="remotePinInput" inputmode="numeric" maxlength="6" placeholder="000000" style="text-align:center;font-size:1.4rem;letter-spacing:0.3em;">
-    <button class="btn btn-primary" style="margin-top:14px;" onclick="submitRemotePin()">ปลดล็อกเชื่อมต่อ</button>
+    <button class="btn btn-primary" style="margin-top:14px;" onclick="submitRemotePin()">Unlock Connection</button>
     <div id="pinErrTxt" style="color:#f87171;font-size:0.8rem;margin-top:10px;text-align:center;"></div>
   </div>
 </div>
@@ -2472,13 +2543,13 @@ MOBILE_HTML = r"""<!doctype html>
       <div style="font-weight:700;font-size:0.9rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" id="zoomTitle"></div>
       <div style="font-size:0.74rem;color:var(--muted);" id="zoomSub"></div>
     </div>
-    <button class="btn btn-soft" style="padding:7px 12px;" onclick="closeZoom()">✕ ปิด</button>
+    <button class="btn btn-soft" style="padding:7px 12px;" onclick="closeZoom()" data-i18n="zoom_close">✕ Close</button>
   </div>
   <div class="modal-body"><img id="zoomImg" alt=""></div>
   <div class="modal-foot">
     <button class="btn btn-soft" style="padding:10px 12px;" onclick="stepZoom(-1)">◀</button>
-    <button class="btn btn-amber" style="padding:10px 12px;font-size:0.82rem;" id="zoomToggleBtn" onclick="toggleZoomCheck()">ติ๊กเลือก</button>
-    <button class="btn btn-soft" style="padding:10px 12px;font-size:0.82rem;" onclick="downloadZoomPhoto()">⬇ บันทึก</button>
+    <button class="btn btn-amber" style="padding:10px 12px;font-size:0.82rem;" id="zoomToggleBtn" onclick="toggleZoomCheck()" data-i18n="zoom_select">Select</button>
+    <button class="btn btn-soft" style="padding:10px 12px;font-size:0.82rem;" onclick="downloadZoomPhoto()" data-i18n="zoom_save">⬇ Save</button>
     <button class="btn btn-soft" style="padding:10px 12px;" onclick="stepZoom(1)">▶</button>
   </div>
 </div>
@@ -2488,20 +2559,20 @@ MOBILE_HTML = r"""<!doctype html>
   <div class="browser-shell">
     <div class="modal-head">
       <div style="min-width:0;padding-right:10px;">
-        <div style="font-weight:700;font-size:0.96rem;">📂 เลือกโฟลเดอร์รูปภาพ</div>
+        <div style="font-weight:700;font-size:0.96rem;" data-i18n="br_title">📂 Select Photo Folder</div>
         <div style="font-size:0.76rem;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px;" id="browserPath"></div>
       </div>
       <button class="btn btn-soft" style="padding:7px 12px;" onclick="closeBrowser()">✕</button>
     </div>
     <div class="browser-bar">
-      <button class="btn btn-soft" style="padding:7px 12px;font-size:0.78rem;" onclick="openBrowser('__ROOT__', browserTargetField)">💻 This PC (ทุกไดรฟ์)</button>
-      <button class="btn btn-soft" style="padding:7px 12px;font-size:0.78rem;" onclick="browseUp()">⬆ ขึ้นไป 1 ชั้น</button>
-      <button class="btn btn-soft" id="btnNativeWinPick" style="padding:7px 12px;font-size:0.78rem;margin-left:auto;" onclick="pickFolderNativeDirect()">🖥 หน้าต่าง Windows</button>
+      <button class="btn btn-soft" style="padding:7px 12px;font-size:0.78rem;" onclick="openBrowser('__ROOT__', browserTargetField)" data-i18n="br_this_pc">💻 This PC (All Drives)</button>
+      <button class="btn btn-soft" style="padding:7px 12px;font-size:0.78rem;" onclick="browseUp()" data-i18n="br_up">⬆ Up One Level</button>
+      <button class="btn btn-soft" id="btnNativeWinPick" style="padding:7px 12px;font-size:0.78rem;margin-left:auto;" onclick="pickFolderNativeDirect()" data-i18n="br_win_dlg">🖥 Windows Dialog</button>
     </div>
     <div class="modal-body" style="display:block;padding:14px 16px;" id="browserList"></div>
     <div class="modal-foot" style="justify-content:space-between;">
-      <button class="btn btn-soft" onclick="closeBrowser()">ยกเลิก</button>
-      <button class="btn btn-primary" id="btnPickBrowserOk" style="width:auto;padding:10px 22px;" onclick="pickBrowserFolder()">✓ ใช้โฟลเดอร์นี้</button>
+      <button class="btn btn-soft" onclick="closeBrowser()" data-i18n="br_cancel">Cancel</button>
+      <button class="btn btn-primary" id="btnPickBrowserOk" style="width:auto;padding:10px 22px;" onclick="pickBrowserFolder()" data-i18n="br_use">✓ Use This Folder</button>
     </div>
   </div>
 </div>
@@ -2710,14 +2781,14 @@ function setMode(m) {
   const h = document.getElementById('modeHintTxt');
   if (h) {
     if (m === 'inplace') {
-      h.textContent = '✨ แนะนำ "ไม่สร้างสำเนา" (ประหยัดพื้นที่ 100%) — ลบรูปเสียออกแล้ว รูปดีทั้งหมดจะอยู่โฟลเดอร์ต้นทางเดิมทันที';
-      h.style.color = '#86efac';
+      h.textContent = tr('hint_inplace');
+      h.style.color = '#22c55e';
     } else if (m === 'copy') {
-      h.textContent = 'โหมด Copy จะสร้างไฟล์สำเนาเพิ่มในโฟลเดอร์ Output (หลังคัดเสร็จ กดปุ่ม "🧹 เก็บงาน" ในแกลเลอรีเพื่อล้างสำเนาได้)';
-      h.style.color = '#fde68a';
+      h.textContent = tr('hint_copy');
+      h.style.color = '#f59e0b';
     } else {
-      h.textContent = 'โหมด Move จะย้ายไฟล์แยกโฟลเดอร์ (หลังคัดเสร็จ กดปุ่ม "🧹 เก็บงาน" เพื่อย้ายรูปที่เหลือกลับโฟลเดอร์ต้นทางได้)';
-      h.style.color = '#93c5fd';
+      h.textContent = tr('hint_move');
+      h.style.color = '#3b82f6';
     }
   }
 }
@@ -2794,6 +2865,7 @@ async function init() {
   pollStatus();
   setInterval(pollStatus, 1200);
   setTimeout(autoCheckUpdatesOnLaunch, 2200);
+  setTimeout(detectAndPromptGeoLanguage, 900);
 }
 
 function clearActiveFolderChips() {
@@ -2810,7 +2882,7 @@ function applyTheme(theme) {
   document.body.classList.toggle('theme-light', isLight);
   localStorage.setItem('photoai_theme', isLight ? 'light' : 'dark');
   const btn = document.getElementById('btnThemeToggle');
-  if (btn) btn.textContent = isLight ? '🌙 มืด' : '☀️ สว่าง';
+  if (btn) btn.textContent = isLight ? tr('theme_dark') : tr('theme_light');
 }
 
 function toggleTheme() {
@@ -3134,12 +3206,336 @@ const I18N = {
   }
 };
 
-let currentLang = localStorage.getItem('photoai_lang') || 'th';
+const UI_I18N = {
+  en: {
+    theme_light: '☀️ Light', theme_dark: '🌙 Dark', quit_btn: 'Quit',
+    state_idle: 'Ready', state_running: 'Scanning...', state_paused: 'Paused', state_stopping: 'Stopping...',
+    sec_folder: '📁 1. Select Photo Folder', btn_browse: '📂 Browse', btn_choose: '📂 Choose',
+    lbl_input_dir: 'Source Photo Folder (Input)', ph_input_dir: 'Select a photo folder, e.g. C:\\Users\\...\\Pictures',
+    lbl_output_dir: 'Output Folder (used for Copy / Move mode)',
+    sec_ai: '⚡ 2. AI Tasks & Settings',
+    task1_name: '1. Detect Blurry & Closed-Eye Photos', task1_desc: 'Analyze sharpness with OpenCV & detect closed eyes with MediaPipe AI',
+    task2_name: '2. Find Duplicate Photos', task2_desc: 'Detect exact and near-duplicate photos using Perceptual Hash',
+    task3_name: '3. Group Burst Sets & Best Picks', task3_desc: 'Cluster similar burst shots with AI and auto-rank the sharpest Best Pick',
+    lbl_blur_thresh: 'Blur Threshold (higher = stricter filtering)',
+    preset_relaxed: '🟢 Relaxed (60)', preset_standard: '🔵 Standard (100)', preset_strict: '🟠 Strict (160)',
+    lbl_blur_mode: 'Photography Blur Mode',
+    blur_opt_bokeh: '✨ Protect Bokeh & Portrait DOF (Recommended — only flag shake / back-focus / out-of-focus)',
+    blur_opt_strict: '🎯 Strict All Levels (also flag low-sharpness shallow-DOF shots)',
+    blur_opt_shake: '💨 Camera Shake & Full Out-of-Focus Only',
+    lbl_file_mode: 'File Handling Mode',
+    mode_inplace: '⚡ In-Place (No Copy)', mode_copy: 'Copy', mode_move: 'Move',
+    hint_inplace: '✨ Recommended: "In-Place" saves 100% disk space — delete bad shots and keep good photos right in your original folder.',
+    hint_copy: 'Copy mode duplicates sorted photos into Output (use "🧹 Finalize" in Gallery later to clean redundant copies).',
+    hint_move: 'Move mode moves photos into sorted folders (use "🧹 Finalize" in Gallery to return kept photos to source).',
+    sec_run: '🚀 3. Scan Controls & Progress', btn_load_cache: '📂 Load Cache', btn_open_gallery: '🖼 Open Gallery',
+    lbl_progress: 'Scan Progress', status_ready_hint: 'Ready — select a photo folder on the left and click Start.',
+    stat_blurry: 'Blurry / Eyes', stat_dup: 'Duplicates', stat_set: 'Review Sets', stat_best: 'Best Picks',
+    cat_blurry: 'Blurry', cat_dup: 'Duplicates', cat_set: 'Sets', cat_best: 'Best',
+    guide_title: '💡 Quick Guide in 3 Easy Steps',
+    guide_s1_t: '1. Pick Folder', guide_s1_d: 'Click "📂 Choose" or pick a quick folder above',
+    guide_s2_t: '2. Start Scan', guide_s2_d: 'AI detects blurry shots, duplicates & burst sets',
+    guide_s3_t: '3. Review & Clean', guide_s3_d: 'Click any card to open Gallery & move unwanted photos to 30-day Trash',
+    gal_sel_all: 'Select All', gal_sel_none: 'Clear Selection',
+    gal_finalize: '🧹 Finalize: Return remaining photos to source & clean output copies',
+    gal_prev: '◀ Prev', gal_next: 'Next ▶',
+    gal_empty: 'No photos in this category yet. Start a scan in the Scan tab to see real-time results.',
+    gal_to_trash: '🗑 Move to 30-Day Trash', gal_del_perm: '❌ Delete Permanently', gal_ios_del: '🍎 Delete from iPhone Library (Shortcuts)',
+    trash_title: '🗑 30-Day Trash', trash_empty_short: 'Empty', trash_empty_btn: 'Empty Trash', trash_empty_list: 'No photos in 30-Day Trash',
+    hist_search_ph: '🔍 Search folder or filename...', hist_clear_all: '🗑 Clear All', hist_empty_list: 'No scan history yet',
+    kbd_hint: '⌨️ Viewer keys: ← / → Next • Space Select • Esc Close',
+    tab_update: '🔄 App Update (Auto/Manual)',
+    upd_modal_title: '🎉 New Version Available!', upd_current: 'Current', upd_recommend: 'Updating is recommended to receive the latest bug fixes and features.',
+    upd_later: 'Later', upd_settings: '⚙ Settings', upd_now_btn: '⬇ Update Now',
+    zoom_close: '✕ Close', zoom_select: 'Select', zoom_save: '⬇ Save',
+    br_title: '📂 Select Photo Folder', br_this_pc: '💻 This PC (All Drives)', br_up: '⬆ Up One Level', br_win_dlg: '🖥 Windows Dialog', br_cancel: 'Cancel', br_use: '✓ Use This Folder',
+    geo_switch_btn: 'Switch to English'
+  },
+  th: {
+    theme_light: '☀️ สว่าง', theme_dark: '🌙 มืด', quit_btn: 'ปิด',
+    state_idle: 'พร้อม', state_running: 'กำลังสแกน...', state_paused: 'หยุดชั่วคราว', state_stopping: 'กำลังหยุด...',
+    sec_folder: '📁 1. เลือกโฟลเดอร์รูปภาพ', btn_browse: '📂 เรียกดู', btn_choose: '📂 เลือก',
+    lbl_input_dir: 'โฟลเดอร์ต้นทางที่เก็บรูป (Input)', ph_input_dir: 'เลือกโฟลเดอร์รูปภาพ เช่น C:\\Users\\...\\Pictures',
+    lbl_output_dir: 'โฟลเดอร์ปลายทาง (Output — ใช้เมื่อเลือกโหมด Copy / Move)',
+    sec_ai: '⚡ 2. ขั้นตอนและการตั้งค่า AI',
+    task1_name: '1. คัดแยกภาพเบลอ / หลับตา', task1_desc: 'วิเคราะห์ความคมชัดด้วย OpenCV และตรวจจับดวงตาด้วย MediaPipe AI',
+    task2_name: '2. ค้นหารูปซ้ำ (Duplicates)', task2_desc: 'ตรวจจับภาพซ้ำและภาพคล้ายกันด้วย Perceptual Hash',
+    task3_name: '3. จัดกลุ่มภาพชุด & คัด Best Pick', task3_desc: 'รวมภาพถ่ายรัวด้วย AI และให้ดาวเลือกภาพที่คมชัดที่สุดอัตโนมัติ',
+    lbl_blur_thresh: 'เกณฑ์ความเบลอ (ค่าสูง = คัดออกเข้มงวดขึ้น)',
+    preset_relaxed: '🟢 ผ่อนปรน (60)', preset_standard: '🔵 มาตรฐาน (100)', preset_strict: '🟠 เข้มงวด (160)',
+    lbl_blur_mode: 'ระดับการแยกประเภทภาพเบลอ (Photography Blur Mode)',
+    blur_opt_bokeh: '✨ ปกป้องภาพโบเก้ & หน้าชัดหลังเบลอ (แนะนำ — คัดเฉพาะสั่นไหว / หลังชัดหน้าเบลอ / หลุดโฟกัส)',
+    blur_opt_strict: '🎯 คัดเข้มทุกระดับ (รวมหน้าชัดหลังเบลอที่ค่าคมรวมต่ำ)',
+    blur_opt_shake: '💨 เฉพาะภาพสั่นไหว & หลุดโฟกัสทั้งภาพเท่านั้น',
+    lbl_file_mode: 'โหมดจัดการไฟล์',
+    mode_inplace: '⚡ ไม่สร้างสำเนา', mode_copy: 'Copy (คัดลอก)', mode_move: 'Move (ย้าย)',
+    hint_inplace: '✨ แนะนำ "ไม่สร้างสำเนา" (ประหยัดพื้นที่ 100%) — ลบรูปเสียออกแล้ว รูปดีทั้งหมดจะอยู่โฟลเดอร์ต้นทางเดิมทันที',
+    hint_copy: 'โหมด Copy จะสร้างไฟล์สำเนาเพิ่มในโฟลเดอร์ Output (หลังคัดเสร็จ กดปุ่ม "🧹 เก็บงาน" ในแกลเลอรีเพื่อล้างสำเนาได้)',
+    hint_move: 'โหมด Move จะย้ายไฟล์แยกโฟลเดอร์ (หลังคัดเสร็จ กดปุ่ม "🧹 เก็บงาน" เพื่อย้ายรูปที่เหลือกลับโฟลเดอร์ต้นทางได้)',
+    sec_run: '🚀 3. เริ่มสแกนและติดตามผล', btn_load_cache: '📂 โหลดแคชมาทำต่อ', btn_open_gallery: '🖼 เปิดแกลเลอรี',
+    lbl_progress: 'ความคืบหน้าการสแกน', status_ready_hint: 'พร้อมใช้งาน — เลือกโฟลเดอร์ด้านซ้ายแล้วกดเริ่มสแกน',
+    stat_blurry: 'เบลอ/หลับตา', stat_dup: 'รูปซ้ำ', stat_set: 'จัดชุด', stat_best: 'Best Picks',
+    cat_blurry: 'เบลอ', cat_dup: 'ซ้ำ', cat_set: 'จัดชุด', cat_best: 'Best',
+    guide_title: '💡 วิธีใช้งานง่ายๆ ใน 3 ขั้นตอน',
+    guide_s1_t: '1. เลือกโฟลเดอร์', guide_s1_d: 'กดปุ่ม "📂 เลือก" หรือเลือกโฟลเดอร์ด่วนด้านบน',
+    guide_s2_t: '2. กดเริ่มสแกน', guide_s2_d: 'AI จะคัดรูปเบลอ รูปซ้ำ และจัดชุดให้ดาวอัตโนมัติ',
+    guide_s3_t: '3. ตรวจดูและลบ', guide_s3_d: 'คลิกการ์ดตัวเลขเพื่อเปิดแกลเลอรีและย้ายลงถังขยะ 30 วัน',
+    gal_sel_all: 'เลือกทั้งหมด', gal_sel_none: 'ล้างที่เลือก',
+    gal_finalize: '🧹 เก็บงาน: คืนรูปที่เหลือกลับต้นทาง & ล้างโฟลเดอร์สำเนา',
+    gal_prev: '◀ ก่อนหน้า', gal_next: 'ถัดไป ▶',
+    gal_empty: 'ยังไม่มีรูปในหมวดหมู่นี้ กดสแกนในแท็บ "คัดแยก" เพื่อดูผลลัพธ์แบบเรียลไทม์',
+    gal_to_trash: '🗑 ลงถังขยะ 30 วัน', gal_del_perm: '❌ ลบถาวร', gal_ios_del: '🍎 ลบออกจากไลบรารี iPhone (Shortcuts)',
+    trash_title: '🗑 ถังขยะ 30 วัน', trash_empty_short: 'ว่างเปล่า', trash_empty_btn: 'ล้างถังขยะ', trash_empty_list: 'ไม่มีรูปในถังขยะ 30 วัน',
+    hist_search_ph: '🔍 ค้นหาชื่อโฟลเดอร์หรือไฟล์...', hist_clear_all: '🗑 ล้างทั้งหมด', hist_empty_list: 'ยังไม่มีประวัติการสแกน',
+    kbd_hint: '⌨️ คีย์ลัดดูรูป: ← / → เลื่อน • Space เลือก • Esc ปิด',
+    tab_update: '🔄 อัปเดตแอป (Auto/Manual)',
+    upd_modal_title: '🎉 พบเวอร์ชันใหม่ของ PhotoOrganizerAI!', upd_current: 'ปัจจุบัน', upd_recommend: 'แนะนำให้อัปเดตเพื่อรับการแก้ไขบั๊กและฟีเจอร์ล่าสุดครับ',
+    upd_later: 'ไว้ทีหลัง', upd_settings: '⚙ ตั้งค่า', upd_now_btn: '⬇ อัปเดตเลย',
+    zoom_close: '✕ ปิด', zoom_select: 'ติ๊กเลือก', zoom_save: '⬇ บันทึก',
+    br_title: '📂 เลือกโฟลเดอร์รูปภาพ', br_this_pc: '💻 This PC (ทุกไดรฟ์)', br_up: '⬆ ขึ้นไป 1 ชั้น', br_win_dlg: '🖥 หน้าต่าง Windows', br_cancel: 'ยกเลิก', br_use: '✓ ใช้โฟลเดอร์นี้',
+    geo_switch_btn: '✓ เปลี่ยนเป็นภาษาไทย'
+  },
+  zh: {
+    theme_light: '☀️ 浅色', theme_dark: '🌙 深色', quit_btn: '退出',
+    state_idle: '就绪', state_running: '扫描中...', state_paused: '已暂停', state_stopping: '正在停止...',
+    sec_folder: '📁 1. 选择照片文件夹', btn_browse: '📂 浏览', btn_choose: '📂 选择',
+    lbl_input_dir: '源照片文件夹 (Input)', ph_input_dir: '选择照片文件夹，例如 C:\\Users\\...\\Pictures',
+    lbl_output_dir: '输出文件夹 (用于 Copy / Move 模式)',
+    sec_ai: '⚡ 2. AI 任务与设置',
+    task1_name: '1. 检测模糊与闭眼照片', task1_desc: '使用 OpenCV 分析清晰度，MediaPipe AI 检测闭眼',
+    task2_name: '2. 查找重复照片', task2_desc: '使用感知哈希 (pHash) 检测完全相同或相似照片',
+    task3_name: '3. 连拍分组与精选最佳', task3_desc: 'AI 自动归类连拍照片并评星推荐最清晰的一张',
+    lbl_blur_thresh: '模糊阈值 (数值越高 = 筛选越严格)',
+    preset_relaxed: '🟢 宽松 (60)', preset_standard: '🔵 标准 (100)', preset_strict: '🟠 严格 (160)',
+    lbl_blur_mode: '摄影模糊模式',
+    blur_opt_bokeh: '✨ 保护散景与人像虚化 (推荐 — 仅筛选抖动/跑焦/失焦)',
+    blur_opt_strict: '🎯 全面严格筛选', blur_opt_shake: '💨 仅筛选手抖与整体失焦',
+    lbl_file_mode: '文件处理模式', mode_inplace: '⚡ 原地模式 (不复制)', mode_copy: '复制 (Copy)', mode_move: '移动 (Move)',
+    hint_inplace: '✨ 推荐“原地模式”（100% 节省空间）— 删除废片后好照片直接保留在原文件夹。',
+    hint_copy: '复制模式会将分类结果复制到输出目录。', hint_move: '移动模式会将照片移动到分类目录。',
+    sec_run: '🚀 3. 扫描控制与进度', btn_load_cache: '📂 加载缓存', btn_open_gallery: '🖼 打开相册',
+    lbl_progress: '扫描进度', status_ready_hint: '就绪 — 请在左侧选择照片文件夹后点击开始。',
+    stat_blurry: '模糊/闭眼', stat_dup: '重复照片', stat_set: '连拍组', stat_best: '最佳精选',
+    cat_blurry: '模糊', cat_dup: '重复', cat_set: '分组', cat_best: '最佳',
+    guide_title: '💡 3 步快速使用指南',
+    guide_s1_t: '1. 选择文件夹', guide_s1_d: '点击“📂 选择”或上方快捷文件夹',
+    guide_s2_t: '2. 开始扫描', guide_s2_d: 'AI 自动筛选模糊、重复并整理连拍',
+    guide_s3_t: '3. 预览与清理', guide_s3_d: '点击卡片查看相册并将废片移入 30 天回收站',
+    gal_sel_all: '全选', gal_sel_none: '取消全选', gal_finalize: '🧹 整理收尾：将保留照片移回源目录并清理副本',
+    gal_prev: '◀ 上一页', gal_next: '下一页 ▶', gal_empty: '该分类暂无照片，请先在“扫描”页开始扫描。',
+    gal_to_trash: '🗑 移入 30 天回收站', gal_del_perm: '❌ 永久删除', gal_ios_del: '🍎 从 iPhone 图库删除 (Shortcuts)',
+    trash_title: '🗑 30 天回收站', trash_empty_short: '为空', trash_empty_btn: '清空回收站', trash_empty_list: '回收站为空',
+    hist_search_ph: '🔍 搜索文件夹或文件名...', hist_clear_all: '🗑 全部清除', hist_empty_list: '暂无扫描历史',
+    kbd_hint: '⌨️ 快捷键: ← / → 切换 • Space 勾选 • Esc 关闭', tab_update: '🔄 应用更新',
+    upd_modal_title: '🎉 发现新版本！', upd_current: '当前', upd_recommend: '建议更新以获取最新修复与功能。',
+    upd_later: '稍后', upd_settings: '⚙ 设置', upd_now_btn: '⬇ 立即更新',
+    zoom_close: '✕ 关闭', zoom_select: '勾选', zoom_save: '⬇ 保存',
+    br_title: '📂 选择照片文件夹', br_this_pc: '💻 此电脑 (所有磁盘)', br_up: '⬆ 上一级', br_win_dlg: '🖥 Windows 对话框', br_cancel: '取消', br_use: '✓ 使用此文件夹',
+    geo_switch_btn: '✓ 切换为简体中文'
+  },
+  ja: {
+    theme_light: '☀️ ライト', theme_dark: '🌙 ダーク', quit_btn: '終了',
+    state_idle: '待機中', state_running: 'スキャン中...', state_paused: '一時停止', state_stopping: '停止中...',
+    sec_folder: '📁 1. 写真フォルダを選択', btn_browse: '📂 参照', btn_choose: '📂 選択',
+    lbl_input_dir: '元の写真フォルダ (Input)', ph_input_dir: '写真フォルダを選択 例: C:\\Users\\...\\Pictures',
+    lbl_output_dir: '出力フォルダ (Copy / Move モード用)',
+    sec_ai: '⚡ 2. AI タスクと設定',
+    task1_name: '1. ピンボケ・目つぶり検出', task1_desc: 'OpenCV で鮮明度を解析し MediaPipe AI で目つぶりを判定',
+    task2_name: '2. 重複写真の検出', task2_desc: 'Perceptual Hash で重複・類似写真を検出',
+    task3_name: '3. 連写グループ化＆ベスト選択', task3_desc: 'AI で連写をまとめ最も鮮明なベストショットを自動選定',
+    lbl_blur_thresh: 'ボケ判定しきい値 (高いほど厳格)',
+    preset_relaxed: '🟢 ゆるめ (60)', preset_standard: '🔵 標準 (100)', preset_strict: '🟠 厳格 (160)',
+    lbl_blur_mode: 'ボケ分類モード',
+    blur_opt_bokeh: '✨ ボケ味・背景ぼかしを保護 (推奨)', blur_opt_strict: '🎯 すべて厳格に判定', blur_opt_shake: '💨 手ブレ・全体ピンボケのみ',
+    lbl_file_mode: 'ファイル処理モード', mode_inplace: '⚡ コピーなし', mode_copy: 'コピー (Copy)', mode_move: '移動 (Move)',
+    hint_inplace: '✨ おすすめ：コピーを作らず容量を 100% 節約し、不要な写真だけ削除できます。',
+    hint_copy: 'コピーモードは出力フォルダに複製します。', hint_move: '移動モードは出力フォルダへ移動します。',
+    sec_run: '🚀 3. スキャン操作と進捗', btn_load_cache: '📂 キャッシュ読込', btn_open_gallery: '🖼 ギャラリーを開く',
+    lbl_progress: 'スキャン進捗', status_ready_hint: '準備完了 — 左側でフォルダを選んで開始を押してください。',
+    stat_blurry: 'ボケ/目つぶり', stat_dup: '重複', stat_set: '連写セット', stat_best: 'ベスト',
+    cat_blurry: 'ボケ', cat_dup: '重複', cat_set: 'セット', cat_best: 'ベスト',
+    guide_title: '💡 簡単 3 ステップ',
+    guide_s1_t: '1. フォルダ選択', guide_s1_d: '「📂 選択」または上のクイックフォルダをクリック',
+    guide_s2_t: '2. スキャン開始', guide_s2_d: 'AI がボケ・重複・連写を自動仕分け',
+    guide_s3_t: '3. 確認＆整理', guide_s3_d: 'カードをクリックしてギャラリーで確認・ゴミ箱へ移動',
+    gal_sel_all: 'すべて選択', gal_sel_none: '選択解除', gal_finalize: '🧹 仕上げ：残った写真を元へ戻しコピーを削除',
+    gal_prev: '◀ 前へ', gal_next: '次へ ▶', gal_empty: 'まだ写真がありません。「スキャン」から開始してください。',
+    gal_to_trash: '🗑 30日ゴミ箱へ', gal_del_perm: '❌ 完全削除', gal_ios_del: '🍎 iPhone 写真から削除',
+    trash_title: '🗑 30日ゴミ箱', trash_empty_short: '空です', trash_empty_btn: 'ゴミ箱を空にする', trash_empty_list: 'ゴミ箱は空です',
+    hist_search_ph: '🔍 フォルダ名・ファイル名で検索...', hist_clear_all: '🗑 すべて削除', hist_empty_list: 'スキャン履歴はありません',
+    kbd_hint: '⌨️ キー操作: ← / → 次へ • Space 選択 • Esc 閉じる', tab_update: '🔄 アプリ更新',
+    upd_modal_title: '🎉 新しいバージョンがあります！', upd_current: '現在', upd_recommend: '最新の修正と機能のため更新をおすすめします。',
+    upd_later: '後で', upd_settings: '⚙ 設定', upd_now_btn: '⬇ 今すぐ更新',
+    zoom_close: '✕ 閉じる', zoom_select: '選択', zoom_save: '⬇ 保存',
+    br_title: '📂 写真フォルダを選択', br_this_pc: '💻 PC (すべてのドライブ)', br_up: '⬆ 上の階層へ', br_win_dlg: '🖥 Windows 選択画面', br_cancel: 'キャンセル', br_use: '✓ このフォルダを使用',
+    geo_switch_btn: '✓ 日本語に切り替え'
+  },
+  ko: {
+    theme_light: '☀️ 라이트', theme_dark: '🌙 다크', quit_btn: '종료',
+    state_idle: '준비됨', state_running: '스캔 중...', state_paused: '일시정지', state_stopping: '중지 중...',
+    sec_folder: '📁 1. 사진 폴더 선택', btn_browse: '📂 찾아보기', btn_choose: '📂 선택',
+    lbl_input_dir: '원본 사진 폴더 (Input)', ph_input_dir: '사진 폴더 선택 예: C:\\Users\\...\\Pictures',
+    lbl_output_dir: '출력 폴더 (Copy / Move 모드용)',
+    sec_ai: '⚡ 2. AI 작업 및 설정',
+    task1_name: '1. 흐림 / 눈감음 사진 감지', task1_desc: 'OpenCV 선명도 분석 및 MediaPipe AI 눈감음 감지',
+    task2_name: '2. 중복 사진 찾기', task2_desc: 'Perceptual Hash로 중복/유사 사진 감지',
+    task3_name: '3. 연사 그룹화 및 베스트 픽', task3_desc: 'AI로 연사 사진을 묶고 가장 선명한 베스트 샷 자동 추천',
+    lbl_blur_thresh: '흐림 기준값 (높을수록 엄격)',
+    preset_relaxed: '🟢 여유 (60)', preset_standard: '🔵 표준 (100)', preset_strict: '🟠 엄격 (160)',
+    lbl_blur_mode: '흐림 분류 모드',
+    blur_opt_bokeh: '✨ 보케·배경 흐림 보호 (권장)', blur_opt_strict: '🎯 모든 수준 엄격 분류', blur_opt_shake: '💨 흔들림·전체 초점 이탈만',
+    lbl_file_mode: '파일 처리 모드', mode_inplace: '⚡ 복사 없음', mode_copy: '복사 (Copy)', mode_move: '이동 (Move)',
+    hint_inplace: '✨ 권장: 복사본을 만들지 않아 용량을 100% 절약합니다.',
+    hint_copy: '복사 모드는 출력 폴더에 사본을 생성합니다.', hint_move: '이동 모드는 출력 폴더로 이동합니다.',
+    sec_run: '🚀 3. 스캔 제어 및 진행률', btn_load_cache: '📂 캐시 불러오기', btn_open_gallery: '🖼 갤러리 열기',
+    lbl_progress: '스캔 진행률', status_ready_hint: '준비됨 — 왼쪽에서 폴더를 선택한 뒤 시작을 누르세요.',
+    stat_blurry: '흐림/눈감음', stat_dup: '중복', stat_set: '연사 세트', stat_best: '베스트 픽',
+    cat_blurry: '흐림', cat_dup: '중복', cat_set: '세트', cat_best: '베스트',
+    guide_title: '💡 간단한 3단계 사용법',
+    guide_s1_t: '1. 폴더 선택', guide_s1_d: '"📂 선택" 또는 상단 빠른 폴더 클릭',
+    guide_s2_t: '2. 스캔 시작', guide_s2_d: 'AI가 흐림·중복·연사 자동 분류',
+    guide_s3_t: '3. 확인 및 정리', guide_s3_d: '카드를 클릭해 갤러리에서 30일 휴지통으로 이동',
+    gal_sel_all: '전체 선택', gal_sel_none: '선택 해제', gal_finalize: '🧹 정리 마무리: 남은 사진 복원 및 사본 정리',
+    gal_prev: '◀ 이전', gal_next: '다음 ▶', gal_empty: '아직 이 카테고리에 사진이 없습니다.',
+    gal_to_trash: '🗑 30일 휴지통으로', gal_del_perm: '❌ 영구 삭제', gal_ios_del: '🍎 iPhone 사진에서 삭제',
+    trash_title: '🗑 30일 휴지통', trash_empty_short: '비어 있음', trash_empty_btn: '휴지통 비우기', trash_empty_list: '휴지통이 비어 있습니다',
+    hist_search_ph: '🔍 폴더 또는 파일명 검색...', hist_clear_all: '🗑 전체 삭제', hist_empty_list: '스캔 기록이 없습니다',
+    kbd_hint: '⌨️ 단축키: ← / → 이동 • Space 선택 • Esc 닫기', tab_update: '🔄 앱 업데이트',
+    upd_modal_title: '🎉 새 버전이 출시되었습니다!', upd_current: '현재', upd_recommend: '최신 수정 및 기능을 위해 업데이트를 권장합니다.',
+    upd_later: '나중에', upd_settings: '⚙ 설정', upd_now_btn: '⬇ 지금 업데이트',
+    zoom_close: '✕ 닫기', zoom_select: '선택', zoom_save: '⬇ 저장',
+    br_title: '📂 사진 폴더 선택', br_this_pc: '💻 내 PC (모든 드라이브)', br_up: '⬆ 상위 폴더', br_win_dlg: '🖥 Windows 창', br_cancel: '취소', br_use: '✓ 이 폴더 사용',
+    geo_switch_btn: '✓ 한국어로 변경'
+  },
+  es: {
+    theme_light: '☀️ Claro', theme_dark: '🌙 Oscuro', quit_btn: 'Salir',
+    state_idle: 'Listo', state_running: 'Escaneando...', state_paused: 'Pausado', state_stopping: 'Deteniendo...',
+    sec_folder: '📁 1. Seleccionar carpeta', btn_browse: '📂 Explorar', btn_choose: '📂 Elegir',
+    lbl_input_dir: 'Carpeta de origen (Input)', ph_input_dir: 'Selecciona una carpeta, ej. C:\\Users\\...\\Pictures',
+    lbl_output_dir: 'Carpeta de salida (Copy / Move)',
+    sec_ai: '⚡ 2. Tareas y ajustes de IA',
+    task1_name: '1. Detectar fotos borrosas / ojos cerrados', task1_desc: 'Nitidez con OpenCV y ojos cerrados con MediaPipe AI',
+    task2_name: '2. Buscar duplicados', task2_desc: 'Detecta fotos idénticas o casi duplicadas con Perceptual Hash',
+    task3_name: '3. Agrupar ráfagas y mejores fotos', task3_desc: 'Agrupa tomas similares y elige la foto más nítida',
+    lbl_blur_thresh: 'Umbral de desenfoque (más alto = más estricto)',
+    preset_relaxed: '🟢 Suave (60)', preset_standard: '🔵 Estándar (100)', preset_strict: '🟠 Estricto (160)',
+    lbl_blur_mode: 'Modo de desenfoque', blur_opt_bokeh: '✨ Proteger bokeh y retrato (Recomendado)',
+    blur_opt_strict: '🎯 Estricto en todos los niveles', blur_opt_shake: '💨 Solo movimiento y desenfoque total',
+    lbl_file_mode: 'Modo de archivos', mode_inplace: '⚡ Sin copias', mode_copy: 'Copiar', mode_move: 'Mover',
+    hint_inplace: '✨ Recomendado: ahorra 100% de espacio manteniendo las buenas en su carpeta original.',
+    hint_copy: 'Copia los resultados en la carpeta de salida.', hint_move: 'Mueve los archivos a la carpeta de salida.',
+    sec_run: '🚀 3. Control y progreso', btn_load_cache: '📂 Cargar caché', btn_open_gallery: '🖼 Abrir galería',
+    lbl_progress: 'Progreso del escaneo', status_ready_hint: 'Listo — elige una carpeta a la izquierda y pulsa Iniciar.',
+    stat_blurry: 'Borrosas', stat_dup: 'Duplicadas', stat_set: 'Ráfagas', stat_best: 'Mejores',
+    cat_blurry: 'Borrosas', cat_dup: 'Duplicadas', cat_set: 'Ráfagas', cat_best: 'Mejores',
+    guide_title: '💡 Guía rápida en 3 pasos',
+    guide_s1_t: '1. Elige carpeta', guide_s1_d: 'Pulsa "📂 Elegir" o una carpeta rápida',
+    guide_s2_t: '2. Inicia escaneo', guide_s2_d: 'La IA detecta borrosas, duplicadas y ráfagas',
+    guide_s3_t: '3. Revisa y limpia', guide_s3_d: 'Abre la galería y mueve descartes a la papelera de 30 días',
+    gal_sel_all: 'Seleccionar todo', gal_sel_none: 'Limpiar selección', gal_finalize: '🧹 Finalizar y limpiar copias',
+    gal_prev: '◀ Ant.', gal_next: 'Sig. ▶', gal_empty: 'No hay fotos en esta categoría aún.',
+    gal_to_trash: '🗑 Papelera 30 días', gal_del_perm: '❌ Eliminar', gal_ios_del: '🍎 Eliminar en iPhone',
+    trash_title: '🗑 Papelera de 30 días', trash_empty_short: 'Vacía', trash_empty_btn: 'Vaciar papelera', trash_empty_list: 'La papelera está vacía',
+    hist_search_ph: '🔍 Buscar carpeta o archivo...', hist_clear_all: '🗑 Borrar todo', hist_empty_list: 'Sin historial aún',
+    kbd_hint: '⌨️ Teclas: ← / → Siguiente • Space Marcar • Esc Cerrar', tab_update: '🔄 Actualizar app',
+    upd_modal_title: '🎉 ¡Nueva versión disponible!', upd_current: 'Actual', upd_recommend: 'Se recomienda actualizar para obtener mejoras.',
+    upd_later: 'Más tarde', upd_settings: '⚙ Ajustes', upd_now_btn: '⬇ Actualizar',
+    zoom_close: '✕ Cerrar', zoom_select: 'Seleccionar', zoom_save: '⬇ Guardar',
+    br_title: '📂 Seleccionar carpeta', br_this_pc: '💻 Este equipo', br_up: '⬆ Subir nivel', br_win_dlg: '🖥 Diálogo Windows', br_cancel: 'Cancelar', br_use: '✓ Usar esta carpeta',
+    geo_switch_btn: '✓ Cambiar a Español'
+  },
+  fr: {
+    theme_light: '☀️ Clair', theme_dark: '🌙 Sombre', quit_btn: 'Quitter',
+    state_idle: 'Prêt', state_running: 'Analyse...', state_paused: 'En pause', state_stopping: 'Arrêt...',
+    sec_folder: '📁 1. Choisir un dossier', btn_browse: '📂 Parcourir', btn_choose: '📂 Choisir',
+    lbl_input_dir: 'Dossier source (Input)', ph_input_dir: 'Choisir un dossier, ex. C:\\Users\\...\\Pictures',
+    lbl_output_dir: 'Dossier de sortie (Copy / Move)',
+    sec_ai: '⚡ 2. Tâches et réglages IA',
+    task1_name: '1. Détecter flou & yeux fermés', task1_desc: 'Netteté OpenCV et détection des yeux MediaPipe IA',
+    task2_name: '2. Trouver les doublons', task2_desc: 'Détecte les photos identiques ou similaires (pHash)',
+    task3_name: '3. Grouper les rafales & Meilleurs choix', task3_desc: 'Regroupe les rafales et recommande la photo la plus nette',
+    lbl_blur_thresh: 'Seuil de flou (plus haut = plus strict)',
+    preset_relaxed: '🟢 Souple (60)', preset_standard: '🔵 Standard (100)', preset_strict: '🟠 Strict (160)',
+    lbl_blur_mode: 'Mode de détection du flou', blur_opt_bokeh: '✨ Protéger le bokeh & portrait (Recommandé)',
+    blur_opt_strict: '🎯 Strict à tous les niveaux', blur_opt_shake: '💨 Flou de bougé / hors focus uniquement',
+    lbl_file_mode: 'Mode de fichiers', mode_inplace: '⚡ Sur place (Sans copie)', mode_copy: 'Copier', mode_move: 'Déplacer',
+    hint_inplace: '✨ Recommandé : économise 100 % d’espace en gardant vos bonnes photos sur place.',
+    hint_copy: 'Copie les photos triées dans le dossier de sortie.', hint_move: 'Déplace les photos dans le dossier de sortie.',
+    sec_run: '🚀 3. Contrôles et progression', btn_load_cache: '📂 Charger le cache', btn_open_gallery: '🖼 Ouvrir galerie',
+    lbl_progress: 'Progression', status_ready_hint: 'Prêt — choisissez un dossier à gauche puis cliquez sur Démarrer.',
+    stat_blurry: 'Floues', stat_dup: 'Doublons', stat_set: 'Séries', stat_best: 'Meilleures',
+    cat_blurry: 'Floues', cat_dup: 'Doublons', cat_set: 'Séries', cat_best: 'Best',
+    guide_title: '💡 Guide rapide en 3 étapes',
+    guide_s1_t: '1. Choisir dossier', guide_s1_d: 'Cliquez sur « 📂 Choisir » ou un dossier rapide',
+    guide_s2_t: '2. Lancer scan', guide_s2_d: 'L’IA trie les photos floues, doublons et rafales',
+    guide_s3_t: '3. Vérifier', guide_s3_d: 'Ouvrez la galerie et déplacez vers la corbeille 30 jours',
+    gal_sel_all: 'Tout sélectionner', gal_sel_none: 'Effacer', gal_finalize: '🧹 Finaliser et nettoyer les copies',
+    gal_prev: '◀ Préc.', gal_next: 'Suiv. ▶', gal_empty: 'Aucune photo dans cette catégorie.',
+    gal_to_trash: '🗑 Corbeille 30 j', gal_del_perm: '❌ Supprimer', gal_ios_del: '🍎 Supprimer sur iPhone',
+    trash_title: '🗑 Corbeille 30 jours', trash_empty_short: 'Vide', trash_empty_btn: 'Vider', trash_empty_list: 'Corbeille vide',
+    hist_search_ph: '🔍 Rechercher dossier ou fichier...', hist_clear_all: '🗑 Tout effacer', hist_empty_list: 'Aucun historique',
+    kbd_hint: '⌨️ Clavier : ← / → Suivant • Espace Choisir • Échap Fermer', tab_update: '🔄 Mise à jour',
+    upd_modal_title: '🎉 Nouvelle version disponible !', upd_current: 'Actuelle', upd_recommend: 'Mise à jour recommandée pour les derniers correctifs.',
+    upd_later: 'Plus tard', upd_settings: '⚙ Réglages', upd_now_btn: '⬇ Mettre à jour',
+    zoom_close: '✕ Fermer', zoom_select: 'Sélectionner', zoom_save: '⬇ Enregistrer',
+    br_title: '📂 Choisir un dossier', br_this_pc: '💻 Ce PC (Disques)', br_up: '⬆ Niveau parent', br_win_dlg: '🖥 Fenêtre Windows', br_cancel: 'Annuler', br_use: '✓ Utiliser ce dossier',
+    geo_switch_btn: '✓ Passer en Français'
+  },
+  de: {
+    theme_light: '☀️ Hell', theme_dark: '🌙 Dunkel', quit_btn: 'Beenden',
+    state_idle: 'Bereit', state_running: 'Scanne...', state_paused: 'Pausiert', state_stopping: 'Stoppe...',
+    sec_folder: '📁 1. Foto-Ordner wählen', btn_browse: '📂 Durchsuchen', btn_choose: '📂 Wählen',
+    lbl_input_dir: 'Quellordner (Input)', ph_input_dir: 'Ordner wählen, z. B. C:\\Users\\...\\Pictures',
+    lbl_output_dir: 'Zielordner (Copy / Move)',
+    sec_ai: '⚡ 2. KI-Aufgaben & Einstellungen',
+    task1_name: '1. Unscharfe Fotos & geschlossene Augen', task1_desc: 'Schärfeanalyse mit OpenCV & Augenerkennung mit MediaPipe KI',
+    task2_name: '2. Duplikate finden', task2_desc: 'Erkennt identische & sehr ähnliche Fotos per Perceptual Hash',
+    task3_name: '3. Serienbilder gruppieren & Beste wählen', task3_desc: 'Gruppiert Serienaufnahmen und wählt automatisch das schärfste Foto',
+    lbl_blur_thresh: 'Unschärfe-Schwelle (höher = strenger)',
+    preset_relaxed: '🟢 Locker (60)', preset_standard: '🔵 Standard (100)', preset_strict: '🟠 Streng (160)',
+    lbl_blur_mode: 'Unschärfe-Modus', blur_opt_bokeh: '✨ Bokeh & Porträt schützen (Empfohlen)',
+    blur_opt_strict: '🎯 Alle Stufen streng prüfen', blur_opt_shake: '💨 Nur Verwacklung & total unscharf',
+    lbl_file_mode: 'Dateimodus', mode_inplace: '⚡ Direkt (Ohne Kopie)', mode_copy: 'Kopieren', mode_move: 'Verschieben',
+    hint_inplace: '✨ Empfohlen: spart 100 % Speicherplatz — gute Fotos bleiben im Originalordner.',
+    hint_copy: 'Kopiert sortierte Fotos in den Zielordner.', hint_move: 'Verschiebt Fotos in den Zielordner.',
+    sec_run: '🚀 3. Steuerung & Fortschritt', btn_load_cache: '📂 Cache laden', btn_open_gallery: '🖼 Galerie öffnen',
+    lbl_progress: 'Scan-Fortschritt', status_ready_hint: 'Bereit — wählen Sie links einen Ordner und klicken Sie auf Starten.',
+    stat_blurry: 'Unscharf', stat_dup: 'Duplikate', stat_set: 'Serien', stat_best: 'Beste',
+    cat_blurry: 'Unscharf', cat_dup: 'Duplikate', cat_set: 'Serien', cat_best: 'Beste',
+    guide_title: '💡 Kurzanleitung in 3 Schritten',
+    guide_s1_t: '1. Ordner wählen', guide_s1_d: 'Auf „📂 Wählen“ oder einen Schnellordner klicken',
+    guide_s2_t: '2. Scan starten', guide_s2_d: 'KI erkennt Unschärfe, Duplikate & Serien',
+    guide_s3_t: '3. Prüfen & aufräumen', guide_s3_d: 'Karte anklicken und in den 30-Tage-Papierkorb verschieben',
+    gal_sel_all: 'Alle wählen', gal_sel_none: 'Auswahl aufheben', gal_finalize: '🧹 Abschließen & Kopien bereinigen',
+    gal_prev: '◀ Zurück', gal_next: 'Weiter ▶', gal_empty: 'Noch keine Fotos in dieser Kategorie.',
+    gal_to_trash: '🗑 30-Tage-Papierkorb', gal_del_perm: '❌ Endgültig löschen', gal_ios_del: '🍎 Von iPhone löschen',
+    trash_title: '🗑 30-Tage-Papierkorb', trash_empty_short: 'Leer', trash_empty_btn: 'Leeren', trash_empty_list: 'Papierkorb ist leer',
+    hist_search_ph: '🔍 Ordner oder Datei suchen...', hist_clear_all: '🗑 Alle löschen', hist_empty_list: 'Noch kein Verlauf',
+    kbd_hint: '⌨️ Tasten: ← / → Weiter • Leertaste Wählen • Esc Schließen', tab_update: '🔄 App-Update',
+    upd_modal_title: '🎉 Neue Version verfügbar!', upd_current: 'Aktuell', upd_recommend: 'Update empfohlen für aktuelle Fehlerbehebungen und Funktionen.',
+    upd_later: 'Später', upd_settings: '⚙ Einstellungen', upd_now_btn: '⬇ Jetzt aktualisieren',
+    zoom_close: '✕ Schließen', zoom_select: 'Auswählen', zoom_save: '⬇ Speichern',
+    br_title: '📂 Foto-Ordner wählen', br_this_pc: '💻 Dieser PC (Laufwerke)', br_up: '⬆ Eine Ebene hoch', br_win_dlg: '🖥 Windows-Dialog', br_cancel: 'Abbrechen', br_use: '✓ Diesen Ordner nutzen',
+    geo_switch_btn: '✓ Auf Deutsch umstellen'
+  }
+};
+
+function tr(key) {
+  const pack = UI_I18N[currentLang] || UI_I18N.en;
+  if (pack && pack[key] !== undefined) return pack[key];
+  if (I18N[currentLang] && I18N[currentLang][key] !== undefined) return I18N[currentLang][key];
+  if (UI_I18N.en && UI_I18N.en[key] !== undefined) return UI_I18N.en[key];
+  if (I18N.en && I18N.en[key] !== undefined) return I18N.en[key];
+  return key;
+}
+
+let currentLang = localStorage.getItem('photoai_lang_v2') || 'en';
+let pendingGeoLang = null;
 let installPlatform = 'update';
 let updateState = null;
 
 function initLanguage() {
-  if (!I18N[currentLang]) currentLang = 'th';
+  if (!I18N[currentLang]) currentLang = 'en';
   const ua = navigator.userAgent || '';
   if (window.AndroidBridge && window.AndroidBridge.isAndroidApp) installPlatform = 'update';
   else if (/iPhone|iPad|iPod/i.test(ua)) installPlatform = 'ios';
@@ -3150,9 +3546,15 @@ function initLanguage() {
 }
 
 function setLanguage(lang, silent) {
-  if (!I18N[lang]) lang = 'th';
+  if (!I18N[lang]) lang = 'en';
   currentLang = lang;
-  localStorage.setItem('photoai_lang', lang);
+  document.documentElement.lang = lang;
+  localStorage.setItem('photoai_lang_v2', lang);
+  if (!silent) {
+    localStorage.setItem('photoai_lang_chosen', '1');
+    const gb = document.getElementById('geoLangBanner');
+    if (gb) gb.style.display = 'none';
+  }
   const t = I18N[lang];
   const s1 = document.getElementById('langSelect');
   const s2 = document.getElementById('instLangSelect');
@@ -3167,8 +3569,15 @@ function setLanguage(lang, silent) {
 
   document.querySelectorAll('[data-i18n]').forEach(el => {
     const k = el.getAttribute('data-i18n');
-    if (t[k]) el.textContent = t[k];
+    const val = (UI_I18N[lang] && UI_I18N[lang][k]) || t[k] || (UI_I18N.en && UI_I18N.en[k]);
+    if (val) el.textContent = val;
   });
+  document.querySelectorAll('[data-i18n-placeholder]').forEach(el => {
+    const k = el.getAttribute('data-i18n-placeholder');
+    const val = (UI_I18N[lang] && UI_I18N[lang][k]) || (UI_I18N.en && UI_I18N.en[k]);
+    if (val) el.placeholder = val;
+  });
+
   document.getElementById('btnStart').textContent = t.btn_start;
   document.getElementById('btnPause').textContent = t.btn_pause;
   document.getElementById('btnResume').textContent = t.btn_resume;
@@ -3176,8 +3585,74 @@ function setLanguage(lang, silent) {
   document.getElementById('btnRescan').textContent = t.btn_rescan;
   document.getElementById('btnClearCache').textContent = t.btn_clear;
 
+  // Refresh dynamic UI labels (theme button, mode hint, run state pill, gallery chips)
+  const isLight = document.body.classList.contains('theme-light');
+  const themeBtn = document.getElementById('btnThemeToggle');
+  if (themeBtn) themeBtn.textContent = isLight ? tr('theme_dark') : tr('theme_light');
+  setMode(currentMode);
+  const pill = document.getElementById('runStatePill');
+  if (pill) {
+    const stateMap = {idle: tr('state_idle'), running: tr('state_running'), paused: tr('state_paused'), stopping: tr('state_stopping')};
+    pill.textContent = stateMap[lastRunState] || tr('state_idle');
+  }
+  const stEl = document.getElementById('statusTxt');
+  if (stEl && lastRunState === 'idle' && (!stEl.dataset.hasLiveStatus)) {
+    stEl.textContent = tr('status_ready_hint');
+  }
+  renderCatChips(window._lastGalleryCounts || {});
+  renderResumeBanner();
   renderInstallPlatformCard();
   if (!silent) toast('🌐 ' + lang.toUpperCase());
+}
+
+async function detectAndPromptGeoLanguage() {
+  try {
+    if (localStorage.getItem('photoai_lang_chosen') === '1') return;
+    let detectedLang = 'en';
+    let countryName = '';
+    let nativeName = '';
+    try {
+      const geo = await api('/api/geo-lang');
+      if (geo && geo.ok && geo.lang && I18N[geo.lang]) {
+        detectedLang = geo.lang;
+        countryName = geo.country || geo.country_code || '';
+        nativeName = geo.native_name || detectedLang.toUpperCase();
+      }
+    } catch (e) {}
+
+    // Offline fallback: check browser locale if IP lookup returned en or failed
+    if (detectedLang === 'en') {
+      const navLang = ((navigator.language || '') + '').toLowerCase().slice(0, 2);
+      if (navLang && navLang !== 'en' && I18N[navLang]) {
+        detectedLang = navLang;
+        const mapNative = {th:'🇹🇭 ภาษาไทย (Thai)', zh:'🇨🇳 简体中文', ja:'🇯🇵 日本語', ko:'🇰🇷 한국어', es:'🇪🇸 Español', fr:'🇫🇷 Français', de:'🇩🇪 Deutsch'};
+        nativeName = mapNative[navLang] || navLang.toUpperCase();
+      }
+    }
+
+    if (detectedLang === currentLang || !I18N[detectedLang]) return;
+    pendingGeoLang = detectedLang;
+    const locTxt = countryName ? `Detected location: ${countryName}` : 'Detected local language';
+    const switchLbl = (UI_I18N[detectedLang] && UI_I18N[detectedLang].geo_switch_btn) || `✓ Switch to ${nativeName}`;
+    document.getElementById('geoLangText').textContent = `🌐 ${locTxt} — Switch language to ${nativeName}?`;
+    document.getElementById('btnGeoAccept').textContent = switchLbl;
+    document.getElementById('geoLangBanner').style.display = 'block';
+  } catch (e) {}
+}
+
+function acceptGeoLang() {
+  if (pendingGeoLang && I18N[pendingGeoLang]) {
+    setLanguage(pendingGeoLang, false);
+  }
+  const gb = document.getElementById('geoLangBanner');
+  if (gb) gb.style.display = 'none';
+}
+
+function dismissGeoLang() {
+  localStorage.setItem('photoai_lang_chosen', '1');
+  localStorage.setItem('photoai_lang_v2', currentLang);
+  const gb = document.getElementById('geoLangBanner');
+  if (gb) gb.style.display = 'none';
 }
 
 async function openInstallModal() {
@@ -3839,10 +4314,14 @@ async function checkFolderResume() {
 function renderResumeBanner() {
   const banner = document.getElementById('resumeBanner');
   if (folderResumeInfo && folderResumeInfo.is_unfinished) {
-    banner.textContent = `⏸ พบข้อมูลที่สแกนค้างไว้ (${folderResumeInfo.cached_count}/${folderResumeInfo.total_files} รูป) — กด "ทำต่อ" เพื่อสแกนต่อทันที หรือ "สแกนใหม่" เพื่อเริ่มใหม่`;
+    banner.textContent = currentLang === 'th'
+      ? `⏸ พบข้อมูลที่สแกนค้างไว้ (${folderResumeInfo.cached_count}/${folderResumeInfo.total_files} รูป) — กด "ทำต่อ" เพื่อสแกนต่อทันที หรือ "สแกนใหม่" เพื่อเริ่มใหม่`
+      : `⏸ Unfinished scan found (${folderResumeInfo.cached_count}/${folderResumeInfo.total_files} photos) — click "${tr('btn_resume')}" to continue or "${tr('btn_rescan')}" to restart.`;
     banner.style.display = 'block';
   } else if (folderResumeInfo && folderResumeInfo.has_cache) {
-    banner.textContent = `💾 พบแคชเดิมของโฟลเดอร์นี้ (${folderResumeInfo.cached_count} รูป) — กด "เริ่มสแกน" เพื่อใช้แคช หรือ "สแกนใหม่" เพื่อวิเคราะห์ใหม่ทั้งหมด`;
+    banner.textContent = currentLang === 'th'
+      ? `💾 พบแคชเดิมของโฟลเดอร์นี้ (${folderResumeInfo.cached_count} รูป) — กด "เริ่มสแกน" เพื่อใช้แคช หรือ "สแกนใหม่" เพื่อวิเคราะห์ใหม่ทั้งหมด`
+      : `💾 Cached scan found for this folder (${folderResumeInfo.cached_count} photos) — click "${tr('btn_start')}" to reuse cache or "${tr('btn_rescan')}" to re-analyze.`;
     banner.style.display = 'block';
   } else {
     banner.style.display = 'none';
@@ -3850,13 +4329,22 @@ function renderResumeBanner() {
 }
 
 function renderCatChips(counts) {
+  window._lastGalleryCounts = counts || {};
   const wrap = document.getElementById('galCats');
+  if (!wrap) return;
   wrap.innerHTML = '';
+  const keyToI18n = {
+    '4_Blurry_or_ClosedEyes': 'cat_blurry',
+    '3_Duplicates': 'cat_dup',
+    '2_Review_Sets': 'cat_set',
+    '1_Best_Picks': 'cat_best',
+  };
   CATEGORIES.forEach(c => {
-    const cnt = counts[c.key] || 0;
+    const cnt = (counts && counts[c.key]) || 0;
     const btn = document.createElement('button');
     btn.className = 'chip' + (activeCat === c.key ? ' active' : '');
-    btn.innerHTML = `<span>${c.short}</span><span class="cnt">${cnt}</span>`;
+    const lbl = keyToI18n[c.key] ? tr(keyToI18n[c.key]) : c.short;
+    btn.innerHTML = `<span>${lbl}</span><span class="cnt">${cnt}</span>`;
     btn.onclick = () => { activeCat = c.key; activeBlurFilter = 'all'; galPage = 1; renderCatChips(counts); loadGallery(); };
     wrap.appendChild(btn);
   });
@@ -3874,7 +4362,12 @@ async function pollStatus() {
     const quitBtn = document.getElementById('btnDesktopQuit');
     if (quitBtn) quitBtn.style.display = (isDesktopHost && isLocalClient) ? 'inline-flex' : 'none';
     const pill = document.getElementById('runStatePill');
-    const stateLabel = {idle:'พร้อม', running:'กำลังสแกน...', paused:'หยุดชั่วคราว', stopping:'กำลังหยุด...'}[s.run_state] || s.run_state;
+    const stateLabel = {
+      idle: tr('state_idle'),
+      running: tr('state_running'),
+      paused: tr('state_paused'),
+      stopping: tr('state_stopping'),
+    }[s.run_state] || s.run_state;
     pill.textContent = stateLabel;
 
     // Live non-blocking background bulk delete / empty trash progress
@@ -3922,7 +4415,15 @@ async function pollStatus() {
     document.getElementById('progFill').style.width = pctVal + '%';
     const pctEl = document.getElementById('progPctTxt');
     if (pctEl) pctEl.textContent = pctVal + '%';
-    document.getElementById('statusTxt').textContent = s.status_message;
+    const stEl = document.getElementById('statusTxt');
+    const isDefaultIdleMsg = s.run_state === 'idle' && pctVal === 0 && (s.status_message || '').startsWith('พร้อมใช้งาน');
+    if (isDefaultIdleMsg) {
+      delete stEl.dataset.hasLiveStatus;
+      stEl.textContent = tr('status_ready_hint');
+    } else {
+      stEl.dataset.hasLiveStatus = '1';
+      stEl.textContent = s.status_message;
+    }
     document.getElementById('cntBlurry').textContent = s.counts.blurry || 0;
     document.getElementById('cntDup').textContent = s.counts.dup || 0;
     document.getElementById('cntSet').textContent = s.counts.set || 0;
@@ -3937,8 +4438,9 @@ async function pollStatus() {
     const totalInGal = Object.values(s.gallery_counts || {}).reduce((a, b) => a + b, 0);
     const lsBanner = document.getElementById('latestSessionBanner');
     if (!isActive && latestSessionInfo && totalInGal === 0 && loadedSessionId !== latestSessionInfo.session_id) {
-      document.getElementById('latestSessionText').textContent =
-        `💾 พบประวัติล่าสุด #${latestSessionInfo.session_id} (${latestSessionInfo.folder_name} • ${latestSessionInfo.status} • ซ้ำ ${latestSessionInfo.duplicate_count} / เบลอ ${latestSessionInfo.blurry_count} / Best ${latestSessionInfo.best_count})`;
+      document.getElementById('latestSessionText').textContent = currentLang === 'th'
+        ? `💾 พบประวัติล่าสุด #${latestSessionInfo.session_id} (${latestSessionInfo.folder_name} • ${latestSessionInfo.status} • ซ้ำ ${latestSessionInfo.duplicate_count} / เบลอ ${latestSessionInfo.blurry_count} / Best ${latestSessionInfo.best_count})`
+        : `💾 Latest session #${latestSessionInfo.session_id} (${latestSessionInfo.folder_name} • ${latestSessionInfo.status} • ${tr('cat_dup')} ${latestSessionInfo.duplicate_count} / ${tr('cat_blurry')} ${latestSessionInfo.blurry_count} / ${tr('cat_best')} ${latestSessionInfo.best_count})`;
       lsBanner.style.display = 'block';
     } else {
       lsBanner.style.display = 'none';
@@ -4561,7 +5063,7 @@ async function loadTrash() {
   document.getElementById('btnEmptyTrash').disabled = !s.item_count;
   const wrap = document.getElementById('trashList');
   if (!data.items.length) {
-    wrap.innerHTML = '<div class="empty">ไม่มีรูปในถังขยะ 30 วัน</div>';
+    wrap.innerHTML = `<div class="empty">${tr('trash_empty_list')}</div>`;
     return;
   }
   wrap.innerHTML = '';
@@ -4603,7 +5105,7 @@ async function loadHistory() {
   const data = await api('/api/history?q=' + encodeURIComponent(q));
   const wrap = document.getElementById('historyList');
   if (!data.sessions.length) {
-    wrap.innerHTML = '<div class="empty">ยังไม่มีประวัติการสแกน</div>';
+    wrap.innerHTML = `<div class="empty">${tr('hist_empty_list')}</div>`;
     return;
   }
   wrap.innerHTML = '';
@@ -5095,6 +5597,9 @@ def make_handler(state: MobileAppState):
                 return
             if path == "/api/update/status":
                 self._send_json(state.get_update_status())
+                return
+            if path == "/api/geo-lang":
+                self._send_json(state.get_geo_language())
                 return
             if path == "/api/external/drives":
                 self._send_json({"drives": _discover_external_drives(state.session_imported_paths), "has_android_saf": False})
