@@ -136,14 +136,53 @@ def _pick_free_port(start: int = 8080, end: int = 8099) -> int:
         return int(s.getsockname()[1])
 
 
+def _seed_clean_browser_profile(profile_dir: Path) -> None:
+    """Pre-configure dedicated Edge/Chrome app profile to suppress Translate & Sign-In/Sync popups."""
+    try:
+        profile_dir.mkdir(parents=True, exist_ok=True)
+        first_run = profile_dir / "First Run"
+        if not first_run.exists():
+            first_run.write_text("", encoding="utf-8")
+
+        default_dir = profile_dir / "Default"
+        default_dir.mkdir(parents=True, exist_ok=True)
+        prefs_path = default_dir / "Preferences"
+        prefs: dict = {}
+        if prefs_path.is_file():
+            try:
+                prefs = json.loads(prefs_path.read_text(encoding="utf-8"))
+                if not isinstance(prefs, dict):
+                    prefs = {}
+            except Exception:
+                prefs = {}
+
+        prefs.setdefault("translate", {})["enabled"] = False
+        signin = prefs.setdefault("signin", {})
+        signin["allowed"] = False
+        signin["allowed_on_next_startup"] = False
+        prefs.setdefault("sync", {})["suppress_start"] = True
+        browser_cfg = prefs.setdefault("browser", {})
+        browser_cfg["has_seen_welcome_page"] = True
+        prefs.setdefault("edge", {})["first_run_completed"] = True
+
+        prefs_path.write_text(json.dumps(prefs, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+
+
 def _launch_app_window(url: str) -> Optional[subprocess.Popen]:
     browser = _find_chromium_app_browser()
     if browser is not None:
         profile_dir = config.BASE_DIR / "_app_profile"
-        try:
-            profile_dir.mkdir(parents=True, exist_ok=True)
-        except OSError:
-            pass
+        _seed_clean_browser_profile(profile_dir)
+        disabled_features = [
+            "Translate",
+            "TranslateUI",
+            "msEdgeSidebarV2",
+            "msImplicitSignIn",
+            "msAccountConsistency",
+            "msEdgeFirstRunExperience",
+        ]
         cmd = [
             str(browser),
             f"--app={url}",
@@ -151,9 +190,11 @@ def _launch_app_window(url: str) -> Optional[subprocess.Popen]:
             "--window-size=1360,860",
             "--no-first-run",
             "--no-default-browser-check",
+            "--disable-fre",
+            "--disable-sync",
+            "--disable-component-update",
+            f"--disable-features={','.join(disabled_features)}",
         ]
-        if browser.name.lower() == "msedge.exe":
-            cmd.append("--disable-features=msEdgeSidebarV2")
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         try:
             return subprocess.Popen(cmd, creationflags=creationflags)

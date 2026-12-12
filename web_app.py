@@ -1480,9 +1480,10 @@ ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
 
 
 MOBILE_HTML = r"""<!doctype html>
-<html lang="th">
+<html lang="th" translate="no" class="notranslate">
 <head>
 <meta charset="utf-8">
+<meta name="google" content="notranslate">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#0f172a">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -2368,7 +2369,7 @@ MOBILE_HTML = r"""<!doctype html>
     <div class="brand-icon">📸</div>
     <div class="brand-text">
       <div class="brand-title">PhotoOrganizerAI</div>
-      <div class="brand-sub">Windows Edition • v1.7.0</div>
+      <div class="brand-sub">Windows Edition • v1.7.1</div>
     </div>
   </div>
   <button class="nav-btn active" data-view="scan" onclick="switchView('scan')"><span class="ico">✨</span><span data-i18n="nav_scan">คัดแยก</span></button>
@@ -2416,7 +2417,7 @@ MOBILE_HTML = r"""<!doctype html>
     <div class="card" id="instPlatformCard" style="margin-bottom:10px;"></div>
   </div>
   <div class="modal-foot">
-    <span style="font-size:0.75rem;color:var(--muted);" id="instFooterVer">v1.7.0 • Universal Multi-Platform</span>
+    <span style="font-size:0.75rem;color:var(--muted);" id="instFooterVer">v1.7.1 • Universal Multi-Platform</span>
     <button class="btn btn-primary" style="width:auto;padding:9px 18px;" onclick="closeInstallModal()" id="instCloseBtn">ปิด</button>
   </div>
 </div>
