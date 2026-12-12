@@ -126,14 +126,24 @@ vcode = int(re.search(r'versionCode="(\d+)"', manifest_xml).group(1))
 vname = re.search(r'versionName="([^"]+)"', manifest_xml).group(1)
 sha = hashlib.sha256(apk_path.read_bytes()).hexdigest()
 
+prev_notes = ""
+if out_json.exists():
+    try:
+        prev = json.loads(out_json.read_text(encoding="utf-8"))
+        if str(prev.get("versionName", "")) == vname and prev.get("notes"):
+            prev_notes = str(prev["notes"])
+    except Exception:
+        pass
+
 doc = {
     "versionCode": vcode,
     "versionName": vname,
-    "downloadUrl": "/api/download-apk",
+    "downloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases",
+    "apkDownloadUrl": "/api/download-apk",
     "sha256": sha,
     "sizeBytes": apk_path.stat().st_size,
-    "publishedAt": datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"),
-    "notes": f"PhotoOrganizerAI v{vname} (Universal Android 6.0-15+, In-App Auto/Manual Updater, 8-Language Install UI)",
+    "publishedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    "notes": prev_notes or f"PhotoOrganizerAI v{vname} (Universal Android 6.0-15+, Windows 32/64-bit, Full 8-Language UI & Auto-Updater)",
 }
 out_json.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 print("Wrote update.json:", doc["versionName"], "code=", doc["versionCode"], "sha256=", sha[:16] + "...")

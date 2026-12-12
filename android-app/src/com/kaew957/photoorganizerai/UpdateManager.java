@@ -157,7 +157,7 @@ public class UpdateManager {
                 remoteCode = doc.optInt("versionCode", doc.optInt("version_code", 0));
                 hasExplicitVersionCode = remoteCode > 0;
                 remoteName = doc.optString("versionName", doc.optString("version_name", "")).replaceFirst("^v", "");
-                downloadUrl = doc.optString("downloadUrl", doc.optString("download_url", ""));
+                downloadUrl = doc.optString("apkDownloadUrl", doc.optString("downloadUrl", doc.optString("download_url", "")));
                 if (downloadUrl.startsWith("/")) {
                     URL base = new URL(urlStr);
                     downloadUrl = new URL(base, downloadUrl).toString();

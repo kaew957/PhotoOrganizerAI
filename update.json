@@ -3,8 +3,8 @@
   "versionName": "1.7.2",
   "downloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases",
   "apkDownloadUrl": "/api/download-apk",
-  "sha256": "0e22db1f38eb3596b6ad64139009999ea8aa9490d1230acf72be186743abc916",
-  "sizeBytes": 131932,
-  "publishedAt": "2026-12-12T16:30:00Z",
+  "sha256": "f4c58f9067ecd4509fcff023fd527d683792fd0a56277fba76cf368959824730",
+  "sizeBytes": 152412,
+  "publishedAt": "2026-12-12T16:47:37Z",
   "notes": "PhotoOrganizerAI v1.7.2 — Full 8-language UI translation (English default origin) + Automatic IP-location language prompt banner"
 }
