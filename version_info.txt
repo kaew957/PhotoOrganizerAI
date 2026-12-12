@@ -1,0 +1,34 @@
+# UTF-8
+# Windows PE Version Resource for PhotoOrganizerAI.exe
+VSVersionInfo(
+  ffi=FixedFileInfo(
+    filevers=(1, 6, 8, 0),
+    prodvers=(1, 6, 8, 0),
+    mask=0x3f,
+    flags=0x0,
+    OS=0x40004,
+    fileType=0x1,
+    subtype=0x0,
+    date=(0, 0)
+  ),
+  kids=[
+    StringFileInfo(
+      [
+        StringTable(
+          u'040904B0',
+          [
+            StringStruct(u'CompanyName', u'PhotoOrganizerAI'),
+            StringStruct(u'FileDescription', u'PhotoOrganizerAI — AI Photo Organizer for Windows'),
+            StringStruct(u'FileVersion', u'1.6.8.0'),
+            StringStruct(u'InternalName', u'PhotoOrganizerAI'),
+            StringStruct(u'LegalCopyright', u'PhotoOrganizerAI Open Source'),
+            StringStruct(u'OriginalFilename', u'PhotoOrganizerAI.exe'),
+            StringStruct(u'ProductName', u'PhotoOrganizerAI'),
+            StringStruct(u'ProductVersion', u'1.6.8'),
+          ]
+        )
+      ]
+    ),
+    VarFileInfo([VarStruct(u'Translation', [1033, 1200])])
+  ]
+)

@@ -38,3 +38,11 @@ Thumbs.db
 # Android APK build outputs
 android-app/dist/
 android-app/assets/index.html
+
+# Windows EXE build outputs & local runtime dirs
+build/
+dist/
+.py38_32/
+_app_profile/
+external_imports/
+output/

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import importlib.util
 import io
 import json
 import mimetypes
@@ -16,6 +17,9 @@ import re
 import secrets
 import shutil
 import socket
+import struct
+import subprocess
+import sys
 import threading
 import time
 import urllib.parse
@@ -53,9 +57,10 @@ CATEGORY_META = [
 
 def _has_siglip_stack() -> bool:
     try:
-        import torch  # noqa: F401
-        import transformers  # noqa: F401
-        return True
+        return (
+            importlib.util.find_spec("torch") is not None
+            and importlib.util.find_spec("transformers") is not None
+        )
     except Exception:
         return False
 
@@ -403,6 +408,10 @@ class MobileAppState:
         self.external_import_ver: int = 0
         self.last_imported_path: str = ""
         self.last_imported_label: str = ""
+        self.is_desktop: bool = (os.name == "nt") or (sys.platform == "darwin")
+        self.last_heartbeat: float = time.time()
+        self.client_connected: bool = False
+        self.shutdown_callback: Optional[Any] = None
 
     def get_connect_info(self) -> dict[str, Any]:
         wifi_ip, ts_ip = _get_local_ips()
@@ -573,7 +582,13 @@ class MobileAppState:
                 "checked_counts": {k: len(v) for k, v in self.checked_keys.items()},
                 "input_dir": self.current_input_dir,
                 "output_dir": self.current_output_dir,
-                "grouping_engine": "SigLIP AI" if self.has_siglip else "Fast Visual (Mobile)",
+                "grouping_engine": (
+                    "SigLIP AI"
+                    if self.has_siglip
+                    else ("Fast Visual (32-bit)" if (self.is_desktop and struct.calcsize("P") * 8 == 32) else "Fast Visual (Mobile)")
+                ),
+                "is_desktop": self.is_desktop,
+                "platform": sys.platform,
                 "external_import_ver": self.external_import_ver,
                 "last_imported_path": self.last_imported_path,
                 "last_imported_label": self.last_imported_label,
@@ -1275,195 +1290,269 @@ MOBILE_HTML = r"""<!doctype html>
 <title>PhotoOrganizerAI</title>
 <style>
   :root {
-    --bg: #090d16;
-    --surface: #111827;
+    --bg: #070b14;
+    --bg-grad: radial-gradient(circle at 12% 0%, rgba(59,130,246,0.16), transparent 42%), radial-gradient(circle at 88% 12%, rgba(139,92,246,0.13), transparent 38%);
+    --surface: rgba(17, 24, 39, 0.88);
+    --surface-solid: #111827;
     --surface2: #1e293b;
+    --input-bg: #0b1220;
+    --nav-bg: rgba(11, 17, 30, 0.94);
+    --topbar-bg: rgba(11, 17, 30, 0.88);
     --border: rgba(148,163,184,0.16);
+    --border-strong: rgba(148,163,184,0.28);
     --text: #f8fafc;
+    --text-soft: #cbd5e1;
     --muted: #94a3b8;
     --primary: #3b82f6;
-    --primary-glow: rgba(59,130,246,0.28);
+    --primary-2: #6366f1;
+    --primary-glow: rgba(59,130,246,0.32);
     --green: #22c55e;
     --amber: #f59e0b;
     --red: #ef4444;
     --radius: 16px;
+    --shadow-card: 0 8px 28px rgba(0, 0, 0, 0.28);
+    --sidebar-w: 248px;
     --safe-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  body.theme-light {
+    --bg: #f1f5f9;
+    --bg-grad: radial-gradient(circle at 10% 0%, rgba(59,130,246,0.10), transparent 40%), radial-gradient(circle at 90% 10%, rgba(99,102,241,0.09), transparent 38%);
+    --surface: rgba(255, 255, 255, 0.94);
+    --surface-solid: #ffffff;
+    --surface2: #e2e8f0;
+    --input-bg: #f8fafc;
+    --nav-bg: rgba(255, 255, 255, 0.96);
+    --topbar-bg: rgba(255, 255, 255, 0.90);
+    --border: rgba(15, 23, 42, 0.11);
+    --border-strong: rgba(15, 23, 42, 0.20);
+    --text: #0f172a;
+    --text-soft: #334155;
+    --muted: #64748b;
+    --shadow-card: 0 6px 22px rgba(15, 23, 42, 0.06);
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body {
-    margin: 0; padding: 0; background: var(--bg); color: var(--text);
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans Thai", sans-serif;
-    min-height: 100dvh; overscroll-behavior-y: contain;
+    margin: 0; padding: 0; background: var(--bg); background-image: var(--bg-grad); background-attachment: fixed; color: var(--text);
+    font-family: "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, "Noto Sans Thai", Roboto, sans-serif;
+    min-height: 100vh; min-height: 100dvh; overscroll-behavior-y: contain;
+    transition: background-color 0.2s ease, color 0.2s ease;
   }
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: rgba(148,163,184,0.28); border-radius: 999px; }
+  ::-webkit-scrollbar-thumb:hover { background: rgba(148,163,184,0.45); }
+
   .topbar {
     position: sticky; top: 0; z-index: 30;
-    background: rgba(15,23,42,0.92); backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
+    background: var(--topbar-bg); backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
     border-bottom: 1px solid var(--border);
-    padding: calc(10px + env(safe-area-inset-top, 0px)) 14px 10px;
+    padding: calc(10px + env(safe-area-inset-top, 0px)) 16px 10px;
     display: flex; flex-direction: column; gap: 8px;
   }
   .topbar-row1 {
-    display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%;
   }
   .topbar-row2 {
     display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%;
   }
-  .brand { display: flex; align-items: center; gap: 9px; min-width: 0; flex: 1; }
+  .brand { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
   .brand-icon {
-    width: 34px; height: 34px; border-radius: 10px; flex: 0 0 auto;
+    width: 36px; height: 36px; border-radius: 11px; flex: 0 0 auto;
     background: linear-gradient(135deg,#3b82f6,#8b5cf6);
-    display: grid; place-items: center; font-size: 17px; box-shadow: 0 4px 12px var(--primary-glow);
+    display: grid; place-items: center; font-size: 18px; box-shadow: 0 4px 14px var(--primary-glow);
   }
   .brand-text { min-width: 0; overflow: hidden; }
-  .brand-title { font-weight: 700; font-size: 1.02rem; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .brand-sub { font-size: 0.72rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .brand-title { font-weight: 800; font-size: 1.05rem; letter-spacing: -0.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .brand-sub { font-size: 0.74rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .pill-badge {
-    font-size: 0.72rem; padding: 4px 10px; border-radius: 999px; white-space: nowrap; flex: 0 0 auto;
-    background: rgba(59,130,246,0.16); color: #93c5fd; border: 1px solid rgba(59,130,246,0.3);
-    font-weight: 600;
+    font-size: 0.74rem; padding: 5px 12px; border-radius: 999px; white-space: nowrap; flex: 0 0 auto;
+    background: rgba(59,130,246,0.16); color: #60a5fa; border: 1px solid rgba(59,130,246,0.32);
+    font-weight: 700; display: inline-flex; align-items: center; gap: 6px;
   }
+  body.theme-light .pill-badge { color: #2563eb; background: rgba(59,130,246,0.12); }
 
   main {
-    padding: 14px 14px calc(86px + var(--safe-bottom));
-    max-width: 720px; margin: 0 auto;
+    padding: 16px 14px calc(92px + var(--safe-bottom));
+    max-width: 740px; margin: 0 auto;
   }
-  .view { display: none; animation: fadeIn 0.16s ease-out; }
+  .view { display: none; animation: fadeIn 0.18s ease-out; }
   .view.active { display: block; }
-  @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+  @keyframes fadeIn { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: none; } }
 
   .card {
     background: var(--surface); border: 1px solid var(--border);
-    border-radius: var(--radius); padding: 14px; margin-bottom: 12px;
+    border-radius: var(--radius); padding: 16px; margin-bottom: 14px;
+    box-shadow: var(--shadow-card);
+    transition: border-color 0.18s ease, box-shadow 0.18s ease;
   }
+  .card:hover { border-color: var(--border-strong); }
   .card-title {
-    font-size: 0.85rem; font-weight: 700; color: #cbd5e1;
-    margin: 0 0 10px; display: flex; align-items: center; justify-content: space-between;
+    font-size: 0.9rem; font-weight: 700; color: var(--text);
+    margin: 0 0 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
   }
 
   .chips { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 6px; scrollbar-width: none; }
   .chips::-webkit-scrollbar { display: none; }
   .chip {
     flex: 0 0 auto; border: 1px solid var(--border); background: var(--surface2);
-    color: var(--text); border-radius: 999px; padding: 8px 13px;
-    font-size: 0.82rem; font-weight: 500; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
+    color: var(--text); border-radius: 999px; padding: 8px 14px;
+    font-size: 0.82rem; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
+    transition: all 0.14s ease;
   }
-  .chip.active { background: var(--primary); border-color: var(--primary); color: #fff; }
-  .chip .cnt { font-size: 0.72rem; opacity: 0.8; background: rgba(0,0,0,0.22); padding: 1px 6px; border-radius: 999px; }
+  .chip:hover { border-color: var(--primary); transform: translateY(-1px); }
+  .chip.active { background: linear-gradient(135deg, var(--primary), var(--primary-2)); border-color: transparent; color: #fff; box-shadow: 0 4px 12px var(--primary-glow); }
+  .chip .cnt { font-size: 0.72rem; opacity: 0.9; background: rgba(0,0,0,0.22); padding: 1px 7px; border-radius: 999px; }
+  body.theme-light .chip:not(.active) .cnt { background: rgba(15,23,42,0.10); color: var(--text-soft); }
 
-  .field { margin-top: 10px; }
-  .field label { display: block; font-size: 0.76rem; color: var(--muted); margin-bottom: 5px; }
-  .input-row { display: flex; gap: 8px; }
-  input[type="text"], input[type="search"] {
-    width: 100%; background: #0b1220; border: 1px solid var(--border); color: var(--text);
-    border-radius: 12px; padding: 11px 12px; font-size: 0.88rem; outline: none;
+  .field { margin-top: 12px; }
+  .field label { display: block; font-size: 0.78rem; font-weight: 600; color: var(--muted); margin-bottom: 6px; }
+  .input-row { display: flex; gap: 8px; align-items: center; }
+  input[type="text"], input[type="search"], input[type="url"], select {
+    width: 100%; background: var(--input-bg); border: 1px solid var(--border); color: var(--text);
+    border-radius: 12px; padding: 11px 13px; font-size: 0.88rem; outline: none;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
   }
-  input[type="text"]:focus, input[type="search"]:focus { border-color: var(--primary); }
+  input[type="text"]:focus, input[type="search"]:focus, input[type="url"]:focus, select:focus {
+    border-color: var(--primary); box-shadow: 0 0 0 3px rgba(59,130,246,0.18);
+  }
 
   .task-item {
     display: flex; align-items: center; justify-content: space-between;
-    padding: 10px 0; border-bottom: 1px solid var(--border);
+    padding: 11px 0; border-bottom: 1px solid var(--border);
   }
   .task-item:last-child { border-bottom: none; padding-bottom: 2px; }
   .task-info { padding-right: 12px; }
-  .task-name { font-size: 0.9rem; font-weight: 600; }
-  .task-desc { font-size: 0.75rem; color: var(--muted); margin-top: 2px; }
+  .task-name { font-size: 0.91rem; font-weight: 600; color: var(--text); }
+  .task-desc { font-size: 0.76rem; color: var(--muted); margin-top: 2px; }
 
   /* iOS / Material Toggle Switch */
   .switch { position: relative; width: 48px; height: 28px; flex: 0 0 auto; }
   .switch input { opacity: 0; width: 0; height: 0; }
   .slider-sw {
-    position: absolute; inset: 0; background: #334155; border-radius: 999px; transition: 0.2s; cursor: pointer;
+    position: absolute; top: 0; right: 0; bottom: 0; left: 0; inset: 0; background: #475569; border-radius: 999px; transition: 0.2s; cursor: pointer;
   }
+  body.theme-light .slider-sw { background: #cbd5e1; }
   .slider-sw:before {
     content: ""; position: absolute; width: 22px; height: 22px; left: 3px; top: 3px;
-    background: #fff; border-radius: 50%; transition: 0.2s;
+    background: #fff; border-radius: 50%; transition: 0.2s; box-shadow: 0 1px 4px rgba(0,0,0,0.25);
   }
-  .switch input:checked + .slider-sw { background: var(--primary); }
+  .switch input:checked + .slider-sw { background: linear-gradient(135deg, var(--primary), var(--primary-2)); }
   .switch input:checked + .slider-sw:before { transform: translateX(20px); }
 
   .seg {
     display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px;
-    background: #0b1220; padding: 4px; border-radius: 12px; border: 1px solid var(--border);
+    background: var(--input-bg); padding: 4px; border-radius: 12px; border: 1px solid var(--border);
   }
   .seg button {
     border: none; background: transparent; color: var(--muted); font-weight: 600;
-    padding: 8px 4px; border-radius: 9px; font-size: 0.76rem; cursor: pointer;
+    padding: 9px 6px; border-radius: 9px; font-size: 0.78rem; cursor: pointer; transition: all 0.15s ease;
   }
-  .seg button.active { background: var(--primary); color: #fff; }
+  .seg button:hover { color: var(--text); }
+  .seg button.active { background: linear-gradient(135deg, var(--primary), var(--primary-2)); color: #fff; box-shadow: 0 3px 10px var(--primary-glow); }
 
   .range-row { display: flex; align-items: center; gap: 12px; margin-top: 6px; }
-  input[type="range"] { flex: 1; accent-color: var(--primary); height: 6px; }
-  .range-val { min-width: 46px; text-align: right; font-weight: 700; color: #93c5fd; font-size: 0.9rem; }
+  input[type="range"] { flex: 1; accent-color: var(--primary); height: 6px; cursor: pointer; }
+  .range-val { min-width: 48px; text-align: right; font-weight: 800; color: var(--primary); font-size: 0.95rem; }
+  .preset-row { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+  .preset-pill {
+    border: 1px solid var(--border); background: var(--input-bg); color: var(--text-soft);
+    border-radius: 999px; padding: 4px 10px; font-size: 0.72rem; font-weight: 600; cursor: pointer;
+    transition: all 0.14s ease;
+  }
+  .preset-pill:hover, .preset-pill.active { border-color: var(--primary); color: var(--primary); background: rgba(59,130,246,0.12); }
 
   .btn {
-    border: none; border-radius: 13px; padding: 13px 16px; font-size: 0.92rem;
-    font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 8px;
-    transition: transform 0.08s, opacity 0.15s;
+    border: none; border-radius: 12px; padding: 12px 16px; font-size: 0.9rem;
+    font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+    transition: transform 0.1s ease, opacity 0.15s ease, box-shadow 0.15s ease, filter 0.15s ease;
   }
-  .btn:active { transform: scale(0.97); }
-  .btn:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
-  .btn-primary { width: 100%; background: linear-gradient(135deg,#3b82f6,#2563eb); color: #fff; box-shadow: 0 6px 18px var(--primary-glow); }
-  .btn-soft { background: var(--surface2); color: var(--text); border: 1px solid var(--border); padding: 10px 13px; font-size: 0.83rem; }
-  .btn-amber { background: #d97706; color: #fff; }
-  .btn-danger { background: #dc2626; color: #fff; }
-  .btn-green { background: #16a34a; color: #fff; }
+  .btn:hover:not(:disabled) { filter: brightness(1.07); }
+  .btn:active:not(:disabled) { transform: scale(0.97); }
+  .btn:disabled { opacity: 0.42; cursor: not-allowed; transform: none; }
+  .btn-primary { width: 100%; background: linear-gradient(135deg,#3b82f6,#4f46e5); color: #fff; box-shadow: 0 6px 18px var(--primary-glow); }
+  .btn-soft { background: var(--surface2); color: var(--text); border: 1px solid var(--border); padding: 10px 13px; font-size: 0.82rem; }
+  .btn-amber { background: linear-gradient(135deg,#f59e0b,#d97706); color: #fff; }
+  .btn-danger { background: linear-gradient(135deg,#ef4444,#dc2626); color: #fff; }
+  .btn-green { background: linear-gradient(135deg,#22c55e,#16a34a); color: #fff; }
   .btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
 
-  .prog-track { width: 100%; height: 10px; background: #0b1220; border-radius: 999px; overflow: hidden; margin: 10px 0 8px; }
-  .prog-fill { height: 100%; width: 0%; background: linear-gradient(90deg,#3b82f6,#22c55e); transition: width 0.25s; }
-  .status-txt { font-size: 0.82rem; color: #cbd5e1; line-height: 1.4; }
+  .prog-head { display: flex; align-items: center; justify-content: space-between; margin-top: 14px; font-size: 0.78rem; color: var(--muted); font-weight: 600; }
+  .prog-pct { color: var(--primary); font-weight: 800; font-size: 0.88rem; }
+  .prog-track { width: 100%; height: 11px; background: var(--input-bg); border: 1px solid var(--border); border-radius: 999px; overflow: hidden; margin: 6px 0 8px; }
+  .prog-fill { height: 100%; width: 0%; background: linear-gradient(90deg,#3b82f6,#6366f1,#22c55e); transition: width 0.28s ease; border-radius: 999px; }
+  .status-txt { font-size: 0.83rem; color: var(--text-soft); line-height: 1.45; }
 
-  .stats-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 12px; }
+  .stats-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 14px; }
   .stat-box {
-    background: #0b1220; border: 1px solid var(--border); border-radius: 12px;
-    padding: 10px 6px; text-align: center; cursor: pointer;
+    background: var(--input-bg); border: 1px solid var(--border); border-radius: 14px;
+    padding: 12px 8px; text-align: center; cursor: pointer;
+    transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
   }
-  .stat-num { font-size: 1.25rem; font-weight: 800; }
-  .stat-lbl { font-size: 0.68rem; color: var(--muted); margin-top: 2px; }
+  .stat-box:hover { transform: translateY(-2px); border-color: var(--primary); box-shadow: 0 6px 16px rgba(0,0,0,0.2); }
+  .stat-num { font-size: 1.35rem; font-weight: 800; line-height: 1.15; }
+  .stat-lbl { font-size: 0.71rem; color: var(--muted); margin-top: 4px; font-weight: 600; }
+
+  .guide-card {
+    background: linear-gradient(135deg, rgba(59,130,246,0.10), rgba(99,102,241,0.08));
+    border: 1px solid rgba(99,102,241,0.26);
+    border-radius: var(--radius); padding: 14px 16px; margin-bottom: 14px;
+  }
+  .guide-steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 10px; }
+  .guide-step {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 10px;
+    font-size: 0.76rem; color: var(--text-soft); line-height: 1.4;
+  }
+  .guide-step strong { display: block; color: var(--text); font-size: 0.8rem; margin-bottom: 3px; }
 
   /* Gallery Grid */
   .gal-toolbar {
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
-    margin: 8px 0 10px;
+    margin: 10px 0 12px; flex-wrap: wrap;
   }
-  .photo-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
-  @media (min-width: 560px) { .photo-grid { grid-template-columns: repeat(4, 1fr); gap: 8px; } }
+  .photo-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  @media (min-width: 560px) { .photo-grid { grid-template-columns: repeat(4, 1fr); gap: 10px; } }
   .pcard {
-    position: relative; aspect-ratio: 1 / 1; border-radius: 12px; overflow: hidden;
-    background: #0b1220; border: 2px solid transparent; cursor: pointer;
+    position: relative; aspect-ratio: 1 / 1; border-radius: 14px; overflow: hidden;
+    background: var(--input-bg); border: 2px solid transparent; cursor: pointer;
+    box-shadow: 0 4px 14px rgba(0,0,0,0.18);
+    transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
   }
+  .pcard:hover { transform: translateY(-2px); box-shadow: 0 10px 24px rgba(0,0,0,0.32); }
+  .pcard:hover img { transform: scale(1.04); }
   .pcard.is-best { border-color: #22c55e; box-shadow: 0 0 0 1px rgba(34,197,94,0.45); }
-  .pcard.checked { border-color: var(--red); }
-  .pcard img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .pcard.checked { border-color: var(--red); box-shadow: 0 0 0 2px rgba(239,68,68,0.35); }
+  .pcard img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform 0.22s ease; }
   .pcard-chk {
-    position: absolute; top: 5px; left: 5px; width: 24px; height: 24px; border-radius: 50%;
-    background: rgba(15,23,42,0.78); border: 2px solid rgba(255,255,255,0.85);
+    position: absolute; top: 7px; left: 7px; width: 26px; height: 26px; border-radius: 50%;
+    background: rgba(15,23,42,0.78); border: 2px solid rgba(255,255,255,0.88);
     display: grid; place-items: center; color: #fff; font-size: 13px; font-weight: 800;
+    transition: transform 0.12s ease, background-color 0.12s ease;
   }
+  .pcard-chk:hover { transform: scale(1.1); }
   .pcard.checked .pcard-chk { background: var(--red); border-color: #fff; }
   .pcard-badge {
-    position: absolute; top: 5px; right: 4px;
+    position: absolute; top: 7px; right: 6px;
     background: rgba(15,23,42,0.88); border: 1px solid rgba(148,163,184,0.35);
-    border-radius: 999px; padding: 2px 5px; font-size: 0.57rem; font-weight: 700;
-    color: #fde68a; max-width: calc(100% - 34px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    border-radius: 999px; padding: 3px 7px; font-size: 0.62rem; font-weight: 700;
+    color: #fde68a; max-width: calc(100% - 40px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
   .pcard-badge.stars { color: #fbbf24; border-color: rgba(251,191,36,0.5); letter-spacing: -0.4px; }
-  .pcard-badge.best-one { background: linear-gradient(135deg,rgba(22,163,74,0.92),rgba(202,138,4,0.92)); color: #fff; border-color: #fde047; letter-spacing: -0.4px; }
+  .pcard-badge.best-one { background: linear-gradient(135deg,rgba(22,163,74,0.95),rgba(202,138,4,0.95)); color: #fff; border-color: #fde047; letter-spacing: -0.4px; }
   .pcard-badge.blur-bokeh { color: #a7f3d0; border-color: rgba(52,211,153,0.45); }
   .pcard-badge.blur-warn { color: #fca5a5; border-color: rgba(248,113,113,0.45); }
   .set-group-hdr {
     grid-column: 1 / -1;
     background: linear-gradient(135deg, rgba(59,130,246,0.16), rgba(99,102,241,0.12));
     border: 1px solid rgba(96,165,250,0.35);
-    border-radius: 12px; padding: 8px 11px; margin-top: 6px;
-    font-size: 0.76rem; color: #dbeafe; font-weight: 600;
+    border-radius: 12px; padding: 10px 14px; margin-top: 6px;
+    font-size: 0.8rem; color: var(--text); font-weight: 700;
     display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
   }
   .pcard-meta {
     position: absolute; left: 0; right: 0; bottom: 0;
     background: linear-gradient(transparent, rgba(0,0,0,0.88));
-    padding: 18px 6px 5px; font-size: 0.64rem; color: #e2e8f0;
+    padding: 20px 8px 6px; font-size: 0.68rem; color: #f1f5f9;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
 
@@ -1472,35 +1561,39 @@ MOBILE_HTML = r"""<!doctype html>
   }
   .gal-pager {
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
-    margin-top: 14px; padding: 10px 12px;
+    margin-top: 14px; padding: 10px 14px;
     background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
   }
-  .gal-pager-info { font-size: 0.82rem; font-weight: 700; color: #cbd5e1; }
+  .gal-pager-info { font-size: 0.84rem; font-weight: 700; color: var(--text-soft); }
   .sticky-action {
     position: fixed; left: 12px; right: 12px; bottom: calc(74px + var(--safe-bottom));
-    max-width: 696px; margin: 0 auto; z-index: 25;
-    background: rgba(15,23,42,0.96); backdrop-filter: blur(14px);
-    border: 1px solid rgba(239,68,68,0.35); border-radius: 16px; padding: 10px 12px;
-    box-shadow: 0 12px 30px rgba(0,0,0,0.55); display: none;
+    max-width: 720px; margin: 0 auto; z-index: 25;
+    background: var(--nav-bg); backdrop-filter: blur(18px);
+    border: 1px solid rgba(239,68,68,0.42); border-radius: 18px; padding: 12px 14px;
+    box-shadow: 0 14px 36px rgba(0,0,0,0.48); display: none;
   }
   .sticky-action.show { display: block; }
-  .sticky-top { display: flex; justify-content: space-between; font-size: 0.8rem; margin-bottom: 8px; color: #fca5a5; font-weight: 600; }
+  .sticky-top { display: flex; justify-content: space-between; font-size: 0.84rem; margin-bottom: 8px; color: #f87171; font-weight: 700; }
 
   /* List rows for Trash & History */
   .list-row {
-    display: flex; align-items: center; gap: 11px; padding: 10px;
+    display: flex; align-items: center; gap: 12px; padding: 11px 12px;
     background: var(--surface); border: 1px solid var(--border); border-radius: 14px; margin-bottom: 8px;
+    transition: border-color 0.14s ease, transform 0.12s ease;
   }
-  .list-thumb { width: 54px; height: 54px; border-radius: 10px; object-fit: cover; background: #0b1220; flex: 0 0 auto; }
+  .list-row:hover { border-color: var(--border-strong); }
+  .list-thumb { width: 58px; height: 58px; border-radius: 10px; object-fit: cover; background: var(--input-bg); flex: 0 0 auto; }
   .list-body { flex: 1; min-width: 0; }
-  .list-title { font-size: 0.88rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .list-sub { font-size: 0.74rem; color: var(--muted); margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .empty { text-align: center; padding: 38px 16px; color: var(--muted); font-size: 0.88rem; }
+  .list-title { font-size: 0.9rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .list-sub { font-size: 0.75rem; color: var(--muted); margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .empty { text-align: center; padding: 48px 16px; color: var(--muted); font-size: 0.92rem; line-height: 1.6; }
 
-  /* Bottom Navigation Bar */
+  /* Bottom Navigation Bar (Mobile) -> Sidebar (Desktop) */
+  .sidebar-brand { display: none; }
+  .sidebar-footer { display: none; }
   .bottom-nav {
     position: fixed; left: 0; right: 0; bottom: 0; z-index: 40;
-    background: rgba(15,23,42,0.95); backdrop-filter: blur(16px);
+    background: var(--nav-bg); backdrop-filter: blur(18px);
     border-top: 1px solid var(--border);
     padding: 6px 4px calc(8px + var(--safe-bottom));
     display: grid; grid-template-columns: repeat(5, 1fr); gap: 2px;
@@ -1509,37 +1602,107 @@ MOBILE_HTML = r"""<!doctype html>
     border: none; background: transparent; color: var(--muted);
     display: flex; flex-direction: column; align-items: center; gap: 3px;
     padding: 6px 2px; border-radius: 12px; cursor: pointer; position: relative;
-    font-size: 0.7rem; font-weight: 600;
+    font-size: 0.7rem; font-weight: 600; transition: all 0.15s ease;
   }
+  .nav-btn:hover { color: var(--text); background: rgba(148,163,184,0.10); }
   .nav-btn .ico { font-size: 1.25rem; line-height: 1; }
-  .nav-btn.active { color: #60a5fa; background: rgba(59,130,246,0.12); }
+  .nav-btn.active { color: #3b82f6; background: rgba(59,130,246,0.14); }
   .nav-badge {
     position: absolute; top: 2px; right: 18%; background: var(--red); color: #fff;
-    font-size: 0.64rem; font-weight: 800; padding: 1px 5px; border-radius: 999px; display: none;
+    font-size: 0.64rem; font-weight: 800; padding: 1px 6px; border-radius: 999px; display: none;
   }
   .nav-badge.show { display: inline-block; }
 
   /* Fullscreen Lightbox & Folder Browser Modal */
   .modal {
-    position: fixed; inset: 0; z-index: 60; background: rgba(2,6,23,0.94);
+    position: fixed; top: 0; right: 0; bottom: 0; left: 0; inset: 0; z-index: 60; background: rgba(2,6,23,0.92); backdrop-filter: blur(10px);
     display: none; flex-direction: column;
   }
   .modal.open { display: flex; }
   .modal-head {
-    padding: 12px 14px; display: flex; align-items: center; justify-content: space-between;
-    border-bottom: 1px solid var(--border); background: #0f172a;
+    padding: 13px 18px; display: flex; align-items: center; justify-content: space-between;
+    border-bottom: 1px solid var(--border); background: var(--surface-solid);
   }
-  .modal-body { flex: 1; overflow: auto; display: grid; place-items: center; padding: 10px; }
-  .modal-body img { max-width: 100%; max-height: 76dvh; border-radius: 10px; object-fit: contain; }
+  .modal-body { flex: 1; overflow: auto; display: grid; place-items: center; padding: 14px; }
+  .modal-body img { max-width: 100%; max-height: 78vh; max-height: 78dvh; border-radius: 12px; object-fit: contain; box-shadow: 0 18px 50px rgba(0,0,0,0.55); }
   .modal-foot {
-    padding: 12px 14px calc(14px + var(--safe-bottom)); background: #0f172a;
-    border-top: 1px solid var(--border); display: flex; gap: 8px; align-items: center; justify-content: space-between;
+    padding: 12px 18px calc(14px + var(--safe-bottom)); background: var(--surface-solid);
+    border-top: 1px solid var(--border); display: flex; gap: 10px; align-items: center; justify-content: center; flex-wrap: wrap;
   }
   .toast {
-    position: fixed; top: 68px; left: 50%; transform: translateX(-50%); z-index: 80;
-    background: #1e293b; color: #f8fafc; border: 1px solid rgba(96,165,250,0.45);
-    padding: 10px 16px; border-radius: 999px; font-size: 0.83rem; font-weight: 600;
-    box-shadow: 0 10px 25px rgba(0,0,0,0.45); display: none; max-width: 92vw; text-align: center;
+    position: fixed; top: 72px; left: 50%; transform: translateX(-50%); z-index: 80;
+    background: var(--surface-solid); color: var(--text); border: 1px solid rgba(59,130,246,0.45);
+    padding: 10px 18px; border-radius: 999px; font-size: 0.85rem; font-weight: 600;
+    box-shadow: 0 12px 30px rgba(0,0,0,0.38); display: none; max-width: 92vw; text-align: center;
+  }
+  .desktop-only { display: none; }
+
+  /* ==================== DESKTOP STUDIO LAYOUT (>= 960px) ==================== */
+  @media (min-width: 960px) {
+    .desktop-only { display: inline-flex; }
+    .bottom-nav {
+      top: 0; bottom: 0; left: 0; right: auto; width: var(--sidebar-w);
+      border-top: none; border-right: 1px solid var(--border);
+      padding: 18px 14px;
+      display: flex; flex-direction: column; gap: 6px;
+    }
+    .sidebar-brand {
+      display: flex; align-items: center; gap: 11px;
+      padding: 6px 8px 16px; margin-bottom: 6px;
+      border-bottom: 1px solid var(--border);
+    }
+    .sidebar-brand .brand-icon { width: 42px; height: 42px; font-size: 21px; border-radius: 13px; }
+    .sidebar-brand .brand-title { font-size: 1.08rem; }
+    .nav-btn {
+      flex-direction: row; justify-content: flex-start; gap: 12px;
+      padding: 12px 14px; font-size: 0.9rem; width: 100%; border-radius: 13px;
+    }
+    .nav-btn .ico { font-size: 1.18rem; width: 22px; text-align: center; }
+    .nav-btn.active {
+      background: linear-gradient(135deg, rgba(59,130,246,0.22), rgba(99,102,241,0.18));
+      color: #60a5fa; border: 1px solid rgba(59,130,246,0.30);
+    }
+    body.theme-light .nav-btn.active { color: #2563eb; background: rgba(59,130,246,0.12); }
+    .nav-badge { position: static; margin-left: auto; font-size: 0.72rem; padding: 2px 8px; }
+    .sidebar-footer {
+      display: flex; flex-direction: column; gap: 8px;
+      margin-top: auto; padding-top: 14px; border-top: 1px solid var(--border);
+      font-size: 0.73rem; color: var(--muted);
+    }
+
+    .topbar {
+      margin-left: var(--sidebar-w);
+      flex-direction: row; align-items: center; justify-content: space-between;
+      padding: 12px 28px; min-height: 64px;
+    }
+    .topbar-row1 { width: auto; flex: 1; }
+    .topbar-row1 .brand-icon { display: none; }
+    .topbar-row2 { width: auto; flex: 0 0 auto; gap: 10px; }
+    .topbar-row2 #btnTopInstall { flex: 0 0 auto; padding: 8px 14px; }
+
+    main {
+      margin-left: var(--sidebar-w);
+      max-width: 1420px;
+      padding: 24px 30px 110px;
+    }
+    .scan-grid {
+      display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(360px, 0.85fr);
+      gap: 20px; align-items: start;
+    }
+    .scan-col-right { position: sticky; top: 86px; }
+    .photo-grid { grid-template-columns: repeat(auto-fill, minmax(185px, 1fr)); gap: 12px; }
+    .sticky-action {
+      left: calc(var(--sidebar-w) + 30px); right: 30px; bottom: 20px;
+      max-width: 820px;
+    }
+    .connect-grid {
+      display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; align-items: start;
+    }
+    .history-grid {
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 14px;
+    }
+    .history-grid .empty { grid-column: 1 / -1; }
+    .toast { left: calc(50% + var(--sidebar-w) / 2); }
   }
 </style>
 </head>
@@ -1551,14 +1714,15 @@ MOBILE_HTML = r"""<!doctype html>
       <div class="brand-icon">📸</div>
       <div class="brand-text">
         <div class="brand-title">PhotoOrganizerAI</div>
-        <div class="brand-sub" id="engineSub">Mobile App • กำลังโหลด...</div>
+        <div class="brand-sub" id="engineSub">กำลังเตรียมพร้อม...</div>
       </div>
     </div>
     <span class="pill-badge" id="runStatePill">พร้อม</span>
   </div>
   <div class="topbar-row2">
-    <button class="btn btn-soft" style="padding:6px 12px;font-size:0.76rem;border-radius:10px;white-space:nowrap;flex:1;" onclick="openInstallModal()" id="btnTopInstall">📲 ติดตั้ง / อัปเดต</button>
-    <select id="langSelect" onchange="setLanguage(this.value)" style="background:rgba(30,41,59,0.95);color:#e2e8f0;border:1px solid var(--border);border-radius:10px;padding:6px 10px;font-size:0.76rem;font-weight:600;outline:none;flex:0 0 auto;">
+    <button class="btn btn-soft" style="padding:7px 11px;font-size:0.78rem;border-radius:10px;white-space:nowrap;" onclick="toggleTheme()" id="btnThemeToggle" title="สลับโหมดมืด/สว่าง">☀️ สว่าง</button>
+    <button class="btn btn-soft" style="padding:7px 12px;font-size:0.76rem;border-radius:10px;white-space:nowrap;flex:1;" onclick="openInstallModal()" id="btnTopInstall">📲 ติดตั้ง / อัปเดต</button>
+    <select id="langSelect" onchange="setLanguage(this.value)" style="width:auto;background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:7px 10px;font-size:0.76rem;font-weight:600;outline:none;flex:0 0 auto;">
       <option value="th">🇹🇭 ภาษาไทย</option>
       <option value="en">🇺🇸 English</option>
       <option value="zh">🇨🇳 中文</option>
@@ -1568,6 +1732,7 @@ MOBILE_HTML = r"""<!doctype html>
       <option value="fr">🇫🇷 Français</option>
       <option value="de">🇩🇪 Deutsch</option>
     </select>
+    <button class="btn btn-soft" id="btnDesktopQuit" style="display:none;padding:7px 11px;font-size:0.76rem;border-radius:10px;border-color:rgba(239,68,68,0.4);color:#f87171;white-space:nowrap;" onclick="quitDesktopApp()" title="ปิดโปรแกรม"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg> ปิด</button>
   </div>
 </header>
 
@@ -1589,47 +1754,57 @@ MOBILE_HTML = r"""<!doctype html>
   </div>
   <!-- VIEW 1: SCAN -->
   <section class="view active" id="view-scan">
+   <div class="scan-grid">
+    <div class="scan-col-left">
     <div class="card">
       <div class="card-title">
-        <span>📁 เลือกโฟลเดอร์รูปภาพ</span>
-        <div style="display:flex;gap:5px;flex-wrap:wrap;justify-content:flex-end;">
-          <button class="btn btn-soft" style="padding:5px 8px;font-size:0.71rem;border-color:rgba(56,189,248,0.45);color:#7dd3fc;" onclick="openRemoteImportQuick()">📲 iPhone/iPad</button>
-          <button class="btn btn-soft" style="padding:5px 8px;font-size:0.71rem;" onclick="pickExternalUsb()">🔌 USB/SSD</button>
-          <button class="btn btn-soft" style="padding:5px 8px;font-size:0.71rem;" onclick="openBrowser()">เรียกดู</button>
+        <span>📁 1. เลือกโฟลเดอร์รูปภาพ</span>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
+          <button class="btn btn-soft" style="padding:6px 10px;font-size:0.73rem;border-color:rgba(56,189,248,0.45);color:#38bdf8;" onclick="openRemoteImportQuick()">📲 iPhone/iPad</button>
+          <button class="btn btn-soft" style="padding:6px 10px;font-size:0.73rem;" onclick="pickExternalUsb()">🔌 USB/SSD</button>
+          <button class="btn btn-soft" style="padding:6px 10px;font-size:0.73rem;" onclick="pickFolderSmart('input')">📂 เรียกดู</button>
         </div>
       </div>
       <div class="chips" id="externalChips" style="display:none;margin-bottom:4px;"></div>
       <div class="chips" id="quickFolders"></div>
       <div class="field">
-        <label>โฟลเดอร์ต้นทาง (Input)</label>
-        <input type="text" id="inputDir" placeholder="/storage/emulated/0/DCIM/Camera">
+        <label>โฟลเดอร์ต้นทางที่เก็บรูป (Input)</label>
+        <div class="input-row">
+          <input type="text" id="inputDir" placeholder="เลือกโฟลเดอร์รูปภาพ เช่น C:\Users\...\Pictures">
+          <button class="btn btn-soft" style="white-space:nowrap;padding:10px 12px;" onclick="pickFolderSmart('input')" title="เลือกโฟลเดอร์ต้นทาง">📂 เลือก</button>
+          <button class="btn btn-soft desktop-only" id="btnOpenInExplorer" style="white-space:nowrap;padding:10px 11px;" onclick="openFolderInExplorer('input')" title="เปิดโฟลเดอร์ใน Explorer">↗</button>
+        </div>
       </div>
       <div class="field">
-        <label>โฟลเดอร์ปลายทาง (Output)</label>
-        <input type="text" id="outputDir">
+        <label>โฟลเดอร์ปลายทาง (Output — ใช้เมื่อเลือกโหมด Copy / Move)</label>
+        <div class="input-row">
+          <input type="text" id="outputDir">
+          <button class="btn btn-soft" style="white-space:nowrap;padding:10px 12px;" onclick="pickFolderSmart('output')" title="เลือกโฟลเดอร์ปลายทาง">📂 เลือก</button>
+          <button class="btn btn-soft desktop-only" id="btnOpenOutExplorer" style="white-space:nowrap;padding:10px 11px;" onclick="openFolderInExplorer('output')" title="เปิดโฟลเดอร์ปลายทางใน Explorer">↗</button>
+        </div>
       </div>
     </div>
 
     <div class="card">
-      <div class="card-title"><span>⚡ ขั้นตอนที่ต้องการสแกน</span></div>
+      <div class="card-title"><span>⚡ 2. ขั้นตอนและการตั้งค่า AI</span></div>
       <div class="task-item">
         <div class="task-info">
           <div class="task-name">1. คัดแยกภาพเบลอ / หลับตา</div>
-          <div class="task-desc">วิเคราะห์ความคมชัดด้วย OpenCV</div>
+          <div class="task-desc">วิเคราะห์ความคมชัดด้วย OpenCV และตรวจจับดวงตาด้วย MediaPipe AI</div>
         </div>
         <label class="switch"><input type="checkbox" id="chkBlur" checked><span class="slider-sw"></span></label>
       </div>
       <div class="task-item">
         <div class="task-info">
           <div class="task-name">2. ค้นหารูปซ้ำ (Duplicates)</div>
-          <div class="task-desc">ตรวจจับภาพซ้ำด้วย Perceptual Hash</div>
+          <div class="task-desc">ตรวจจับภาพซ้ำและภาพคล้ายกันด้วย Perceptual Hash</div>
         </div>
         <label class="switch"><input type="checkbox" id="chkDup" checked><span class="slider-sw"></span></label>
       </div>
       <div class="task-item">
         <div class="task-info">
           <div class="task-name">3. จัดกลุ่มภาพชุด &amp; คัด Best Pick</div>
-          <div class="task-desc">รวมภาพถ่ายรัวและเลือกภาพที่คมชัดที่สุด</div>
+          <div class="task-desc">รวมภาพถ่ายรัวด้วย AI และให้ดาวเลือกภาพที่คมชัดที่สุดอัตโนมัติ</div>
         </div>
         <label class="switch"><input type="checkbox" id="chkGroup" checked><span class="slider-sw"></span></label>
       </div>
@@ -1637,14 +1812,19 @@ MOBILE_HTML = r"""<!doctype html>
       <div class="field" style="margin-top:14px;">
         <label>เกณฑ์ความเบลอ (ค่าสูง = คัดออกเข้มงวดขึ้น)</label>
         <div class="range-row">
-          <input type="range" id="blurRange" min="20" max="500" step="5" value="100" oninput="document.getElementById('blurVal').textContent=this.value">
+          <input type="range" id="blurRange" min="20" max="500" step="5" value="100" oninput="onBlurRangeChange(this.value)">
           <span class="range-val" id="blurVal">100</span>
+        </div>
+        <div class="preset-row">
+          <button type="button" class="preset-pill" data-blur="60" onclick="setBlurPreset(60)">🟢 ผ่อนปรน (60)</button>
+          <button type="button" class="preset-pill active" data-blur="100" onclick="setBlurPreset(100)">🔵 มาตรฐาน (100)</button>
+          <button type="button" class="preset-pill" data-blur="160" onclick="setBlurPreset(160)">🟠 เข้มงวด (160)</button>
         </div>
       </div>
 
       <div class="field">
         <label>ระดับการแยกประเภทภาพเบลอ (Photography Blur Mode)</label>
-        <select id="blurModeSelect" style="width:100%;background:#0b1220;color:var(--text);border:1px solid var(--border);border-radius:12px;padding:10px 12px;font-size:0.84rem;font-weight:600;outline:none;">
+        <select id="blurModeSelect" style="width:100%;font-size:0.84rem;font-weight:600;">
           <option value="protect_bokeh">✨ ปกป้องภาพโบเก้ &amp; หน้าชัดหลังเบลอ (แนะนำ — คัดเฉพาะสั่นไหว / หลังชัดหน้าเบลอ / หลุดโฟกัส)</option>
           <option value="strict">🎯 คัดเข้มทุกระดับ (รวมหน้าชัดหลังเบลอที่ค่าคมรวมต่ำ)</option>
           <option value="shake_only">💨 เฉพาะภาพสั่นไหว &amp; หลุดโฟกัสทั้งภาพเท่านั้น</option>
@@ -1658,15 +1838,18 @@ MOBILE_HTML = r"""<!doctype html>
           <button type="button" id="modeCopy" onclick="setMode('copy')">Copy (คัดลอก)</button>
           <button type="button" id="modeMove" onclick="setMode('move')">Move (ย้าย)</button>
         </div>
-        <div id="modeHintTxt" style="font-size:0.72rem;color:#86efac;margin-top:6px;">
+        <div id="modeHintTxt" style="font-size:0.74rem;color:#22c55e;margin-top:7px;line-height:1.45;">
           ✨ แนะนำ "ไม่สร้างสำเนา" (ประหยัดพื้นที่ 100%) — ลบรูปเสียออกแล้ว รูปดีทั้งหมดจะอยู่โฟลเดอร์ต้นทางเดิมทันที
         </div>
       </div>
     </div>
+    </div>
 
+    <div class="scan-col-right">
     <div class="card">
-      <div id="resumeBanner" style="display:none;background:rgba(245,158,11,0.14);border:1px solid rgba(245,158,11,0.45);color:#fde68a;border-radius:12px;padding:10px 12px;font-size:0.8rem;font-weight:600;margin-bottom:10px;line-height:1.45;"></div>
-      <div id="latestSessionBanner" style="display:none;background:rgba(34,197,94,0.12);border:1px solid rgba(34,197,94,0.4);color:#bbf7d0;border-radius:12px;padding:10px 12px;font-size:0.8rem;margin-bottom:10px;">
+      <div class="card-title"><span>🚀 3. เริ่มสแกนและติดตามผล</span></div>
+      <div id="resumeBanner" style="display:none;background:rgba(245,158,11,0.14);border:1px solid rgba(245,158,11,0.45);color:#f59e0b;border-radius:12px;padding:10px 12px;font-size:0.8rem;font-weight:600;margin-bottom:10px;line-height:1.45;"></div>
+      <div id="latestSessionBanner" style="display:none;background:rgba(34,197,94,0.12);border:1px solid rgba(34,197,94,0.4);color:#22c55e;border-radius:12px;padding:10px 12px;font-size:0.8rem;margin-bottom:10px;">
         <div id="latestSessionText" style="font-weight:600;margin-bottom:8px;"></div>
         <div style="display:flex;gap:8px;">
           <button class="btn btn-green" style="padding:8px 12px;font-size:0.78rem;flex:1;" onclick="loadLatestSession(false)">📂 โหลดแคชมาทำต่อ</button>
@@ -1684,31 +1867,46 @@ MOBILE_HTML = r"""<!doctype html>
       </div>
       <div class="btn-row">
         <button class="btn btn-soft" id="btnRescan" onclick="rescanFolder()">🔄 สแกนใหม่</button>
-        <button class="btn btn-soft" id="btnClearCache" style="border-color:rgba(239,68,68,0.45);color:#fca5a5;" onclick="clearCache()">🗑 ล้างแคช</button>
+        <button class="btn btn-soft" id="btnClearCache" style="border-color:rgba(239,68,68,0.45);color:#ef4444;" onclick="clearCache()">🗑 ล้างแคช</button>
       </div>
 
+      <div class="prog-head">
+        <span>ความคืบหน้าการสแกน</span>
+        <span class="prog-pct" id="progPctTxt">0%</span>
+      </div>
       <div class="prog-track"><div class="prog-fill" id="progFill"></div></div>
-      <div class="status-txt" id="statusTxt">พร้อมใช้งาน — เลือกโฟลเดอร์ด้านบนแล้วกดเริ่มสแกน</div>
+      <div class="status-txt" id="statusTxt">พร้อมใช้งาน — เลือกโฟลเดอร์ด้านซ้ายแล้วกดเริ่มสแกน</div>
 
       <div class="stats-grid">
-        <div class="stat-box" onclick="jumpGallery('4_Blurry_or_ClosedEyes')">
-          <div class="stat-num" style="color:#f87171;" id="cntBlurry">0</div>
-          <div class="stat-lbl">เบลอ</div>
+        <div class="stat-box" style="border-top:3px solid #ef4444;" onclick="jumpGallery('4_Blurry_or_ClosedEyes')">
+          <div class="stat-num" style="color:#ef4444;" id="cntBlurry">0</div>
+          <div class="stat-lbl">เบลอ/หลับตา</div>
         </div>
-        <div class="stat-box" onclick="jumpGallery('3_Duplicates')">
-          <div class="stat-num" style="color:#fbbf24;" id="cntDup">0</div>
+        <div class="stat-box" style="border-top:3px solid #f59e0b;" onclick="jumpGallery('3_Duplicates')">
+          <div class="stat-num" style="color:#f59e0b;" id="cntDup">0</div>
           <div class="stat-lbl">รูปซ้ำ</div>
         </div>
-        <div class="stat-box" onclick="jumpGallery('2_Review_Sets')">
-          <div class="stat-num" style="color:#60a5fa;" id="cntSet">0</div>
+        <div class="stat-box" style="border-top:3px solid #3b82f6;" onclick="jumpGallery('2_Review_Sets')">
+          <div class="stat-num" style="color:#3b82f6;" id="cntSet">0</div>
           <div class="stat-lbl">จัดชุด</div>
         </div>
-        <div class="stat-box" onclick="jumpGallery('1_Best_Picks')">
-          <div class="stat-num" style="color:#4ade80;" id="cntBest">0</div>
+        <div class="stat-box" style="border-top:3px solid #22c55e;" onclick="jumpGallery('1_Best_Picks')">
+          <div class="stat-num" style="color:#22c55e;" id="cntBest">0</div>
           <div class="stat-lbl">Best Picks</div>
         </div>
       </div>
     </div>
+
+    <div class="guide-card">
+      <div style="font-weight:700;font-size:0.84rem;color:var(--text);">💡 วิธีใช้งานง่ายๆ ใน 3 ขั้นตอน</div>
+      <div class="guide-steps">
+        <div class="guide-step"><strong>1. เลือกโฟลเดอร์</strong>กดปุ่ม "📂 เลือก" หรือเลือกโฟลเดอร์ด่วนด้านบน</div>
+        <div class="guide-step"><strong>2. กดเริ่มสแกน</strong>AI จะคัดรูปเบลอ รูปซ้ำ และจัดชุดให้ดาวอัตโนมัติ</div>
+        <div class="guide-step"><strong>3. ตรวจดูและลบ</strong>คลิกการ์ดตัวเลขเพื่อเปิดแกลเลอรีและย้ายลงถังขยะ 30 วัน</div>
+      </div>
+    </div>
+    </div>
+   </div>
   </section>
 
   <!-- VIEW 2: GALLERY -->
@@ -1734,6 +1932,7 @@ MOBILE_HTML = r"""<!doctype html>
 
   <!-- VIEW 5: CONNECT & EXTERNAL SOURCES -->
   <section class="view" id="view-connect">
+   <div class="connect-grid">
     <div class="card">
       <div class="card-title">
         <span>💾 USB / SSD / Flash Drive / External HDD</span>
@@ -1868,6 +2067,7 @@ MOBILE_HTML = r"""<!doctype html>
       </div>
       <button class="btn btn-primary" style="margin-top:12px;" id="btnPullRemote" onclick="pullFromRemote()">⬇ ดึงรูปจาก PC / Mac เข้ามาสแกน</button>
     </div>
+   </div>
   </section>
 
   <!-- VIEW 3: TRASH -->
@@ -1890,7 +2090,7 @@ MOBILE_HTML = r"""<!doctype html>
         <button class="btn btn-danger" style="padding:10px 12px;font-size:0.76rem;white-space:nowrap;" onclick="clearAllHistory()">🗑 ล้างทั้งหมด</button>
       </div>
     </div>
-    <div id="historyList"></div>
+    <div id="historyList" class="history-grid"></div>
   </section>
 </main>
 
@@ -1907,8 +2107,15 @@ MOBILE_HTML = r"""<!doctype html>
   <button id="btnIosDelete" class="btn btn-primary" style="display:none;width:100%;margin-top:8px;padding:10px;font-size:0.82rem;background:linear-gradient(135deg,#0ea5e9,#6366f1);" onclick="openIosDeleteModal()">🍎 ลบออกจากไลบรารี iPhone (Shortcuts)</button>
 </div>
 
-<!-- Bottom Navigation -->
+<!-- Bottom Navigation (Mobile) / Left Sidebar (Desktop) -->
 <nav class="bottom-nav">
+  <div class="sidebar-brand">
+    <div class="brand-icon">📸</div>
+    <div class="brand-text">
+      <div class="brand-title">PhotoOrganizerAI</div>
+      <div class="brand-sub">Windows Edition • v1.6.8</div>
+    </div>
+  </div>
   <button class="nav-btn active" data-view="scan" onclick="switchView('scan')"><span class="ico">✨</span><span data-i18n="nav_scan">คัดแยก</span></button>
   <button class="nav-btn" data-view="gallery" onclick="switchView('gallery')"><span class="ico">🖼</span><span data-i18n="nav_gallery">แกลเลอรี</span></button>
   <button class="nav-btn" data-view="connect" onclick="switchView('connect')"><span class="ico">🔗</span><span data-i18n="nav_connect">เชื่อมต่อ</span></button>
@@ -1917,6 +2124,9 @@ MOBILE_HTML = r"""<!doctype html>
     <span class="nav-badge" id="trashNavBadge">0</span>
   </button>
   <button class="nav-btn" data-view="history" onclick="switchView('history')"><span class="ico">🕘</span><span data-i18n="nav_history">ประวัติ</span></button>
+  <div class="sidebar-footer">
+    <div>⌨️ คีย์ลัดดูรูป: <b>← / →</b> เลื่อน • <b>Space</b> เลือก • <b>Esc</b> ปิด</div>
+  </div>
 </nav>
 
 <!-- Multilingual Multi-Platform Install Wizard Modal -->
@@ -2114,6 +2324,8 @@ const IOS_DELETE_BATCH_SIZE = 150;
 const isIOSClient = /iPhone|iPad|iPod/i.test(navigator.userAgent || '') || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 let zoomIndex = 0;
 let browserCurPath = '';
+let browserTargetField = 'inputDir';
+let isDesktopHost = false;
 let lastRunState = 'idle';
 let pollFailCount = 0;
 let pollInFlight = false;
@@ -2279,6 +2491,7 @@ async function init() {
     if (idx === 0) document.getElementById('inputDir').value = f.path;
   });
   document.getElementById('inputDir').addEventListener('change', checkFolderResume);
+  initTheme();
   initLanguage();
   renderCatChips({});
   loadExternalDrives();
@@ -2286,6 +2499,91 @@ async function init() {
   pollStatus();
   setInterval(pollStatus, 1200);
   setTimeout(autoCheckUpdatesOnLaunch, 2200);
+}
+
+function initTheme() {
+  const saved = localStorage.getItem('photoai_theme') || 'dark';
+  applyTheme(saved);
+}
+
+function applyTheme(theme) {
+  const isLight = theme === 'light';
+  document.body.classList.toggle('theme-light', isLight);
+  localStorage.setItem('photoai_theme', isLight ? 'light' : 'dark');
+  const btn = document.getElementById('btnThemeToggle');
+  if (btn) btn.textContent = isLight ? '🌙 มืด' : '☀️ สว่าง';
+}
+
+function toggleTheme() {
+  const isLight = document.body.classList.contains('theme-light');
+  applyTheme(isLight ? 'dark' : 'light');
+}
+
+function onBlurRangeChange(val) {
+  const num = Number(val);
+  document.getElementById('blurVal').textContent = num;
+  document.querySelectorAll('.preset-pill').forEach(p => {
+    p.classList.toggle('active', Number(p.dataset.blur) === num);
+  });
+}
+
+function setBlurPreset(val) {
+  const el = document.getElementById('blurRange');
+  if (el) el.value = val;
+  onBlurRangeChange(val);
+}
+
+async function pickFolderSmart(target) {
+  const fieldId = target === 'output' ? 'outputDir' : 'inputDir';
+  browserTargetField = fieldId;
+  const cur = (document.getElementById(fieldId).value || '').trim();
+  const isLocal = ['127.0.0.1', 'localhost', '::1'].includes(window.location.hostname);
+  if (isLocal && isDesktopHost) {
+    try {
+      const r = await api('/api/native/pick-folder', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          initial_dir: cur,
+          title: target === 'output' ? 'เลือกโฟลเดอร์ปลายทาง (Output) — PhotoOrganizerAI' : 'เลือกโฟลเดอร์รูปภาพ (Input) — PhotoOrganizerAI',
+        }),
+      });
+      if (r && r.supported) {
+        if (!r.cancelled && r.path) {
+          document.getElementById(fieldId).value = r.path;
+          if (fieldId === 'inputDir') checkFolderResume();
+          toast('เลือกโฟลเดอร์: ' + r.path);
+        }
+        return;
+      }
+    } catch (e) {}
+  }
+  openBrowser(cur, fieldId);
+}
+
+async function openFolderInExplorer(target) {
+  const fieldId = target === 'output' ? 'outputDir' : 'inputDir';
+  const cur = (document.getElementById(fieldId).value || '').trim();
+  if (!cur) { toast('กรุณาเลือกโฟลเดอร์ก่อน'); return; }
+  try {
+    const r = await api('/api/native/open-folder', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({path: cur}),
+    });
+    toast(r.message || 'เปิดโฟลเดอร์แล้ว');
+  } catch (e) {
+    toast('ไม่สามารถเปิดโฟลเดอร์ได้');
+  }
+}
+
+async function quitDesktopApp() {
+  if (!confirm('ต้องการปิดโปรแกรม PhotoOrganizerAI หรือไม่?')) return;
+  try {
+    await api('/api/app/shutdown', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
+  } catch (e) {}
+  toast('กำลังปิดโปรแกรม...');
+  setTimeout(() => { window.close(); }, 350);
 }
 
 // ------------------------------------------------------------------
@@ -3194,7 +3492,11 @@ async function pollStatus() {
   try {
     const s = await api('/api/status');
     pollFailCount = 0;
-    document.getElementById('engineSub').textContent = 'Mobile App • ' + s.grouping_engine;
+    isDesktopHost = !!s.is_desktop;
+    const isLocalClient = ['127.0.0.1', 'localhost', '::1'].includes(window.location.hostname);
+    document.getElementById('engineSub').textContent = (isDesktopHost ? 'Desktop App • ' : 'Mobile App • ') + s.grouping_engine;
+    const quitBtn = document.getElementById('btnDesktopQuit');
+    if (quitBtn) quitBtn.style.display = (isDesktopHost && isLocalClient) ? 'inline-flex' : 'none';
     const pill = document.getElementById('runStatePill');
     const stateLabel = {idle:'พร้อม', running:'กำลังสแกน...', paused:'หยุดชั่วคราว', stopping:'กำลังหยุด...'}[s.run_state] || s.run_state;
     pill.textContent = stateLabel;
@@ -3240,7 +3542,10 @@ async function pollStatus() {
       }
     }
 
-    document.getElementById('progFill').style.width = Math.round((s.progress || 0) * 100) + '%';
+    const pctVal = Math.round((s.progress || 0) * 100);
+    document.getElementById('progFill').style.width = pctVal + '%';
+    const pctEl = document.getElementById('progPctTxt');
+    if (pctEl) pctEl.textContent = pctVal + '%';
     document.getElementById('statusTxt').textContent = s.status_message;
     document.getElementById('cntBlurry').textContent = s.counts.blurry || 0;
     document.getElementById('cntDup').textContent = s.counts.dup || 0;
@@ -3973,8 +4278,9 @@ async function clearAllHistory() {
   pollStatus();
 }
 
-async function openBrowser(path) {
-  const start = path || document.getElementById('inputDir').value.trim() || '/storage/emulated/0';
+async function openBrowser(path, targetField) {
+  if (targetField) browserTargetField = targetField;
+  const start = path || document.getElementById(browserTargetField || 'inputDir').value.trim() || (isDesktopHost ? '' : '/storage/emulated/0');
   const data = await api('/api/browse?path=' + encodeURIComponent(start));
   browserCurPath = data.path;
   document.getElementById('browserPath').textContent = data.path + ` (${data.photo_count} รูปในโฟลเดอร์นี้)`;
@@ -3988,7 +4294,7 @@ async function openBrowser(path) {
       row.className = 'list-row';
       row.style.cursor = 'pointer';
       row.innerHTML = `<span style="font-size:1.3rem;">📁</span><div class="list-body"><div class="list-title">${d.name}</div></div><span style="color:var(--muted);">›</span>`;
-      row.onclick = () => openBrowser(d.path);
+      row.onclick = () => openBrowser(d.path, browserTargetField);
       list.appendChild(row);
     });
   }
@@ -3996,22 +4302,94 @@ async function openBrowser(path) {
 }
 function closeBrowser() { document.getElementById('browserModal').classList.remove('open'); }
 function browseUp() {
-  const p = browserCurPath.replace(/\/+$/, '');
+  const raw = (browserCurPath || '').trim();
+  if (!raw) return;
+  const isWin = raw.includes('\\') || /^[A-Za-z]:/.test(raw);
+  if (isWin) {
+    const trimmed = raw.replace(/\\+$/, '');
+    const idx = trimmed.lastIndexOf('\\');
+    if (idx > 2) openBrowser(trimmed.slice(0, idx), browserTargetField);
+    else if (idx === 2) openBrowser(trimmed.slice(0, 3), browserTargetField);
+    return;
+  }
+  const p = raw.replace(/\/+$/, '');
   const idx = p.lastIndexOf('/');
-  if (idx > 0) openBrowser(p.slice(0, idx));
+  if (idx > 0) openBrowser(p.slice(0, idx), browserTargetField);
 }
 function pickBrowserFolder() {
-  document.getElementById('inputDir').value = browserCurPath;
+  const fieldId = browserTargetField || 'inputDir';
+  document.getElementById(fieldId).value = browserCurPath;
   closeBrowser();
-  checkFolderResume();
+  if (fieldId === 'inputDir') checkFolderResume();
   toast('เลือกโฟลเดอร์แล้ว');
 }
+
+document.addEventListener('keydown', (ev) => {
+  const zoomOpen = document.getElementById('zoomModal').classList.contains('open');
+  if (zoomOpen) {
+    if (ev.key === 'ArrowLeft') { ev.preventDefault(); stepZoom(-1); }
+    else if (ev.key === 'ArrowRight') { ev.preventDefault(); stepZoom(1); }
+    else if (ev.key === ' ' && document.activeElement.tagName !== 'BUTTON') { ev.preventDefault(); toggleZoomCheck(); }
+    else if (ev.key === 'Escape') { ev.preventDefault(); closeZoom(); }
+    return;
+  }
+  if (ev.key === 'Escape') {
+    ['browserModal', 'installModal', 'iosDeleteModal'].forEach(id => {
+      const m = document.getElementById(id);
+      if (m) m.classList.remove('open');
+    });
+  }
+});
 
 init();
 </script>
 </body>
 </html>
 """.replace("__CATEGORIES_JSON__", json.dumps(CATEGORY_META, ensure_ascii=False))
+
+
+_native_dialog_lock = threading.Lock()
+
+
+def _pick_folder_native(initial_dir: str = "", title: str = "เลือกโฟลเดอร์รูปภาพ — PhotoOrganizerAI") -> Optional[str]:
+    """Open native OS folder picker dialog on desktop (Windows/macOS)."""
+    with _native_dialog_lock:
+        try:
+            import tkinter as tk
+            from tkinter import filedialog
+
+            root = tk.Tk()
+            root.withdraw()
+            try:
+                root.attributes("-topmost", True)
+            except Exception:
+                pass
+            init_path = initial_dir if (initial_dir and Path(initial_dir).is_dir()) else str(Path.home())
+            picked = filedialog.askdirectory(parent=root, title=title, initialdir=init_path, mustexist=False)
+            root.destroy()
+            return str(Path(picked)) if picked else ""
+        except Exception:
+            return None
+
+
+def _open_folder_native(folder_path: str) -> tuple[bool, str]:
+    """Open a folder in Windows Explorer / macOS Finder."""
+    p = Path(folder_path) if folder_path else Path.home()
+    if not p.exists():
+        try:
+            p.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            return False, f"ไม่พบโฟลเดอร์: {exc}"
+    try:
+        if os.name == "nt":
+            os.startfile(str(p))  # type: ignore[attr-defined]
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", str(p)])
+        else:
+            subprocess.Popen(["xdg-open", str(p)])
+        return True, f"เปิดโฟลเดอร์ {p.name} แล้ว"
+    except Exception as exc:
+        return False, f"ไม่สามารถเปิดโฟลเดอร์ได้: {exc}"
 
 
 def make_handler(state: MobileAppState):
@@ -4061,8 +4439,12 @@ def make_handler(state: MobileAppState):
                 self._send_bytes(ICON_SVG.encode("utf-8"), "image/svg+xml")
                 return
             if path == "/apple-touch-icon.png":
-                icon_file = config.BASE_DIR / "android-app" / "assets" / "apple-touch-icon.png"
-                if icon_file.is_file():
+                icon_candidates = [
+                    config.BASE_DIR / "android-app" / "assets" / "apple-touch-icon.png",
+                    config.RESOURCE_DIR / "android-app" / "assets" / "apple-touch-icon.png",
+                ]
+                icon_file = next((c for c in icon_candidates if c.is_file()), None)
+                if icon_file is not None:
                     self._send_bytes(icon_file.read_bytes(), "image/png", cache_control="public, max-age=86400")
                 else:
                     self._send_json({"error": "not found"}, status=HTTPStatus.NOT_FOUND)
@@ -4096,6 +4478,8 @@ def make_handler(state: MobileAppState):
                 self._send_json({"path": str(p), "subdirs": subdirs, "photo_count": photo_count})
                 return
             if path == "/api/status":
+                state.last_heartbeat = time.time()
+                state.client_connected = True
                 self._send_json(state.get_status_payload())
                 return
             if path == "/api/resume":
@@ -4165,8 +4549,12 @@ def make_handler(state: MobileAppState):
                 self.wfile.write(data)
                 return
             if path == "/api/update-manifest":
-                mf_file = config.BASE_DIR / "update.json"
-                if mf_file.is_file():
+                mf_candidates = [
+                    config.BASE_DIR / "update.json",
+                    config.RESOURCE_DIR / "update.json",
+                ]
+                mf_file = next((c for c in mf_candidates if c.is_file()), None)
+                if mf_file is not None:
                     self._send_bytes(mf_file.read_bytes(), "application/json; charset=utf-8")
                 else:
                     self._send_json({
@@ -4330,6 +4718,38 @@ def make_handler(state: MobileAppState):
                     "succeeded": res.succeeded_count,
                     "message": f"ล้างถังขยะแล้ว {res.succeeded_count} ไฟล์ ({format_bytes(res.bytes_affected)})",
                 })
+                return
+            if path == "/api/native/pick-folder":
+                client_ip = (self.client_address[0] if self.client_address else "")
+                if client_ip not in ("127.0.0.1", "::1", "localhost"):
+                    self._send_json({"ok": False, "supported": False, "message": "Native picker available on local desktop only"}, status=403)
+                    return
+                picked = _pick_folder_native(
+                    initial_dir=str(body.get("initial_dir", "") or ""),
+                    title=str(body.get("title", "เลือกโฟลเดอร์ — PhotoOrganizerAI") or "เลือกโฟลเดอร์ — PhotoOrganizerAI"),
+                )
+                if picked is None:
+                    self._send_json({"ok": False, "supported": False})
+                else:
+                    self._send_json({"ok": True, "supported": True, "path": picked, "cancelled": picked == ""})
+                return
+            if path == "/api/native/open-folder":
+                client_ip = (self.client_address[0] if self.client_address else "")
+                if client_ip not in ("127.0.0.1", "::1", "localhost"):
+                    self._send_json({"ok": False, "message": "Local desktop only"}, status=403)
+                    return
+                ok, msg = _open_folder_native(str(body.get("path", "") or ""))
+                self._send_json({"ok": ok, "message": msg}, status=200 if ok else 400)
+                return
+            if path == "/api/app/shutdown":
+                client_ip = (self.client_address[0] if self.client_address else "")
+                if client_ip not in ("127.0.0.1", "::1", "localhost"):
+                    self._send_json({"ok": False, "message": "Local desktop only"}, status=403)
+                    return
+                self._send_json({"ok": True, "message": "กำลังปิดโปรแกรม..."})
+                cb = state.shutdown_callback
+                if callable(cb):
+                    threading.Thread(target=cb, daemon=True).start()
                 return
 
             self._send_json({"error": "not found"}, status=HTTPStatus.NOT_FOUND)

@@ -1,5 +1,7 @@
 """Shared data models for PhotoOrganizerAI."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path

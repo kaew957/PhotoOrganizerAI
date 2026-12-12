@@ -1,10 +1,44 @@
 """Default configuration for PhotoOrganizerAI."""
 
+import os
+import sys
 from pathlib import Path
 
-# Project directories
-BASE_DIR = Path(__file__).resolve().parent
-MODELS_DIR = BASE_DIR / "models"
+
+def _resolve_frozen_base_dir() -> Path:
+    """Return writable data dir: exe folder (Portable) or %LOCALAPPDATA% if read-only (e.g. Program Files)."""
+    exe_dir = Path(sys.executable).resolve().parent
+    probe = exe_dir / ".poai_write_probe"
+    try:
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink(missing_ok=True)
+        return exe_dir
+    except OSError:
+        local_app = os.environ.get("LOCALAPPDATA")
+        fallback = (Path(local_app) / "PhotoOrganizerAI") if local_app else (Path.home() / ".PhotoOrganizerAI")
+        fallback.mkdir(parents=True, exist_ok=True)
+        return fallback
+
+
+# Project directories (PyInstaller-aware: writable user data lives next to the .exe
+# or in %LOCALAPPDATA%\PhotoOrganizerAI when installed in read-only Program Files,
+# while read-only bundled resources may live inside sys._MEIPASS)
+if getattr(sys, "frozen", False):
+    BASE_DIR = _resolve_frozen_base_dir()
+    RESOURCE_DIR = Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
+else:
+    BASE_DIR = Path(__file__).resolve().parent
+    RESOURCE_DIR = BASE_DIR
+
+_bundled_models = RESOURCE_DIR / "models"
+_local_models = BASE_DIR / "models"
+if (_local_models / "face_landmarker.task").is_file():
+    MODELS_DIR = _local_models
+elif (_bundled_models / "face_landmarker.task").is_file():
+    MODELS_DIR = _bundled_models
+else:
+    MODELS_DIR = _local_models
+
 CACHE_DB_PATH = BASE_DIR / "cache.db"
 TRASH_DIR = BASE_DIR / "_Trash_30Days"
 TRASH_RETENTION_DAYS = 30
