@@ -24,6 +24,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+import webbrowser
 from collections import OrderedDict
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -53,6 +54,41 @@ CATEGORY_META = [
     {"key": config.FOLDER_REVIEW_SETS, "label": "ชุดเดียวกัน", "short": "จัดชุด", "color": "#3b82f6", "auto_check": False},
     {"key": config.FOLDER_BEST_PICKS, "label": "ภาพที่ดีที่สุด", "short": "Best", "color": "#22c55e", "auto_check": False},
 ]
+
+
+def _parse_semver(version: str) -> tuple[int, ...]:
+    nums = re.findall(r"\d+", str(version or ""))
+    return tuple(int(n) for n in nums[:4]) if nums else (0,)
+
+
+def _is_newer_version(
+    latest_name: str,
+    latest_code: int,
+    cur_name: str = config.APP_VERSION_NAME,
+    cur_code: int = config.APP_VERSION_CODE,
+) -> bool:
+    lv = _parse_semver(latest_name)
+    cv = _parse_semver(cur_name)
+    max_len = max(len(lv), len(cv))
+    lv_pad = lv + (0,) * (max_len - len(lv))
+    cv_pad = cv + (0,) * (max_len - len(cv))
+    if lv_pad != cv_pad:
+        return lv_pad > cv_pad
+    return int(latest_code or 0) > int(cur_code or 0)
+
+
+def _fetch_json_url(url: str, auth_token: str = "", timeout: float = 5.0) -> Optional[dict[str, Any]]:
+    headers = {
+        "User-Agent": f"PhotoOrganizerAI/{config.APP_VERSION_NAME}",
+        "Accept": "application/vnd.github+json, application/json",
+    }
+    if auth_token:
+        headers["Authorization"] = f"Bearer {auth_token}"
+    req = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read().decode("utf-8", errors="replace")
+    parsed = json.loads(raw)
+    return parsed if isinstance(parsed, dict) else None
 
 
 def _has_siglip_stack() -> bool:
@@ -161,9 +197,10 @@ def _discover_quick_folders(base_root: Optional[Path] = None) -> list[dict[str, 
                 pass
     else:
         for name in ("Pictures", "Downloads", "Desktop", "Documents"):
-            p = root / name
-            if p.is_dir():
-                discovered[str(p.resolve())] = p
+            for cand in (root / name, root / "OneDrive" / name):
+                if cand.is_dir():
+                    discovered[str(cand.resolve())] = cand
+                    break
 
     root_resolved = root.resolve()
     kept: list[tuple[Path, str, int]] = []
@@ -412,6 +449,174 @@ class MobileAppState:
         self.last_heartbeat: float = time.time()
         self.client_connected: bool = False
         self.shutdown_callback: Optional[Any] = None
+        # Auto-update checker state (enabled by default on Windows/macOS Desktop)
+        self.update_source_url: str = config.UPDATE_GITHUB_RELEASES_URL
+        self.update_auth_token: str = ""
+        self.update_auto_check: bool = True
+        self.update_auto_download: bool = False
+        self.update_latest: Optional[dict[str, Any]] = None
+        self.update_last_message: str = f"พร้อมตรวจสอบอัปเดตอัตโนมัติ (เวอร์ชันปัจจุบัน v{config.APP_VERSION_NAME})"
+        self.update_last_checked: float = 0.0
+
+    def get_update_status(self) -> dict[str, Any]:
+        with self.lock:
+            return {
+                "current_version_code": config.APP_VERSION_CODE,
+                "current_version_name": config.APP_VERSION_NAME,
+                "can_install_packages": False,
+                "is_desktop": self.is_desktop,
+                "source_url": self.update_source_url,
+                "has_token": bool(self.update_auth_token),
+                "auto_check": self.update_auto_check,
+                "auto_download": self.update_auto_download,
+                "latest": dict(self.update_latest) if self.update_latest else None,
+                "has_update": bool(
+                    self.update_latest
+                    and _is_newer_version(
+                        str(self.update_latest.get("version_name", "")),
+                        int(self.update_latest.get("version_code", 0) or 0),
+                    )
+                ),
+                "last_message": self.update_last_message,
+            }
+
+    def save_update_settings(self, body: dict[str, Any]) -> dict[str, Any]:
+        with self.lock:
+            src = str(body.get("source_url", "") or "").strip()
+            if src:
+                self.update_source_url = src
+            if "auto_check" in body:
+                self.update_auto_check = bool(body.get("auto_check"))
+            if "auto_download" in body:
+                self.update_auto_download = bool(body.get("auto_download"))
+            tok = str(body.get("auth_token", "") or "").strip()
+            if tok:
+                self.update_auth_token = tok
+            self.update_last_message = "บันทึกการตั้งค่าการตรวจสอบอัปเดตแล้ว"
+        out = self.get_update_status()
+        out["ok"] = True
+        out["message"] = self.update_last_message
+        return out
+
+    def check_for_updates(self, source_url: str = "") -> dict[str, Any]:
+        with self.lock:
+            custom_src = (source_url or "").strip()
+            if custom_src:
+                self.update_source_url = custom_src
+            primary_url = self.update_source_url or config.UPDATE_GITHUB_RELEASES_URL
+            token = self.update_auth_token
+
+        candidates: list[dict[str, Any]] = []
+        urls_to_try: list[str] = [primary_url]
+        if config.UPDATE_GITHUB_MANIFEST_URL not in urls_to_try and "github.com" in primary_url:
+            urls_to_try.append(config.UPDATE_GITHUB_MANIFEST_URL)
+
+        last_err = ""
+        for u in urls_to_try:
+            try:
+                data = _fetch_json_url(u, auth_token=token, timeout=5.0)
+                if not data:
+                    continue
+                if "tag_name" in data:
+                    # GitHub Releases API payload
+                    vname = str(data.get("tag_name") or data.get("name") or "").lstrip("vV").strip()
+                    rel_url = str(data.get("html_url") or config.UPDATE_REPO_URL)
+                    dl_url = rel_url
+                    assets = data.get("assets") or []
+                    if isinstance(assets, list):
+                        for a in assets:
+                            if not isinstance(a, dict):
+                                continue
+                            aname = str(a.get("name", "")).lower()
+                            if aname.endswith((".exe", ".zip")) and "win" in aname:
+                                dl_url = str(a.get("browser_download_url") or dl_url)
+                                break
+                    candidates.append({
+                        "version_name": vname,
+                        "version_code": 0,
+                        "notes": str(data.get("body") or data.get("name") or "").strip()[:500],
+                        "download_url": dl_url,
+                        "release_url": rel_url,
+                        "published_at": str(data.get("published_at") or ""),
+                    })
+                elif "versionName" in data or "versionCode" in data:
+                    # PhotoOrganizerAI update.json manifest payload
+                    vname = str(data.get("versionName") or "").lstrip("vV").strip()
+                    vcode = int(data.get("versionCode") or 0)
+                    dl_raw = str(data.get("downloadUrl") or config.UPDATE_REPO_URL)
+                    if not dl_raw.startswith(("http://", "https://")):
+                        dl_raw = config.UPDATE_REPO_URL
+                    candidates.append({
+                        "version_name": vname,
+                        "version_code": vcode,
+                        "notes": str(data.get("notes") or "").strip()[:500],
+                        "download_url": dl_raw,
+                        "release_url": config.UPDATE_REPO_URL,
+                        "published_at": str(data.get("publishedAt") or ""),
+                    })
+            except Exception as exc:
+                last_err = str(exc)
+
+        if not candidates:
+            msg = f"ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ตรวจสอบอัปเดตได้ ({last_err or 'offline'})"
+            with self.lock:
+                self.update_last_message = msg
+                self.update_last_checked = time.time()
+            return {
+                "ok": False,
+                "has_update": False,
+                "current_version_name": config.APP_VERSION_NAME,
+                "current_version_code": config.APP_VERSION_CODE,
+                "message": msg,
+            }
+
+        # Pick the highest version across all reachable sources
+        best = candidates[0]
+        for c in candidates[1:]:
+            if _is_newer_version(c["version_name"], c["version_code"], best["version_name"], best["version_code"]):
+                best = c
+
+        has_upd = _is_newer_version(best["version_name"], best["version_code"])
+        if has_upd:
+            msg = f"🎉 พบเวอร์ชันใหม่ v{best['version_name']} (ปัจจุบัน v{config.APP_VERSION_NAME})"
+        else:
+            msg = f"✅ เป็นเวอร์ชันล่าสุดแล้ว (v{config.APP_VERSION_NAME})"
+
+        with self.lock:
+            self.update_latest = best
+            self.update_last_message = msg
+            self.update_last_checked = time.time()
+
+        return {
+            "ok": True,
+            "has_update": has_upd,
+            "current_version_name": config.APP_VERSION_NAME,
+            "current_version_code": config.APP_VERSION_CODE,
+            "latest": best,
+            "message": msg,
+        }
+
+    def trigger_update_action(self) -> dict[str, Any]:
+        with self.lock:
+            latest = dict(self.update_latest) if self.update_latest else None
+        url = (
+            str(latest.get("download_url") or latest.get("release_url") or config.UPDATE_REPO_URL)
+            if latest
+            else config.UPDATE_REPO_URL
+        )
+        try:
+            webbrowser.open(url)
+            return {
+                "ok": True,
+                "opened_url": url,
+                "message": "เปิดหน้าดาวน์โหลดเวอร์ชันใหม่บน GitHub แล้วครับ",
+            }
+        except Exception as exc:
+            return {
+                "ok": False,
+                "opened_url": url,
+                "message": f"เปิดลิงก์ไม่สำเร็จ: {exc}",
+            }
 
     def get_connect_info(self) -> dict[str, Any]:
         wifi_ip, ts_ip = _get_local_ips()
@@ -1635,6 +1840,56 @@ MOBILE_HTML = r"""<!doctype html>
     padding: 10px 18px; border-radius: 999px; font-size: 0.85rem; font-weight: 600;
     box-shadow: 0 12px 30px rgba(0,0,0,0.38); display: none; max-width: 92vw; text-align: center;
   }
+  .browser-shell {
+    display: flex; flex-direction: column; width: 100%; height: 100%;
+    background: var(--bg); overflow: hidden;
+  }
+  @media (min-width: 760px) {
+    #browserModal { padding: 24px; align-items: center; justify-content: center; }
+    .browser-shell {
+      width: min(880px, 94vw); height: min(84vh, 740px);
+      border-radius: 18px; border: 1px solid var(--border-strong);
+      box-shadow: 0 24px 64px rgba(0,0,0,0.6);
+    }
+  }
+  .browser-bar {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    padding: 10px 16px; background: var(--surface); border-bottom: 1px solid var(--border);
+  }
+  .browser-sec-title {
+    font-size: 0.78rem; font-weight: 700; color: var(--muted);
+    margin: 6px 0 8px; display: flex; align-items: center; justify-content: space-between;
+  }
+  .browser-dirs {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: 8px; margin-bottom: 14px;
+  }
+  .browser-dirs .list-row { margin-bottom: 0; padding: 10px 12px; }
+  .browser-banner {
+    background: rgba(34,197,94,0.13); border: 1px solid rgba(34,197,94,0.42);
+    color: #22c55e; border-radius: 12px; padding: 10px 13px;
+    font-size: 0.82rem; font-weight: 700; margin-bottom: 12px;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  }
+  .browser-preview-grid {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px;
+  }
+  .bthumb {
+    position: relative; aspect-ratio: 1 / 1; border-radius: 10px; overflow: hidden;
+    background: var(--input-bg); border: 1px solid var(--border);
+  }
+  .bthumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .bthumb-lbl {
+    position: absolute; left: 0; right: 0; bottom: 0;
+    background: linear-gradient(transparent, rgba(0,0,0,0.85));
+    color: #f8fafc; font-size: 0.62rem; padding: 12px 5px 3px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .bthumb-more {
+    aspect-ratio: 1 / 1; border-radius: 10px; background: var(--surface2);
+    border: 1px dashed var(--border-strong); display: grid; place-items: center;
+    text-align: center; padding: 8px; font-size: 0.78rem; font-weight: 700; color: var(--text-soft);
+  }
   .desktop-only { display: none; }
 
   /* ==================== DESKTOP STUDIO LAYOUT (>= 960px) ==================== */
@@ -2113,7 +2368,7 @@ MOBILE_HTML = r"""<!doctype html>
     <div class="brand-icon">📸</div>
     <div class="brand-text">
       <div class="brand-title">PhotoOrganizerAI</div>
-      <div class="brand-sub">Windows Edition • v1.6.8</div>
+      <div class="brand-sub">Windows Edition • v1.7.0</div>
     </div>
   </div>
   <button class="nav-btn active" data-view="scan" onclick="switchView('scan')"><span class="ico">✨</span><span data-i18n="nav_scan">คัดแยก</span></button>
@@ -2161,8 +2416,36 @@ MOBILE_HTML = r"""<!doctype html>
     <div class="card" id="instPlatformCard" style="margin-bottom:10px;"></div>
   </div>
   <div class="modal-foot">
-    <span style="font-size:0.75rem;color:var(--muted);" id="instFooterVer">v1.6.8 • Universal Multi-Platform</span>
+    <span style="font-size:0.75rem;color:var(--muted);" id="instFooterVer">v1.7.0 • Universal Multi-Platform</span>
     <button class="btn btn-primary" style="width:auto;padding:9px 18px;" onclick="closeInstallModal()" id="instCloseBtn">ปิด</button>
+  </div>
+</div>
+
+<!-- Startup Update Available Alert Modal -->
+<div class="modal" id="updateAlertModal">
+  <div class="browser-shell" style="height:auto;max-height:82vh;max-width:520px;">
+    <div class="modal-head">
+      <div style="font-weight:800;font-size:1rem;">🎉 พบเวอร์ชันใหม่ของ PhotoOrganizerAI!</div>
+      <button class="btn btn-soft" style="padding:7px 12px;" onclick="closeUpdateAlertModal()">✕</button>
+    </div>
+    <div class="modal-body" style="display:block;padding:18px;">
+      <div style="display:flex;align-items:center;justify-content:center;gap:12px;margin-bottom:14px;background:rgba(34,197,94,0.12);border:1px solid rgba(34,197,94,0.38);border-radius:14px;padding:12px;">
+        <span style="font-size:0.86rem;color:var(--muted);">ปัจจุบัน <strong id="updAlertCurVer" style="color:var(--text);">v1.7.0</strong></span>
+        <span style="font-size:1.1rem;color:#22c55e;">→</span>
+        <span style="font-size:0.95rem;color:#22c55e;font-weight:800;" id="updAlertNewVer">v1.7.1</span>
+      </div>
+      <div style="font-size:0.82rem;color:var(--text-soft);line-height:1.55;background:var(--input-bg);border:1px solid var(--border);border-radius:12px;padding:12px;white-space:pre-line;max-height:200px;overflow:auto;" id="updAlertNotes"></div>
+      <div style="font-size:0.76rem;color:var(--muted);margin-top:10px;line-height:1.45;">
+        แนะนำให้อัปเดตเพื่อรับการแก้ไขบั๊กและฟีเจอร์ล่าสุดครับ
+      </div>
+    </div>
+    <div class="modal-foot" style="justify-content:space-between;">
+      <button class="btn btn-soft" onclick="closeUpdateAlertModal()">ไว้ทีหลัง</button>
+      <div style="display:flex;gap:8px;">
+        <button class="btn btn-soft" onclick="closeUpdateAlertModal();openInstallModal();">⚙ ตั้งค่า</button>
+        <button class="btn btn-green" onclick="closeUpdateAlertModal();triggerApkUpdate();">⬇ อัปเดตเลย</button>
+      </div>
+    </div>
   </div>
 </div>
 
@@ -2199,19 +2482,26 @@ MOBILE_HTML = r"""<!doctype html>
   </div>
 </div>
 
-<!-- Folder Browser Modal -->
+<!-- Visual Folder Browser Modal (shows drives, subfolders & live photo thumbnails) -->
 <div class="modal" id="browserModal">
-  <div class="modal-head">
-    <div style="min-width:0;padding-right:10px;">
-      <div style="font-weight:700;font-size:0.9rem;">📂 เลือกโฟลเดอร์</div>
-      <div style="font-size:0.72rem;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" id="browserPath"></div>
+  <div class="browser-shell">
+    <div class="modal-head">
+      <div style="min-width:0;padding-right:10px;">
+        <div style="font-weight:700;font-size:0.96rem;">📂 เลือกโฟลเดอร์รูปภาพ</div>
+        <div style="font-size:0.76rem;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px;" id="browserPath"></div>
+      </div>
+      <button class="btn btn-soft" style="padding:7px 12px;" onclick="closeBrowser()">✕</button>
     </div>
-    <button class="btn btn-soft" style="padding:7px 12px;" onclick="closeBrowser()">✕</button>
-  </div>
-  <div class="modal-body" style="display:block;padding:12px;" id="browserList"></div>
-  <div class="modal-foot">
-    <button class="btn btn-soft" onclick="browseUp()">⬆ ขึ้นไป 1 ชั้น</button>
-    <button class="btn btn-primary" style="width:auto;padding:10px 18px;" onclick="pickBrowserFolder()">✓ ใช้โฟลเดอร์นี้</button>
+    <div class="browser-bar">
+      <button class="btn btn-soft" style="padding:7px 12px;font-size:0.78rem;" onclick="openBrowser('__ROOT__', browserTargetField)">💻 This PC (ทุกไดรฟ์)</button>
+      <button class="btn btn-soft" style="padding:7px 12px;font-size:0.78rem;" onclick="browseUp()">⬆ ขึ้นไป 1 ชั้น</button>
+      <button class="btn btn-soft" id="btnNativeWinPick" style="padding:7px 12px;font-size:0.78rem;margin-left:auto;" onclick="pickFolderNativeDirect()">🖥 หน้าต่าง Windows</button>
+    </div>
+    <div class="modal-body" style="display:block;padding:14px 16px;" id="browserList"></div>
+    <div class="modal-foot" style="justify-content:space-between;">
+      <button class="btn btn-soft" onclick="closeBrowser()">ยกเลิก</button>
+      <button class="btn btn-primary" id="btnPickBrowserOk" style="width:auto;padding:10px 22px;" onclick="pickBrowserFolder()">✓ ใช้โฟลเดอร์นี้</button>
+    </div>
   </div>
 </div>
 
@@ -2474,6 +2764,7 @@ async function init() {
   const devEl = document.getElementById('uploadDeviceName');
   if (devEl) devEl.value = detectClientDeviceName();
   const data = await api('/api/quick-folders');
+  if (typeof data.is_desktop === 'boolean') isDesktopHost = data.is_desktop;
   document.getElementById('outputDir').value = data.default_output_dir;
   const wrap = document.getElementById('quickFolders');
   wrap.innerHTML = '';
@@ -2482,7 +2773,7 @@ async function init() {
     btn.className = 'chip' + (idx === 0 ? ' active' : '');
     btn.innerHTML = `<span>${f.label}</span><span class="cnt">${f.photo_count}</span>`;
     btn.onclick = () => {
-      document.querySelectorAll('#quickFolders .chip').forEach(c => c.classList.remove('active'));
+      clearActiveFolderChips();
       btn.classList.add('active');
       document.getElementById('inputDir').value = f.path;
       checkFolderResume();
@@ -2490,7 +2781,10 @@ async function init() {
     wrap.appendChild(btn);
     if (idx === 0) document.getElementById('inputDir').value = f.path;
   });
-  document.getElementById('inputDir').addEventListener('change', checkFolderResume);
+  document.getElementById('inputDir').addEventListener('change', () => {
+    clearActiveFolderChips();
+    checkFolderResume();
+  });
   initTheme();
   initLanguage();
   renderCatChips({});
@@ -2499,6 +2793,10 @@ async function init() {
   pollStatus();
   setInterval(pollStatus, 1200);
   setTimeout(autoCheckUpdatesOnLaunch, 2200);
+}
+
+function clearActiveFolderChips() {
+  document.querySelectorAll('#quickFolders .chip, #externalChips .chip').forEach(c => c.classList.remove('active'));
 }
 
 function initTheme() {
@@ -2533,32 +2831,50 @@ function setBlurPreset(val) {
   onBlurRangeChange(val);
 }
 
-async function pickFolderSmart(target) {
+async function pickFolderSmart(target, opts) {
   const fieldId = target === 'output' ? 'outputDir' : 'inputDir';
   browserTargetField = fieldId;
   const cur = (document.getElementById(fieldId).value || '').trim();
+  const startAtRoot = !!(opts && opts.startAtRoot);
+  // Open our Visual Folder Browser (shows drives, subfolders AND live photo thumbnails — never a white blank picker!)
+  openBrowser(startAtRoot ? '__ROOT__' : (cur || (isDesktopHost ? '__ROOT__' : '/storage/emulated/0')), fieldId);
+}
+
+async function pickFolderNativeDirect() {
+  const fieldId = browserTargetField || 'inputDir';
   const isLocal = ['127.0.0.1', 'localhost', '::1'].includes(window.location.hostname);
-  if (isLocal && isDesktopHost) {
-    try {
-      const r = await api('/api/native/pick-folder', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({
-          initial_dir: cur,
-          title: target === 'output' ? 'เลือกโฟลเดอร์ปลายทาง (Output) — PhotoOrganizerAI' : 'เลือกโฟลเดอร์รูปภาพ (Input) — PhotoOrganizerAI',
-        }),
-      });
-      if (r && r.supported) {
-        if (!r.cancelled && r.path) {
-          document.getElementById(fieldId).value = r.path;
-          if (fieldId === 'inputDir') checkFolderResume();
-          toast('เลือกโฟลเดอร์: ' + r.path);
-        }
-        return;
-      }
-    } catch (e) {}
+  if (!(isLocal && isDesktopHost)) {
+    toast('หน้าต่าง Windows ใช้ได้บนเครื่องคอมพิวเตอร์โดยตรงเท่านั้น');
+    return;
   }
-  openBrowser(cur, fieldId);
+  const cur = (browserCurPath && browserCurPath !== '__ROOT__')
+    ? browserCurPath
+    : (document.getElementById(fieldId).value || '').trim();
+  try {
+    const r = await api('/api/native/pick-folder', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        initial_dir: cur,
+        use_parent: true,
+        must_exist: fieldId !== 'outputDir',
+        title: fieldId === 'outputDir'
+          ? 'เลือกโฟลเดอร์ปลายทาง (Output) — PhotoOrganizerAI'
+          : 'เลือกโฟลเดอร์รูปภาพ (Windows จะซ่อนไฟล์รูป ให้กด Select Folder ได้เลย)',
+      }),
+    });
+    if (r && r.supported && !r.cancelled && r.path) {
+      document.getElementById(fieldId).value = r.path;
+      closeBrowser();
+      if (fieldId === 'inputDir') {
+        clearActiveFolderChips();
+        await checkFolderResume();
+      }
+      toast('เลือกโฟลเดอร์: ' + r.path);
+    }
+  } catch (e) {
+    toast('ไม่สามารถเปิดหน้าต่าง Windows ได้');
+  }
 }
 
 async function openFolderInExplorer(target) {
@@ -2891,6 +3207,26 @@ async function loadUpdateStatus() {
   } catch (e) {}
 }
 
+function showUpdateAlertModal(latest, curVer) {
+  if (!latest || !latest.version_name) return;
+  const shownKey = 'photoai_upd_alert_' + latest.version_name;
+  if (sessionStorage.getItem(shownKey) === '1') return;
+  sessionStorage.setItem(shownKey, '1');
+  const curEl = document.getElementById('updAlertCurVer');
+  const newEl = document.getElementById('updAlertNewVer');
+  const notesEl = document.getElementById('updAlertNotes');
+  if (curEl) curEl.textContent = 'v' + (curVer || '1.7.0');
+  if (newEl) newEl.textContent = 'v' + latest.version_name;
+  if (notesEl) notesEl.textContent = latest.notes || 'มีเวอร์ชันใหม่พร้อมให้ดาวน์โหลดบน GitHub แล้ว';
+  const m = document.getElementById('updateAlertModal');
+  if (m) m.classList.add('open');
+}
+
+function closeUpdateAlertModal() {
+  const m = document.getElementById('updateAlertModal');
+  if (m) m.classList.remove('open');
+}
+
 async function autoCheckUpdatesOnLaunch() {
   try {
     await loadUpdateStatus();
@@ -2904,6 +3240,7 @@ async function autoCheckUpdatesOnLaunch() {
       document.getElementById('appUpdateBannerText').textContent =
         `🎉 พบเวอร์ชันใหม่ v${r.latest.version_name} (ปัจจุบัน v${r.current_version_name})`;
       b.style.display = 'block';
+      showUpdateAlertModal(r.latest, r.current_version_name);
       if (updateState.auto_download && updateState.can_install_packages) {
         toast('พบเวอร์ชันใหม่ กำลังดาวน์โหลดอัปเดตอัตโนมัติ...');
         await triggerApkUpdate();
@@ -2950,7 +3287,7 @@ async function checkUpdateNow() {
 }
 
 async function triggerApkUpdate() {
-  toast('กำลังดาวน์โหลดไฟล์ APK อัปเดต...');
+  toast(isDesktopHost ? 'กำลังเปิดหน้าดาวน์โหลดเวอร์ชันใหม่...' : 'กำลังดาวน์โหลดไฟล์ APK อัปเดต...');
   const r = await api('/api/update/install', {
     method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({})
   });
@@ -3072,12 +3409,28 @@ async function loadExternalDrives() {
         const btn = document.createElement('div');
         btn.className = 'chip';
         btn.style.cssText = 'border-color:rgba(34,197,94,0.55);cursor:pointer;';
-        const escPath = d.path.replace(/'/g, "\\'");
-        const dismissHtml = !d.removable
-          ? `<span onclick="event.stopPropagation();dismissImportChip('${escPath}')" style="margin-left:4px;padding:0 4px;color:#fca5a5;font-weight:800;">✕</span>`
-          : '';
-        btn.innerHTML = `<span>${d.removable ? '💾' : '📲'} ${d.name}</span><span class="cnt">${d.photo_count}</span>${dismissHtml}`;
-        btn.onclick = () => selectExternalPath(d.path, d.name);
+        const lbl = document.createElement('span');
+        lbl.textContent = `${d.removable ? '💾' : '📲'} ${d.name}`;
+        const cnt = document.createElement('span');
+        cnt.className = 'cnt';
+        cnt.textContent = String(d.photo_count);
+        btn.appendChild(lbl);
+        btn.appendChild(cnt);
+        if (!d.removable) {
+          const x = document.createElement('span');
+          x.textContent = '✕';
+          x.style.cssText = 'margin-left:4px;padding:0 4px;color:#fca5a5;font-weight:800;';
+          x.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            dismissImportChip(d.path);
+          });
+          btn.appendChild(x);
+        }
+        btn.addEventListener('click', () => {
+          clearActiveFolderChips();
+          btn.classList.add('active');
+          selectExternalPath(d.path, d.name);
+        });
         chipWrap.appendChild(btn);
       });
     } else {
@@ -3087,7 +3440,7 @@ async function loadExternalDrives() {
     // Update full list in Connect view (with quick Delete button for old imported folders)
     const listWrap = document.getElementById('externalDriveList');
     if (!drives.length) {
-      listWrap.innerHTML = '<div style="font-size:0.8rem;color:var(--muted);padding:10px 4px;">ยังไม่พบ USB / SSD / External Disk ที่เสียบอยู่ (หรือแตะปุ่มด้านล่างเพื่อเลือกผ่านระบบ Android)</div>';
+      listWrap.innerHTML = '<div style="font-size:0.8rem;color:var(--muted);padding:10px 4px;">ยังไม่พบ USB / SSD / External Disk ที่เสียบอยู่ (หรือแตะปุ่มด้านล่างเพื่อเลือกโฟลเดอร์/ไดรฟ์)</div>';
       return;
     }
     listWrap.innerHTML = '';
@@ -3095,23 +3448,43 @@ async function loadExternalDrives() {
       const row = document.createElement('div');
       row.className = 'list-row';
       const space = d.free_fmt ? ` • ว่าง ${d.free_fmt}/${d.total_fmt}` : '';
-      const escPath = d.path.replace(/'/g, "\\'");
-      const escName = d.name.replace(/'/g, "\\'");
-      const delBtn = !d.removable
-        ? `<button class="btn btn-danger" style="padding:8px 9px;font-size:0.74rem;" onclick="clearImportedDrive('${escPath}', '${escName}')">🗑</button>`
-        : '';
-      row.innerHTML = `
-        <span style="font-size:1.5rem;">${d.removable ? '💾' : '📲'}</span>
-        <div class="list-body">
-          <div class="list-title">${d.name}</div>
-          <div class="list-sub">${d.photo_count} รูป${space}</div>
-          <div class="list-sub">${d.path}</div>
-        </div>
-        <div style="display:flex;gap:5px;flex:0 0 auto;">
-          <button class="btn btn-green" style="padding:8px 11px;font-size:0.76rem;" onclick="selectExternalPath('${escPath}', '${escName}')">เลือก</button>
-          ${delBtn}
-        </div>
-      `;
+      const iconSpan = document.createElement('span');
+      iconSpan.style.fontSize = '1.5rem';
+      iconSpan.textContent = d.removable ? '💾' : '📲';
+      const bodyDiv = document.createElement('div');
+      bodyDiv.className = 'list-body';
+      const titleDiv = document.createElement('div');
+      titleDiv.className = 'list-title';
+      titleDiv.textContent = d.name;
+      const sub1 = document.createElement('div');
+      sub1.className = 'list-sub';
+      sub1.textContent = `${d.photo_count} รูป${space}`;
+      const sub2 = document.createElement('div');
+      sub2.className = 'list-sub';
+      sub2.textContent = d.path;
+      bodyDiv.appendChild(titleDiv);
+      bodyDiv.appendChild(sub1);
+      bodyDiv.appendChild(sub2);
+
+      const actDiv = document.createElement('div');
+      actDiv.style.cssText = 'display:flex;gap:5px;flex:0 0 auto;';
+      const selBtn = document.createElement('button');
+      selBtn.className = 'btn btn-green';
+      selBtn.style.cssText = 'padding:8px 11px;font-size:0.76rem;';
+      selBtn.textContent = 'เลือก';
+      selBtn.addEventListener('click', () => selectExternalPath(d.path, d.name));
+      actDiv.appendChild(selBtn);
+      if (!d.removable) {
+        const delBtn = document.createElement('button');
+        delBtn.className = 'btn btn-danger';
+        delBtn.style.cssText = 'padding:8px 9px;font-size:0.74rem;';
+        delBtn.textContent = '🗑';
+        delBtn.addEventListener('click', () => clearImportedDrive(d.path, d.name));
+        actDiv.appendChild(delBtn);
+      }
+      row.appendChild(iconSpan);
+      row.appendChild(bodyDiv);
+      row.appendChild(actDiv);
       listWrap.appendChild(row);
     });
   } catch (e) {}
@@ -3143,6 +3516,8 @@ function selectExternalPath(path, label) {
 function pickExternalUsb() {
   if (window.AndroidBridge && typeof window.AndroidBridge.pickExternalFolder === 'function') {
     window.AndroidBridge.pickExternalFolder();
+  } else if (isDesktopHost) {
+    pickFolderSmart('input', {startAtRoot: true});
   } else {
     openBrowser('/storage');
   }
@@ -3568,7 +3943,7 @@ async function pollStatus() {
       lsBanner.style.display = 'none';
     }
 
-    const canResumeFromCache = !isActive && ((folderResumeInfo && (folderResumeInfo.is_unfinished || folderResumeInfo.has_cache)) || (latestSessionInfo && totalInGal === 0));
+    const canResumeFromCache = !isActive && !!(folderResumeInfo && (folderResumeInfo.is_unfinished || folderResumeInfo.has_cache));
 
     document.getElementById('btnStart').disabled = isActive;
     document.getElementById('btnPause').disabled = !isRunning;
@@ -3634,11 +4009,6 @@ async function resumeScan() {
     await api('/api/scan/resume', {method:'POST'});
     toast('กำลังสแกนต่อ...');
     pollStatus();
-    return;
-  }
-  // If current folder has no cache yet, but latest session exists in cache.db (e.g. after app restart / power loss), load it first!
-  if ((!folderResumeInfo || !folderResumeInfo.has_cache) && latestSessionInfo) {
-    await loadSessionById(latestSessionInfo.session_id, false);
     return;
   }
   await startScan();
@@ -4280,36 +4650,125 @@ async function clearAllHistory() {
 
 async function openBrowser(path, targetField) {
   if (targetField) browserTargetField = targetField;
-  const start = path || document.getElementById(browserTargetField || 'inputDir').value.trim() || (isDesktopHost ? '' : '/storage/emulated/0');
+  const start = (path !== undefined && path !== null && path !== '')
+    ? path
+    : (document.getElementById(browserTargetField || 'inputDir').value.trim() || (isDesktopHost ? '__ROOT__' : '/storage/emulated/0'));
   const data = await api('/api/browse?path=' + encodeURIComponent(start));
   browserCurPath = data.path;
-  document.getElementById('browserPath').textContent = data.path + ` (${data.photo_count} รูปในโฟลเดอร์นี้)`;
+  const isRoot = data.path === '__ROOT__';
+  const photoCnt = Number(data.photo_count || 0);
+  const otherCnt = Number(data.other_files_count || 0);
+  const samplePhotos = data.sample_photos || [];
+
+  document.getElementById('browserPath').textContent = isRoot
+    ? 'This PC — เลือกไดรฟ์หรือโฟลเดอร์ที่เก็บรูปภาพ'
+    : (data.path + ` (พบ ${photoCnt.toLocaleString()} รูปในโฟลเดอร์นี้)`);
+
+  const okBtn = document.getElementById('btnPickBrowserOk');
+  if (okBtn) {
+    okBtn.disabled = isRoot;
+    okBtn.textContent = isRoot
+      ? '✓ กรุณาเข้าโฟลเดอร์ก่อน'
+      : (photoCnt > 0 ? `✓ ใช้โฟลเดอร์นี้ (${photoCnt.toLocaleString()} รูป)` : '✓ ใช้โฟลเดอร์นี้');
+  }
+  const winBtn = document.getElementById('btnNativeWinPick');
+  if (winBtn) {
+    const isLocal = ['127.0.0.1', 'localhost', '::1'].includes(window.location.hostname);
+    winBtn.style.display = (isLocal && isDesktopHost) ? 'inline-flex' : 'none';
+  }
+
   const list = document.getElementById('browserList');
   list.innerHTML = '';
-  if (!data.subdirs.length) {
-    list.innerHTML = '<div class="empty">ไม่มีโฟลเดอร์ย่อย</div>';
-  } else {
+
+  if (!isRoot && photoCnt > 0) {
+    const banner = document.createElement('div');
+    banner.className = 'browser-banner';
+    banner.innerHTML = `<span>✅ พบ ${photoCnt.toLocaleString()} รูปภาพในโฟลเดอร์นี้ — กดปุ่ม "✓ ใช้โฟลเดอร์นี้" เพื่อเริ่มสแกนได้ทันที</span>`;
+    list.appendChild(banner);
+  }
+
+  // Section 1: Drives / Subfolders
+  if (data.subdirs && data.subdirs.length) {
+    const sec1 = document.createElement('div');
+    sec1.className = 'browser-sec-title';
+    sec1.textContent = isRoot
+      ? `💾 ไดรฟ์และโฟลเดอร์ด่วน (${data.subdirs.length})`
+      : `📁 โฟลเดอร์ย่อย (${data.subdirs.length})`;
+    list.appendChild(sec1);
+
+    const dirGrid = document.createElement('div');
+    dirGrid.className = 'browser-dirs';
     data.subdirs.forEach(d => {
       const row = document.createElement('div');
       row.className = 'list-row';
       row.style.cursor = 'pointer';
-      row.innerHTML = `<span style="font-size:1.3rem;">📁</span><div class="list-body"><div class="list-title">${d.name}</div></div><span style="color:var(--muted);">›</span>`;
+      const ico = d.icon || '📁';
+      const subTxt = d.sub ? `<div class="list-sub"></div>` : '';
+      row.innerHTML = `<span style="font-size:1.35rem;">${ico}</span><div class="list-body"><div class="list-title"></div>${subTxt}</div><span style="color:var(--muted);font-weight:700;">›</span>`;
+      row.querySelector('.list-title').textContent = d.name;
+      if (d.sub) row.querySelector('.list-sub').textContent = d.sub;
       row.onclick = () => openBrowser(d.path, browserTargetField);
-      list.appendChild(row);
+      dirGrid.appendChild(row);
     });
+    list.appendChild(dirGrid);
   }
+
+  // Section 2: Live Photo Thumbnails inside this folder!
+  if (!isRoot && samplePhotos.length) {
+    const sec2 = document.createElement('div');
+    sec2.className = 'browser-sec-title';
+    sec2.textContent = `🖼 ตัวอย่างรูปภาพในโฟลเดอร์นี้ (แสดง ${samplePhotos.length} จาก ${photoCnt.toLocaleString()} รูป)`;
+    list.appendChild(sec2);
+
+    const pgrid = document.createElement('div');
+    pgrid.className = 'browser-preview-grid';
+    samplePhotos.forEach(ph => {
+      const card = document.createElement('div');
+      card.className = 'bthumb';
+      const img = document.createElement('img');
+      img.loading = 'lazy';
+      img.src = withPin('/api/thumb?size=180&path=' + encodeURIComponent(ph.path));
+      img.alt = ph.name;
+      const lbl = document.createElement('div');
+      lbl.className = 'bthumb-lbl';
+      lbl.textContent = ph.name;
+      card.appendChild(img);
+      card.appendChild(lbl);
+      pgrid.appendChild(card);
+    });
+    if (photoCnt > samplePhotos.length) {
+      const more = document.createElement('div');
+      more.className = 'bthumb-more';
+      more.textContent = `+ อีก ${(photoCnt - samplePhotos.length).toLocaleString()} รูป`;
+      pgrid.appendChild(more);
+    }
+    list.appendChild(pgrid);
+  } else if (!isRoot && (!data.subdirs || !data.subdirs.length)) {
+    const emp = document.createElement('div');
+    emp.className = 'empty';
+    emp.textContent = otherCnt > 0
+      ? `ไม่พบไฟล์รูปภาพที่รองรับในโฟลเดอร์นี้ (มีไฟล์ชนิดอื่น ${otherCnt.toLocaleString()} ไฟล์)`
+      : 'โฟลเดอร์นี้ว่างเปล่า (ไม่มีรูปภาพหรือโฟลเดอร์ย่อย)';
+    list.appendChild(emp);
+  }
+
   document.getElementById('browserModal').classList.add('open');
 }
 function closeBrowser() { document.getElementById('browserModal').classList.remove('open'); }
 function browseUp() {
   const raw = (browserCurPath || '').trim();
-  if (!raw) return;
+  if (!raw || raw === '__ROOT__') return;
   const isWin = raw.includes('\\') || /^[A-Za-z]:/.test(raw);
   if (isWin) {
     const trimmed = raw.replace(/\\+$/, '');
+    if (/^[A-Za-z]:$/.test(trimmed)) {
+      openBrowser('__ROOT__', browserTargetField);
+      return;
+    }
     const idx = trimmed.lastIndexOf('\\');
     if (idx > 2) openBrowser(trimmed.slice(0, idx), browserTargetField);
     else if (idx === 2) openBrowser(trimmed.slice(0, 3), browserTargetField);
+    else openBrowser('__ROOT__', browserTargetField);
     return;
   }
   const p = raw.replace(/\/+$/, '');
@@ -4317,10 +4776,17 @@ function browseUp() {
   if (idx > 0) openBrowser(p.slice(0, idx), browserTargetField);
 }
 function pickBrowserFolder() {
+  if (!browserCurPath || browserCurPath === '__ROOT__') {
+    toast('กรุณาเข้าไปในไดรฟ์หรือโฟลเดอร์ที่ต้องการก่อน');
+    return;
+  }
   const fieldId = browserTargetField || 'inputDir';
   document.getElementById(fieldId).value = browserCurPath;
   closeBrowser();
-  if (fieldId === 'inputDir') checkFolderResume();
+  if (fieldId === 'inputDir') {
+    clearActiveFolderChips();
+    checkFolderResume();
+  }
   toast('เลือกโฟลเดอร์แล้ว');
 }
 
@@ -4334,7 +4800,7 @@ document.addEventListener('keydown', (ev) => {
     return;
   }
   if (ev.key === 'Escape') {
-    ['browserModal', 'installModal', 'iosDeleteModal'].forEach(id => {
+    ['browserModal', 'installModal', 'iosDeleteModal', 'updateAlertModal'].forEach(id => {
       const m = document.getElementById(id);
       if (m) m.classList.remove('open');
     });
@@ -4351,7 +4817,12 @@ init();
 _native_dialog_lock = threading.Lock()
 
 
-def _pick_folder_native(initial_dir: str = "", title: str = "เลือกโฟลเดอร์รูปภาพ — PhotoOrganizerAI") -> Optional[str]:
+def _pick_folder_native(
+    initial_dir: str = "",
+    title: str = "เลือกโฟลเดอร์รูปภาพ — PhotoOrganizerAI",
+    use_parent: bool = True,
+    must_exist: bool = True,
+) -> Optional[str]:
     """Open native OS folder picker dialog on desktop (Windows/macOS)."""
     with _native_dialog_lock:
         try:
@@ -4361,13 +4832,28 @@ def _pick_folder_native(initial_dir: str = "", title: str = "เลือกโ�
             root = tk.Tk()
             root.withdraw()
             try:
+                root.lift()
                 root.attributes("-topmost", True)
+                root.focus_force()
             except Exception:
                 pass
-            init_path = initial_dir if (initial_dir and Path(initial_dir).is_dir()) else str(Path.home())
-            picked = filedialog.askdirectory(parent=root, title=title, initialdir=init_path, mustexist=False)
+
+            kwargs: dict[str, Any] = {
+                "parent": root,
+                "title": title,
+                "mustexist": bool(must_exist),
+            }
+            if initial_dir:
+                p = Path(initial_dir)
+                if p.is_dir():
+                    target = p.parent if (use_parent and p.parent != p and p.parent.is_dir()) else p
+                    kwargs["initialdir"] = str(target)
+                elif p.parent.is_dir():
+                    kwargs["initialdir"] = str(p.parent)
+
+            picked = filedialog.askdirectory(**kwargs)
             root.destroy()
-            return str(Path(picked)) if picked else ""
+            return os.path.normpath(str(Path(picked))) if picked else ""
         except Exception:
             return None
 
@@ -4456,26 +4942,68 @@ def make_handler(state: MobileAppState):
                 self._send_json({
                     "folders": _discover_quick_folders(),
                     "default_output_dir": _default_output_dir(),
+                    "is_desktop": state.is_desktop,
                 })
                 return
             if path == "/api/browse":
-                req_path = unquote(qs.get("path", ["/storage/emulated/0"])[0])
+                req_path = unquote(qs.get("path", ["__ROOT__" if os.name == "nt" else "/storage/emulated/0"])[0])
+                if os.name == "nt" and req_path == "__ROOT__":
+                    subdirs: list[dict[str, str]] = []
+                    for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+                        dp = Path(f"{letter}:\\")
+                        if dp.exists():
+                            sub_info = ""
+                            try:
+                                u = shutil.disk_usage(dp)
+                                sub_info = f"ว่าง {format_bytes(u.free)} / {format_bytes(u.total)}"
+                            except OSError:
+                                pass
+                            subdirs.append({"name": f"Local Disk ({letter}:)", "path": str(dp), "icon": "💾", "sub": sub_info})
+                    for qname in ("Pictures", "Downloads", "Desktop", "Documents"):
+                        for cand in (Path.home() / qname, Path.home() / "OneDrive" / qname):
+                            if cand.is_dir():
+                                qcnt = _count_images_quick(cand, 0, max_depth=1)
+                                subdirs.append({"name": qname, "path": str(cand), "icon": "📂", "sub": f"{qcnt:,} รูป"})
+                                break
+                    self._send_json({"path": "__ROOT__", "subdirs": subdirs, "photo_count": 0, "sample_photos": [], "other_files_count": 0})
+                    return
                 p = Path(req_path)
                 if not p.exists() or not p.is_dir():
+                    if os.name == "nt":
+                        subdirs = []
+                        for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+                            dp = Path(f"{letter}:\\")
+                            if dp.exists():
+                                subdirs.append({"name": f"Local Disk ({letter}:)", "path": str(dp), "icon": "💾"})
+                        self._send_json({"path": "__ROOT__", "subdirs": subdirs, "photo_count": 0, "sample_photos": [], "other_files_count": 0})
+                        return
                     p = Path("/storage/emulated/0") if Path("/storage/emulated/0").exists() else Path.home()
                 subdirs = []
+                sample_photos: list[dict[str, str]] = []
                 photo_count = 0
+                other_files_count = 0
                 try:
                     for entry in sorted(p.iterdir(), key=lambda x: x.name.lower()):
                         if entry.name.startswith("."):
                             continue
                         if entry.is_dir():
                             subdirs.append({"name": entry.name, "path": str(entry)})
-                        elif entry.is_file() and entry.suffix.lower() in config.SUPPORTED_EXTENSIONS:
-                            photo_count += 1
+                        elif entry.is_file():
+                            if entry.suffix.lower() in config.SUPPORTED_EXTENSIONS:
+                                photo_count += 1
+                                if len(sample_photos) < 24:
+                                    sample_photos.append({"name": entry.name, "path": str(entry)})
+                            else:
+                                other_files_count += 1
                 except OSError:
                     pass
-                self._send_json({"path": str(p), "subdirs": subdirs, "photo_count": photo_count})
+                self._send_json({
+                    "path": str(p),
+                    "subdirs": subdirs,
+                    "photo_count": photo_count,
+                    "sample_photos": sample_photos,
+                    "other_files_count": other_files_count,
+                })
                 return
             if path == "/api/status":
                 state.last_heartbeat = time.time()
@@ -4558,23 +5086,14 @@ def make_handler(state: MobileAppState):
                     self._send_bytes(mf_file.read_bytes(), "application/json; charset=utf-8")
                 else:
                     self._send_json({
-                        "versionCode": 20,
-                        "versionName": "1.6.8",
-                        "downloadUrl": "/api/download-apk",
-                        "notes": "PhotoOrganizerAI v1.6.8",
+                        "versionCode": config.APP_VERSION_CODE,
+                        "versionName": config.APP_VERSION_NAME,
+                        "downloadUrl": config.UPDATE_REPO_URL,
+                        "notes": f"PhotoOrganizerAI v{config.APP_VERSION_NAME}",
                     })
                 return
             if path == "/api/update/status":
-                self._send_json({
-                    "current_version_code": 20,
-                    "current_version_name": "1.6.8",
-                    "can_install_packages": False,
-                    "source_url": "https://api.github.com/repos/kaew957/PhotoOrganizerAI/releases/latest",
-                    "has_token": False,
-                    "auto_check": False,
-                    "auto_download": False,
-                    "last_message": "ฟีเจอร์อัปเดตอัตโนมัติทำงานในแอป PhotoOrganizerAI.apk บน Android",
-                })
+                self._send_json(state.get_update_status())
                 return
             if path == "/api/external/drives":
                 self._send_json({"drives": _discover_external_drives(state.session_imported_paths), "has_android_saf": False})
@@ -4727,6 +5246,8 @@ def make_handler(state: MobileAppState):
                 picked = _pick_folder_native(
                     initial_dir=str(body.get("initial_dir", "") or ""),
                     title=str(body.get("title", "เลือกโฟลเดอร์ — PhotoOrganizerAI") or "เลือกโฟลเดอร์ — PhotoOrganizerAI"),
+                    use_parent=bool(body.get("use_parent", True)),
+                    must_exist=bool(body.get("must_exist", True)),
                 )
                 if picked is None:
                     self._send_json({"ok": False, "supported": False})
@@ -4740,6 +5261,18 @@ def make_handler(state: MobileAppState):
                     return
                 ok, msg = _open_folder_native(str(body.get("path", "") or ""))
                 self._send_json({"ok": ok, "message": msg}, status=200 if ok else 400)
+                return
+            if path == "/api/update/check":
+                res = state.check_for_updates(str(body.get("source_url", "") or ""))
+                self._send_json(res, status=200)
+                return
+            if path == "/api/update/settings":
+                res = state.save_update_settings(body)
+                self._send_json(res, status=200)
+                return
+            if path == "/api/update/install":
+                res = state.trigger_update_action()
+                self._send_json(res, status=200 if res.get("ok") else 400)
                 return
             if path == "/api/app/shutdown":
                 client_ip = (self.client_address[0] if self.client_address else "")

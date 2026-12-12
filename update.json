@@ -1,9 +1,10 @@
 {
-  "versionCode": 20,
-  "versionName": "1.6.8",
-  "downloadUrl": "/api/download-apk",
+  "versionCode": 21,
+  "versionName": "1.7.0",
+  "downloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases",
+  "apkDownloadUrl": "/api/download-apk",
   "sha256": "0e22db1f38eb3596b6ad64139009999ea8aa9490d1230acf72be186743abc916",
   "sizeBytes": 131932,
-  "publishedAt": "2026-12-11T17:57:39Z",
-  "notes": "PhotoOrganizerAI v1.6.8 (Universal Android 6.0-15+, In-App Auto/Manual Updater, 8-Language Install UI)"
+  "publishedAt": "2026-12-12T15:00:00Z",
+  "notes": "PhotoOrganizerAI v1.7.0 — Windows Desktop Studio UI (Dark/Light, 64-bit & 32-bit EXE), Visual Folder Browser with live photo previews, and Startup Auto-Update Checker"
 }

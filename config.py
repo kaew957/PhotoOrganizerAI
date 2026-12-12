@@ -43,8 +43,15 @@ CACHE_DB_PATH = BASE_DIR / "cache.db"
 TRASH_DIR = BASE_DIR / "_Trash_30Days"
 TRASH_RETENTION_DAYS = 30
 
+# App version & auto-update sources
+APP_VERSION_NAME = "1.7.0"
+APP_VERSION_CODE = 21
+UPDATE_GITHUB_RELEASES_URL = "https://api.github.com/repos/kaew957/PhotoOrganizerAI/releases/latest"
+UPDATE_GITHUB_MANIFEST_URL = "https://raw.githubusercontent.com/kaew957/PhotoOrganizerAI/main/update.json"
+UPDATE_REPO_URL = "https://github.com/kaew957/PhotoOrganizerAI/releases"
+
 # Supported image extensions (lowercase)
-SUPPORTED_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp")
+SUPPORTED_EXTENSIONS = (".jpg", ".jpeg", ".jfif", ".png", ".webp", ".bmp", ".tif", ".tiff")
 
 # Blur & Eye detection defaults
 DEFAULT_BLUR_THRESHOLD = 100.0

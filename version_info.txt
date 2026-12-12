@@ -2,8 +2,8 @@
 # Windows PE Version Resource for PhotoOrganizerAI.exe
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(1, 6, 8, 0),
-    prodvers=(1, 6, 8, 0),
+    filevers=(1, 7, 0, 0),
+    prodvers=(1, 7, 0, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -19,12 +19,12 @@ VSVersionInfo(
           [
             StringStruct(u'CompanyName', u'PhotoOrganizerAI'),
             StringStruct(u'FileDescription', u'PhotoOrganizerAI — AI Photo Organizer for Windows'),
-            StringStruct(u'FileVersion', u'1.6.8.0'),
+            StringStruct(u'FileVersion', u'1.7.0.0'),
             StringStruct(u'InternalName', u'PhotoOrganizerAI'),
             StringStruct(u'LegalCopyright', u'PhotoOrganizerAI Open Source'),
             StringStruct(u'OriginalFilename', u'PhotoOrganizerAI.exe'),
             StringStruct(u'ProductName', u'PhotoOrganizerAI'),
-            StringStruct(u'ProductVersion', u'1.6.8'),
+            StringStruct(u'ProductVersion', u'1.7.0'),
           ]
         )
       ]
