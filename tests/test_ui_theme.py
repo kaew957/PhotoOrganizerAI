@@ -247,6 +247,12 @@ class TestMainWindowStudioRedesign(unittest.TestCase):
             self.assertEqual(app._count_vars[app_main.config.FOLDER_DUPLICATES].get(), "2")
             self.assertEqual(app._count_vars[app_main.config.FOLDER_BLURRY_OR_CLOSED_EYES].get(), "1")
 
+            # Verify top-bar Open Output button syncs with _output_var
+            self.assertEqual(app._btn_top_open_output.cget("state"), "disabled")
+            app._output_var.set(str(self.tmp_dir))
+            self.assertEqual(app._btn_top_open_output.cget("state"), "normal")
+            self.assertEqual(app._btn_open_output.cget("state"), "normal")
+
             # Verify closing while running calls pipeline.pause() automatically
             app._run_state = "running"
             with patch.object(app._pipeline, "pause", wraps=app._pipeline.pause) as mock_pause:

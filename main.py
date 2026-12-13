@@ -177,48 +177,81 @@ class PhotoOrganizerApp(ctk.CTk):
         self._selected_history_file: Optional[SessionFileRecord] = None
         self._history_thumb_img: Optional[ctk.CTkImage] = None
 
-        # 2-Column Root Layout: Left Sidebar (~300px) + Right Workspace
-        self.grid_columnconfigure(0, weight=0, minsize=316)
+        # Root Layout: Row 0 Top Bar + Row 1 (Left Sidebar ~330px + Right Workspace)
+        self.grid_columnconfigure(0, weight=0, minsize=336)
         self.grid_columnconfigure(1, weight=1)
-        self.grid_rowconfigure(0, weight=1)
+        self.grid_rowconfigure(0, weight=0)
+        self.grid_rowconfigure(1, weight=1)
 
+        self._build_top_bar()
         self._build_sidebar()
         self._build_workspace()
 
         self._refresh_trash_button()
+        self._sync_open_output_buttons()
         self._render_comparison_pair()
 
         # Live reactive bindings
         self._input_var.trace_add("write", lambda *_: self._refresh_resume_banner())
+        self._output_var.trace_add("write", lambda *_: self._sync_open_output_buttons())
         self._history_search_var.trace_add("write", lambda *_: self._schedule_history_search_refresh())
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
     # ==================================================================
-    # LEFT SIDEBAR (~300px)
+    # TOP BAR (Brand + Edition Badge + Open Output Folder Button)
+    # ==================================================================
+    def _build_top_bar(self) -> None:
+        top_bar = create_card(self, corner_radius=12, alt=False, border=True)
+        top_bar.grid(row=0, column=0, columnspan=2, sticky="ew", padx=12, pady=(12, 0))
+        top_bar.grid_columnconfigure(1, weight=1)
+
+        ctk.CTkLabel(
+            top_bar,
+            text=f"PhotoOrganizerAI v{config.APP_VERSION_NAME}",
+            font=font(18, bold=True),
+            text_color=PALETTE["text"],
+            anchor="w",
+        ).grid(row=0, column=0, sticky="w", padx=(14, 10), pady=10)
+
+        edition_tone = "duplicates" if config.IS_32BIT else "best_picks"
+        edition_text = "32-bit Lite" if config.IS_32BIT else "64-bit Full AI"
+        create_badge(top_bar, text=edition_text, tone=edition_tone).grid(
+            row=0, column=1, sticky="w", pady=10
+        )
+
+        self._btn_top_open_output = ctk.CTkButton(
+            top_bar,
+            text="📂 เปิดโฟลเดอร์ Output",
+            height=34,
+            width=190,
+            **secondary_button_style(font=font(13, bold=True)),
+            state="disabled",
+            command=self._open_output_folder,
+        )
+        self._btn_top_open_output.grid(row=0, column=2, sticky="e", padx=(8, 12), pady=8)
+
+    # ==================================================================
+    # LEFT SIDEBAR (~324px)
     # ==================================================================
     def _build_sidebar(self) -> None:
-        sidebar = create_card(self, corner_radius=12, alt=False, border=True, width=304)
-        sidebar.grid(row=0, column=0, sticky="nsew", padx=(12, 8), pady=12)
+        sidebar = create_card(self, corner_radius=12, alt=False, border=True, width=324)
+        sidebar.grid(row=1, column=0, sticky="nsew", padx=(12, 8), pady=12)
         sidebar.grid_propagate(False)
         sidebar.grid_columnconfigure(0, weight=1)
         sidebar.grid_rowconfigure(1, weight=1)
 
-        # Brand Header
+        # Sidebar Section Header
         brand_box = ctk.CTkFrame(sidebar, fg_color="transparent")
         brand_box.grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 6))
         brand_box.grid_columnconfigure(0, weight=1)
 
         ctk.CTkLabel(
             brand_box,
-            text=f"PhotoOrganizerAI v{config.APP_VERSION_NAME}",
+            text="ตั้งค่าการคัดแยก (Controls)",
             font=font(16, bold=True),
             text_color=PALETTE["text"],
             anchor="w",
         ).grid(row=0, column=0, sticky="w")
-
-        edition_tone = "duplicates" if config.IS_32BIT else "best_picks"
-        edition_text = "32-bit Lite" if config.IS_32BIT else "64-bit Full AI"
-        create_badge(brand_box, text=edition_text, tone=edition_tone).grid(row=0, column=1, sticky="e")
 
         # Scrollable Sidebar Controls
         scroll = ctk.CTkScrollableFrame(sidebar, fg_color="transparent")
@@ -229,7 +262,7 @@ class PhotoOrganizerApp(ctk.CTk):
         ctk.CTkLabel(
             scroll,
             text="1. โฟลเดอร์รูปภาพ (Input / Output)",
-            font=font(12, bold=True),
+            font=font(14, bold=True),
             text_color=PALETTE["text"],
         ).grid(row=0, column=0, sticky="w", padx=8, pady=(4, 4))
 
@@ -244,7 +277,7 @@ class PhotoOrganizerApp(ctk.CTk):
             fg_color=PALETTE["bg_elevated"],
             border_color=PALETTE["border"],
             text_color=PALETTE["text"],
-            font=font(11),
+            font=font(13),
             height=30,
         )
         self._input_entry.grid(row=0, column=0, sticky="ew", padx=(0, 6))
@@ -253,7 +286,7 @@ class PhotoOrganizerApp(ctk.CTk):
             text="เลือก",
             width=56,
             height=30,
-            **secondary_button_style(font=font(11, bold=True)),
+            **secondary_button_style(font=font(13, bold=True)),
             command=self._choose_input_dir,
         )
         self._btn_input.grid(row=0, column=1)
@@ -269,7 +302,7 @@ class PhotoOrganizerApp(ctk.CTk):
             fg_color=PALETTE["bg_elevated"],
             border_color=PALETTE["border"],
             text_color=PALETTE["text"],
-            font=font(11),
+            font=font(13),
             height=30,
         )
         self._output_entry.grid(row=0, column=0, sticky="ew", padx=(0, 6))
@@ -278,7 +311,7 @@ class PhotoOrganizerApp(ctk.CTk):
             text="เลือก",
             width=56,
             height=30,
-            **secondary_button_style(font=font(11, bold=True)),
+            **secondary_button_style(font=font(13, bold=True)),
             command=self._choose_output_dir,
         )
         self._btn_output.grid(row=0, column=1)
@@ -295,7 +328,7 @@ class PhotoOrganizerApp(ctk.CTk):
         ctk.CTkLabel(
             task_hdr,
             text="2. ขั้นตอน (Tasks)",
-            font=font(12, bold=True),
+            font=font(14, bold=True),
             text_color=PALETTE["text"],
         ).grid(row=0, column=0, sticky="w")
 
@@ -307,7 +340,7 @@ class PhotoOrganizerApp(ctk.CTk):
             text="All",
             width=40,
             height=22,
-            **primary_button_style(font=font(10, bold=True), corner_radius=6),
+            **primary_button_style(font=font(12, bold=True), corner_radius=6),
             command=self.select_all_tasks,
         )
         self._btn_tasks_all.grid(row=0, column=0, padx=(0, 4))
@@ -317,7 +350,7 @@ class PhotoOrganizerApp(ctk.CTk):
             text="Clear",
             width=46,
             height=22,
-            **secondary_button_style(font=font(10), corner_radius=6),
+            **secondary_button_style(font=font(12), corner_radius=6),
             command=self.clear_task_selection,
         )
         self._btn_tasks_clear.grid(row=0, column=1)
@@ -326,7 +359,7 @@ class PhotoOrganizerApp(ctk.CTk):
             task_card,
             text="1. Blur & Closed-Eye",
             variable=self._task_blur_var,
-            font=font(11),
+            font=font(13),
             text_color=PALETTE["text_secondary"],
             fg_color=PALETTE["primary"],
             hover_color=PALETTE["primary_hover"],
@@ -339,7 +372,7 @@ class PhotoOrganizerApp(ctk.CTk):
             task_card,
             text="2. Exact Duplicates (pHash)",
             variable=self._task_dup_var,
-            font=font(11),
+            font=font(13),
             text_color=PALETTE["text_secondary"],
             fg_color=PALETTE["primary"],
             hover_color=PALETTE["primary_hover"],
@@ -357,7 +390,7 @@ class PhotoOrganizerApp(ctk.CTk):
             task_card,
             text=task3_label,
             variable=self._task_group_var,
-            font=font(11),
+            font=font(13),
             text_color=PALETTE["text_secondary"],
             fg_color=PALETTE["primary"],
             hover_color=PALETTE["primary_hover"],
@@ -369,9 +402,9 @@ class PhotoOrganizerApp(ctk.CTk):
         self._task_hint_label = ctk.CTkLabel(
             task_card,
             text="โหมด All-in-One: รันครบ 1 → 2 → 3",
-            font=font(10),
+            font=font(12),
             text_color=PALETTE["text_muted"],
-            wraplength=245,
+            wraplength=280,
             justify="left",
         )
         self._task_hint_label.grid(row=4, column=0, sticky="w", padx=10, pady=(0, 8))
@@ -380,7 +413,7 @@ class PhotoOrganizerApp(ctk.CTk):
         ctk.CTkLabel(
             scroll,
             text="3. โหมดไฟล์ (File Mode)",
-            font=font(12, bold=True),
+            font=font(14, bold=True),
             text_color=PALETTE["text"],
         ).grid(row=4, column=0, sticky="w", padx=8, pady=(0, 4))
 
@@ -394,7 +427,7 @@ class PhotoOrganizerApp(ctk.CTk):
             unselected_color=PALETTE["card_alt"],
             unselected_hover_color=PALETTE["control_hover"],
             text_color=PALETTE["text"],
-            font=font(11, bold=True),
+            font=font(13, bold=True),
         )
         self._mode_selector.grid(row=5, column=0, sticky="ew", padx=8, pady=(0, 10))
 
@@ -402,7 +435,7 @@ class PhotoOrganizerApp(ctk.CTk):
         ctk.CTkLabel(
             scroll,
             text="4. โหมดเบลอ (Blur Mode)",
-            font=font(12, bold=True),
+            font=font(14, bold=True),
             text_color=PALETTE["text"],
         ).grid(row=6, column=0, sticky="w", padx=8, pady=(0, 4))
 
@@ -416,7 +449,7 @@ class PhotoOrganizerApp(ctk.CTk):
             unselected_color=PALETTE["card_alt"],
             unselected_hover_color=PALETTE["control_hover"],
             text_color=PALETTE["text"],
-            font=font(10, bold=True),
+            font=font(12, bold=True),
             command=self._on_blur_mode_change,
         )
         self._blur_mode_selector.grid(row=7, column=0, sticky="ew", padx=8, pady=(0, 3))
@@ -424,9 +457,9 @@ class PhotoOrganizerApp(ctk.CTk):
         self._blur_mode_hint_label = ctk.CTkLabel(
             scroll,
             text=BLUR_MODE_HINTS["protect_bokeh"],
-            font=font(10),
+            font=font(12),
             text_color=PALETTE["text_muted"],
-            wraplength=260,
+            wraplength=280,
             justify="left",
         )
         self._blur_mode_hint_label.grid(row=8, column=0, sticky="w", padx=8, pady=(0, 10))
@@ -439,14 +472,14 @@ class PhotoOrganizerApp(ctk.CTk):
         ctk.CTkLabel(
             blur_hdr,
             text="5. เกณฑ์ความคมชัด (Blur Threshold)",
-            font=font(12, bold=True),
+            font=font(14, bold=True),
             text_color=PALETTE["text"],
         ).grid(row=0, column=0, sticky="w")
 
         self._blur_value_label = ctk.CTkLabel(
             blur_hdr,
             text=f"{self._blur_var.get():.0f}",
-            font=font(12, bold=True),
+            font=font(14, bold=True),
             text_color=PALETTE["primary"],
         )
         self._blur_value_label.grid(row=0, column=1, sticky="e")
@@ -475,7 +508,7 @@ class PhotoOrganizerApp(ctk.CTk):
             text="🗑 ถังขยะ (0 ไฟล์ • 0 B)",
             height=36,
             corner_radius=8,
-            font=font(12, bold=True),
+            font=font(14, bold=True),
             fg_color=PALETTE["card_alt"],
             hover_color=PALETTE["control_hover"],
             border_width=1,
@@ -495,7 +528,7 @@ class PhotoOrganizerApp(ctk.CTk):
             text="🗑 ล้างแคช",
             height=32,
             corner_radius=8,
-            font=font(11, bold=True),
+            font=font(13, bold=True),
             fg_color="transparent",
             hover_color="#2B1418",
             border_width=1,
@@ -509,7 +542,7 @@ class PhotoOrganizerApp(ctk.CTk):
             util_row,
             text="📂 เปิด Output",
             height=32,
-            **secondary_button_style(font=font(11, bold=True)),
+            **secondary_button_style(font=font(13, bold=True)),
             state="disabled",
             command=self._open_output_folder,
         )
@@ -520,7 +553,7 @@ class PhotoOrganizerApp(ctk.CTk):
     # ==================================================================
     def _build_workspace(self) -> None:
         workspace = ctk.CTkFrame(self, fg_color="transparent")
-        workspace.grid(row=0, column=1, sticky="nsew", padx=(0, 12), pady=12)
+        workspace.grid(row=1, column=1, sticky="nsew", padx=(0, 12), pady=12)
         workspace.grid_columnconfigure(0, weight=1)
         workspace.grid_rowconfigure(2, weight=1)
 
@@ -537,7 +570,7 @@ class PhotoOrganizerApp(ctk.CTk):
         self._resume_banner_label = ctk.CTkLabel(
             self._resume_banner_frame,
             textvariable=self._resume_banner_var,
-            font=font(12, bold=True),
+            font=font(14, bold=True),
             text_color="#FDE68A",
             anchor="w",
             justify="left",
@@ -551,7 +584,7 @@ class PhotoOrganizerApp(ctk.CTk):
             width=140,
             height=28,
             corner_radius=8,
-            font=font(11, bold=True),
+            font=font(13, bold=True),
             fg_color="transparent",
             hover_color="#451A1A",
             border_width=1,
@@ -592,7 +625,7 @@ class PhotoOrganizerApp(ctk.CTk):
             ctk.CTkLabel(
                 hdr,
                 text=title,
-                font=font(12, bold=True),
+                font=font(14, bold=True),
                 text_color=accent,
                 anchor="w",
             ).grid(row=0, column=0, sticky="w")
@@ -602,7 +635,7 @@ class PhotoOrganizerApp(ctk.CTk):
             ctk.CTkLabel(
                 card,
                 textvariable=self._count_vars[key],
-                font=font(24, bold=True),
+                font=font(26, bold=True),
                 text_color=PALETTE["text"],
                 anchor="w",
             ).grid(row=1, column=0, sticky="w", padx=12, pady=(0, 10))
@@ -619,6 +652,7 @@ class PhotoOrganizerApp(ctk.CTk):
             segmented_button_selected_hover_color=PALETTE["primary_hover"],
             segmented_button_unselected_color=PALETTE["bg_elevated"],
             segmented_button_unselected_hover_color=PALETTE["control_hover"],
+            segmented_button_font=font(15, bold=True),
             text_color=PALETTE["text"],
             command=self._on_tab_changed,
         )
@@ -645,7 +679,7 @@ class PhotoOrganizerApp(ctk.CTk):
         self._status_label = ctk.CTkLabel(
             prog_wrap,
             textvariable=self._status_var,
-            font=font(12, bold=True),
+            font=font(14, bold=True),
             text_color=PALETTE["text"],
             anchor="w",
         )
@@ -668,7 +702,7 @@ class PhotoOrganizerApp(ctk.CTk):
             text="▶ Start",
             width=108,
             height=38,
-            **primary_button_style(font=font(13, bold=True)),
+            **primary_button_style(font=font(15, bold=True)),
             command=self._start_processing,
         )
         self._btn_start.grid(row=0, column=0, padx=(0, 6))
@@ -679,7 +713,7 @@ class PhotoOrganizerApp(ctk.CTk):
             width=102,
             height=38,
             corner_radius=8,
-            font=font(12, bold=True),
+            font=font(14, bold=True),
             fg_color=PALETTE["duplicates"],
             hover_color="#D97706",
             text_color="#111827",
@@ -694,7 +728,7 @@ class PhotoOrganizerApp(ctk.CTk):
             width=106,
             height=38,
             corner_radius=8,
-            font=font(12, bold=True),
+            font=font(14, bold=True),
             fg_color=PALETTE["best_picks"],
             hover_color=PALETTE["best_picks_hover"],
             text_color=PALETTE["primary_text"],
@@ -709,7 +743,7 @@ class PhotoOrganizerApp(ctk.CTk):
             width=92,
             height=38,
             corner_radius=8,
-            font=font(12, bold=True),
+            font=font(14, bold=True),
             fg_color=PALETTE["blurry"],
             hover_color=PALETTE["blurry_hover"],
             text_color=PALETTE["primary_text"],
@@ -733,7 +767,7 @@ class PhotoOrganizerApp(ctk.CTk):
         self._compare_title_label = ctk.CTkLabel(
             top,
             text="ยังไม่มีคู่เปรียบเทียบ — กด Start เพื่อสแกนและสร้างคู่เปรียบเทียบอัตโนมัติ",
-            font=font(13, bold=True),
+            font=font(15, bold=True),
             text_color=PALETTE["text"],
             anchor="w",
         )
@@ -747,7 +781,7 @@ class PhotoOrganizerApp(ctk.CTk):
             text="◀ คู่ก่อนหน้า",
             width=104,
             height=30,
-            **secondary_button_style(font=font(11, bold=True)),
+            **secondary_button_style(font=font(13, bold=True)),
             state="disabled",
             command=self._compare_prev,
         )
@@ -758,7 +792,7 @@ class PhotoOrganizerApp(ctk.CTk):
             text="คู่ถัดไป ▶",
             width=104,
             height=30,
-            **secondary_button_style(font=font(11, bold=True)),
+            **secondary_button_style(font=font(13, bold=True)),
             state="disabled",
             command=self._compare_next,
         )
@@ -776,7 +810,7 @@ class PhotoOrganizerApp(ctk.CTk):
         self._cmp_left_img_lbl = ctk.CTkLabel(
             left_card,
             text="ไม่มีภาพด้านซ้าย",
-            font=font(12),
+            font=font(14),
             text_color=PALETTE["text_muted"],
         )
         self._cmp_left_img_lbl.grid(row=1, column=0, sticky="nsew", padx=12, pady=6)
@@ -784,7 +818,7 @@ class PhotoOrganizerApp(ctk.CTk):
         self._cmp_left_meta_lbl = ctk.CTkLabel(
             left_card,
             text="-",
-            font=font(11),
+            font=font(13),
             text_color=PALETTE["text_secondary"],
             justify="left",
             anchor="w",
@@ -795,7 +829,7 @@ class PhotoOrganizerApp(ctk.CTk):
             left_card,
             text="🔍 ขยายดูรูปซ้าย",
             height=30,
-            **secondary_button_style(font=font(11, bold=True)),
+            **secondary_button_style(font=font(13, bold=True)),
             state="disabled",
             command=lambda: self._open_compare_zoom(side="left"),
         )
@@ -812,7 +846,7 @@ class PhotoOrganizerApp(ctk.CTk):
         self._cmp_right_img_lbl = ctk.CTkLabel(
             right_card,
             text="ไม่มีภาพด้านขวา",
-            font=font(12),
+            font=font(14),
             text_color=PALETTE["text_muted"],
         )
         self._cmp_right_img_lbl.grid(row=1, column=0, sticky="nsew", padx=12, pady=6)
@@ -820,7 +854,7 @@ class PhotoOrganizerApp(ctk.CTk):
         self._cmp_right_meta_lbl = ctk.CTkLabel(
             right_card,
             text="-",
-            font=font(11),
+            font=font(13),
             text_color=PALETTE["text_secondary"],
             justify="left",
             anchor="w",
@@ -831,7 +865,7 @@ class PhotoOrganizerApp(ctk.CTk):
             right_card,
             text="🔍 ขยายดูรูปขวา",
             height=30,
-            **secondary_button_style(font=font(11, bold=True)),
+            **secondary_button_style(font=font(13, bold=True)),
             state="disabled",
             command=lambda: self._open_compare_zoom(side="right"),
         )
@@ -843,7 +877,7 @@ class PhotoOrganizerApp(ctk.CTk):
         self._cmp_note_label = ctk.CTkLabel(
             note_card,
             text="หมายเหตุ: -",
-            font=font(12),
+            font=font(14),
             text_color=PALETTE["text_secondary"],
             anchor="w",
         )
@@ -996,7 +1030,7 @@ class PhotoOrganizerApp(ctk.CTk):
                 tabs_bar,
                 text=f"{label} (0)",
                 height=34,
-                font=font(12, bold=True),
+                font=font(14, bold=True),
                 corner_radius=8,
                 command=lambda c=cat_key: self.switch_gallery_category(c),
             )
@@ -1013,7 +1047,7 @@ class PhotoOrganizerApp(ctk.CTk):
             text="☑ เลือกทั้งหมด",
             height=30,
             width=126,
-            **secondary_button_style(font=font(11, bold=True)),
+            **secondary_button_style(font=font(13, bold=True)),
             command=self.gallery_select_all,
         )
         self._btn_gal_select_all.grid(row=0, column=0, padx=(0, 6))
@@ -1023,7 +1057,7 @@ class PhotoOrganizerApp(ctk.CTk):
             text="☐ ยกเลิกทั้งหมด",
             height=30,
             width=130,
-            **secondary_button_style(font=font(11)),
+            **secondary_button_style(font=font(13)),
             command=self.gallery_deselect_all,
         )
         self._btn_gal_deselect_all.grid(row=0, column=1, padx=(0, 6))
@@ -1033,7 +1067,7 @@ class PhotoOrganizerApp(ctk.CTk):
             text="🔍 ขยายดูรูปเต็ม (Zoom)",
             height=30,
             width=176,
-            **primary_button_style(font=font(11, bold=True)),
+            **primary_button_style(font=font(13, bold=True)),
             command=self.open_zoom_quick_view,
         )
         self._btn_gal_zoom.grid(row=0, column=2, padx=(0, 6))
@@ -1046,7 +1080,7 @@ class PhotoOrganizerApp(ctk.CTk):
             text="◀",
             width=30,
             height=28,
-            **secondary_button_style(font=font(11, bold=True)),
+            **secondary_button_style(font=font(13, bold=True)),
             state="disabled",
             command=self._gallery_prev_page,
         )
@@ -1055,7 +1089,7 @@ class PhotoOrganizerApp(ctk.CTk):
         self._page_label = ctk.CTkLabel(
             page_box,
             text="หน้า 1/1",
-            font=font(11),
+            font=font(13),
             text_color=PALETTE["text_secondary"],
         )
         self._page_label.grid(row=0, column=1, padx=4)
@@ -1065,7 +1099,7 @@ class PhotoOrganizerApp(ctk.CTk):
             text="▶",
             width=30,
             height=28,
-            **secondary_button_style(font=font(11, bold=True)),
+            **secondary_button_style(font=font(13, bold=True)),
             state="disabled",
             command=self._gallery_next_page,
         )
@@ -1091,7 +1125,7 @@ class PhotoOrganizerApp(ctk.CTk):
         self._selection_summary_label = ctk.CTkLabel(
             action_bar,
             text="เลือกแล้ว 0 รูป (0 B) — ดับเบิลคลิกที่รูปเพื่อขยายดูรายละเอียด",
-            font=font(12, bold=True),
+            font=font(14, bold=True),
             text_color=PALETTE["text_secondary"],
             anchor="w",
         )
@@ -1102,7 +1136,7 @@ class PhotoOrganizerApp(ctk.CTk):
             text="🗑 ย้ายลงถังขยะ 30 วัน",
             height=34,
             corner_radius=8,
-            font=font(12, bold=True),
+            font=font(14, bold=True),
             fg_color=PALETTE["duplicates"],
             hover_color="#D97706",
             text_color="#111827",
@@ -1116,7 +1150,7 @@ class PhotoOrganizerApp(ctk.CTk):
             text="✖ ลบถาวรทันที",
             height=34,
             corner_radius=8,
-            font=font(12, bold=True),
+            font=font(14, bold=True),
             fg_color=PALETTE["blurry"],
             hover_color=PALETTE["blurry_hover"],
             text_color=PALETTE["primary_text"],
@@ -1295,7 +1329,7 @@ class PhotoOrganizerApp(ctk.CTk):
         lbl_badge = ctk.CTkLabel(
             top_row,
             text=badge_text,
-            font=font(10, bold=True),
+            font=font(12, bold=True),
             text_color=PALETTE["text_muted"],
             anchor="e",
         )
@@ -1318,7 +1352,7 @@ class PhotoOrganizerApp(ctk.CTk):
         lbl_name = ctk.CTkLabel(
             card,
             text=short_name,
-            font=font(11),
+            font=font(13),
             text_color=PALETTE["text_secondary"],
             anchor="center",
         )
@@ -1349,7 +1383,7 @@ class PhotoOrganizerApp(ctk.CTk):
             ctk.CTkLabel(
                 self._gallery_scroll,
                 text="ยังไม่มีรูปภาพในหมวดหมู่นี้ — รูปภาพจะแสดงขึ้นมาแบบเรียลไทม์ทันทีที่สแกนเจอ",
-                font=font(12),
+                font=font(14),
                 text_color=PALETTE["text_muted"],
             ).grid(row=0, column=0, columnspan=GALLERY_COLUMNS, pady=60)
             self._update_pagination_controls()
@@ -1533,7 +1567,7 @@ class PhotoOrganizerApp(ctk.CTk):
         ctk.CTkLabel(
             top_bar,
             text="🔍 ค้นหา:",
-            font=font(12, bold=True),
+            font=font(14, bold=True),
             text_color=PALETTE["text"],
         ).grid(row=0, column=0, padx=(12, 8), pady=10)
 
@@ -1551,7 +1585,7 @@ class PhotoOrganizerApp(ctk.CTk):
         ctk.CTkLabel(
             top_bar,
             text="หมวดหมู่:",
-            font=font(12, bold=True),
+            font=font(14, bold=True),
             text_color=PALETTE["text"],
         ).grid(row=0, column=2, padx=(4, 6), pady=10)
 
@@ -1574,7 +1608,7 @@ class PhotoOrganizerApp(ctk.CTk):
             text="ดูทุกรอบ",
             width=78,
             height=32,
-            **secondary_button_style(font=font(11, bold=True)),
+            **secondary_button_style(font=font(13, bold=True)),
             command=self._clear_selected_session,
         )
         self._btn_history_all_sessions.grid(row=0, column=4, padx=(0, 6), pady=10)
@@ -1584,7 +1618,7 @@ class PhotoOrganizerApp(ctk.CTk):
             text="รีเฟรช",
             width=72,
             height=32,
-            **primary_button_style(font=font(11, bold=True)),
+            **primary_button_style(font=font(13, bold=True)),
             command=self.refresh_history_view,
         )
         self._btn_history_refresh.grid(row=0, column=5, padx=(0, 12), pady=10)
@@ -1598,7 +1632,7 @@ class PhotoOrganizerApp(ctk.CTk):
         self._session_list_header = ctk.CTkLabel(
             sess_panel,
             text="ประวัติรอบการสแกน (0 รอบ)",
-            font=font(13, bold=True),
+            font=font(15, bold=True),
             text_color=PALETTE["text"],
             anchor="w",
         )
@@ -1617,7 +1651,7 @@ class PhotoOrganizerApp(ctk.CTk):
             text="▶ ทำต่อจากรอบนี้ (Load & Resume)",
             height=34,
             corner_radius=8,
-            font=font(12, bold=True),
+            font=font(14, bold=True),
             fg_color=PALETTE["best_picks"],
             hover_color=PALETTE["best_picks_hover"],
             text_color=PALETTE["primary_text"],
@@ -1630,7 +1664,7 @@ class PhotoOrganizerApp(ctk.CTk):
             sess_actions,
             text="📂 เปิดโฟลเดอร์ปลายทาง",
             height=32,
-            **secondary_button_style(font=font(11, bold=True)),
+            **secondary_button_style(font=font(13, bold=True)),
             state="disabled",
             command=self._open_selected_session_output,
         )
@@ -1645,7 +1679,7 @@ class PhotoOrganizerApp(ctk.CTk):
         self._files_table_header = ctk.CTkLabel(
             files_panel,
             text="รายชื่อไฟล์ผลลัพธ์ (0 รายการ)",
-            font=font(13, bold=True),
+            font=font(15, bold=True),
             text_color=PALETTE["text"],
             anchor="w",
         )
@@ -1697,7 +1731,7 @@ class PhotoOrganizerApp(ctk.CTk):
         self._history_thumb_label = ctk.CTkLabel(
             thumb_box,
             text="คลิกเลือกไฟล์\nเพื่อดูภาพตัวอย่าง",
-            font=font(11),
+            font=font(13),
             text_color=PALETTE["text_muted"],
         )
         self._history_thumb_label.grid(row=0, column=0, sticky="nsew", padx=4, pady=4)
@@ -1705,7 +1739,7 @@ class PhotoOrganizerApp(ctk.CTk):
         self._history_file_meta_label = ctk.CTkLabel(
             detail_card,
             text="เลือกไฟล์จากตารางด้านบนเพื่อดูรายละเอียดและเปิดตำแหน่งไฟล์",
-            font=font(11),
+            font=font(13),
             text_color=PALETTE["text_secondary"],
             anchor="nw",
             justify="left",
@@ -1718,7 +1752,7 @@ class PhotoOrganizerApp(ctk.CTk):
             text="📂 เปิดตำแหน่งไฟล์ (Show in Explorer)",
             height=32,
             width=230,
-            **secondary_button_style(font=font(11, bold=True)),
+            **secondary_button_style(font=font(13, bold=True)),
             state="disabled",
             command=self._show_selected_file_in_explorer,
         )
@@ -1738,14 +1772,14 @@ class PhotoOrganizerApp(ctk.CTk):
             background=bg,
             foreground=fg,
             fieldbackground=bg,
-            rowheight=28,
-            font=("Segoe UI", 10),
+            rowheight=32,
+            font=("Segoe UI", 12),
         )
         style.configure(
             "History.Treeview.Heading",
             background=head_bg,
             foreground=fg,
-            font=("Segoe UI", 10, "bold"),
+            font=("Segoe UI", 12, "bold"),
             relief="flat",
         )
         style.map(
@@ -1803,7 +1837,7 @@ class PhotoOrganizerApp(ctk.CTk):
                 self._session_scroll,
                 text="ยังไม่มีประวัติการสแกนที่ตรงกับเงื่อนไข",
                 text_color=PALETTE["text_muted"],
-                font=font(12),
+                font=font(14),
             ).grid(row=0, column=0, pady=24, padx=10)
             self._btn_history_load_resume.configure(state="disabled")
             self._btn_history_open_output.configure(state="disabled")
@@ -1835,7 +1869,7 @@ class PhotoOrganizerApp(ctk.CTk):
             lbl_ts = ctk.CTkLabel(
                 top_row,
                 text=f"#{sess.session_id}  •  {ts_display}",
-                font=font(11, bold=True),
+                font=font(13, bold=True),
                 text_color=PALETTE["text_secondary"],
                 anchor="w",
             )
@@ -1845,7 +1879,7 @@ class PhotoOrganizerApp(ctk.CTk):
             lbl_status = ctk.CTkLabel(
                 top_row,
                 text=sess.status,
-                font=font(11, bold=True),
+                font=font(13, bold=True),
                 text_color=status_color,
             )
             lbl_status.grid(row=0, column=1, sticky="e")
@@ -1854,7 +1888,7 @@ class PhotoOrganizerApp(ctk.CTk):
             lbl_folder = ctk.CTkLabel(
                 card,
                 text=f"📁 {folder_name}",
-                font=font(13, bold=True),
+                font=font(15, bold=True),
                 text_color=PALETTE["text"],
                 anchor="w",
             )
@@ -1866,7 +1900,7 @@ class PhotoOrganizerApp(ctk.CTk):
                     f"ทั้งหมด {sess.total_files:,} รูป ({sess.mode}) • {sess.tasks_run}\n"
                     f"Best: {sess.best_count} | Sets: {sess.set_count} | Dup: {sess.duplicate_count} | Blur: {sess.blurry_count}"
                 ),
-                font=font(11),
+                font=font(13),
                 text_color=PALETTE["text_muted"],
                 anchor="w",
                 justify="left",
@@ -2206,10 +2240,19 @@ class PhotoOrganizerApp(ctk.CTk):
     def _on_blur_slider_change(self, value: float) -> None:
         self._blur_value_label.configure(text=f"{float(value):.0f}")
 
+    def _sync_open_output_buttons(self) -> None:
+        out = self._output_var.get().strip()
+        can_open = bool(out and Path(out).exists()) and self._run_state != "running"
+        state = "normal" if can_open else "disabled"
+        self._btn_open_output.configure(state=state)
+        self._btn_top_open_output.configure(state=state)
+
     def _open_output_folder(self) -> None:
         out = self._output_var.get().strip()
         if out and Path(out).exists():
             open_path(out)
+        else:
+            messagebox.showwarning("ไม่พบโฟลเดอร์", "กรุณาเลือกโฟลเดอร์ Output ที่สร้างแล้วก่อนเปิด")
 
     def _clear_cache_action(self) -> None:
         if self._run_state != "idle":
@@ -2288,6 +2331,7 @@ class PhotoOrganizerApp(ctk.CTk):
 
         self._apply_ui_state("running")
         self._btn_open_output.configure(state="disabled")
+        self._btn_top_open_output.configure(state="disabled")
         self._update_counts_ui(0, 0, 0, 0)
         self._reset_gallery()
         self.set_comparison_pairs([])
@@ -2427,6 +2471,8 @@ class PhotoOrganizerApp(ctk.CTk):
             f"เสร็จสิ้น [{task_label}]! สแกนทั้งหมด {result.total_scanned:,} รูป{cache_note}",
         )
         self._btn_open_output.configure(state="normal")
+        self._btn_top_open_output.configure(state="normal")
+        self._sync_open_output_buttons()
         self._update_selection_action_bar()
 
         if result.errors:
