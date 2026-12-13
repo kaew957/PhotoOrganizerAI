@@ -34,13 +34,17 @@ COLORS: dict[str, str] = {
     "text_dim": "#64748B",
     # Category Semantics
     "best_picks": "#10B981",
+    "best_picks_hover": "#059669",
     "review_sets": "#3B82F6",
     "duplicates": "#F59E0B",
     "blurry": "#EF4444",
+    "blurry_hover": "#DC2626",
     # Neutral Controls
     "control_bg": "#1E2330",
     "control_hover": "#262C3C",
 }
+
+PALETTE: dict[str, str] = COLORS
 
 CATEGORY_COLORS: dict[str, str] = {
     "best": COLORS["best_picks"],
@@ -252,6 +256,7 @@ __all__ = [
     "BADGE_TONES",
     "CATEGORY_COLORS",
     "COLORS",
+    "PALETTE",
     "StudioBadge",
     "apply_studio_theme",
     "create_badge",
