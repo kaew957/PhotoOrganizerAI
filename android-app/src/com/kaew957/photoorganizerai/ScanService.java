@@ -35,12 +35,14 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public class ScanService extends Service {
 
     public static final int PORT = 18080;
     private static final String CHANNEL_ID = "photo_organizer_scan";
     private static final int NOTIF_ID = 1001;
+    private static final int MAX_SSE_CLIENTS = 8;
 
     private PhotoEngine engine;
     private BluetoothHelper btHelper;
@@ -51,6 +53,7 @@ public class ScanService extends Service {
     private Thread acceptThread;
     private volatile boolean running = false;
     private volatile boolean lanEnabled = false;
+    private final AtomicInteger activeSseClients = new AtomicInteger(0);
     private final String lanPin = String.format(Locale.US, "%06d", new SecureRandom().nextInt(1000000));
     private PowerManager.WakeLock wakeLock;
     private byte[] cachedIndexHtml;
@@ -189,7 +192,7 @@ public class ScanService extends Service {
         stopHttpServerOnly();
         running = true;
         if (pool == null || pool.isShutdown()) {
-            pool = Executors.newFixedThreadPool(16);
+            pool = Executors.newCachedThreadPool();
         }
         final String bindHost = lanEnabled ? "0.0.0.0" : "127.0.0.1";
         acceptThread = new Thread(new Runnable() {
@@ -449,32 +452,41 @@ public class ScanService extends Service {
             return;
         }
         if ("/api/events".equals(path)) {
-            String headers =
-                "HTTP/1.1 200 OK\r\n" +
-                "Content-Type: text/event-stream; charset=utf-8\r\n" +
-                "Cache-Control: no-cache\r\n" +
-                "Connection: keep-alive\r\n\r\n";
-            out.write(headers.getBytes(StandardCharsets.US_ASCII));
-            long lastVer = PhotoEngine.getSyncVersion();
-            out.write(("event: connected\ndata: {\"ok\":true,\"sync_ver\":" + lastVer + "}\n\n").getBytes(StandardCharsets.UTF_8));
-            out.flush();
+            if (activeSseClients.incrementAndGet() > MAX_SSE_CLIENTS) {
+                activeSseClients.decrementAndGet();
+                sendJson(out, 429, new JSONObject().put("ok", false).put("error", "too many event stream clients"));
+                return;
+            }
             try {
-                int ticks = 0;
-                while (running) {
-                    Thread.sleep(450);
-                    long cur = PhotoEngine.getSyncVersion();
-                    if (cur != lastVer) {
-                        lastVer = cur;
-                        out.write(("event: sync\ndata: {\"event\":\"sync\",\"sync_ver\":" + cur + "}\n\n").getBytes(StandardCharsets.UTF_8));
-                        out.flush();
-                        ticks = 0;
-                    } else if (++ticks >= 30) {
-                        out.write(": keepalive\n\n".getBytes(StandardCharsets.US_ASCII));
-                        out.flush();
-                        ticks = 0;
+                String headers =
+                    "HTTP/1.1 200 OK\r\n" +
+                    "Content-Type: text/event-stream; charset=utf-8\r\n" +
+                    "Cache-Control: no-cache\r\n" +
+                    "Connection: keep-alive\r\n\r\n";
+                out.write(headers.getBytes(StandardCharsets.US_ASCII));
+                long lastVer = PhotoEngine.getSyncVersion();
+                out.write(("event: connected\ndata: {\"ok\":true,\"sync_ver\":" + lastVer + "}\n\n").getBytes(StandardCharsets.UTF_8));
+                out.flush();
+                try {
+                    int ticks = 0;
+                    while (running) {
+                        Thread.sleep(450);
+                        long cur = PhotoEngine.getSyncVersion();
+                        if (cur != lastVer) {
+                            lastVer = cur;
+                            out.write(("event: sync\ndata: {\"event\":\"sync\",\"sync_ver\":" + cur + "}\n\n").getBytes(StandardCharsets.UTF_8));
+                            out.flush();
+                            ticks = 0;
+                        } else if (++ticks >= 30) {
+                            out.write(": keepalive\n\n".getBytes(StandardCharsets.US_ASCII));
+                            out.flush();
+                            ticks = 0;
+                        }
                     }
-                }
-            } catch (Exception ignored) {}
+                } catch (Exception ignored) {}
+            } finally {
+                activeSseClients.decrementAndGet();
+            }
             return;
         }
         if ("/api/thumb".equals(path)) {
@@ -827,7 +839,7 @@ public class ScanService extends Service {
     }
 
     private static void sendBytes(OutputStream out, int code, String contentType, byte[] data, String cacheControl, String extraHeaders) throws IOException {
-        String reason = (code == 200) ? "OK" : (code == 400 ? "Bad Request" : (code == 401 ? "Unauthorized" : (code == 404 ? "Not Found" : "Error")));
+        String reason = (code == 200) ? "OK" : (code == 400 ? "Bad Request" : (code == 401 ? "Unauthorized" : (code == 403 ? "Forbidden" : (code == 404 ? "Not Found" : (code == 405 ? "Method Not Allowed" : (code == 429 ? "Too Many Requests" : "Error"))))));
         String headers =
             "HTTP/1.1 " + code + " " + reason + "\r\n" +
             "Content-Type: " + contentType + "\r\n" +

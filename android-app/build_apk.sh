@@ -69,7 +69,7 @@ d8 \
   "${CLASS_FILES[@]}"
 
 echo "=== 5. Package classes.dex into APK with 4-byte alignment ==="
-python3 - "$BUILD_DIR/unsigned.apk" "$BUILD_DIR/dex/classes.dex" "$BUILD_DIR/aligned.apk" << 'EOF'
+python3 - "$BUILD_DIR/unsigned.apk" "$BUILD_DIR/dex/classes.dex" "$BUILD_DIR/unaligned.apk" << 'EOF'
 import sys, zipfile
 
 src_apk, dex_path, out_apk = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -82,8 +82,10 @@ with zipfile.ZipFile(src_apk, "r") as zin, zipfile.ZipFile(out_apk, "w", compres
     zi = zipfile.ZipInfo("classes.dex")
     zi.compress_type = zipfile.ZIP_DEFLATED
     zout.writestr(zi, dex_data)
-print("Packaged aligned.apk with classes.dex")
+print("Packaged unaligned.apk with classes.dex")
 EOF
+
+zipalign -f -p 4 "$BUILD_DIR/unaligned.apk" "$BUILD_DIR/aligned.apk"
 
 echo "=== 6. Generate keystore (if needed) & sign APK ==="
 if [ ! -f "$KEYSTORE" ]; then

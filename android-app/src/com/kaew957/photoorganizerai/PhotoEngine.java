@@ -489,27 +489,44 @@ public class PhotoEngine {
     }
 
     public JSONObject saveUploadedPhoto(String device, String folder, String filename, byte[] data) throws Exception {
+        File importRootCanon = externalImportRoot().getCanonicalFile();
+        String importRootPath = importRootCanon.getPath();
+        String importRootPrefix = importRootPath.endsWith(File.separator) ? importRootPath : (importRootPath + File.separator);
+
         String safeDev = sanitizeName(device == null || device.trim().isEmpty() ? "External" : device.trim());
-        File topDevDir = new File(externalImportRoot(), safeDev);
-        File targetDir = topDevDir;
+        File topDevDir = new File(importRootCanon, safeDev);
+        File topDevCanon = topDevDir.getCanonicalFile();
+        if (!topDevCanon.getPath().startsWith(importRootPrefix)) {
+            throw new SecurityException("Invalid device path");
+        }
+        File targetDir = topDevCanon;
         if (folder != null && !folder.trim().isEmpty()) {
             targetDir = new File(targetDir, sanitizeName(folder.trim()));
         }
-        if (!targetDir.exists()) targetDir.mkdirs();
-        markSessionImport(targetDir);
-        if (!targetDir.getAbsolutePath().equals(topDevDir.getAbsolutePath())) {
-            sessionImportedPaths.add(topDevDir.getAbsolutePath());
+        File targetCanon = targetDir.getCanonicalFile();
+        String targetCanonPath = targetCanon.getPath();
+        if (!targetCanonPath.startsWith(importRootPrefix)) {
+            throw new SecurityException("Invalid folder path");
+        }
+        if (!targetCanon.exists()) targetCanon.mkdirs();
+        markSessionImport(targetCanon);
+        if (!targetCanonPath.equals(topDevCanon.getPath())) {
+            sessionImportedPaths.add(topDevCanon.getPath());
         }
         String safeName = sanitizeName(filename == null || filename.trim().isEmpty() ? ("photo_" + System.currentTimeMillis() + ".jpg") : new File(filename).getName());
         safeName = ensureImageExtension(safeName, data);
-        File dest = uniqueFile(targetDir, safeName);
+        File dest = uniqueFile(targetCanon, safeName);
+        String targetPrefix = targetCanonPath.endsWith(File.separator) ? targetCanonPath : (targetCanonPath + File.separator);
+        if (!dest.getCanonicalPath().startsWith(targetPrefix)) {
+            throw new SecurityException("Invalid upload file path");
+        }
         try (FileOutputStream fos = new FileOutputStream(dest)) {
             fos.write(data);
         }
         JSONObject resp = new JSONObject();
         resp.put("ok", true);
-        resp.put("saved_path", dest.getAbsolutePath());
-        resp.put("folder_path", targetDir.getAbsolutePath());
+        resp.put("saved_path", dest.getCanonicalPath());
+        resp.put("folder_path", targetCanonPath);
         return resp;
     }
 
@@ -667,8 +684,11 @@ public class PhotoEngine {
     }
 
     private static String sanitizeName(String s) {
+        if (s == null) return "item";
         String clean = s.replaceAll("[\\\\/:*?\"<>|]", "_").trim();
-        if (clean.isEmpty()) clean = "item";
+        if (clean.isEmpty() || ".".equals(clean) || "..".equals(clean)) {
+            clean = "item";
+        }
         return clean.length() > 80 ? clean.substring(0, 80) : clean;
     }
 
@@ -963,6 +983,11 @@ public class PhotoEngine {
             if ("running".equals(runState) || "paused".equals(runState)) {
                 resp.put("ok", false);
                 resp.put("message", "กำลังสแกนอยู่ กรุณารอหรือหยุดงานเดิมก่อน");
+                return resp;
+            }
+            if (bulkActive) {
+                resp.put("ok", false);
+                resp.put("message", "กำลังดำเนินการลบ/ย้ายไฟล์อยู่ (" + bulkProcessed + "/" + bulkTotal + ") กรุณารอสักครู่");
                 return resp;
             }
             String inDirStr = params.optString("input_dir", "").trim();
@@ -2151,15 +2176,27 @@ public class PhotoEngine {
                     extraCopiesCleaned += purgeIndexedCopies(rec.filename, rec.fileSize, subfolderIndex, null);
                     chunkRemovedKeys.add(rec.path);
                 } else {
-                    long sz = primary.length();
+                    long imgSz = primary.length();
+                    long sz = imgSz;
                     try {
                         if ("trash".equals(action)) {
+                            File companion = findLivePhotoCompanion(primary);
                             File tDest = uniqueFile(trashDir, tsPrefix + "_" + idx + "_" + primary.getName());
                             moveFile(primary, tDest);
-                            if (dest != null && dest.isFile() && !dest.getAbsolutePath().equals(primary.getAbsolutePath())) {
-                                if (dest.delete()) extraCopiesCleaned++;
+                            if (companion != null && companion.isFile()) {
+                                try {
+                                    long compSz = companion.length();
+                                    File compTrash = withSameStemExtension(tDest, companion);
+                                    moveFile(companion, compTrash);
+                                    sz += compSz;
+                                } catch (Exception ignored) {}
                             }
-                            extraCopiesCleaned += purgeIndexedCopies(rec.filename, sz, subfolderIndex, tDest.getAbsolutePath());
+                            if (dest != null && dest.isFile() && !dest.getAbsolutePath().equals(primary.getAbsolutePath())) {
+                                File destComp = findLivePhotoCompanion(dest);
+                                if (dest.delete()) extraCopiesCleaned++;
+                                if (destComp != null && destComp.isFile() && destComp.delete()) extraCopiesCleaned++;
+                            }
+                            extraCopiesCleaned += purgeIndexedCopies(rec.filename, imgSz, subfolderIndex, tDest.getAbsolutePath());
                             CacheDb.TrashInsert ti = new CacheDb.TrashInsert();
                             ti.filename = rec.filename;
                             ti.originalPath = rec.path;
@@ -2173,11 +2210,20 @@ public class PhotoEngine {
                             okCount++;
                             totalBytes += sz;
                         } else if ("delete".equals(action)) {
+                            File companion = findLivePhotoCompanion(primary);
                             if (primary.delete()) {
-                                if (dest != null && dest.isFile() && !dest.getAbsolutePath().equals(primary.getAbsolutePath())) {
-                                    if (dest.delete()) extraCopiesCleaned++;
+                                if (companion != null && companion.isFile()) {
+                                    try {
+                                        long compSz = companion.length();
+                                        if (companion.delete()) sz += compSz;
+                                    } catch (Exception ignored) {}
                                 }
-                                extraCopiesCleaned += purgeIndexedCopies(rec.filename, sz, subfolderIndex, null);
+                                if (dest != null && dest.isFile() && !dest.getAbsolutePath().equals(primary.getAbsolutePath())) {
+                                    File destComp = findLivePhotoCompanion(dest);
+                                    if (dest.delete()) extraCopiesCleaned++;
+                                    if (destComp != null && destComp.isFile() && destComp.delete()) extraCopiesCleaned++;
+                                }
+                                extraCopiesCleaned += purgeIndexedCopies(rec.filename, imgSz, subfolderIndex, null);
                                 chunkDbPaths.add(rec.path);
                                 chunkRemovedKeys.add(rec.path);
                                 okCount++;
@@ -2579,7 +2625,11 @@ public class PhotoEngine {
         for (CacheDb.TrashRow r : rows) {
             if (now >= r.expiresAtMs) {
                 File f = new File(r.trashPath);
-                if (f.isFile()) f.delete();
+                if (f.isFile()) {
+                    File comp = findLivePhotoCompanion(f);
+                    f.delete();
+                    if (comp != null && comp.isFile()) comp.delete();
+                }
                 db.updateTrashStatus(r.trashId, "purged");
                 purged++;
             }
@@ -2601,7 +2651,16 @@ public class PhotoEngine {
             File orig = new File(r.originalPath);
             File dest = uniqueFile(orig.getParentFile(), orig.getName());
             try {
+                File comp = findLivePhotoCompanion(tf);
                 moveFile(tf, dest);
+                if (comp != null && comp.isFile()) {
+                    try {
+                        File compRestore = withSameStemExtension(dest, comp);
+                        if (!compRestore.exists()) {
+                            moveFile(comp, compRestore);
+                        }
+                    } catch (Exception ignored) {}
+                }
                 db.updateTrashStatus(id, "restored");
                 ok++;
             } catch (Exception ignored) {}
@@ -2661,8 +2720,13 @@ public class PhotoEngine {
                 CacheDb.TrashRow r = rows.get(i);
                 File f = new File(r.trashPath);
                 if (f.isFile()) {
+                    File comp = findLivePhotoCompanion(f);
                     bytes += f.length();
                     f.delete();
+                    if (comp != null && comp.isFile()) {
+                        bytes += comp.length();
+                        comp.delete();
+                    }
                 }
                 batchIds.add(r.trashId);
                 ok++;
@@ -2855,6 +2919,48 @@ public class PhotoEngine {
     // ------------------------------------------------------------------
     // File Helpers
     // ------------------------------------------------------------------
+    private static File findLivePhotoCompanion(File imageFile) {
+        if (imageFile == null) return null;
+        String name = imageFile.getName();
+        if (name.startsWith(".")) return null;
+        int dot = name.lastIndexOf('.');
+        if (dot <= 0) return null;
+        String ext = name.substring(dot).toLowerCase(Locale.US);
+        if (!SUPPORTED_EXT.contains(ext)) return null;
+        File parent = imageFile.getParentFile();
+        if (parent == null || !parent.isDirectory()) return null;
+        String stem = name.substring(0, dot);
+        String stemLower = stem.toLowerCase(Locale.US);
+        File candUpper = new File(parent, stem + ".MOV");
+        if (candUpper.isFile()) return candUpper;
+        File candLower = new File(parent, stem + ".mov");
+        if (candLower.isFile()) return candLower;
+        File[] children = parent.listFiles();
+        if (children != null) {
+            for (File child : children) {
+                if (!child.isFile()) continue;
+                String cn = child.getName();
+                int cdot = cn.lastIndexOf('.');
+                if (cdot <= 0) continue;
+                if (".mov".equals(cn.substring(cdot).toLowerCase(Locale.US))
+                    && stemLower.equals(cn.substring(0, cdot).toLowerCase(Locale.US))) {
+                    return child;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static File withSameStemExtension(File targetFile, File companionFile) {
+        String targetName = targetFile.getName();
+        int tDot = targetName.lastIndexOf('.');
+        String stem = (tDot > 0) ? targetName.substring(0, tDot) : targetName;
+        String compName = companionFile.getName();
+        int cDot = compName.lastIndexOf('.');
+        String compExt = (cDot >= 0) ? compName.substring(cDot) : ".MOV";
+        return new File(targetFile.getParentFile(), stem + compExt);
+    }
+
     private static File uniqueFile(File dir, String filename) {
         if (!dir.exists()) dir.mkdirs();
         File cand = new File(dir, filename);
