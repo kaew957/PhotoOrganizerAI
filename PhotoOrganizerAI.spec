@@ -20,6 +20,7 @@ hiddenimports = [
     "core.best_picker",
     "core.blur_detector",
     "core.cache_manager",
+    "core.image_loader",
     "core.models",
     "core.pipeline",
     "core.set_grouper",
