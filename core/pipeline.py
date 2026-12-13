@@ -9,6 +9,7 @@ from typing import Callable, Optional
 
 import config
 from core.best_picker import (
+    MUSIQScorer,
     build_blurry_comparison_pairs,
     build_duplicate_comparison_pairs,
     pick_best_in_sets,
@@ -27,10 +28,12 @@ class PhotoPipeline:
         self,
         cache_manager: Optional[CacheManager] = None,
         grouper: Optional[SigLIPSetGrouper] = None,
+        musiq_scorer: Optional[MUSIQScorer] = None,
     ) -> None:
         self.cache_manager = cache_manager or CacheManager()
-        # Keep grouper lazy so Task 1 / Task 2 standalone never instantiate or load SigLIP
+        # Keep grouper & MUSIQ lazy so Task 1 / Task 2 standalone never load SigLIP or MUSIQ
         self._grouper: Optional[SigLIPSetGrouper] = grouper
+        self._musiq_scorer: Optional[MUSIQScorer] = musiq_scorer
 
         # Thread synchronization events
         self.pause_event = threading.Event()  # Set = paused, Clear = running
@@ -425,6 +428,7 @@ class PhotoPipeline:
                 cache_manager=self.cache_manager,
                 input_dir=in_path,
                 on_item_classified=emit_item,
+                musiq_scorer=self._musiq_scorer,
             )
             emit_counts(len(best_picks), len(review_sets), len(duplicates), len(blurry_or_closed))
             if self.stop_event.is_set():

@@ -1,10 +1,10 @@
 {
-  "versionCode": 24,
-  "versionName": "1.7.3",
+  "versionCode": 25,
+  "versionName": "1.8.0",
   "downloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases",
   "apkDownloadUrl": "/api/download-apk",
-  "sha256": "b8f81680e6a5d72c16522a9e1dd92dd9e709cccc953b3c2428fd11b25600d2b8",
+  "sha256": "152f1c9738b1f49ab55e1654fc9e8dc51b2c2569f94f5ccb0ffeb34dcaacca41",
   "sizeBytes": 152412,
-  "publishedAt": "2026-12-13T07:52:09Z",
-  "notes": "PhotoOrganizerAI v1.7.3 (Universal Android 6.0-15+, Windows 32/64-bit, Full 8-Language UI & Auto-Updater)"
+  "publishedAt": "2026-12-13T08:00:55Z",
+  "notes": "PhotoOrganizerAI v1.8.0 (Universal Android 6.0-15+, Windows 32/64-bit, Full 8-Language UI & Auto-Updater)"
 }

@@ -973,10 +973,13 @@ class MobileAppState:
                 "input_dir": self.current_input_dir,
                 "output_dir": self.current_output_dir,
                 "grouping_engine": (
-                    "SigLIP AI"
-                    if self.has_siglip
-                    else ("Fast Visual (32-bit)" if (self.is_desktop and struct.calcsize("P") * 8 == 32) else "Fast Visual (Mobile)")
+                    "SigLIP + MUSIQ (64-bit)"
+                    if (self.has_siglip and not config.IS_32BIT)
+                    else ("Fast Visual (32-bit Lite)" if config.IS_32BIT else "Fast Visual (Mobile)")
                 ),
+                "arch_bits": config.ARCH_BITS,
+                "is_32bit": config.IS_32BIT,
+                "edition_label": config.RUNTIME_EDITION_LABEL,
                 "is_desktop": self.is_desktop,
                 "platform": sys.platform,
                 "external_import_ver": self.external_import_ver,

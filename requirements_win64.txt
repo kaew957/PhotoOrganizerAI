@@ -1,0 +1,15 @@
+# PhotoOrganizerAI — Windows 64-bit Full AI Edition Dependencies
+# Includes OpenCV, MediaPipe, SigLIP (Transformers/PyTorch), MUSIQ (pyiqa), and Apple HEIC (pillow-heif)
+customtkinter>=5.2.0
+opencv-python>=4.9.0
+mediapipe>=0.10.14
+ImageHash>=4.3.1
+Pillow>=10.3.0
+pillow-heif>=0.18.0
+torch>=2.2.0
+transformers>=4.40.0
+pyiqa>=0.1.12
+numpy>=1.26.0
+scipy>=1.12.0
+sentencepiece>=0.2.0
+protobuf>=4.25.0

@@ -1,4 +1,4 @@
-"""Quality scoring and best-shot selection within each photo set."""
+"""Hybrid quality scoring (MUSIQ 60% + MediaPipe Face/Eye 40% with OpenCV 32-bit Lite fallback) and best-shot selection."""
 
 from __future__ import annotations
 
@@ -10,11 +10,95 @@ import cv2
 import numpy as np
 
 import config
-from core.image_loader import load_cv2_bgr
+from core.image_loader import load_cv2_bgr, open_pil_image
 from core.models import ComparisonPair, PhotoRecord, PhotoSet
 
 if TYPE_CHECKING:
     from core.cache_manager import CacheManager
+
+
+class MUSIQScorer:
+    """Lazy-loaded offline MUSIQ image quality scorer via pyiqa with graceful 32-bit/Lite degradation."""
+
+    def __init__(self, score_fn: Optional[Callable[[Path], Optional[float]]] = None) -> None:
+        self._score_fn = score_fn
+        self._metric = None
+        self._load_attempted = False
+        self._available = False
+
+    def _ensure_loaded(self) -> bool:
+        if self._score_fn is not None:
+            return True
+        if self._load_attempted:
+            return self._available
+        self._load_attempted = True
+
+        # Automatically disable heavy AI scoring on Windows 32-bit Lite Mode
+        if config.IS_32BIT or not config.ENABLE_HEAVY_AI_MODELS:
+            self._available = False
+            return False
+
+        try:
+            import pyiqa  # type: ignore
+            import torch  # type: ignore
+
+            device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+            self._metric = pyiqa.create_metric("musiq", device=device)
+            self._available = True
+        except Exception:
+            self._metric = None
+            self._available = False
+        return self._available
+
+    @property
+    def is_available(self) -> bool:
+        return self._ensure_loaded()
+
+    def score_image(self, image_path: Path) -> Optional[float]:
+        """Return normalized MUSIQ score (0..100) or None if unavailable."""
+        if not self._ensure_loaded():
+            return None
+        try:
+            if self._score_fn is not None:
+                val = self._score_fn(image_path)
+                return max(0.0, min(100.0, float(val))) if val is not None else None
+
+            import torch  # type: ignore
+            from PIL import ImageOps
+
+            with open_pil_image(image_path) as img:
+                img = ImageOps.exif_transpose(img).convert("RGB")
+                img.thumbnail((1024, 1024))
+                arr = np.asarray(img, dtype=np.float32) / 255.0
+            tensor = torch.from_numpy(arr).permute(2, 0, 1).unsqueeze(0)
+            with torch.no_grad():
+                raw = float(self._metric(tensor).item())
+            return max(0.0, min(100.0, raw))
+        except Exception:
+            return None
+
+
+def _compute_face_eye_score_100(record: PhotoRecord) -> float:
+    """Compute MediaPipe face sharpness & eye openness sub-score on a 0..100 scale."""
+    # Base visual sharpness (0..60) from face Laplacian (preferred) or effective sharpness
+    sharp_ref = (
+        record.face_laplacian_var
+        if (record.faces_detected > 0 and record.face_laplacian_var is not None)
+        else record.effective_sharpness
+    )
+    sharp_norm = min(1.0, math.log1p(max(0.0, sharp_ref)) / math.log1p(600.0))
+
+    if record.faces_detected > 0:
+        if record.eye_blink_score is not None:
+            openness = max(0.0, min(1.0, 1.0 - float(record.eye_blink_score)))
+        else:
+            openness = 0.0 if record.eyes_closed else 0.85
+        # Face sharpness (60%) + eye openness (40%) within the 40% MediaPipe component
+        return round((sharp_norm * 60.0) + (openness * 40.0), 2)
+
+    # No faces in scene (landscape/object): combine sharpness + exposure/contrast balance
+    lighting_norm = max(0.0, min(1.0, (record.exposure_score * 0.6) + (record.contrast_score * 0.4)))
+    return round((sharp_norm * 70.0) + (lighting_norm * 30.0), 2)
 
 
 def _read_bgr_image(image_path: Path) -> Optional[np.ndarray]:
@@ -61,8 +145,13 @@ def _compute_exposure_and_contrast(image_path: Path) -> tuple[float, float, floa
     return exposure_score, contrast_score, quick_lap
 
 
-def score_photo_quality(record: PhotoRecord) -> float:
-    """Compute composite quality score for picking the best photo in a set."""
+def score_photo_quality(
+    record: PhotoRecord,
+    musiq_scorer: Optional[MUSIQScorer] = None,
+    cache_manager: Optional["CacheManager"] = None,
+    input_dir: Optional[Path | str] = None,
+) -> float:
+    """Compute Hybrid Best-Shot score (MUSIQ 60% + MediaPipe Face/Eye 40%) with OpenCV 32-bit Lite fallback."""
     exposure, contrast, quick_lap = _compute_exposure_and_contrast(record.path)
     record.exposure_score = exposure
     record.contrast_score = contrast
@@ -72,6 +161,36 @@ def score_photo_quality(record: PhotoRecord) -> float:
         record.laplacian_var = round(quick_lap, 2)
         record.effective_sharpness = round(quick_lap, 2)
 
+    # 1. Try cached MUSIQ score first (skips recomputation across resumes/restarts)
+    musiq_val = record.musiq_score
+    if musiq_val is None and cache_manager is not None and input_dir is not None and record.file_size > 0:
+        cached_m = cache_manager.get_musiq_score(input_dir, record)
+        if cached_m is not None:
+            musiq_val = cached_m
+            record.musiq_score = round(cached_m, 2)
+            record.musiq_cached = True
+
+    # 2. Compute MUSIQ lazily if not cached and heavy AI models are enabled (64-bit)
+    if musiq_val is None and musiq_scorer is not None:
+        computed = musiq_scorer.score_image(record.path)
+        if computed is not None:
+            musiq_val = computed
+            record.musiq_score = round(computed, 2)
+            record.musiq_cached = False
+
+    if musiq_val is not None:
+        # Hybrid AI formula: 60% MUSIQ + 40% MediaPipe Face/Eye score, immediate penalty for closed eyes
+        face_eye_100 = _compute_face_eye_score_100(record)
+        hybrid = (config.MUSIQ_WEIGHT * musiq_val) + (config.MEDIAPIPE_FACE_EYE_WEIGHT * face_eye_100)
+        if record.eyes_closed:
+            hybrid -= config.CLOSED_EYES_PENALTY
+        record.quality_engine = "MUSIQ+MediaPipe"
+        record.quality_score = round(hybrid, 2)
+        if cache_manager is not None and input_dir is not None and not record.musiq_cached:
+            cache_manager.save_musiq_score(input_dir, record)
+        return record.quality_score
+
+    # 3. Graceful Degradation (Windows 32-bit Lite Mode or pyiqa not installed): OpenCV + Exposure/Contrast
     sharpness_val = max(0.0, record.effective_sharpness)
     sharpness_component = math.log1p(sharpness_val) * 18.0
 
@@ -84,7 +203,7 @@ def score_photo_quality(record: PhotoRecord) -> float:
         openness = max(0.0, 1.0 - record.eye_blink_score)
         eye_bonus = openness * 20.0
     if record.eyes_closed:
-        eye_bonus -= 50.0
+        eye_bonus -= config.CLOSED_EYES_PENALTY
 
     lighting_component = (exposure * 15.0) + (contrast * 10.0)
 
@@ -92,6 +211,7 @@ def score_photo_quality(record: PhotoRecord) -> float:
     res_component = min(5.0, math.log1p(max(0.0, megapixels)) * 1.5)
 
     total_score = sharpness_component + face_bonus + eye_bonus + lighting_component + res_component
+    record.quality_engine = "OpenCV-Lite"
     record.quality_score = round(total_score, 2)
     return record.quality_score
 
@@ -106,11 +226,15 @@ def pick_best_in_sets(
     cache_manager: Optional["CacheManager"] = None,
     input_dir: Optional[Path | str] = None,
     on_item_classified: Optional[Callable[[PhotoRecord], None]] = None,
+    musiq_scorer: Optional[MUSIQScorer] = None,
 ) -> tuple[list[PhotoRecord], list[PhotoRecord], list[ComparisonPair]]:
     """Score photos in each set, pick Best Pick vs Review Sets, and build UI comparison pairs."""
     best_picks: list[PhotoRecord] = []
     review_sets: list[PhotoRecord] = []
     comparison_pairs: list[ComparisonPair] = []
+
+    # Lazily instantiate MUSIQ scorer ONLY here (Task 3) so Task 1 / Task 2 never load MUSIQ
+    active_musiq = musiq_scorer if musiq_scorer is not None else (MUSIQScorer() if config.ENABLE_HEAVY_AI_MODELS else None)
 
     total_photos = sum(len(s.photos) for s in sets)
     processed = 0
@@ -128,13 +252,19 @@ def pick_best_in_sets(
                 break
             if cancel_check and cancel_check():
                 break
-            score_photo_quality(record)
+            score_photo_quality(
+                record,
+                musiq_scorer=active_musiq,
+                cache_manager=cache_manager,
+                input_dir=input_dir,
+            )
             processed += 1
             if progress_callback:
+                engine_tag = f" [{record.quality_engine}]" if record.quality_engine else ""
                 progress_callback(
                     processed,
                     max(1, total_photos),
-                    f"Scoring quality ({processed}/{total_photos}): {record.path.name}",
+                    f"Scoring quality{engine_tag} ({processed}/{total_photos}): {record.path.name}",
                 )
 
         if (pause_check and pause_check()) or (cancel_check and cancel_check()):

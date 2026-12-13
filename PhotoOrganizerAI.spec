@@ -74,6 +74,7 @@ for mod in (
     "transformers.models.auto",
     "mediapipe.tasks",
     "pillow_heif",
+    "pyiqa",
 ):
     try:
         hiddenimports += collect_submodules(mod)

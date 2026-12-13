@@ -58,7 +58,10 @@ class PhotoRecord:
     best_in_set_name: str = ""
     similarity_to_best: Optional[float] = None
 
-    # Best-picker quality score
+    # Best-picker quality score (Hybrid MUSIQ 60% + MediaPipe Face/Eye 40% or OpenCV Lite)
+    musiq_score: Optional[float] = None
+    musiq_cached: bool = False
+    quality_engine: str = ""
     quality_score: float = 0.0
     exposure_score: float = 0.0
     contrast_score: float = 0.0

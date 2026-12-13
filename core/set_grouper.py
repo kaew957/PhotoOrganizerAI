@@ -17,6 +17,26 @@ if TYPE_CHECKING:
     from core.cache_manager import CacheManager
 
 
+def _extract_lite_visual_embedding(image_path: Path) -> np.ndarray:
+    """Fast 32-bit / Lite Mode visual descriptor (RGB histograms + 8x8 spatial luma, L2-normalized)."""
+    img = _open_rgb_image(image_path)
+    if img is None:
+        vec = np.zeros(112, dtype=np.float32)
+        vec[0] = 1.0
+        return vec
+    small = img.resize((64, 64), Image.Resampling.BILINEAR)
+    arr = np.asarray(small, dtype=np.float32)
+    hists = []
+    for ch in range(3):
+        h, _ = np.histogram(arr[:, :, ch], bins=16, range=(0.0, 256.0))
+        hists.append(h.astype(np.float32))
+    gray = (0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2])
+    spatial = gray.reshape(8, 8, 8, 8).mean(axis=(1, 3)).ravel() / 255.0
+    vec = np.concatenate(hists + [spatial.astype(np.float32)]).astype(np.float32)
+    norm = float(np.linalg.norm(vec))
+    return (vec / norm).astype(np.float32) if norm > 0 else vec
+
+
 def _open_rgb_image(image_path: Path) -> Optional[Image.Image]:
     """Open an image (including Apple .HEIC/.HEIF) as EXIF-oriented RGB."""
     try:
@@ -262,57 +282,84 @@ class SigLIPSetGrouper:
                     if cancel_check and cancel_check():
                         return None
             else:
-                import torch
+                use_lite_fallback = (config.IS_32BIT or not config.ENABLE_HEAVY_AI_MODELS)
+                if not use_lite_fallback:
+                    try:
+                        import torch
 
-                def _status(msg: str) -> None:
-                    if progress_callback:
-                        progress_callback(done_count, total, msg)
+                        def _status(msg: str) -> None:
+                            if progress_callback:
+                                progress_callback(done_count, total, msg)
 
-                self._load_model(status_callback=_status)
-                batch_sz = self._effective_batch_size()
+                        self._load_model(status_callback=_status)
+                    except Exception:
+                        use_lite_fallback = True
 
-                for start in range(0, len(missing_indices), batch_sz):
-                    if pause_check and pause_check():
-                        return None
-                    if cancel_check and cancel_check():
-                        return None
-
-                    idxs = missing_indices[start : start + batch_sz]
-                    batch_recs = [records[k] for k in idxs]
-                    pil_images: list[Image.Image] = []
-                    for rec in batch_recs:
-                        img = _open_rgb_image(rec.path)
-                        if img is None:
-                            img = Image.new("RGB", (224, 224), color=(0, 0, 0))
-                        pil_images.append(img)
-
-                    inputs = self._processor(images=pil_images, return_tensors="pt")
-                    inputs = {k: v.to(self._device) for k, v in inputs.items()}
-
-                    with torch.no_grad():
-                        features = self._model.get_image_features(**inputs)
-                        if not isinstance(features, torch.Tensor):
-                            if hasattr(features, "image_embeds") and features.image_embeds is not None:
-                                features = features.image_embeds
-                            elif hasattr(features, "pooler_output") and features.pooler_output is not None:
-                                features = features.pooler_output
-                            elif hasattr(features, "last_hidden_state"):
-                                features = features.last_hidden_state.mean(dim=1)
-                        features = torch.nn.functional.normalize(features.float(), p=2, dim=-1)
-                        batch_np = features.cpu().numpy().astype(np.float32)
-
-                    for local_j, rec_idx in enumerate(idxs):
-                        vec = batch_np[local_j]
+                if use_lite_fallback:
+                    lite_model_tag = f"{self.model_name}::lite"
+                    for rec_idx in missing_indices:
+                        if pause_check and pause_check():
+                            return None
+                        if cancel_check and cancel_check():
+                            return None
+                        vec = _extract_lite_visual_embedding(records[rec_idx].path)
                         embeddings_by_idx[rec_idx] = vec
                         if cache_manager is not None and input_dir is not None:
-                            cache_manager.save_embedding(input_dir, records[rec_idx], vec, self.model_name)
+                            cache_manager.save_embedding(input_dir, records[rec_idx], vec, lite_model_tag)
                         done_count += 1
                         if progress_callback:
                             progress_callback(
                                 done_count,
                                 total,
-                                f"Extracting SigLIP embedding ({done_count}/{total}): {records[rec_idx].path.name}",
+                                f"Fast Visual Grouping [Lite] ({done_count}/{total}): {records[rec_idx].path.name}",
                             )
+                else:
+                    import torch
+
+                    batch_sz = self._effective_batch_size()
+
+                    for start in range(0, len(missing_indices), batch_sz):
+                        if pause_check and pause_check():
+                            return None
+                        if cancel_check and cancel_check():
+                            return None
+
+                        idxs = missing_indices[start : start + batch_sz]
+                        batch_recs = [records[k] for k in idxs]
+                        pil_images: list[Image.Image] = []
+                        for rec in batch_recs:
+                            img = _open_rgb_image(rec.path)
+                            if img is None:
+                                img = Image.new("RGB", (224, 224), color=(0, 0, 0))
+                            pil_images.append(img)
+
+                        inputs = self._processor(images=pil_images, return_tensors="pt")
+                        inputs = {k: v.to(self._device) for k, v in inputs.items()}
+
+                        with torch.no_grad():
+                            features = self._model.get_image_features(**inputs)
+                            if not isinstance(features, torch.Tensor):
+                                if hasattr(features, "image_embeds") and features.image_embeds is not None:
+                                    features = features.image_embeds
+                                elif hasattr(features, "pooler_output") and features.pooler_output is not None:
+                                    features = features.pooler_output
+                                elif hasattr(features, "last_hidden_state"):
+                                    features = features.last_hidden_state.mean(dim=1)
+                            features = torch.nn.functional.normalize(features.float(), p=2, dim=-1)
+                            batch_np = features.cpu().numpy().astype(np.float32)
+
+                        for local_j, rec_idx in enumerate(idxs):
+                            vec = batch_np[local_j]
+                            embeddings_by_idx[rec_idx] = vec
+                            if cache_manager is not None and input_dir is not None:
+                                cache_manager.save_embedding(input_dir, records[rec_idx], vec, self.model_name)
+                            done_count += 1
+                            if progress_callback:
+                                progress_callback(
+                                    done_count,
+                                    total,
+                                    f"Extracting SigLIP embedding ({done_count}/{total}): {records[rec_idx].path.name}",
+                                )
 
                     if pause_check and pause_check():
                         return None

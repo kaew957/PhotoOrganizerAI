@@ -172,14 +172,26 @@ class PhotoOrganizerApp(ctk.CTk):
     def _build_top_header_bar(self) -> None:
         header = ctk.CTkFrame(self, fg_color="transparent")
         header.grid(row=0, column=0, sticky="ew", padx=14, pady=(8, 0))
-        header.grid_columnconfigure(0, weight=1)
+        header.grid_columnconfigure(0, weight=0)
+        header.grid_columnconfigure(1, weight=1)
 
         ctk.CTkLabel(
             header,
-            text="PhotoOrganizerAI",
+            text=f"PhotoOrganizerAI v{config.APP_VERSION_NAME}",
             font=ctk.CTkFont(size=18, weight="bold"),
             anchor="w",
-        ).grid(row=0, column=0, sticky="w")
+        ).grid(row=0, column=0, sticky="w", padx=(0, 12))
+
+        edition_color = ("#d97706", "#f59e0b") if config.IS_32BIT else ("#16a34a", "#22c55e")
+        edition_icon = "🪶" if config.IS_32BIT else "⚡"
+        self._arch_badge_label = ctk.CTkLabel(
+            header,
+            text=f"{edition_icon} {config.RUNTIME_EDITION_LABEL}",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color=edition_color,
+            anchor="w",
+        )
+        self._arch_badge_label.grid(row=0, column=1, sticky="w")
 
         self._btn_open_trash = ctk.CTkButton(
             header,
@@ -190,7 +202,7 @@ class PhotoOrganizerApp(ctk.CTk):
             hover_color=("#c2410c", "#9a3412"),
             command=self.open_trash_dialog,
         )
-        self._btn_open_trash.grid(row=0, column=1, sticky="e")
+        self._btn_open_trash.grid(row=0, column=2, sticky="e")
 
     def _refresh_trash_button(self) -> None:
         summary = self._trash_manager.get_trash_summary()
@@ -342,9 +354,14 @@ class PhotoOrganizerApp(ctk.CTk):
         )
         self._chk_task_dup.grid(row=2, column=0, sticky="w", padx=12, pady=(0, 6))
 
+        task3_label = (
+            "3. จัดกลุ่มเซ็ตและเลือกใบที่ดีที่สุด (Fast Visual - 32-bit Lite)"
+            if config.IS_32BIT
+            else "3. จัดกลุ่มเซ็ตและเลือกใบที่ดีที่สุด (SigLIP + MUSIQ)"
+        )
         self._chk_task_group = ctk.CTkCheckBox(
             task_card,
-            text="3. จัดกลุ่มเซ็ตและเลือกใบที่ดีที่สุด (Set & Best Pick - SigLIP)",
+            text=task3_label,
             variable=self._task_group_var,
             font=ctk.CTkFont(size=12),
             command=self._on_task_selection_change,

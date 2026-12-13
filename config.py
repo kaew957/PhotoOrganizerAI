@@ -1,8 +1,19 @@
 """Default configuration for PhotoOrganizerAI."""
 
 import os
+import platform
 import sys
 from pathlib import Path
+
+# Architecture & Edition detection (Windows 64-bit Full AI vs 32-bit Lite Mode)
+ARCH_BITS: str = platform.architecture()[0]  # "64bit" or "32bit"
+IS_32BIT: bool = (ARCH_BITS == "32bit")
+ENABLE_HEAVY_AI_MODELS: bool = not IS_32BIT
+RUNTIME_EDITION_LABEL: str = (
+    "Windows 32-bit Lite Mode (OpenCV Fast)"
+    if IS_32BIT
+    else f"{ARCH_BITS} Full AI Mode (SigLIP + MUSIQ)"
+)
 
 
 def _resolve_frozen_base_dir() -> Path:
@@ -44,8 +55,8 @@ TRASH_DIR = BASE_DIR / "_Trash_30Days"
 TRASH_RETENTION_DAYS = 30
 
 # App version & auto-update sources
-APP_VERSION_NAME = "1.7.3"
-APP_VERSION_CODE = 24
+APP_VERSION_NAME = "1.8.0"
+APP_VERSION_CODE = 25
 UPDATE_GITHUB_RELEASES_URL = "https://api.github.com/repos/kaew957/PhotoOrganizerAI/releases/latest"
 UPDATE_GITHUB_MANIFEST_URL = "https://raw.githubusercontent.com/kaew957/PhotoOrganizerAI/main/update.json"
 UPDATE_REPO_URL = "https://github.com/kaew957/PhotoOrganizerAI/releases"
@@ -94,6 +105,11 @@ OUTPUT_FOLDERS = (
     FOLDER_DUPLICATES,
     FOLDER_BLURRY_OR_CLOSED_EYES,
 )
+
+# Hybrid Best-Shot Selection weights (60% MUSIQ + 40% MediaPipe Face/Eye)
+MUSIQ_WEIGHT = 0.60
+MEDIAPIPE_FACE_EYE_WEIGHT = 0.40
+CLOSED_EYES_PENALTY = 50.0
 
 # File operation mode
 DEFAULT_FILE_MODE = "copy"            # "copy" or "move"

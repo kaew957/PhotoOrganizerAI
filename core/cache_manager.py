@@ -69,6 +69,7 @@ class CacheManager:
                     siglip_embedding BLOB,
                     embedding_dim INTEGER,
                     embedding_model TEXT,
+                    musiq_score REAL,
                     quality_score REAL,
                     exposure_score REAL,
                     contrast_score REAL,
@@ -176,6 +177,13 @@ class CacheManager:
                 ON trash_items (status);
                 """
             )
+            # Safe schema migration for existing cache.db files (v1.8.0: musiq_score)
+            existing_cols = {
+                row[1]
+                for row in cur.execute("PRAGMA table_info(photo_cache)").fetchall()
+            }
+            if "musiq_score" not in existing_cols:
+                cur.execute("ALTER TABLE photo_cache ADD COLUMN musiq_score REAL;")
             self._conn.commit()
 
     def close(self) -> None:
@@ -501,6 +509,10 @@ class CacheManager:
             record.phash = str(row["phash"])
             record.phash_cached = True
 
+        if row.get("musiq_score") is not None:
+            record.musiq_score = float(row["musiq_score"])
+            record.musiq_cached = True
+
         cached_cat = str(row.get("category") or "")
         if cached_cat:
             record.category = cached_cat
@@ -512,8 +524,57 @@ class CacheManager:
             record.reject_reason = str(row["reject_reason"])
         return row
 
+    def get_musiq_score(self, input_dir: Path | str, record: PhotoRecord) -> Optional[float]:
+        """Retrieve a valid cached MUSIQ quality score if file fingerprint matches."""
+        if record.file_size <= 0:
+            return None
+        row = self.get_cached_photo_row(input_dir, record.path, record.file_size, record.mtime_ns)
+        if row is None or row.get("musiq_score") is None:
+            return None
+        return float(row["musiq_score"])
+
+    def save_musiq_score(self, input_dir: Path | str, record: PhotoRecord) -> None:
+        """Immediately persist a computed MUSIQ quality score for a photo."""
+        if record.musiq_score is None:
+            return
+        in_key = normalize_path_key(input_dir)
+        file_key = normalize_path_key(record.path)
+        now = _now_iso()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO photo_cache (
+                    input_dir, file_path, file_size, mtime_ns,
+                    captured_at, timestamp_source, width, height,
+                    musiq_score, quality_score, exposure_score, contrast_score, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(input_dir, file_path) DO UPDATE SET
+                    musiq_score = excluded.musiq_score,
+                    quality_score = excluded.quality_score,
+                    exposure_score = excluded.exposure_score,
+                    contrast_score = excluded.contrast_score,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    in_key,
+                    file_key,
+                    int(record.file_size),
+                    int(record.mtime_ns),
+                    record.captured_at.isoformat(),
+                    record.timestamp_source,
+                    int(record.width),
+                    int(record.height),
+                    float(record.musiq_score),
+                    float(record.quality_score),
+                    float(record.exposure_score),
+                    float(record.contrast_score),
+                    now,
+                ),
+            )
+            self._conn.commit()
+
     def save_final_classification(self, input_dir: Path | str, record: PhotoRecord) -> None:
-        """Persist final quality score, category, and destination path for a photo."""
+        """Persist final quality score, MUSIQ score, category, and destination path for a photo."""
         in_key = normalize_path_key(input_dir)
         file_key = normalize_path_key(record.path)
         now = _now_iso()
@@ -523,7 +584,8 @@ class CacheManager:
             self._conn.execute(
                 """
                 UPDATE photo_cache
-                SET quality_score = ?,
+                SET musiq_score = COALESCE(?, musiq_score),
+                    quality_score = ?,
                     exposure_score = ?,
                     contrast_score = ?,
                     category = ?,
@@ -533,6 +595,7 @@ class CacheManager:
                 WHERE input_dir = ? AND file_path = ?
                 """,
                 (
+                    float(record.musiq_score) if record.musiq_score is not None else None,
                     float(record.quality_score),
                     float(record.exposure_score),
                     float(record.contrast_score),
