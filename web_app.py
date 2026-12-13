@@ -2577,7 +2577,7 @@ MOBILE_HTML = r"""<!doctype html>
     <div class="brand-icon">📸</div>
     <div class="brand-text">
       <div class="brand-title">PhotoOrganizerAI</div>
-      <div class="brand-sub">Windows Edition • v1.7.2</div>
+      <div class="brand-sub">__APP_EDITION__ • v__APP_VERSION__</div>
     </div>
   </div>
   <button class="nav-btn active" data-view="scan" onclick="switchView('scan')"><span class="ico">✨</span><span data-i18n="nav_scan">Scan</span></button>
@@ -2625,7 +2625,7 @@ MOBILE_HTML = r"""<!doctype html>
     <div class="card" id="instPlatformCard" style="margin-bottom:10px;"></div>
   </div>
   <div class="modal-foot">
-    <span style="font-size:0.75rem;color:var(--muted);" id="instFooterVer">v1.7.2 • Universal Multi-Platform</span>
+    <span style="font-size:0.75rem;color:var(--muted);" id="instFooterVer">v__APP_VERSION__ • Universal Multi-Platform</span>
     <button class="btn btn-primary" style="width:auto;padding:9px 18px;" onclick="closeInstallModal()" id="instCloseBtn">Close</button>
   </div>
 </div>
@@ -2639,9 +2639,9 @@ MOBILE_HTML = r"""<!doctype html>
     </div>
     <div class="modal-body" style="display:block;padding:18px;">
       <div style="display:flex;align-items:center;justify-content:center;gap:12px;margin-bottom:14px;background:rgba(34,197,94,0.12);border:1px solid rgba(34,197,94,0.38);border-radius:14px;padding:12px;">
-        <span style="font-size:0.86rem;color:var(--muted);"><span data-i18n="upd_current">Current</span> <strong id="updAlertCurVer" style="color:var(--text);">v1.7.2</strong></span>
+        <span style="font-size:0.86rem;color:var(--muted);"><span data-i18n="upd_current">Current</span> <strong id="updAlertCurVer" style="color:var(--text);">v__APP_VERSION__</strong></span>
         <span style="font-size:1.1rem;color:#22c55e;">→</span>
-        <span style="font-size:0.95rem;color:#22c55e;font-weight:800;" id="updAlertNewVer">v1.7.3</span>
+        <span style="font-size:0.95rem;color:#22c55e;font-weight:800;" id="updAlertNewVer">v__APP_VERSION__</span>
       </div>
       <div style="font-size:0.82rem;color:var(--text-soft);line-height:1.55;background:var(--input-bg);border:1px solid var(--border);border-radius:12px;padding:12px;white-space:pre-line;max-height:200px;overflow:auto;" id="updAlertNotes"></div>
       <div style="font-size:0.76rem;color:var(--muted);margin-top:10px;line-height:1.45;" data-i18n="upd_recommend">
@@ -3861,7 +3861,7 @@ function showUpdateAlertModal(latest, curVer) {
   const curEl = document.getElementById('updAlertCurVer');
   const newEl = document.getElementById('updAlertNewVer');
   const notesEl = document.getElementById('updAlertNotes');
-  if (curEl) curEl.textContent = 'v' + (curVer || '1.7.0');
+  if (curEl) curEl.textContent = 'v' + (curVer || '__APP_VERSION__');
   if (newEl) newEl.textContent = 'v' + latest.version_name;
   if (notesEl) notesEl.textContent = latest.notes || 'มีเวอร์ชันใหม่พร้อมให้ดาวน์โหลดบน GitHub แล้ว';
   const m = document.getElementById('updateAlertModal');
@@ -5514,7 +5514,12 @@ init();
 </script>
 </body>
 </html>
-""".replace("__CATEGORIES_JSON__", json.dumps(CATEGORY_META, ensure_ascii=False))
+""".replace("__CATEGORIES_JSON__", json.dumps(CATEGORY_META, ensure_ascii=False)).replace(
+    "__APP_VERSION__", config.APP_VERSION_NAME
+).replace(
+    "__APP_EDITION__",
+    "Windows 32-bit" if config.IS_32BIT else ("Windows 64-bit" if os.name == "nt" else "Desktop Edition"),
+)
 
 
 _native_dialog_lock = threading.Lock()
@@ -5639,7 +5644,12 @@ def make_handler(state: MobileAppState):
                     self._send_json({"error": "not found"}, status=HTTPStatus.NOT_FOUND)
                 return
             if path == "/api/health":
-                self._send_json({"ok": True, "service": "PhotoOrganizerAI-Mobile"})
+                self._send_json({
+                    "ok": True,
+                    "service": "PhotoOrganizerAI-Mobile",
+                    "version": config.APP_VERSION_NAME,
+                    "arch": "32bit" if config.IS_32BIT else "64bit",
+                })
                 return
             if path == "/api/quick-folders":
                 self._send_json({

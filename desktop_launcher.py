@@ -114,11 +114,16 @@ def _find_chromium_app_browser() -> Optional[Path]:
     return None
 
 
-def _is_photoai_running(port: int) -> bool:
+def _is_photoai_running(port: int, match_arch: bool = False) -> bool:
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=0.6) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-            return bool(data.get("ok")) and "PhotoOrganizerAI" in str(data.get("service", ""))
+            if not (bool(data.get("ok")) and "PhotoOrganizerAI" in str(data.get("service", ""))):
+                return False
+            if match_arch:
+                my_arch = "32bit" if config.IS_32BIT else "64bit"
+                return str(data.get("arch", "")) == my_arch
+            return True
     except Exception:
         return False
 
@@ -318,10 +323,12 @@ def main() -> None:
     if sys.stderr is None:
         sys.stderr = open(os.devnull, "w", encoding="utf-8")
 
-    # If PhotoOrganizerAI is already running on default port, simply open a window to it
-    if _is_photoai_running(8080):
-        _launch_app_window("http://127.0.0.1:8080")
-        return
+    # If the SAME architecture edition is already running on 8080-8085, reopen its window;
+    # if the OTHER edition (e.g. 64-bit vs 32-bit) is on 8080, run side-by-side on the next free port!
+    for existing_port in range(8080, 8086):
+        if _is_photoai_running(existing_port, match_arch=True):
+            _launch_app_window(f"http://127.0.0.1:{existing_port}")
+            return
 
     port = _pick_free_port(8080, 8099)
     server, state = web_app.create_server(host="0.0.0.0", port=port)
