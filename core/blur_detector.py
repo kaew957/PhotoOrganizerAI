@@ -10,6 +10,7 @@ import cv2
 import numpy as np
 
 import config
+from core.image_loader import load_cv2_bgr
 from core.models import PhotoRecord
 
 if TYPE_CHECKING:
@@ -21,14 +22,8 @@ _RIGHT_EYE_IDX = (362, 385, 387, 263, 373, 380)
 
 
 def _read_bgr_image(image_path: Path) -> Optional[np.ndarray]:
-    """Read an image via NumPy + imdecode so non-ASCII Windows paths work reliably."""
-    try:
-        data = np.fromfile(str(image_path), dtype=np.uint8)
-        if data.size == 0:
-            return None
-        return cv2.imdecode(data, cv2.IMREAD_COLOR)
-    except Exception:
-        return None
+    """Read an image via OpenCV/PIL (Unicode-safe and supports Apple .HEIC/.HEIF)."""
+    return load_cv2_bgr(image_path)
 
 
 def _resize_for_analysis(image: np.ndarray, max_dim: int = 1280) -> np.ndarray:

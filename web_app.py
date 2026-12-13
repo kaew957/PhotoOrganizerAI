@@ -13,6 +13,7 @@ import io
 import json
 import mimetypes
 import os
+import queue
 import re
 import secrets
 import shutil
@@ -38,6 +39,7 @@ from PIL import Image, ImageOps
 
 import config
 from core.cache_manager import CacheManager, normalize_path_key
+from core.image_loader import LIVE_PHOTO_VIDEO_EXTENSIONS, open_pil_image
 from core.models import PhotoRecord, PipelineResult, TaskSelection
 from core.pipeline import PhotoPipeline
 from core.set_grouper import SigLIPSetGrouper
@@ -490,6 +492,12 @@ class MobileAppState:
         # Small LRU JPEG thumbnail cache
         self._thumb_cache: OrderedDict[tuple[str, int, int], bytes] = OrderedDict()
         self._thumb_cache_max = 180
+        self._browsed_dirs: set[str] = set()
+        self.sync_ver: int = 0
+        self.gallery_ver: int = 0
+        self.trash_ver: int = 0
+        self._sse_lock = threading.Lock()
+        self._sse_clients: list[queue.Queue] = []
         self.lan_enabled = False
         self.lan_pin = f"{secrets.randbelow(900000) + 100000}"
         self.port = 8080
@@ -510,6 +518,121 @@ class MobileAppState:
         self.update_last_message: str = f"พร้อมตรวจสอบอัปเดตอัตโนมัติ (เวอร์ชันปัจจุบัน v{config.APP_VERSION_NAME})"
         self.update_last_checked: float = 0.0
         self._geo_cache: Optional[dict[str, Any]] = None
+
+    def register_browsed_dir(self, dir_path: Path | str) -> None:
+        try:
+            resolved = str(Path(dir_path).resolve())
+            with self.lock:
+                self._browsed_dirs.add(resolved)
+                if len(self._browsed_dirs) > 64:
+                    self._browsed_dirs.pop()
+        except Exception:
+            pass
+
+    def _allowed_media_roots(self) -> list[Path]:
+        roots: list[Path] = []
+        candidates: list[Path | str] = [
+            self.trash_manager.trash_dir,
+            config.TRASH_DIR,
+            _external_import_root(),
+        ]
+        if self.current_input_dir:
+            candidates.append(self.current_input_dir)
+        if self.current_output_dir:
+            candidates.append(self.current_output_dir)
+        for bd in list(self._browsed_dirs):
+            candidates.append(bd)
+        for sd in list(self.session_imported_paths):
+            candidates.append(sd)
+        try:
+            for sess in self.cache_manager.list_scan_sessions(limit=25):
+                if sess.get("input_folder"):
+                    candidates.append(sess["input_folder"])
+                if sess.get("output_folder"):
+                    candidates.append(sess["output_folder"])
+        except Exception:
+            pass
+        for extra in (
+            Path("/storage/emulated/0"),
+            Path("/sdcard"),
+            Path.home() / "Pictures",
+            Path.home() / "Downloads",
+            Path.home() / "Documents",
+            Path.home() / "Desktop",
+            Path.home() / "OneDrive",
+        ):
+            if extra.is_dir():
+                candidates.append(extra)
+        seen: set[str] = set()
+        for c in candidates:
+            try:
+                rp = Path(c).resolve()
+                key = os.path.normcase(str(rp))
+                if key not in seen:
+                    seen.add(key)
+                    roots.append(rp)
+            except Exception:
+                pass
+        return roots
+
+    def is_allowed_media_path(self, file_path: str, allow_video: bool = False) -> Optional[Path]:
+        """Validate path is an existing supported media file inside allowed directories (blocks path traversal)."""
+        if not file_path or "\x00" in file_path:
+            return None
+        try:
+            p = Path(file_path).resolve()
+        except Exception:
+            return None
+        if not p.is_file():
+            return None
+        allowed_exts = (
+            set(config.SUPPORTED_EXTENSIONS) | set(LIVE_PHOTO_VIDEO_EXTENSIONS)
+            if allow_video
+            else set(config.SUPPORTED_EXTENSIONS)
+        )
+        if p.suffix.lower() not in allowed_exts:
+            return None
+        # Explicitly deny sensitive dot-directories (.ssh, .gemini, etc.) unless it is the exact trash/input dir
+        p_parts_lower = {part.lower() for part in p.parts}
+        forbidden_parts = {".ssh", ".gnupg", ".aws", ".kube", "etc", "proc", "sys"}
+        if p_parts_lower & forbidden_parts:
+            return None
+        p_norm = os.path.normcase(str(p))
+        for root in self._allowed_media_roots():
+            r_norm = os.path.normcase(str(root))
+            if p_norm == r_norm or p_norm.startswith(r_norm + os.sep):
+                return p
+        return None
+
+    def broadcast_sync(self, event_type: str = "sync", kind: str = "all", message: str = "") -> None:
+        """Increment sync counters and push an instant SSE event to all connected browsers."""
+        with self.lock:
+            self.sync_ver += 1
+            if kind in ("all", "gallery", "selection"):
+                self.gallery_ver += 1
+            if kind in ("all", "trash"):
+                self.trash_ver += 1
+            payload = {
+                "event": event_type,
+                "kind": kind,
+                "sync_ver": self.sync_ver,
+                "gallery_ver": self.gallery_ver,
+                "trash_ver": self.trash_ver,
+                "message": message,
+                "ts": time.time(),
+            }
+        with self._sse_lock:
+            dead: list[queue.Queue] = []
+            for q in self._sse_clients:
+                try:
+                    q.put_nowait((event_type, payload))
+                except queue.Full:
+                    dead.append(q)
+            for q in dead:
+                try:
+                    self._sse_clients.remove(q)
+                except ValueError:
+                    pass
 
     def get_geo_language(self) -> dict[str, Any]:
         with self.lock:
@@ -857,6 +980,9 @@ class MobileAppState:
                 "is_desktop": self.is_desktop,
                 "platform": sys.platform,
                 "external_import_ver": self.external_import_ver,
+                "sync_ver": self.sync_ver,
+                "gallery_ver": self.gallery_ver,
+                "trash_ver": self.trash_ver,
                 "last_imported_path": self.last_imported_path,
                 "last_imported_label": self.last_imported_label,
                 "trash_summary": {
@@ -1173,7 +1299,9 @@ class MobileAppState:
                 self.checked_keys[category].update(k for k in keys if k in valid)
             else:
                 self.checked_keys[category].difference_update(keys)
-            return self.get_gallery_payload(category)
+            payload = self.get_gallery_payload(category)
+        self.broadcast_sync("selection", "selection")
+        return payload
 
     def select_all_category(self, category: str, select: bool) -> dict[str, Any]:
         with self.lock:
@@ -1183,7 +1311,9 @@ class MobileAppState:
                 self.checked_keys[category] = set(self.gallery_items[category].keys())
             else:
                 self.checked_keys[category].clear()
-            return self.get_gallery_payload(category)
+            payload = self.get_gallery_payload(category)
+        self.broadcast_sync("selection", "selection")
+        return payload
 
     def perform_gallery_action(self, category: str, action: str) -> dict[str, Any]:
         with self.lock:
@@ -1231,13 +1361,16 @@ class MobileAppState:
                         self.checked_keys[c_key].discard(k)
 
             verb = "ย้ายลงถังขยะ 30 วัน" if action == "trash" else "ลบถาวร"
-            return {
+            msg = f"{verb}สำเร็จ {res.succeeded_count} ไฟล์ ({format_bytes(res.bytes_affected)})"
+            out = {
                 "ok": True,
                 "succeeded": res.succeeded_count,
                 "bytes_fmt": format_bytes(res.bytes_affected),
                 "errors": res.errors,
-                "message": f"{verb}สำเร็จ {res.succeeded_count} ไฟล์ ({format_bytes(res.bytes_affected)})",
+                "message": msg,
             }
+        self.broadcast_sync("gallery_action", "all", msg)
+        return out
 
     def finalize_output_to_source(self) -> dict[str, Any]:
         """Return remaining moved photos back to source folder and delete redundant Output copies."""
@@ -1473,29 +1606,30 @@ class MobileAppState:
             }
 
     def get_thumbnail_bytes(self, file_path: str, size: int = 320) -> Optional[bytes]:
-        p = Path(file_path)
-        if not p.is_file():
+        p = self.is_allowed_media_path(file_path, allow_video=False)
+        if p is None:
             return None
         try:
             st = p.stat()
         except OSError:
             return None
-        cache_key = (str(p.resolve()), int(st.st_mtime_ns), size)
+        cache_key = (str(p), int(st.st_mtime_ns), size)
         with self.lock:
             cached = self._thumb_cache.get(cache_key)
             if cached is not None:
                 self._thumb_cache.move_to_end(cache_key)
                 return cached
         try:
-            with Image.open(p) as img:
+            with open_pil_image(p) as img:
                 try:
-                    img.draft("RGB", (size, size))
+                    img.draft("RGB", (size * 2, size * 2))
                 except Exception:
                     pass
-                img = ImageOps.exif_transpose(img).convert("RGB")
+                # Downscale BEFORE exif_transpose to avoid allocating 100+ MB buffers on 48MP photos
                 img.thumbnail((size, size), Image.Resampling.BILINEAR)
+                img = ImageOps.exif_transpose(img).convert("RGB")
                 buf = io.BytesIO()
-                img.save(buf, format="JPEG", quality=82)
+                img.save(buf, format="JPEG", quality=82, optimize=True)
                 data = buf.getvalue()
         except Exception:
             return None
@@ -2357,8 +2491,8 @@ MOBILE_HTML = r"""<!doctype html>
         <button class="btn btn-soft" style="padding:10px;font-size:0.78rem;" id="btnBtServer" onclick="toggleBtServer()">📡 แชร์ BT Direct: ปิด</button>
       </div>
       <div style="font-size:0.73rem;color:var(--muted);margin-top:8px;line-height:1.45;">
-        • <strong>Android / Tablet / PC / Mac:</strong> ส่งรูปผ่าน Bluetooth Share หรือ Quick Share แล้วกดสแกนโฟลเดอร์รับด้านล่าง หรือดึงตรงผ่าน BT Direct (ไม่ต้องใช้ Wi-Fi)<br>
-        • <strong>iPhone / iPad:</strong> iOS ไม่อนุญาตส่งไฟล์ผ่าน Bluetooth OPP แนะนำให้สแกน <strong>QR Code ผ่าน Wi-Fi / Hotspot</strong> ด้านบนแทน (เร็วกว่า Bluetooth 20 เท่า)
+        • <strong>Bluetooth (จับคู่และส่งต่อพิกัด Wi-Fi เท่านั้น):</strong> ใช้ Bluetooth ค้นหา/จับคู่อุปกรณ์และรับลิงก์ Wi-Fi อัตโนมัติ (Handover) แล้วถ่ายโอนไฟล์รูปทั้งหมดผ่าน <strong>Wi-Fi Local HTTP</strong> เพื่อความเร็วและความเสถียรสูงสุด<br>
+        • <strong>iPhone / iPad:</strong> สแกน <strong>QR Code ผ่าน Wi-Fi / Hotspot</strong> ด้านบนเพื่อเชื่อมต่อและคัดแยกรูปความเร็วสูงทันที
       </div>
 
       <div id="btRecvSection" style="margin-top:12px;">
@@ -2694,6 +2828,10 @@ let pollInFlight = false;
 let bulkOpActive = false;
 let lastBulkDoneId = -1;
 let lastExtImportVer = -1;
+let lastSyncVer = -1;
+let trashAllItems = [];
+let trashVisibleLimit = 60;
+let syncEventSource = null;
 let folderResumeInfo = null;
 let latestSessionInfo = null;
 let loadedSessionId = null;
@@ -2863,9 +3001,38 @@ async function init() {
   loadExternalDrives();
   await checkFolderResume();
   pollStatus();
-  setInterval(pollStatus, 1200);
+  setInterval(pollStatus, 2500);
+  connectSyncEvents();
   setTimeout(autoCheckUpdatesOnLaunch, 2200);
   setTimeout(detectAndPromptGeoLanguage, 900);
+}
+
+function connectSyncEvents() {
+  if (typeof EventSource === 'undefined') return;
+  try {
+    if (syncEventSource) syncEventSource.close();
+    const es = new EventSource(withPin('/api/events'));
+    syncEventSource = es;
+    const onSync = (ev) => {
+      try {
+        const d = JSON.parse(ev.data || '{}');
+        if (d.sync_ver != null) lastSyncVer = Math.max(lastSyncVer, d.sync_ver);
+        if (d.message && d.event === 'gallery_action') toast('🔄 ' + d.message);
+      } catch (_) {}
+      if (currentView === 'gallery') loadGallery();
+      if (currentView === 'trash') loadTrash();
+      pollStatus();
+    };
+    es.addEventListener('gallery_action', onSync);
+    es.addEventListener('trash_update', onSync);
+    es.addEventListener('selection', () => { if (currentView === 'gallery') loadGallery(); });
+    es.addEventListener('sync', onSync);
+    es.onerror = () => {
+      try { es.close(); } catch (_) {}
+      syncEventSource = null;
+      setTimeout(connectSyncEvents, 4000);
+    };
+  } catch (_) {}
 }
 
 function clearActiveFolderChips() {
@@ -4455,6 +4622,17 @@ async function pollStatus() {
     document.getElementById('btnRescan').disabled = isActive;
     document.getElementById('btnClearCache').disabled = isActive;
 
+    // Real-time multi-device sync fallback via sync_ver counter
+    if (s.sync_ver != null) {
+      if (lastSyncVer === -1) {
+        lastSyncVer = s.sync_ver;
+      } else if (s.sync_ver !== lastSyncVer) {
+        lastSyncVer = s.sync_ver;
+        if (currentView === 'gallery') loadGallery();
+        if (currentView === 'trash') loadTrash();
+      }
+    }
+
     const badge = document.getElementById('trashNavBadge');
     const tc = s.trash_summary ? s.trash_summary.item_count : 0;
     badge.textContent = tc;
@@ -4682,7 +4860,7 @@ async function loadGallery() {
       ? it.recommend_note
       : `คม ${it.sharpness}`;
     card.innerHTML = `
-      <img loading="lazy" src="${thumbUrl}" alt="">
+      <img loading="lazy" decoding="async" src="${thumbUrl}" alt="">
       <div class="pcard-chk">${it.checked ? '✓' : ''}</div>
       ${badgeHtml}
       <div class="pcard-meta">${it.filename} • ${metaExtra}</div>
@@ -4981,14 +5159,14 @@ function runIosDeleteShortcut(testOneOnly = false) {
   if (delBoth) {
     const totalBatches = Math.ceil(iosDeleteStems.length / IOS_DELETE_BATCH_SIZE);
     const okMsg = totalBatches > 1
-      ? `คุณเลือก "ลบทั้ง 2 ฝั่ง" แต่มีหลายชุด (${totalBatches} ชุด) — หากลบสำเนาบน Android ตอนนี้ ชุดที่เหลือจะหายจากรายการ\n\nยืนยันลบสำเนาบน Android ทั้งหมดพร้อมสั่งลบชุดนี้ใน iPhone หรือไม่?`
-      : `ยืนยันลบทั้ง 2 ฝั่ง (ลบสำเนาบน Android + เปิดคำสั่งลัดลบ ${batch.length} รูปใน iPhone)?`;
+      ? `คุณเลือก "ลบทั้ง 2 ฝั่ง" แต่มีหลายชุด (${totalBatches} ชุด) — สำเนาบนเครื่องหลักจะถูกย้ายเข้าถังขยะ 30 วัน (_Trash_30Days) และชุดที่เหลือจะหายจากรายการ\n\nยืนยันย้ายสำเนาเข้าถังขยะ 30 วันพร้อมสั่งลบชุดนี้ใน iPhone หรือไม่?`
+      : `ยืนยันซิงก์ลบ 2 ฝั่ง (ย้ายสำเนาบนเครื่องหลักเข้าถังขยะ 30 วัน _Trash_30Days + เปิดคำสั่งลัดลบ ${batch.length} รูปใน iPhone)?`;
     if (!confirm(okMsg)) return;
     const hdrs = {'Content-Type':'application/json'};
     if (savedPin) hdrs['X-App-Pin'] = savedPin;
     fetch('/api/gallery/action', {
       method: 'POST', headers: hdrs, keepalive: true,
-      body: JSON.stringify({category: activeCat, action: 'delete'})
+      body: JSON.stringify({category: activeCat, action: 'trash'})
     }).then(() => { loadGallery(); pollStatus(); }).catch(() => {});
     setTimeout(() => { closeIosDeleteModal(); loadGallery(); pollStatus(); }, 900);
   }
@@ -5008,12 +5186,12 @@ function runIosDeleteShortcut(testOneOnly = false) {
 }
 
 async function deleteAndroidCopiesToo() {
-  if (!confirm('ยืนยันลบไฟล์สำเนาที่อัปโหลดมาบนเครื่อง Android ด้วยหรือไม่?')) return;
+  if (!confirm('ยืนยันย้ายไฟล์สำเนาที่อัปโหลดมาบนเครื่องหลักเข้าถังขยะ 30 วัน (_Trash_30Days) หรือไม่?')) return;
   const r = await api('/api/gallery/action', {
     method: 'POST', headers: {'Content-Type':'application/json'},
-    body: JSON.stringify({category: activeCat, action: 'delete'})
+    body: JSON.stringify({category: activeCat, action: 'trash'})
   });
-  toast(r.message || 'ลบสำเนาบน Android แล้ว');
+  toast(r.message || 'ย้ายสำเนาเข้าถังขยะ 30 วันแล้ว');
   closeIosDeleteModal();
   loadGallery();
   pollStatus();
@@ -5025,7 +5203,11 @@ function openZoom(idx) {
   renderZoom();
   document.getElementById('zoomModal').classList.add('open');
 }
-function closeZoom() { document.getElementById('zoomModal').classList.remove('open'); }
+function closeZoom() {
+  document.getElementById('zoomModal').classList.remove('open');
+  const zi = document.getElementById('zoomImg');
+  if (zi) zi.src = '';
+}
 function stepZoom(delta) {
   if (!galItems.length) return;
   zoomIndex = (zoomIndex + delta + galItems.length) % galItems.length;
@@ -5055,23 +5237,30 @@ async function toggleZoomCheck() {
   if (galItems[zoomIndex]) renderZoom();
 }
 
-async function loadTrash() {
+async function loadTrash(resetLimit = false) {
+  if (resetLimit) trashVisibleLimit = 60;
   const data = await api('/api/trash');
   const s = data.summary;
   document.getElementById('trashSummaryTxt').textContent =
     s.item_count ? `${s.item_count} ไฟล์ (${s.total_bytes_fmt}) • เหลืออย่างน้อย ${s.min_days_remaining} วัน` : 'ถังขยะว่างเปล่า';
   document.getElementById('btnEmptyTrash').disabled = !s.item_count;
+  trashAllItems = data.items || [];
+  renderTrashList();
+}
+
+function renderTrashList() {
   const wrap = document.getElementById('trashList');
-  if (!data.items.length) {
+  if (!trashAllItems.length) {
     wrap.innerHTML = `<div class="empty">${tr('trash_empty_list')}</div>`;
     return;
   }
   wrap.innerHTML = '';
-  data.items.forEach(it => {
+  const visible = trashAllItems.slice(0, trashVisibleLimit);
+  visible.forEach(it => {
     const row = document.createElement('div');
     row.className = 'list-row';
     row.innerHTML = `
-      <img class="list-thumb" src="${withPin('/api/thumb?size=160&path=' + encodeURIComponent(it.trash_path))}" alt="">
+      <img class="list-thumb" loading="lazy" decoding="async" src="${withPin('/api/thumb?size=160&path=' + encodeURIComponent(it.trash_path))}" alt="">
       <div class="list-body">
         <div class="list-title">${it.filename}</div>
         <div class="list-sub">${it.file_size_fmt} • เหลือ ${it.days_remaining} วัน</div>
@@ -5081,6 +5270,14 @@ async function loadTrash() {
     `;
     wrap.appendChild(row);
   });
+  if (trashAllItems.length > visible.length) {
+    const moreBtn = document.createElement('button');
+    moreBtn.className = 'btn btn-soft';
+    moreBtn.style.cssText = 'width:100%;margin-top:8px;padding:10px;';
+    moreBtn.textContent = `โหลดเพิ่ม (${visible.length} / ${trashAllItems.length} ไฟล์)`;
+    moreBtn.onclick = () => { trashVisibleLimit += 60; renderTrashList(); };
+    wrap.appendChild(moreBtn);
+  }
 }
 
 async function restoreTrash(id) {
@@ -5483,6 +5680,7 @@ def make_handler(state: MobileAppState):
                     p = Path("/storage/emulated/0") if Path("/storage/emulated/0").exists() else Path.home()
                 subdirs = []
                 sample_photos: list[dict[str, str]] = []
+                state.register_browsed_dir(p)
                 photo_count = 0
                 other_files_count = 0
                 try:
@@ -5538,9 +5736,43 @@ def make_handler(state: MobileAppState):
                 cat = qs.get("category", ["ALL"])[0]
                 self._send_json(state.get_history_payload(query=q, session_id=sid, category=cat))
                 return
+            if path == "/api/events":
+                q: queue.Queue = queue.Queue(maxsize=32)
+                with state._sse_lock:
+                    state._sse_clients.append(q)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Connection", "keep-alive")
+                self.end_headers()
+                try:
+                    hello = json.dumps({"ok": True, "sync_ver": state.sync_ver}, ensure_ascii=False)
+                    self.wfile.write(f"event: connected\ndata: {hello}\n\n".encode("utf-8"))
+                    self.wfile.flush()
+                    while True:
+                        try:
+                            ev_type, ev_payload = q.get(timeout=15)
+                            raw_ev = json.dumps(ev_payload, ensure_ascii=False)
+                            self.wfile.write(f"event: {ev_type}\ndata: {raw_ev}\n\n".encode("utf-8"))
+                            self.wfile.flush()
+                        except queue.Empty:
+                            self.wfile.write(b": keepalive\n\n")
+                            self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    pass
+                finally:
+                    with state._sse_lock:
+                        try:
+                            state._sse_clients.remove(q)
+                        except ValueError:
+                            pass
+                return
             if path == "/api/thumb":
                 fp = unquote(qs.get("path", [""])[0])
                 size = max(80, min(1600, int(qs.get("size", ["320"])[0])))
+                if state.is_allowed_media_path(fp, allow_video=False) is None:
+                    self._send_json({"error": "forbidden or not found"}, status=HTTPStatus.FORBIDDEN if Path(fp).is_file() else HTTPStatus.NOT_FOUND)
+                    return
                 data = state.get_thumbnail_bytes(fp, size=size)
                 if data is None:
                     self._send_json({"error": "not found"}, status=HTTPStatus.NOT_FOUND)
@@ -5549,18 +5781,23 @@ def make_handler(state: MobileAppState):
                 return
             if path == "/api/download":
                 fp = unquote(qs.get("path", [""])[0])
-                p = Path(fp)
-                if not p.is_file():
-                    self._send_json({"error": "not found"}, status=HTTPStatus.NOT_FOUND)
+                p = state.is_allowed_media_path(fp, allow_video=True)
+                if p is None:
+                    self._send_json({"error": "forbidden or not found"}, status=HTTPStatus.FORBIDDEN if Path(fp).is_file() else HTTPStatus.NOT_FOUND)
                     return
                 ctype = mimetypes.guess_type(str(p))[0] or "application/octet-stream"
-                data = p.read_bytes()
+                file_len = p.stat().st_size
                 self.send_response(200)
                 self.send_header("Content-Type", ctype)
                 self.send_header("Content-Disposition", f'attachment; filename="{p.name}"')
-                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Content-Length", str(file_len))
                 self.end_headers()
-                self.wfile.write(data)
+                with p.open("rb") as fh:
+                    while True:
+                        chunk = fh.read(65536)
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
                 return
             if path == "/api/download-apk":
                 apk_candidates = [
@@ -5730,18 +5967,22 @@ def make_handler(state: MobileAppState):
             if path == "/api/trash/restore":
                 ids = [int(x) for x in body.get("trash_ids", [])]
                 res = state.trash_manager.restore_items(ids)
+                msg = f"กู้คืนสำเร็จ {res.succeeded_count} ไฟล์"
+                state.broadcast_sync("trash_update", "all", msg)
                 self._send_json({
                     "ok": True,
                     "succeeded": res.succeeded_count,
-                    "message": f"กู้คืนสำเร็จ {res.succeeded_count} ไฟล์",
+                    "message": msg,
                 })
                 return
             if path == "/api/trash/empty":
                 res = state.trash_manager.empty_trash()
+                msg = f"ล้างถังขยะแล้ว {res.succeeded_count} ไฟล์ ({format_bytes(res.bytes_affected)})"
+                state.broadcast_sync("trash_update", "all", msg)
                 self._send_json({
                     "ok": True,
                     "succeeded": res.succeeded_count,
-                    "message": f"ล้างถังขยะแล้ว {res.succeeded_count} ไฟล์ ({format_bytes(res.bytes_affected)})",
+                    "message": msg,
                 })
                 return
             if path == "/api/native/pick-folder":

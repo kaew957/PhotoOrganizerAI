@@ -142,6 +142,36 @@ public class PhotoEngine {
     // automatically cleared whenever MainActivity opens fresh (past scans remain in History!).
     private static final Set<String> sessionImportedPaths = Collections.synchronizedSet(new HashSet<String>());
     private static final java.util.concurrent.atomic.AtomicLong externalImportVersion = new java.util.concurrent.atomic.AtomicLong(0);
+    private static final java.util.concurrent.atomic.AtomicLong syncVersion = new java.util.concurrent.atomic.AtomicLong(0);
+
+    public static long bumpSyncVersion() {
+        return syncVersion.incrementAndGet();
+    }
+
+    public static long getSyncVersion() {
+        return syncVersion.get();
+    }
+
+    public boolean isAllowedMediaPath(String filePath, boolean allowVideo) {
+        if (filePath == null || filePath.trim().isEmpty() || filePath.indexOf('\0') >= 0) return false;
+        try {
+            File f = new File(filePath).getCanonicalFile();
+            if (!f.isFile()) return false;
+            String lower = f.getName().toLowerCase(Locale.US);
+            boolean okExt = isSupportedImage(f) || (allowVideo && (lower.endsWith(".mov") || lower.endsWith(".mp4")));
+            if (!okExt) return false;
+            String canonical = f.getAbsolutePath();
+            // Block app-private / system directories (e.g. /data/data, /etc, /proc, /.ssh)
+            if (canonical.startsWith("/data/") || canonical.startsWith("/etc/") || canonical.startsWith("/proc/")
+                || canonical.startsWith("/sys/") || canonical.contains("/.ssh/")) {
+                return false;
+            }
+            return canonical.startsWith("/storage/") || canonical.startsWith("/sdcard/")
+                || (trashDir != null && canonical.startsWith(trashDir.getCanonicalPath()));
+        } catch (Exception e) {
+            return false;
+        }
+    }
     private static volatile String lastImportedPath = "";
     private static volatile String lastImportedLabel = "";
 
@@ -876,6 +906,7 @@ public class PhotoEngine {
             bulk.put("done_message", bulkDoneMessage);
             out.put("bulk_op", bulk);
             out.put("external_import_ver", externalImportVersion.get());
+            out.put("sync_ver", syncVersion.get());
             out.put("last_imported_path", lastImportedPath);
             out.put("last_imported_label", lastImportedLabel);
 
@@ -2176,6 +2207,7 @@ public class PhotoEngine {
                         cntSet = galleryItems.get(CAT_SET).size();
                         cntBest = galleryItems.get(CAT_BEST).size();
                     }
+                    syncVersion.incrementAndGet();
                     chunkRemovedKeys.clear();
                     chunkDbPaths.clear();
                     chunkTrash.clear();

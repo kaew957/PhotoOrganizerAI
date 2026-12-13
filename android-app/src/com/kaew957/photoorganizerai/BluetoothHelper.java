@@ -26,10 +26,11 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * Native Bluetooth manager supporting:
+ * Native Bluetooth manager strictly restricted to Device Discovery, Pairing & Wi-Fi Handover:
  * 1. Listing paired devices (other Android phones, Tablets, Windows PC, Mac, etc.)
- * 2. Detecting standard OS Bluetooth OPP received folders (from PC, Mac, Android, Tablet)
- * 3. Direct Bluetooth RFCOMM photo server & client for phone-to-phone/tablet photo pull without Wi-Fi
+ * 2. Detecting standard OS Bluetooth/Quick Share received folders
+ * 3. Lightweight Bluetooth RFCOMM Handshake (GET_WIFI_INFO) that exchanges only the local Wi-Fi
+ *    HTTP endpoint URL — actual photo transfer always occurs over high-speed Wi-Fi HTTP.
  */
 public class BluetoothHelper {
 
@@ -124,17 +125,18 @@ public class BluetoothHelper {
     }
 
     /**
-     * Start Bluetooth RFCOMM server so another phone/tablet running PhotoOrganizerAI
-     * can pull photos directly from this device over Bluetooth (no Wi-Fi needed).
+     * Start lightweight Bluetooth RFCOMM Handshake server.
+     * Bluetooth is strictly used for discovery/pairing handover (sharing Wi-Fi HTTP URL);
+     * raw photo files are NEVER transferred over Bluetooth RFCOMM.
      */
     @SuppressLint("MissingPermission")
-    public synchronized JSONObject toggleBtServer(boolean enable, final String shareFolder) throws Exception {
+    public synchronized JSONObject toggleBtServer(boolean enable, final String wifiUrlHint) throws Exception {
         JSONObject resp = new JSONObject();
         if (!enable) {
             stopServer();
             resp.put("ok", true);
             resp.put("server_running", false);
-            resp.put("message", "ปิดโหมดส่ง/รับ Bluetooth Direct แล้ว");
+            resp.put("message", "ปิดโหมดจับคู่ Bluetooth Handover แล้ว");
             return resp;
         }
         BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
@@ -147,17 +149,23 @@ public class BluetoothHelper {
         try {
             serverSocket = adapter.listenUsingRfcommWithServiceRecord(SERVICE_NAME, APP_UUID);
             serverRunning = true;
-            final String folderToServe = (shareFolder != null && !shareFolder.trim().isEmpty() && new File(shareFolder).isDirectory())
-                ? shareFolder.trim()
-                : new File(Environment.getExternalStorageDirectory(), "DCIM/Camera").getAbsolutePath();
+            final String advertisedWifiUrl = (wifiUrlHint != null) ? wifiUrlHint.trim() : "";
+            String tmpName = "Android";
+            try { if (adapter.getName() != null) tmpName = adapter.getName(); } catch (SecurityException ignored) {}
+            final String localDevName = tmpName;
 
             serverThread = new Thread(new Runnable() {
                 @Override
                 public void run() {
                     while (serverRunning && serverSocket != null) {
                         try {
-                            BluetoothSocket sock = serverSocket.accept();
-                            handleIncomingBtClient(sock, folderToServe);
+                            final BluetoothSocket sock = serverSocket.accept();
+                            new Thread(new Runnable() {
+                                @Override
+                                public void run() {
+                                    handleIncomingBtHandshake(sock, advertisedWifiUrl, localDevName);
+                                }
+                            }, "PhotoAI_BT_Handshake").start();
                         } catch (IOException e) {
                             break;
                         }
@@ -168,13 +176,14 @@ public class BluetoothHelper {
             serverThread.start();
             resp.put("ok", true);
             resp.put("server_running", true);
-            resp.put("message", "เปิดรับเชื่อมต่อ Bluetooth Direct แล้ว (แชร์โฟลเดอร์: " + new File(folderToServe).getName() + ")");
+            resp.put("mode", "wifi_handover");
+            resp.put("message", "เปิดโหมดจับคู่ Bluetooth → ส่งต่อ Wi-Fi HTTP แล้ว (ถ่ายโอนรูปผ่าน Wi-Fi เท่านั้น)");
         } catch (SecurityException se) {
             resp.put("ok", false);
             resp.put("message", "ยังไม่ได้รับสิทธิ์ Bluetooth Connect กรุณากดอนุญาตสิทธิ์ก่อน");
         } catch (IOException ioe) {
             resp.put("ok", false);
-            resp.put("message", "เปิด Bluetooth Server ไม่สำเร็จ: " + ioe.getMessage());
+            resp.put("message", "เปิด Bluetooth Handover ไม่สำเร็จ: " + ioe.getMessage());
         }
         return resp;
     }
@@ -189,43 +198,34 @@ public class BluetoothHelper {
         } catch (IOException ignored) {}
     }
 
-    private void handleIncomingBtClient(BluetoothSocket sock, String shareFolder) {
+    private void handleIncomingBtHandshake(BluetoothSocket sock, String wifiUrl, String localName) {
         try (BluetoothSocket s = sock;
              DataInputStream in = new DataInputStream(new BufferedInputStream(s.getInputStream()));
              DataOutputStream out = new DataOutputStream(new BufferedOutputStream(s.getOutputStream()))) {
 
             String cmd = in.readUTF();
-            if ("PULL_PHOTOS".equals(cmd)) {
-                int maxCount = Math.max(1, Math.min(200, in.readInt()));
-                File dir = new File(shareFolder);
-                List<File> images = new ArrayList<>();
-                File[] children = dir.listFiles();
-                if (children != null) {
-                    for (File f : children) {
-                        if (PhotoEngine.isSupportedImage(f)) {
-                            images.add(f);
-                            if (images.size() >= maxCount) break;
-                        }
-                    }
-                }
-                out.writeInt(images.size());
-                byte[] buf = new byte[16384];
-                for (File f : images) {
-                    out.writeUTF(f.getName());
-                    out.writeLong(f.length());
-                    try (FileInputStream fis = new FileInputStream(f)) {
-                        int n;
-                        while ((n = fis.read(buf)) > 0) out.write(buf, 0, n);
-                    }
-                    out.flush();
-                }
+            if ("GET_WIFI_INFO".equals(cmd)) {
+                JSONObject info = new JSONObject();
+                info.put("protocol", "photoai-wifi-handover-v1");
+                info.put("device_name", localName);
+                info.put("wifi_url", wifiUrl);
+                info.put("transfer_transport", "wifi_http");
+                out.writeUTF(info.toString());
+                out.flush();
+            } else {
+                // Explicitly reject legacy raw BT photo streaming for security & stability
+                JSONObject err = new JSONObject();
+                err.put("ok", false);
+                err.put("error", "Bluetooth is restricted to discovery/handshake; use Wi-Fi HTTP for photo transfer.");
+                out.writeUTF(err.toString());
                 out.flush();
             }
         } catch (Exception ignored) {}
     }
 
     /**
-     * Pull photos directly over Bluetooth RFCOMM from a paired Android phone/tablet running PhotoOrganizerAI.
+     * Perform Bluetooth Discovery/Handshake ONLY to obtain the peer's Wi-Fi HTTP URL,
+     * then hand off all photo browsing/transfer to local Wi-Fi HTTP (20-50x faster).
      */
     @SuppressLint("MissingPermission")
     public JSONObject pullPhotosViaBluetooth(String address, String deviceName, int maxCount) throws Exception {
@@ -249,39 +249,21 @@ public class BluetoothHelper {
                 DataOutputStream out = new DataOutputStream(new BufferedOutputStream(sock.getOutputStream()));
                 DataInputStream in = new DataInputStream(new BufferedInputStream(sock.getInputStream()));
 
-                out.writeUTF("PULL_PHOTOS");
-                out.writeInt(Math.max(1, Math.min(200, maxCount)));
+                out.writeUTF("GET_WIFI_INFO");
                 out.flush();
 
-                int count = in.readInt();
-                String safeDev = (deviceName == null || deviceName.trim().isEmpty() ? "BT_Device" : deviceName.trim())
-                    .replaceAll("[\\\\/:*?\"<>|]", "_");
-                File targetDir = new File(PhotoEngine.externalImportRoot(), "BT_" + safeDev);
-                if (!targetDir.exists()) targetDir.mkdirs();
+                String raw = in.readUTF();
+                JSONObject info = new JSONObject(raw);
+                String wifiUrl = info.optString("wifi_url", "").trim();
+                String peerName = info.optString("device_name", deviceName != null ? deviceName : "Peer");
 
-                int received = 0;
-                byte[] buf = new byte[16384];
-                for (int i = 0; i < count; i++) {
-                    String fname = in.readUTF().replaceAll("[\\\\/:*?\"<>|]", "_");
-                    long size = in.readLong();
-                    if (size <= 0 || size > 60L * 1024 * 1024) break;
-                    File dest = new File(targetDir, fname);
-                    try (FileOutputStream fos = new FileOutputStream(dest)) {
-                        long rem = size;
-                        while (rem > 0) {
-                            int n = in.read(buf, 0, (int) Math.min(buf.length, rem));
-                            if (n < 0) break;
-                            fos.write(buf, 0, n);
-                            rem -= n;
-                        }
-                    }
-                    received++;
-                }
-
-                resp.put("ok", true);
-                resp.put("downloaded", received);
-                resp.put("folder_path", targetDir.getAbsolutePath());
-                resp.put("message", "ดึงรูปผ่าน Bluetooth จาก " + safeDev + " สำเร็จ " + received + " รูป");
+                resp.put("ok", !wifiUrl.isEmpty());
+                resp.put("mode", "wifi_handover");
+                resp.put("wifi_url", wifiUrl);
+                resp.put("peer_name", peerName);
+                resp.put("message", !wifiUrl.isEmpty()
+                    ? ("จับคู่ผ่าน Bluetooth กับ " + peerName + " สำเร็จ! เชื่อมต่อ Wi-Fi HTTP ที่ " + wifiUrl + " เพื่อถ่ายโอนรูปความเร็วสูง")
+                    : ("พบอุปกรณ์ " + peerName + " แล้ว แต่ยังไม่ได้เปิดโหมด Wi-Fi Sharing (กรุณาเปิดสวิตช์ Wi-Fi บนเครื่องปลายทาง)"));
                 return resp;
             }
         } catch (SecurityException se) {
@@ -290,7 +272,7 @@ public class BluetoothHelper {
             return resp;
         } catch (IOException ioe) {
             resp.put("ok", false);
-            resp.put("message", "เชื่อมต่อ Bluetooth Direct ไม่สำเร็จ (ถ้าอีกฝั่งเป็น PC/Mac/มือถือที่ไม่มีแอป PhotoOrganizerAI ให้กด 'เปิดโหมดรับไฟล์ Bluetooth' แล้วส่งรูปจากเครื่องนั้นผ่าน Bluetooth Share แทนครับ)");
+            resp.put("message", "จับคู่ Bluetooth Handover ไม่สำเร็จ — กรุณาเปิดสวิตช์ Bluetooth Handover และเชื่อมต่อ Wi-Fi วงเดียวกัน (หรือสแกน QR Code ด้านบน)");
             return resp;
         }
     }

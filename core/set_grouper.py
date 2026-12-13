@@ -10,6 +10,7 @@ import numpy as np
 from PIL import Image, ImageOps
 
 import config
+from core.image_loader import open_pil_image
 from core.models import PhotoRecord, PhotoSet
 
 if TYPE_CHECKING:
@@ -17,9 +18,9 @@ if TYPE_CHECKING:
 
 
 def _open_rgb_image(image_path: Path) -> Optional[Image.Image]:
-    """Open an image as EXIF-oriented RGB."""
+    """Open an image (including Apple .HEIC/.HEIF) as EXIF-oriented RGB."""
     try:
-        with Image.open(image_path) as img:
+        with open_pil_image(image_path) as img:
             img = ImageOps.exif_transpose(img)
             return img.convert("RGB")
     except Exception:

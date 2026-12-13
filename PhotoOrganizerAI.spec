@@ -62,7 +62,7 @@ for pkg in ("mediapipe", "certifi", "tzdata"):
     except Exception:
         pass
 
-for pkg in ("mediapipe", "cv2"):
+for pkg in ("mediapipe", "cv2", "pillow_heif"):
     try:
         binaries += collect_dynamic_libs(pkg)
     except Exception:
@@ -73,6 +73,7 @@ for mod in (
     "transformers.models.siglip",
     "transformers.models.auto",
     "mediapipe.tasks",
+    "pillow_heif",
 ):
     try:
         hiddenimports += collect_submodules(mod)

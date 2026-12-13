@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Callable, Optional
 from PIL import ExifTags, Image
 
 import config
+from core.image_loader import open_pil_image
 from core.models import PhotoRecord
 
 if TYPE_CHECKING:
@@ -55,7 +56,7 @@ def extract_capture_info(image_path: Path) -> tuple[datetime, str, int, int]:
     captured_at: Optional[datetime] = None
 
     try:
-        with Image.open(image_path) as img:
+        with open_pil_image(image_path) as img:
             width, height = img.size
             exif = img.getexif()
             if exif:

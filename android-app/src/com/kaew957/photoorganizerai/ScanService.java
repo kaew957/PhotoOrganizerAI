@@ -448,9 +448,42 @@ public class ScanService extends Service {
             sendJson(out, 200, engine.getHistoryJson(qs.get("q")));
             return;
         }
+        if ("/api/events".equals(path)) {
+            String headers =
+                "HTTP/1.1 200 OK\r\n" +
+                "Content-Type: text/event-stream; charset=utf-8\r\n" +
+                "Cache-Control: no-cache\r\n" +
+                "Connection: keep-alive\r\n\r\n";
+            out.write(headers.getBytes(StandardCharsets.US_ASCII));
+            long lastVer = PhotoEngine.getSyncVersion();
+            out.write(("event: connected\ndata: {\"ok\":true,\"sync_ver\":" + lastVer + "}\n\n").getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            try {
+                int ticks = 0;
+                while (running) {
+                    Thread.sleep(450);
+                    long cur = PhotoEngine.getSyncVersion();
+                    if (cur != lastVer) {
+                        lastVer = cur;
+                        out.write(("event: sync\ndata: {\"event\":\"sync\",\"sync_ver\":" + cur + "}\n\n").getBytes(StandardCharsets.UTF_8));
+                        out.flush();
+                        ticks = 0;
+                    } else if (++ticks >= 30) {
+                        out.write(": keepalive\n\n".getBytes(StandardCharsets.US_ASCII));
+                        out.flush();
+                        ticks = 0;
+                    }
+                }
+            } catch (Exception ignored) {}
+            return;
+        }
         if ("/api/thumb".equals(path)) {
             String fp = qs.get("path");
-            int size = parseInt(qs.get("size"), 320);
+            if (!engine.isAllowedMediaPath(fp, false)) {
+                sendJson(out, 403, new JSONObject().put("error", "forbidden or not found"));
+                return;
+            }
+            int size = Math.max(80, Math.min(1600, parseInt(qs.get("size"), 320)));
             byte[] jpeg = engine.getThumbnailBytes(fp, size);
             if (jpeg == null) {
                 sendJson(out, 404, new JSONObject().put("error", "not found"));
@@ -461,8 +494,12 @@ public class ScanService extends Service {
         }
         if ("/api/download".equals(path)) {
             String fp = qs.get("path");
-            File f = (fp != null && !fp.isEmpty()) ? new File(fp) : null;
-            if (f == null || !f.isFile()) {
+            if (!engine.isAllowedMediaPath(fp, true)) {
+                sendJson(out, 403, new JSONObject().put("error", "forbidden or not found"));
+                return;
+            }
+            File f = new File(fp);
+            if (!f.isFile()) {
                 sendJson(out, 404, new JSONObject().put("error", "not found"));
                 return;
             }
@@ -569,7 +606,10 @@ public class ScanService extends Service {
             return;
         }
         if ("/api/external/bt-server".equals(path)) {
-            JSONObject r = btHelper.toggleBtServer(body.optBoolean("enabled", false), body.optString("folder", ""));
+            JSONObject connInfo = buildConnectInfoJson();
+            JSONArray urls = connInfo.optJSONArray("urls");
+            String wifiUrl = (urls != null && urls.length() > 0) ? urls.optString(0, "") : "";
+            JSONObject r = btHelper.toggleBtServer(body.optBoolean("enabled", false), wifiUrl);
             sendJson(out, r.optBoolean("ok") ? 200 : 400, r);
             return;
         }
@@ -647,11 +687,15 @@ public class ScanService extends Service {
         if ("/api/gallery/select".equals(path)) {
             JSONArray keys = body.optJSONArray("keys");
             if (keys == null) keys = new JSONArray();
-            sendJson(out, 200, engine.toggleSelection(body.optString("category", ""), keys, body.optBoolean("checked", true)));
+            JSONObject r = engine.toggleSelection(body.optString("category", ""), keys, body.optBoolean("checked", true));
+            PhotoEngine.bumpSyncVersion();
+            sendJson(out, 200, r);
             return;
         }
         if ("/api/gallery/select-all".equals(path)) {
-            sendJson(out, 200, engine.selectAllCategory(body.optString("category", ""), body.optBoolean("select", true)));
+            JSONObject r = engine.selectAllCategory(body.optString("category", ""), body.optBoolean("select", true));
+            PhotoEngine.bumpSyncVersion();
+            sendJson(out, 200, r);
             return;
         }
         if ("/api/gallery/action".equals(path)) {
@@ -682,11 +726,15 @@ public class ScanService extends Service {
         if ("/api/trash/restore".equals(path)) {
             JSONArray ids = body.optJSONArray("trash_ids");
             if (ids == null) ids = new JSONArray();
-            sendJson(out, 200, engine.restoreTrash(ids));
+            JSONObject res = engine.restoreTrash(ids);
+            PhotoEngine.bumpSyncVersion();
+            sendJson(out, 200, res);
             return;
         }
         if ("/api/trash/empty".equals(path)) {
-            sendJson(out, 200, engine.emptyTrash());
+            JSONObject res = engine.emptyTrash();
+            PhotoEngine.bumpSyncVersion();
+            sendJson(out, 200, res);
             return;
         }
         sendJson(out, 404, new JSONObject().put("error", "not found"));

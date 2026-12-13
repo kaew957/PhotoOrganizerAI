@@ -11,6 +11,7 @@ from typing import Optional
 
 import config
 from core.cache_manager import CacheManager
+from core.image_loader import find_live_photo_companion
 from core.models import PhotoRecord, TrashActionResult, TrashItem, TrashSummary
 
 
@@ -222,6 +223,7 @@ class TrashManager:
 
             try:
                 file_size = primary.stat().st_size
+                companion = find_live_photo_companion(primary)
                 exclude: set[str] = set()
                 try:
                     exclude.add(os.path.normcase(str(primary.resolve())))
@@ -231,11 +233,23 @@ class TrashManager:
                 trash_dest = _unique_path(self.trash_dir, unique_name)
                 shutil.move(str(primary), str(trash_dest))
 
+                # Also move Apple Live Photo companion .MOV into _Trash_30Days alongside the image
+                if companion is not None and companion.is_file():
+                    try:
+                        file_size += companion.stat().st_size
+                        comp_trash = trash_dest.with_suffix(companion.suffix)
+                        shutil.move(str(companion), str(comp_trash))
+                    except OSError:
+                        pass
+
                 # Clean up recorded Copy-mode destination AND any stale copies in other output subfolders
                 if extra_copy is not None and extra_copy.exists():
                     try:
                         exclude.add(os.path.normcase(str(extra_copy.resolve())))
+                        extra_comp = find_live_photo_companion(extra_copy)
                         os.remove(str(extra_copy))
+                        if extra_comp is not None and extra_comp.is_file():
+                            os.remove(str(extra_comp))
                     except OSError:
                         pass
                 for stale in _find_output_subfolder_copies(rec.path.name, file_size, extra_search_roots, exclude, precomputed_index=subfolder_index):
@@ -289,8 +303,15 @@ class TrashManager:
                         exclude.add(os.path.normcase(str(primary.resolve())))
                     except Exception:
                         pass
+                    primary_comp = find_live_photo_companion(primary)
                     freed += file_size
                     os.remove(str(primary))
+                    if primary_comp is not None and primary_comp.is_file():
+                        try:
+                            freed += primary_comp.stat().st_size
+                            os.remove(str(primary_comp))
+                        except OSError:
+                            pass
                 if extra_copy is not None and extra_copy.exists():
                     try:
                         exclude.add(os.path.normcase(str(extra_copy.resolve())))
@@ -380,7 +401,11 @@ class TrashManager:
                 try:
                     if trash_path.exists():
                         file_size = trash_path.stat().st_size
+                        comp = find_live_photo_companion(trash_path)
                         os.remove(str(trash_path))
+                        if comp is not None and comp.is_file():
+                            file_size += comp.stat().st_size
+                            os.remove(str(comp))
                     self.cache_manager.update_trash_item_status(int(r["trash_id"]), "purged")
                     result.succeeded_count += 1
                     result.bytes_affected += file_size
@@ -409,7 +434,16 @@ class TrashManager:
                 orig_path.parent.mkdir(parents=True, exist_ok=True)
                 restore_dest = _unique_path(orig_path.parent, orig_path.name)
                 file_size = trash_path.stat().st_size
+                comp = find_live_photo_companion(trash_path)
                 shutil.move(str(trash_path), str(restore_dest))
+                if comp is not None and comp.is_file():
+                    try:
+                        file_size += comp.stat().st_size
+                        comp_restore = restore_dest.with_suffix(comp.suffix)
+                        if not comp_restore.exists():
+                            shutil.move(str(comp), str(comp_restore))
+                    except OSError:
+                        pass
                 self.cache_manager.update_trash_item_status(int(r["trash_id"]), "restored")
 
                 result.succeeded_count += 1
@@ -432,7 +466,11 @@ class TrashManager:
             try:
                 if trash_path.exists():
                     file_size = trash_path.stat().st_size
+                    comp = find_live_photo_companion(trash_path)
                     os.remove(str(trash_path))
+                    if comp is not None and comp.is_file():
+                        file_size += comp.stat().st_size
+                        os.remove(str(comp))
                 self.cache_manager.update_trash_item_status(int(r["trash_id"]), "purged")
                 result.succeeded_count += 1
                 result.bytes_affected += file_size

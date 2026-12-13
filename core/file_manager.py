@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Optional
 
 import config
+from core.image_loader import find_live_photo_companion
 from core.models import PhotoRecord, PipelineResult
 
 if TYPE_CHECKING:
@@ -122,11 +123,20 @@ def organize_files(
             continue
 
         dest_path = _unique_destination(dest_dir, rec.path.name)
+        companion = find_live_photo_companion(rec.path)
         try:
             if normalized_mode == "copy":
                 shutil.copy2(str(rec.path), str(dest_path))
+                if companion is not None and companion.is_file():
+                    comp_dest = dest_path.with_suffix(companion.suffix)
+                    if not comp_dest.exists():
+                        shutil.copy2(str(companion), str(comp_dest))
             else:
                 shutil.move(str(rec.path), str(dest_path))
+                if companion is not None and companion.is_file():
+                    comp_dest = dest_path.with_suffix(companion.suffix)
+                    if not comp_dest.exists():
+                        shutil.move(str(companion), str(comp_dest))
             rec.destination_path = dest_path
             if cache_manager is not None and input_dir is not None:
                 cache_manager.save_final_classification(input_dir, rec)

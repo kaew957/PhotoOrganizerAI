@@ -10,6 +10,7 @@ import cv2
 import numpy as np
 
 import config
+from core.image_loader import load_cv2_bgr
 from core.models import ComparisonPair, PhotoRecord, PhotoSet
 
 if TYPE_CHECKING:
@@ -17,14 +18,8 @@ if TYPE_CHECKING:
 
 
 def _read_bgr_image(image_path: Path) -> Optional[np.ndarray]:
-    """Unicode-safe OpenCV image loader (handles Thai/non-ASCII paths on Windows)."""
-    try:
-        data = np.fromfile(str(image_path), dtype=np.uint8)
-        if data.size == 0:
-            return None
-        return cv2.imdecode(data, cv2.IMREAD_COLOR)
-    except Exception:
-        return None
+    """Unicode-safe OpenCV image loader with Apple .HEIC/.HEIF support."""
+    return load_cv2_bgr(image_path)
 
 
 def _compute_exposure_and_contrast(image_path: Path) -> tuple[float, float, float]:
