@@ -109,40 +109,48 @@ def _read_bgr_image(image_path: Path) -> Optional[np.ndarray]:
 def _compute_exposure_and_contrast(image_path: Path) -> tuple[float, float, float]:
     """Compute normalized exposure (0..1), contrast (0..1), and quick Laplacian sharpness."""
     bgr = _read_bgr_image(image_path)
-    if bgr is None:
+    if bgr is None or bgr.size == 0 or bgr.ndim < 2:
         return 0.5, 0.5, 0.0
 
-    # Quick sharpness fallback if Task 1 (Blur detection) was skipped
-    h, w = bgr.shape[:2]
-    sharp_bgr = bgr
-    if max(h, w) > 1280:
-        scale_s = 1280.0 / max(h, w)
-        sharp_bgr = cv2.resize(
-            bgr,
-            (max(1, int(w * scale_s)), max(1, int(h * scale_s))),
-            interpolation=cv2.INTER_AREA,
-        )
-    gray_sharp = cv2.cvtColor(sharp_bgr, cv2.COLOR_BGR2GRAY)
-    quick_lap = float(cv2.Laplacian(gray_sharp, cv2.CV_64F).var())
+    try:
+        # Quick sharpness fallback if Task 1 (Blur detection) was skipped
+        h, w = bgr.shape[:2]
+        if h <= 0 or w <= 0:
+            return 0.5, 0.5, 0.0
 
-    max_dim = 512
-    if max(h, w) > max_dim:
-        scale = max_dim / max(h, w)
-        bgr = cv2.resize(bgr, (max(1, int(w * scale)), max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
+        sharp_bgr = bgr
+        if max(h, w) > 1280:
+            scale_s = 1280.0 / max(h, w)
+            sharp_bgr = cv2.resize(
+                bgr,
+                (max(1, int(w * scale_s)), max(1, int(h * scale_s))),
+                interpolation=cv2.INTER_AREA,
+            )
+        gray_sharp = cv2.cvtColor(sharp_bgr, cv2.COLOR_BGR2GRAY)
+        quick_lap = float(cv2.Laplacian(gray_sharp, cv2.CV_64F).var())
+        if not math.isfinite(quick_lap):
+            quick_lap = 0.0
 
-    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
+        max_dim = 512
+        if max(h, w) > max_dim:
+            scale = max_dim / max(h, w)
+            bgr = cv2.resize(bgr, (max(1, int(w * scale)), max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
 
-    mean_luma = float(np.mean(gray))
-    mean_score = max(0.0, 1.0 - abs(mean_luma - 127.5) / 127.5)
-    clipped_dark = float(np.mean(gray < 10.0))
-    clipped_bright = float(np.mean(gray > 245.0))
-    clip_penalty = min(0.6, (clipped_dark + clipped_bright) * 1.2)
-    exposure_score = max(0.0, min(1.0, mean_score - clip_penalty))
+        gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
 
-    std_luma = float(np.std(gray))
-    contrast_score = max(0.0, min(1.0, std_luma / 64.0))
+        mean_luma = float(np.mean(gray))
+        mean_score = max(0.0, 1.0 - abs(mean_luma - 127.5) / 127.5)
+        clipped_dark = float(np.mean(gray < 10.0))
+        clipped_bright = float(np.mean(gray > 245.0))
+        clip_penalty = min(0.6, (clipped_dark + clipped_bright) * 1.2)
+        exposure_score = max(0.0, min(1.0, mean_score - clip_penalty))
 
-    return exposure_score, contrast_score, quick_lap
+        std_luma = float(np.std(gray))
+        contrast_score = max(0.0, min(1.0, std_luma / 64.0))
+
+        return exposure_score, contrast_score, quick_lap
+    except Exception:
+        return 0.5, 0.5, 0.0
 
 
 def score_photo_quality(
@@ -248,16 +256,20 @@ def pick_best_in_sets(
             continue
 
         for record in photo_set.photos:
-            if pause_check and pause_check():
-                break
             if cancel_check and cancel_check():
                 break
-            score_photo_quality(
-                record,
-                musiq_scorer=active_musiq,
-                cache_manager=cache_manager,
-                input_dir=input_dir,
-            )
+            if pause_check and pause_check():
+                break
+            try:
+                score_photo_quality(
+                    record,
+                    musiq_scorer=active_musiq,
+                    cache_manager=cache_manager,
+                    input_dir=input_dir,
+                )
+            except Exception:
+                record.quality_engine = record.quality_engine or "Fallback"
+                record.quality_score = float(record.quality_score or 0.0)
             processed += 1
             if progress_callback:
                 engine_tag = f" [{record.quality_engine}]" if record.quality_engine else ""
@@ -267,14 +279,19 @@ def pick_best_in_sets(
                     f"Scoring quality{engine_tag} ({processed}/{total_photos}): {record.path.name}",
                 )
 
-        if (pause_check and pause_check()) or (cancel_check and cancel_check()):
+        if (cancel_check and cancel_check()) or (pause_check and pause_check()):
             break
 
         ranked = sorted(
             photo_set.photos,
-            key=lambda r: (r.quality_score, r.effective_sharpness),
+            key=lambda r: (
+                r.quality_score if math.isfinite(r.quality_score) else 0.0,
+                r.effective_sharpness if math.isfinite(r.effective_sharpness) else 0.0,
+            ),
             reverse=True,
         )
+        if not ranked:
+            continue
         set_size = len(ranked)
         best = ranked[0]
         best_score = max(1.0, best.quality_score)

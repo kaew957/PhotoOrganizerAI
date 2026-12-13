@@ -27,17 +27,32 @@ def format_bytes(num_bytes: int) -> str:
     return f"{size:.2f} TB"
 
 
+def _is_within_dir(path: Path, root: Path) -> bool:
+    """Return True if resolved path stays inside resolved root (prevents path traversal/symlink escape)."""
+    try:
+        path.resolve().relative_to(root.resolve())
+        return True
+    except (OSError, ValueError):
+        return False
+
+
 def _unique_path(directory: Path, filename: str) -> Path:
     """Return a non-colliding file path inside directory."""
-    directory.mkdir(parents=True, exist_ok=True)
-    candidate = directory / filename
+    dir_root = directory.resolve()
+    dir_root.mkdir(parents=True, exist_ok=True)
+    safe_name = Path(filename).name
+    if not safe_name or safe_name in (".", ".."):
+        raise ValueError(f"Unsafe filename: {filename}")
+    candidate = dir_root / safe_name
+    if not _is_within_dir(candidate, dir_root):
+        raise ValueError(f"Path traversal blocked: {filename}")
     if not candidate.exists():
         return candidate
-    stem = Path(filename).stem
-    suffix = Path(filename).suffix
+    stem = Path(safe_name).stem
+    suffix = Path(safe_name).suffix
     idx = 1
     while True:
-        candidate = directory / f"{stem}_{idx}{suffix}"
+        candidate = dir_root / f"{stem}_{idx}{suffix}"
         if not candidate.exists():
             return candidate
         idx += 1
@@ -65,22 +80,26 @@ def _resolve_active_paths(record: PhotoRecord) -> tuple[Optional[Path], Optional
 
 
 def estimate_records_total_bytes(records: list[PhotoRecord]) -> int:
-    """Compute total disk space (bytes) that will be freed for a list of PhotoRecords."""
+    """Compute total disk space (bytes) that will be freed for a list of PhotoRecords (including Live Photo .MOV)."""
     total = 0
     seen: set[str] = set()
     for rec in records:
         primary, extra = _resolve_active_paths(rec)
         for p in (primary, extra):
-            if p is None or not p.exists():
+            if p is None or not p.exists() or p.is_symlink():
                 continue
-            key = os.path.normcase(str(p.resolve()))
-            if key in seen:
-                continue
-            seen.add(key)
-            try:
-                total += p.stat().st_size
-            except OSError:
-                pass
+            comp = find_live_photo_companion(p)
+            for target in (p, comp):
+                if target is None or not target.exists() or target.is_symlink():
+                    continue
+                key = os.path.normcase(str(target.resolve()))
+                if key in seen:
+                    continue
+                seen.add(key)
+                try:
+                    total += target.stat().st_size
+                except OSError:
+                    pass
     return total
 
 
@@ -220,10 +239,16 @@ class TrashManager:
             if primary is None:
                 result.errors.append(f"ไม่พบไฟล์บนดิสก์: {rec.path.name}")
                 continue
+            if primary.is_symlink():
+                result.errors.append(f"ข้ามไฟล์ symlink เพื่อความปลอดภัย: {rec.path.name}")
+                continue
 
             try:
-                file_size = primary.stat().st_size
+                primary_size = primary.stat().st_size
+                file_size = primary_size
                 companion = find_live_photo_companion(primary)
+                if companion is not None and companion.is_symlink():
+                    companion = None
                 exclude: set[str] = set()
                 try:
                     exclude.add(os.path.normcase(str(primary.resolve())))
@@ -243,19 +268,22 @@ class TrashManager:
                         pass
 
                 # Clean up recorded Copy-mode destination AND any stale copies in other output subfolders
-                if extra_copy is not None and extra_copy.exists():
+                if extra_copy is not None and extra_copy.exists() and not extra_copy.is_symlink():
                     try:
                         exclude.add(os.path.normcase(str(extra_copy.resolve())))
                         extra_comp = find_live_photo_companion(extra_copy)
                         os.remove(str(extra_copy))
-                        if extra_comp is not None and extra_comp.is_file():
+                        if extra_comp is not None and extra_comp.is_file() and not extra_comp.is_symlink():
                             os.remove(str(extra_comp))
                     except OSError:
                         pass
-                for stale in _find_output_subfolder_copies(rec.path.name, file_size, extra_search_roots, exclude, precomputed_index=subfolder_index):
+                for stale in _find_output_subfolder_copies(rec.path.name, primary_size, extra_search_roots, exclude, precomputed_index=subfolder_index):
                     try:
-                        if stale.exists():
+                        if stale.exists() and not stale.is_symlink():
+                            stale_comp = find_live_photo_companion(stale)
                             os.remove(str(stale))
+                            if stale_comp is not None and stale_comp.is_file() and not stale_comp.is_symlink():
+                                os.remove(str(stale_comp))
                     except OSError:
                         pass
 
@@ -293,6 +321,9 @@ class TrashManager:
             if primary is None:
                 result.errors.append(f"ไม่พบไฟล์บนดิสก์: {rec.path.name}")
                 continue
+            if primary.is_symlink():
+                result.errors.append(f"ข้ามไฟล์ symlink เพื่อความปลอดภัย: {rec.path.name}")
+                continue
 
             try:
                 freed = 0
@@ -306,24 +337,35 @@ class TrashManager:
                     primary_comp = find_live_photo_companion(primary)
                     freed += file_size
                     os.remove(str(primary))
-                    if primary_comp is not None and primary_comp.is_file():
+                    if primary_comp is not None and primary_comp.is_file() and not primary_comp.is_symlink():
                         try:
                             freed += primary_comp.stat().st_size
                             os.remove(str(primary_comp))
                         except OSError:
                             pass
-                if extra_copy is not None and extra_copy.exists():
+                if extra_copy is not None and extra_copy.exists() and not extra_copy.is_symlink():
                     try:
                         exclude.add(os.path.normcase(str(extra_copy.resolve())))
                     except Exception:
                         pass
+                    extra_comp = find_live_photo_companion(extra_copy)
                     freed += extra_copy.stat().st_size
                     os.remove(str(extra_copy))
+                    if extra_comp is not None and extra_comp.is_file() and not extra_comp.is_symlink():
+                        try:
+                            freed += extra_comp.stat().st_size
+                            os.remove(str(extra_comp))
+                        except OSError:
+                            pass
                 for stale in _find_output_subfolder_copies(rec.path.name, file_size, extra_search_roots, exclude, precomputed_index=subfolder_index):
                     try:
-                        if stale.exists():
+                        if stale.exists() and not stale.is_symlink():
+                            stale_comp = find_live_photo_companion(stale)
                             freed += stale.stat().st_size
                             os.remove(str(stale))
+                            if stale_comp is not None and stale_comp.is_file() and not stale_comp.is_symlink():
+                                freed += stale_comp.stat().st_size
+                                os.remove(str(stale_comp))
                     except OSError:
                         pass
 
@@ -400,10 +442,13 @@ class TrashManager:
                 file_size = int(r["file_size"] or 0)
                 try:
                     if trash_path.exists():
+                        if trash_path.is_symlink() or not _is_within_dir(trash_path, self.trash_dir):
+                            result.errors.append(f"ข้ามพาธไม่ปลอดภัย ({r['original_filename']})")
+                            continue
                         file_size = trash_path.stat().st_size
                         comp = find_live_photo_companion(trash_path)
                         os.remove(str(trash_path))
-                        if comp is not None and comp.is_file():
+                        if comp is not None and comp.is_file() and not comp.is_symlink() and _is_within_dir(comp, self.trash_dir):
                             file_size += comp.stat().st_size
                             os.remove(str(comp))
                     self.cache_manager.update_trash_item_status(int(r["trash_id"]), "purged")
@@ -429,6 +474,9 @@ class TrashManager:
                 result.errors.append(f"ไม่พบไฟล์ในถังขยะ: {r['original_filename']}")
                 self.cache_manager.update_trash_item_status(int(r["trash_id"]), "purged")
                 continue
+            if trash_path.is_symlink() or not _is_within_dir(trash_path, self.trash_dir):
+                result.errors.append(f"ข้ามพาธไม่ปลอดภัย ({r['original_filename']})")
+                continue
 
             try:
                 orig_path.parent.mkdir(parents=True, exist_ok=True)
@@ -436,7 +484,7 @@ class TrashManager:
                 file_size = trash_path.stat().st_size
                 comp = find_live_photo_companion(trash_path)
                 shutil.move(str(trash_path), str(restore_dest))
-                if comp is not None and comp.is_file():
+                if comp is not None and comp.is_file() and not comp.is_symlink() and _is_within_dir(comp, self.trash_dir):
                     try:
                         file_size += comp.stat().st_size
                         comp_restore = restore_dest.with_suffix(comp.suffix)
@@ -465,10 +513,13 @@ class TrashManager:
             file_size = int(r["file_size"] or 0)
             try:
                 if trash_path.exists():
+                    if trash_path.is_symlink() or not _is_within_dir(trash_path, self.trash_dir):
+                        result.errors.append(f"ข้ามพาธไม่ปลอดภัย ({r['original_filename']})")
+                        continue
                     file_size = trash_path.stat().st_size
                     comp = find_live_photo_companion(trash_path)
                     os.remove(str(trash_path))
-                    if comp is not None and comp.is_file():
+                    if comp is not None and comp.is_file() and not comp.is_symlink() and _is_within_dir(comp, self.trash_dir):
                         file_size += comp.stat().st_size
                         os.remove(str(comp))
                 self.cache_manager.update_trash_item_status(int(r["trash_id"]), "purged")

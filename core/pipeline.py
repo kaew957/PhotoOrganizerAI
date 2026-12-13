@@ -223,7 +223,7 @@ class PhotoPipeline:
                     "หยุดชั่วคราว — บันทึกความคืบหน้าลง cache.db เรียบร้อยแล้ว (ปลอดภัยหากปิดโปรแกรม)",
                 )
                 while self.pause_event.is_set() and not self.stop_event.is_set():
-                    time.sleep(0.05)
+                    self.stop_event.wait(timeout=0.05)
 
                 if self.stop_event.is_set():
                     self._save_checkpoint("stopped")
@@ -333,6 +333,14 @@ class PhotoPipeline:
             # Task 1 skipped: hydrate cached measurements & skip photos previously rejected as blurry
             filtered: list[PhotoRecord] = []
             for rec in records:
+                if pause_or_stop_check():
+                    self._save_checkpoint("stopped")
+                    return PipelineResult(
+                        total_scanned=len(records),
+                        cancelled=True,
+                        session_id=self._current_session_id,
+                        tasks_executed=active_tasks,
+                    )
                 self.cache_manager.hydrate_cached_measurements(in_path, rec)
                 if rec.category == config.FOLDER_BLURRY_OR_CLOSED_EYES:
                     continue
@@ -384,6 +392,15 @@ class PhotoPipeline:
             # Task 2 skipped: exclude photos previously marked as 3_Duplicates in cache.db
             filtered_non_dup: list[PhotoRecord] = []
             for rec in candidates:
+                if pause_or_stop_check():
+                    self._save_checkpoint("stopped")
+                    return PipelineResult(
+                        total_scanned=len(records),
+                        blurry_or_closed_eyes=blurry_or_closed,
+                        cancelled=True,
+                        session_id=self._current_session_id,
+                        tasks_executed=active_tasks,
+                    )
                 if not rec.category:
                     self.cache_manager.hydrate_cached_measurements(in_path, rec)
                 if rec.category == config.FOLDER_DUPLICATES:
@@ -459,6 +476,11 @@ class PhotoPipeline:
             session_id=self._current_session_id,
             tasks_executed=active_tasks,
         )
+
+        if self.stop_event.is_set():
+            result.cancelled = True
+            self._save_checkpoint("stopped")
+            return result
 
         # ------------------------------------------------------------------
         # Stage Final: Copy / Move files ONLY for folders of selected tasks

@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 import math
-import os
-import subprocess
 import threading
 from pathlib import Path
 from typing import Optional
@@ -12,6 +11,7 @@ from typing import Optional
 from PIL import Image, ImageOps
 
 import config
+from core.platform_utils import open_path, reveal_in_file_manager
 from core.ui_backend import ctk, filedialog, messagebox, ttk
 from core.cache_manager import CacheManager, normalize_path_key
 from core.models import (
@@ -48,6 +48,8 @@ AUTO_CHECK_CATEGORIES = {
 
 GALLERY_PAGE_SIZE = 48
 GALLERY_COLUMNS = 4
+THUMB_CACHE_MAX_SIZE = 200
+SEARCH_DEBOUNCE_MS = 250
 
 HISTORY_CATEGORY_OPTIONS: dict[str, str] = {
     "ทั้งหมด (All)": "ALL",
@@ -130,11 +132,13 @@ class PhotoOrganizerApp(ctk.CTk):
         self._gallery_card_frames: dict[str, ctk.CTkFrame] = {}
         self._focused_record_key: Optional[str] = None
         self._gallery_page: int = 0
-        self._thumb_cache: dict[str, ctk.CTkImage] = {}
+        self._thumb_cache: OrderedDict[str, ctk.CTkImage] = OrderedDict()
+        self._thumb_cache_max_size: int = THUMB_CACHE_MAX_SIZE
         self._cat_tab_buttons: dict[str, ctk.CTkButton] = {}
 
         # Scan History tab state
         self._history_search_var = ctk.StringVar(value="")
+        self._history_search_after_id: Optional[str] = None
         self._history_category_var = ctk.StringVar(value="ทั้งหมด (All)")
         self._history_sessions: list[ScanSession] = []
         self._session_cards: dict[int, ctk.CTkFrame] = {}
@@ -163,7 +167,7 @@ class PhotoOrganizerApp(ctk.CTk):
 
         # Live reactive bindings
         self._input_var.trace_add("write", lambda *_: self._refresh_resume_banner())
-        self._history_search_var.trace_add("write", lambda *_: self.refresh_history_view())
+        self._history_search_var.trace_add("write", lambda *_: self._schedule_history_search_refresh())
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
     # ==================================================================
@@ -824,6 +828,7 @@ class PhotoOrganizerApp(ctk.CTk):
         key = self._record_key(record)
         cached = self._thumb_cache.get(key)
         if cached is not None:
+            self._thumb_cache.move_to_end(key)
             return cached
 
         img_path = record.destination_path if (record.destination_path and record.destination_path.exists()) else record.path
@@ -835,6 +840,10 @@ class PhotoOrganizerApp(ctk.CTk):
                 im.thumbnail((168, 118), Image.Resampling.LANCZOS)
                 cimg = ctk.CTkImage(light_image=im.copy(), dark_image=im.copy(), size=im.size)
                 self._thumb_cache[key] = cimg
+                self._thumb_cache.move_to_end(key)
+                max_size = max(1, self._thumb_cache_max_size)
+                while len(self._thumb_cache) > max_size:
+                    self._thumb_cache.popitem(last=False)
                 return cimg
         except Exception:
             return None
@@ -1305,6 +1314,23 @@ class PhotoOrganizerApp(ctk.CTk):
         if self._tabview.get() == TAB_HISTORY:
             self.refresh_history_view()
 
+    def _schedule_history_search_refresh(self) -> None:
+        """Debounce history search input so rapid typing does not query SQLite on every keystroke."""
+        if self._history_search_after_id is not None:
+            try:
+                self.after_cancel(self._history_search_after_id)
+            except Exception:
+                pass
+            self._history_search_after_id = None
+        self._history_search_after_id = self.after(
+            SEARCH_DEBOUNCE_MS,
+            self._execute_debounced_history_search,
+        )
+
+    def _execute_debounced_history_search(self) -> None:
+        self._history_search_after_id = None
+        self.refresh_history_view()
+
     def refresh_history_view(self) -> None:
         query = self._history_search_var.get().strip()
         sessions = self._cache_manager.list_scan_sessions(search_query=query)
@@ -1505,7 +1531,7 @@ class PhotoOrganizerApp(ctk.CTk):
             return
         out = self._selected_session.output_folder
         if out and Path(out).exists():
-            os.startfile(out)
+            open_path(out)
         else:
             messagebox.showwarning("ไม่พบโฟลเดอร์", f"ไม่พบโฟลเดอร์ปลายทาง:\n{out}")
 
@@ -1522,7 +1548,7 @@ class PhotoOrganizerApp(ctk.CTk):
         if target is None:
             messagebox.showwarning("ไม่พบไฟล์", "ไม่พบไฟล์นี้บนเครื่องแล้ว (อาจถูกย้ายหรือลบออกไป)")
             return
-        subprocess.Popen(["explorer", "/select,", str(target.resolve())])
+        reveal_in_file_manager(target)
 
     # ==================================================================
     # ORGANIZER TASK SELECTION & STATE HELPERS
@@ -1663,7 +1689,7 @@ class PhotoOrganizerApp(ctk.CTk):
     def _open_output_folder(self) -> None:
         out = self._output_var.get().strip()
         if out and Path(out).exists():
-            os.startfile(out)
+            open_path(out)
 
     def _clear_cache_action(self) -> None:
         if self._run_state != "idle":
@@ -1875,6 +1901,12 @@ class PhotoOrganizerApp(ctk.CTk):
         messagebox.showerror("เกิดข้อผิดพลาด", f"ไม่สามารถประมวลผลได้:\n{error_message}")
 
     def _on_close(self) -> None:
+        if self._history_search_after_id is not None:
+            try:
+                self.after_cancel(self._history_search_after_id)
+            except Exception:
+                pass
+            self._history_search_after_id = None
         if self._run_state in ("running", "paused"):
             self._pipeline.stop()
             if self._worker_thread is not None and self._worker_thread.is_alive():

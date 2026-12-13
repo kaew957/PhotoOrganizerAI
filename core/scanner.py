@@ -85,8 +85,11 @@ def extract_capture_info(image_path: Path) -> tuple[datetime, str, int, int]:
     if captured_at is not None:
         return captured_at, "exif", width, height
 
-    mtime = image_path.stat().st_mtime
-    return datetime.fromtimestamp(mtime), "mtime", width, height
+    try:
+        mtime = image_path.stat().st_mtime
+        return datetime.fromtimestamp(mtime), "mtime", width, height
+    except (OSError, OverflowError, ValueError):
+        return datetime.now(), "fallback", width, height
 
 
 def scan_photos(
@@ -109,15 +112,20 @@ def scan_photos(
     image_paths: list[Path] = []
 
     for path in input_root.rglob("*"):
-        if pause_check and pause_check():
-            return []
         if cancel_check and cancel_check():
             return []
-        if not path.is_file():
+        if pause_check and pause_check():
+            return []
+        try:
+            if path.is_symlink() or not path.is_file():
+                continue
+            resolved_path = path.resolve()
+            resolved_path.relative_to(input_root)
+        except (OSError, ValueError):
             continue
         if output_root is not None:
             try:
-                path.resolve().relative_to(output_root)
+                resolved_path.relative_to(output_root)
                 continue
             except ValueError:
                 pass
@@ -128,9 +136,9 @@ def scan_photos(
     records: list[PhotoRecord] = []
 
     for idx, img_path in enumerate(image_paths, start=1):
-        if pause_check and pause_check():
-            break
         if cancel_check and cancel_check():
+            break
+        if pause_check and pause_check():
             break
 
         try:
@@ -175,7 +183,10 @@ def scan_photos(
                 if cache_manager is not None:
                     cache_manager.upsert_scan_metadata(input_root, rec)
         else:
-            captured_at, source, width, height = extract_capture_info(img_path)
+            try:
+                captured_at, source, width, height = extract_capture_info(img_path)
+            except Exception:
+                captured_at, source, width, height = datetime.now(), "fallback", 0, 0
             rec = PhotoRecord(
                 path=img_path,
                 captured_at=captured_at,

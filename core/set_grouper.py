@@ -24,17 +24,22 @@ def _extract_lite_visual_embedding(image_path: Path) -> np.ndarray:
         vec = np.zeros(112, dtype=np.float32)
         vec[0] = 1.0
         return vec
-    small = img.resize((64, 64), Image.Resampling.BILINEAR)
-    arr = np.asarray(small, dtype=np.float32)
-    hists = []
-    for ch in range(3):
-        h, _ = np.histogram(arr[:, :, ch], bins=16, range=(0.0, 256.0))
-        hists.append(h.astype(np.float32))
-    gray = (0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2])
-    spatial = gray.reshape(8, 8, 8, 8).mean(axis=(1, 3)).ravel() / 255.0
-    vec = np.concatenate(hists + [spatial.astype(np.float32)]).astype(np.float32)
-    norm = float(np.linalg.norm(vec))
-    return (vec / norm).astype(np.float32) if norm > 0 else vec
+    try:
+        small = img.resize((64, 64), Image.Resampling.BILINEAR)
+        arr = np.asarray(small, dtype=np.float32)
+        hists = []
+        for ch in range(3):
+            h, _ = np.histogram(arr[:, :, ch], bins=16, range=(0.0, 256.0))
+            hists.append(h.astype(np.float32))
+        gray = (0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2])
+        spatial = gray.reshape(8, 8, 8, 8).mean(axis=(1, 3)).ravel() / 255.0
+        vec = np.concatenate(hists + [spatial.astype(np.float32)]).astype(np.float32)
+        norm = float(np.linalg.norm(vec))
+        return (vec / norm).astype(np.float32) if norm > 0 else vec
+    except Exception:
+        vec = np.zeros(112, dtype=np.float32)
+        vec[0] = 1.0
+        return vec
 
 
 def _open_rgb_image(image_path: Path) -> Optional[Image.Image]:
@@ -93,7 +98,12 @@ def find_duplicates_phash(
                 unique_records.append(rec)
                 unique_hashes.append(imagehash.ImageHash(np.zeros((hash_size, hash_size), dtype=bool)))
                 continue
-            phash_obj = imagehash.phash(img, hash_size=hash_size)
+            try:
+                phash_obj = imagehash.phash(img, hash_size=hash_size)
+            except Exception:
+                unique_records.append(rec)
+                unique_hashes.append(imagehash.ImageHash(np.zeros((hash_size, hash_size), dtype=bool)))
+                continue
             rec.phash = str(phash_obj)
             rec.phash_cached = False
             if cache_manager is not None and input_dir is not None:
@@ -328,6 +338,8 @@ class SigLIPSetGrouper:
                         batch_recs = [records[k] for k in idxs]
                         pil_images: list[Image.Image] = []
                         for rec in batch_recs:
+                            if cancel_check and cancel_check():
+                                return None
                             img = _open_rgb_image(rec.path)
                             if img is None:
                                 img = Image.new("RGB", (224, 224), color=(0, 0, 0))

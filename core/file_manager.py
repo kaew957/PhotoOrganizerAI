@@ -14,18 +14,33 @@ if TYPE_CHECKING:
     from core.cache_manager import CacheManager
 
 
+def _is_within_dir(path: Path, root: Path) -> bool:
+    """Return True if resolved path stays inside resolved root (prevents path traversal/symlink escape)."""
+    try:
+        path.resolve().relative_to(root.resolve())
+        return True
+    except (OSError, ValueError):
+        return False
+
+
 def _unique_destination(dest_dir: Path, filename: str) -> Path:
     """Return a non-colliding file path inside dest_dir."""
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    candidate = dest_dir / filename
+    dest_root = dest_dir.resolve()
+    dest_root.mkdir(parents=True, exist_ok=True)
+    safe_name = Path(filename).name
+    if not safe_name or safe_name in (".", ".."):
+        raise ValueError(f"Unsafe destination filename: {filename}")
+    candidate = dest_root / safe_name
+    if not _is_within_dir(candidate, dest_root):
+        raise ValueError(f"Path traversal blocked: {filename}")
     if not candidate.exists():
         return candidate
 
-    stem = Path(filename).stem
-    suffix = Path(filename).suffix
+    stem = Path(safe_name).stem
+    suffix = Path(safe_name).suffix
     counter = 1
     while True:
-        candidate = dest_dir / f"{stem}_{counter}{suffix}"
+        candidate = dest_root / f"{stem}_{counter}{suffix}"
         if not candidate.exists():
             return candidate
         counter += 1
@@ -122,8 +137,20 @@ def organize_files(
             result.errors.append(f"Source file missing: {rec.path}")
             continue
 
+        if rec.path.is_symlink():
+            result.errors.append(f"Skipped symlink source: {rec.path}")
+            continue
+
+        if input_dir is not None and not _is_within_dir(rec.path, Path(input_dir)):
+            result.errors.append(f"Skipped out-of-root source: {rec.path}")
+            continue
+
         dest_path = _unique_destination(dest_dir, rec.path.name)
         companion = find_live_photo_companion(rec.path)
+        if companion is not None and (
+            companion.is_symlink() or companion.resolve().parent != rec.path.resolve().parent
+        ):
+            companion = None
         try:
             if normalized_mode == "copy":
                 shutil.copy2(str(rec.path), str(dest_path))

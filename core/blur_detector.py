@@ -423,7 +423,7 @@ class BlurAndEyeDetector:
     def analyze_photo(self, record: PhotoRecord) -> PhotoRecord:
         """Analyze a single PhotoRecord for multi-level photography blur and closed eyes."""
         bgr = _read_bgr_image(record.path)
-        if bgr is None:
+        if bgr is None or bgr.size == 0 or bgr.ndim < 2:
             record.is_blurry = True
             record.is_blurry_or_closed_eyes = True
             record.blur_type = "soft_blur"
@@ -432,28 +432,37 @@ class BlurAndEyeDetector:
             record.category = config.FOLDER_BLURRY_OR_CLOSED_EYES
             return record
 
-        resized = _resize_for_analysis(bgr, max_dim=1280)
-        metrics = analyze_photography_blur(resized)
-        full_lap = metrics["global_lap"]
-        faces_detected, eyes_closed, blink_score, face_lap = self._analyze_faces(resized)
+        try:
+            resized = _resize_for_analysis(bgr, max_dim=1280)
+            metrics = analyze_photography_blur(resized)
+            full_lap = metrics["global_lap"]
+            faces_detected, eyes_closed, blink_score, face_lap = self._analyze_faces(resized)
 
-        record.laplacian_var = round(full_lap, 2)
-        record.center_sharpness = round(metrics["center_lap"], 2)
-        record.border_sharpness = round(metrics["border_lap"], 2)
-        record.motion_ratio = round(metrics["motion_ratio"], 3)
-        record.bokeh_score = round(metrics["bokeh_score"], 4)
-        record.border_flat_ratio = round(metrics["border_flat_ratio"], 4)
-        record.border_white_ratio = round(metrics["border_white_ratio"], 4)
-        record.border_std = round(metrics["border_std"], 2)
-        record.face_laplacian_var = round(face_lap, 2) if face_lap is not None else None
-        effective = max(full_lap, metrics["subject_lap"], face_lap or 0.0)
-        record.effective_sharpness = round(effective, 2)
-        record.faces_detected = faces_detected
-        record.eyes_closed = eyes_closed
-        record.eye_blink_score = round(blink_score, 3) if blink_score is not None else None
-        record.blur_cached = False
+            record.laplacian_var = round(full_lap, 2)
+            record.center_sharpness = round(metrics["center_lap"], 2)
+            record.border_sharpness = round(metrics["border_lap"], 2)
+            record.motion_ratio = round(metrics["motion_ratio"], 3)
+            record.bokeh_score = round(metrics["bokeh_score"], 4)
+            record.border_flat_ratio = round(metrics["border_flat_ratio"], 4)
+            record.border_white_ratio = round(metrics["border_white_ratio"], 4)
+            record.border_std = round(metrics["border_std"], 2)
+            record.face_laplacian_var = round(face_lap, 2) if face_lap is not None else None
+            effective = max(full_lap, metrics["subject_lap"], face_lap or 0.0)
+            record.effective_sharpness = round(effective, 2)
+            record.faces_detected = faces_detected
+            record.eyes_closed = eyes_closed
+            record.eye_blink_score = round(blink_score, 3) if blink_score is not None else None
+            record.blur_cached = False
 
-        return self._apply_thresholds(record)
+            return self._apply_thresholds(record)
+        except Exception:
+            record.is_blurry = True
+            record.is_blurry_or_closed_eyes = True
+            record.blur_type = "soft_blur"
+            record.blur_type_label = BLUR_TYPE_LABELS["soft_blur"]
+            record.reject_reason = "Unreadable image"
+            record.category = config.FOLDER_BLURRY_OR_CLOSED_EYES
+            return record
 
     def _hydrate_from_cache(self, record: PhotoRecord, cached_row: dict) -> PhotoRecord:
         """Populate blur/eye measurements from SQLite cache and evaluate current threshold."""
