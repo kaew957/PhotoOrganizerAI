@@ -22,7 +22,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from core import ui_dialogs, ui_theme  # noqa: E402
 from core.cache_manager import CacheManager  # noqa: E402
-from core.models import PhotoRecord  # noqa: E402
+from core.models import ComparisonPair, PhotoRecord  # noqa: E402
 from core.trash_manager import TrashManager  # noqa: E402
 from core.ui_backend import ctk  # noqa: E402
 
@@ -180,6 +180,81 @@ class TestUIDialogsThemeAndHeic(unittest.TestCase):
             dlg.destroy()
         cache.close()
         root.destroy()
+
+
+class TestMainWindowStudioRedesign(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp_dir = Path(tempfile.mkdtemp(prefix="photo_org_main_ui_test_"))
+        self.db_path = self.tmp_dir / "cache.db"
+        self.trash_dir = self.tmp_dir / "_Trash_30Days"
+        self.img_left = self.tmp_dir / "left.jpg"
+        self.img_right = self.tmp_dir / "right.jpg"
+        Image.new("RGB", (140, 100), color=(30, 180, 90)).save(self.img_left)
+        Image.new("RGB", (140, 100), color=(180, 50, 50)).save(self.img_right)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp_dir, ignore_errors=True)
+
+    def test_main_uses_ui_backend_ui_theme_and_open_pil_image(self) -> None:
+        source = (PROJECT_ROOT / "main.py").read_text(encoding="utf-8")
+        self.assertNotIn("import customtkinter", source)
+        self.assertNotIn("Image.open(", source)
+        self.assertIn("from core.ui_backend import ctk, filedialog, messagebox, ttk", source)
+        self.assertIn("from core.image_loader import open_pil_image", source)
+        self.assertIn("apply_studio_theme", source)
+
+    def test_modes_comparison_pairs_and_auto_pause_on_close(self) -> None:
+        import main as app_main
+
+        app = app_main.PhotoOrganizerApp(cache_db_path=self.db_path, trash_dir=self.trash_dir)
+        try:
+            self.assertEqual(app._mode_selector.cget("values"), ["copy", "move", "inplace"])
+            self.assertEqual(app._blur_mode_selector.cget("values"), ["protect_bokeh", "strict", "shake_only"])
+
+            rec_l = PhotoRecord(
+                path=self.img_left,
+                captured_at=datetime(2026, 12, 13, 12, 0, 0),
+                category="1_Best_Picks",
+                effective_sharpness=240.0,
+                quality_score=92.0,
+            )
+            rec_r = PhotoRecord(
+                path=self.img_right,
+                captured_at=datetime(2026, 12, 13, 12, 0, 1),
+                category="2_Review_Sets",
+                effective_sharpness=180.0,
+                quality_score=74.0,
+            )
+            pair = ComparisonPair(
+                title="Set #001 Comparison",
+                left_label="Best Pick",
+                right_label="Review Set",
+                left_photo=rec_l,
+                right_photo=rec_r,
+                similarity=0.94,
+                note="Sharpest shot wins",
+            )
+            app.set_comparison_pairs([pair])
+            self.assertIsNotNone(app._compare_left_img)
+            self.assertIsNotNone(app._compare_right_img)
+            self.assertIn("94.0%", app._compare_sim_badge.cget("text"))
+            self.assertIn("Sharpest shot wins", app._cmp_note_label.cget("text"))
+
+            # Verify counts_callback helper updates all 4 summary cards
+            app._update_counts_ui(5, 3, 2, 1)
+            self.assertEqual(app._count_vars[app_main.config.FOLDER_BEST_PICKS].get(), "5")
+            self.assertEqual(app._count_vars[app_main.config.FOLDER_REVIEW_SETS].get(), "3")
+            self.assertEqual(app._count_vars[app_main.config.FOLDER_DUPLICATES].get(), "2")
+            self.assertEqual(app._count_vars[app_main.config.FOLDER_BLURRY_OR_CLOSED_EYES].get(), "1")
+
+            # Verify closing while running calls pipeline.pause() automatically
+            app._run_state = "running"
+            with patch.object(app._pipeline, "pause", wraps=app._pipeline.pause) as mock_pause:
+                app._on_close()
+                mock_pause.assert_called_once()
+        except Exception:
+            app._on_close()
+            raise
 
 
 if __name__ == "__main__":

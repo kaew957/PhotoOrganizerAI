@@ -1,4 +1,4 @@
-"""PhotoOrganizerAI Desktop Application (CustomTkinter 2-Tab UI: Real-time Gallery Review + 30-Day Trash + Scan History)."""
+"""PhotoOrganizerAI Desktop Application (Modern Studio Dark 2-Column Layout)."""
 
 from __future__ import annotations
 
@@ -11,10 +11,10 @@ from typing import Optional
 from PIL import Image, ImageOps
 
 import config
-from core.platform_utils import open_path, reveal_in_file_manager
-from core.ui_backend import ctk, filedialog, messagebox, ttk
 from core.cache_manager import CacheManager, normalize_path_key
+from core.image_loader import open_pil_image
 from core.models import (
+    ComparisonPair,
     PhotoRecord,
     PipelineResult,
     ResumeSummary,
@@ -23,22 +23,32 @@ from core.models import (
     TaskSelection,
 )
 from core.pipeline import PhotoPipeline
+from core.platform_utils import open_path, reveal_in_file_manager
 from core.trash_manager import TrashManager, estimate_records_total_bytes, format_bytes
+from core.ui_backend import ctk, filedialog, messagebox, ttk
 from core.ui_dialogs import ImageZoomDialog, TrashDialog
+from core.ui_theme import (
+    PALETTE,
+    apply_studio_theme,
+    create_badge,
+    create_card,
+    font,
+    primary_button_style,
+    secondary_button_style,
+)
 
-ctk.set_appearance_mode("System")
-ctk.set_default_color_theme("blue")
+TAB_COMPARE = "1. เปรียบเทียบ (Compare)"
+TAB_GALLERY = "2. แกลเลอรี (Gallery)"
+TAB_HISTORY = "3. ประวัติการสแกน (Scan History)"
+TAB_ORGANIZER = TAB_GALLERY  # Backwards-compatible alias for tests & external callers
 
-TAB_ORGANIZER = "คัดแยกรูปภาพ (Organizer)"
-TAB_HISTORY = "ประวัติการสแกน & ค้นหา (Scan History)"
-
-# Gallery category tabs in requested display order
+# Gallery category tabs in display order
 GALLERY_CATEGORIES: list[tuple[str, str, str, bool]] = [
     # (category_key, short_label, accent_color, default_checked)
-    (config.FOLDER_BLURRY_OR_CLOSED_EYES, "Blurry / Closed Eyes", "#dc2626", True),
-    (config.FOLDER_DUPLICATES, "Duplicates", "#d97706", True),
-    (config.FOLDER_REVIEW_SETS, "Review Sets", "#2563eb", False),
-    (config.FOLDER_BEST_PICKS, "Best Picks", "#16a34a", False),
+    (config.FOLDER_BEST_PICKS, "Best Picks", PALETTE["best_picks"], False),
+    (config.FOLDER_REVIEW_SETS, "Review Sets", PALETTE["review_sets"], False),
+    (config.FOLDER_DUPLICATES, "Duplicates", PALETTE["duplicates"], True),
+    (config.FOLDER_BLURRY_OR_CLOSED_EYES, "Blurry / Closed Eyes", PALETTE["blurry"], True),
 ]
 
 AUTO_CHECK_CATEGORIES = {
@@ -50,6 +60,15 @@ GALLERY_PAGE_SIZE = 48
 GALLERY_COLUMNS = 4
 THUMB_CACHE_MAX_SIZE = 200
 SEARCH_DEBOUNCE_MS = 250
+
+FILE_MODES = ["copy", "move", "inplace"]
+BLUR_MODES = ["protect_bokeh", "strict", "shake_only"]
+
+BLUR_MODE_HINTS: dict[str, str] = {
+    "protect_bokeh": "protect_bokeh: รักษาภาพหน้าชัดหลังเบลอ (Bokeh/Portrait)",
+    "strict": "strict: เข้มงวด — คัดภาพที่ขอบหรือฉากหลังเบลอออกด้วย",
+    "shake_only": "shake_only: คัดออกเฉพาะภาพสั่นไหว/เบลอทั้งเฟรม",
+}
 
 HISTORY_CATEGORY_OPTIONS: dict[str, str] = {
     "ทั้งหมด (All)": "ALL",
@@ -70,15 +89,15 @@ CATEGORY_DISPLAY_MAP: dict[str, str] = {
 }
 
 STATUS_COLOR_MAP: dict[str, str] = {
-    "Completed": "#16a34a",
-    "Paused": "#d97706",
-    "Stopped": "#dc2626",
-    "Running": "#2563eb",
+    "Completed": PALETTE["best_picks"],
+    "Paused": PALETTE["duplicates"],
+    "Stopped": PALETTE["blurry"],
+    "Running": PALETTE["review_sets"],
 }
 
 
 class PhotoOrganizerApp(ctk.CTk):
-    """Two-tab Desktop UI: Tab 1 Organizer (Real-time Gallery + 30-Day Trash) & Tab 2 Scan History."""
+    """Modern Studio Dark 2-column Desktop UI for PhotoOrganizerAI."""
 
     def __init__(
         self,
@@ -86,24 +105,27 @@ class PhotoOrganizerApp(ctk.CTk):
         trash_dir: Path | str = config.TRASH_DIR,
     ) -> None:
         super().__init__()
+        apply_studio_theme(self)
 
-        self.title("PhotoOrganizerAI — Real-time Gallery Review, 30-Day Trash & Scan History")
-        self.geometry("1380x860")
-        self.minsize(1160, 720)
+        self.title(f"PhotoOrganizerAI v{config.APP_VERSION_NAME} — Modern Studio Dark")
+        self.geometry("1420x880")
+        self.minsize(1160, 740)
 
         # Cache, Trash & Pipeline
         self._cache_manager = CacheManager(db_path=cache_db_path)
         self._trash_manager = TrashManager(self._cache_manager, trash_dir=trash_dir)
         self._pipeline = PhotoPipeline(cache_manager=self._cache_manager)
 
-        # Auto-purge expired (>30 days) files in _Trash_30Days on every startup
+        # Auto-purge expired (>30 days) files in _Trash_30Days on startup
         startup_purge = self._trash_manager.purge_expired()
 
-        # Organizer settings vars
+        # Sidebar settings vars
         self._input_var = ctk.StringVar(value="")
         self._output_var = ctk.StringVar(value="")
         self._blur_var = ctk.DoubleVar(value=config.DEFAULT_BLUR_THRESHOLD)
-        self._mode_var = ctk.StringVar(value="Copy")
+        self._mode_var = ctk.StringVar(value=config.DEFAULT_FILE_MODE)
+        self._blur_mode_var = ctk.StringVar(value="protect_bokeh")
+
         initial_status = "Ready — เลือกโฟลเดอร์ Input/Output และขั้นตอนที่ต้องการแล้วกด Start"
         if startup_purge.succeeded_count > 0:
             initial_status = (
@@ -119,15 +141,22 @@ class PhotoOrganizerApp(ctk.CTk):
         self._task_group_var = ctk.BooleanVar(value=True)
 
         self._run_state: str = "idle"  # "idle" | "running" | "paused"
+        self._closing: bool = False
         self._resume_summary: ResumeSummary = ResumeSummary()
         self._worker_thread: Optional[threading.Thread] = None
         self._last_result: Optional[PipelineResult] = None
+
+        # Comparison Tab state
+        self._comparison_pairs: list[ComparisonPair] = []
+        self._compare_index: int = 0
+        self._compare_left_img: Optional[ctk.CTkImage] = None
+        self._compare_right_img: Optional[ctk.CTkImage] = None
 
         # Real-time Gallery state
         self._active_gallery_cat: str = config.FOLDER_BLURRY_OR_CLOSED_EYES
         self._gallery_items: dict[str, list[PhotoRecord]] = {cat: [] for cat, _, _, _ in GALLERY_CATEGORIES}
         self._gallery_index_by_key: dict[str, tuple[str, PhotoRecord]] = {}
-        self._selected_map: dict[str, bool] = {}  # record_key -> checked bool
+        self._selected_map: dict[str, bool] = {}
         self._gallery_check_vars: dict[str, ctk.BooleanVar] = {}
         self._gallery_card_frames: dict[str, ctk.CTkFrame] = {}
         self._focused_record_key: Optional[str] = None
@@ -136,7 +165,7 @@ class PhotoOrganizerApp(ctk.CTk):
         self._thumb_cache_max_size: int = THUMB_CACHE_MAX_SIZE
         self._cat_tab_buttons: dict[str, ctk.CTkButton] = {}
 
-        # Scan History tab state
+        # Scan History Tab state
         self._history_search_var = ctk.StringVar(value="")
         self._history_search_after_id: Optional[str] = None
         self._history_category_var = ctk.StringVar(value="ทั้งหมด (All)")
@@ -148,22 +177,16 @@ class PhotoOrganizerApp(ctk.CTk):
         self._selected_history_file: Optional[SessionFileRecord] = None
         self._history_thumb_img: Optional[ctk.CTkImage] = None
 
-        # Top layout: Header Bar (with 30-Day Trash button) + 2-Tab View
-        self.grid_columnconfigure(0, weight=1)
-        self.grid_rowconfigure(1, weight=1)
+        # 2-Column Root Layout: Left Sidebar (~300px) + Right Workspace
+        self.grid_columnconfigure(0, weight=0, minsize=316)
+        self.grid_columnconfigure(1, weight=1)
+        self.grid_rowconfigure(0, weight=1)
 
-        self._build_top_header_bar()
-
-        self._tabview = ctk.CTkTabview(self, corner_radius=12, command=self._on_tab_changed)
-        self._tabview.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 12))
-
-        self._tab_organizer = self._tabview.add(TAB_ORGANIZER)
-        self._tab_history = self._tabview.add(TAB_HISTORY)
-
-        self._build_organizer_tab(self._tab_organizer)
-        self._build_history_tab(self._tab_history)
+        self._build_sidebar()
+        self._build_workspace()
 
         self._refresh_trash_button()
+        self._render_comparison_pair()
 
         # Live reactive bindings
         self._input_var.trace_add("write", lambda *_: self._refresh_resume_banner())
@@ -171,231 +194,260 @@ class PhotoOrganizerApp(ctk.CTk):
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
     # ==================================================================
-    # TOP HEADER BAR (App Title + 30-Day Trash Button)
+    # LEFT SIDEBAR (~300px)
     # ==================================================================
-    def _build_top_header_bar(self) -> None:
-        header = ctk.CTkFrame(self, fg_color="transparent")
-        header.grid(row=0, column=0, sticky="ew", padx=14, pady=(8, 0))
-        header.grid_columnconfigure(0, weight=0)
-        header.grid_columnconfigure(1, weight=1)
+    def _build_sidebar(self) -> None:
+        sidebar = create_card(self, corner_radius=12, alt=False, border=True, width=304)
+        sidebar.grid(row=0, column=0, sticky="nsew", padx=(12, 8), pady=12)
+        sidebar.grid_propagate(False)
+        sidebar.grid_columnconfigure(0, weight=1)
+        sidebar.grid_rowconfigure(1, weight=1)
+
+        # Brand Header
+        brand_box = ctk.CTkFrame(sidebar, fg_color="transparent")
+        brand_box.grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 6))
+        brand_box.grid_columnconfigure(0, weight=1)
 
         ctk.CTkLabel(
-            header,
+            brand_box,
             text=f"PhotoOrganizerAI v{config.APP_VERSION_NAME}",
-            font=ctk.CTkFont(size=18, weight="bold"),
+            font=font(16, bold=True),
+            text_color=PALETTE["text"],
             anchor="w",
-        ).grid(row=0, column=0, sticky="w", padx=(0, 12))
+        ).grid(row=0, column=0, sticky="w")
 
-        edition_color = ("#d97706", "#f59e0b") if config.IS_32BIT else ("#16a34a", "#22c55e")
-        edition_icon = "🪶" if config.IS_32BIT else "⚡"
-        self._arch_badge_label = ctk.CTkLabel(
-            header,
-            text=f"{edition_icon} {config.RUNTIME_EDITION_LABEL}",
-            font=ctk.CTkFont(size=12, weight="bold"),
-            text_color=edition_color,
-            anchor="w",
-        )
-        self._arch_badge_label.grid(row=0, column=1, sticky="w")
+        edition_tone = "duplicates" if config.IS_32BIT else "best_picks"
+        edition_text = "32-bit Lite" if config.IS_32BIT else "64-bit Full AI"
+        create_badge(brand_box, text=edition_text, tone=edition_tone).grid(row=0, column=1, sticky="e")
 
-        self._btn_open_trash = ctk.CTkButton(
-            header,
-            text="🗑 ถังขยะ (Trash: 0 ไฟล์)",
-            height=32,
-            font=ctk.CTkFont(size=12, weight="bold"),
-            fg_color=("#ea580c", "#c2410c"),
-            hover_color=("#c2410c", "#9a3412"),
-            command=self.open_trash_dialog,
-        )
-        self._btn_open_trash.grid(row=0, column=2, sticky="e")
-
-    def _refresh_trash_button(self) -> None:
-        summary = self._trash_manager.get_trash_summary()
-        if summary.item_count == 0:
-            self._btn_open_trash.configure(text="🗑 ถังขยะ (Trash: ว่าง)")
-        else:
-            days = summary.min_days_remaining if summary.min_days_remaining is not None else config.TRASH_RETENTION_DAYS
-            self._btn_open_trash.configure(
-                text=f"🗑 ถังขยะ (Trash: {summary.item_count:,} ไฟล์ • เหลือ {days} วัน)"
-            )
-
-    def open_trash_dialog(self) -> TrashDialog:
-        dlg = TrashDialog(
-            master=self,
-            trash_manager=self._trash_manager,
-            on_changed_callback=self._on_trash_changed,
-        )
-        dlg.focus()
-        return dlg
-
-    def _on_trash_changed(self) -> None:
-        self._refresh_trash_button()
-        if self._tabview.get() == TAB_HISTORY:
-            self.refresh_history_view()
-
-    # ==================================================================
-    # TAB 1: ORGANIZER (LEFT CONTROLS + RIGHT REAL-TIME GALLERY)
-    # ==================================================================
-    def _build_organizer_tab(self, parent: ctk.CTkFrame) -> None:
-        parent.grid_columnconfigure(0, weight=0, minsize=395)
-        parent.grid_columnconfigure(1, weight=1)
-        parent.grid_rowconfigure(0, weight=1)
-
-        self._build_left_panel(parent)
-        self._build_right_panel(parent)
-
-    def _build_left_panel(self, parent: ctk.CTkFrame) -> None:
-        left = ctk.CTkFrame(parent, corner_radius=12)
-        left.grid(row=0, column=0, sticky="nsew", padx=(4, 7), pady=6)
-        left.grid_columnconfigure(0, weight=1)
-        left.grid_rowconfigure(1, weight=1)
-
-        ctk.CTkLabel(
-            left,
-            text="ตั้งค่าการคัดแยก (Controls)",
-            font=ctk.CTkFont(size=15, weight="bold"),
-        ).grid(row=0, column=0, sticky="w", padx=16, pady=(12, 4))
-
-        scroll = ctk.CTkScrollableFrame(left, fg_color="transparent")
-        scroll.grid(row=1, column=0, sticky="nsew", padx=6, pady=(0, 6))
+        # Scrollable Sidebar Controls
+        scroll = ctk.CTkScrollableFrame(sidebar, fg_color="transparent")
+        scroll.grid(row=1, column=0, sticky="nsew", padx=4, pady=(0, 6))
         scroll.grid_columnconfigure(0, weight=1)
 
-        # 1. Input folder
+        # 1. Input & Output folders
         ctk.CTkLabel(
             scroll,
-            text="1. โฟลเดอร์รูปภาพต้นทาง (Input)",
-            font=ctk.CTkFont(size=13, weight="bold"),
+            text="1. โฟลเดอร์รูปภาพ (Input / Output)",
+            font=font(12, bold=True),
+            text_color=PALETTE["text"],
         ).grid(row=0, column=0, sticky="w", padx=8, pady=(4, 4))
 
         in_row = ctk.CTkFrame(scroll, fg_color="transparent")
-        in_row.grid(row=1, column=0, sticky="ew", padx=8, pady=(0, 10))
+        in_row.grid(row=1, column=0, sticky="ew", padx=8, pady=(0, 6))
         in_row.grid_columnconfigure(0, weight=1)
 
         self._input_entry = ctk.CTkEntry(
             in_row,
             textvariable=self._input_var,
-            placeholder_text="เลือกโฟลเดอร์รูปภาพ...",
+            placeholder_text="โฟลเดอร์ต้นทาง (Input)...",
+            fg_color=PALETTE["bg_elevated"],
+            border_color=PALETTE["border"],
+            text_color=PALETTE["text"],
+            font=font(11),
+            height=30,
         )
-        self._input_entry.grid(row=0, column=0, sticky="ew", padx=(0, 8))
-        self._btn_input = ctk.CTkButton(in_row, text="เลือก...", width=72, command=self._choose_input_dir)
+        self._input_entry.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        self._btn_input = ctk.CTkButton(
+            in_row,
+            text="เลือก",
+            width=56,
+            height=30,
+            **secondary_button_style(font=font(11, bold=True)),
+            command=self._choose_input_dir,
+        )
         self._btn_input.grid(row=0, column=1)
 
-        # 2. Output folder
-        ctk.CTkLabel(
-            scroll,
-            text="2. โฟลเดอร์ปลายทาง (Output)",
-            font=ctk.CTkFont(size=13, weight="bold"),
-        ).grid(row=2, column=0, sticky="w", padx=8, pady=(4, 4))
-
         out_row = ctk.CTkFrame(scroll, fg_color="transparent")
-        out_row.grid(row=3, column=0, sticky="ew", padx=8, pady=(0, 12))
+        out_row.grid(row=2, column=0, sticky="ew", padx=8, pady=(0, 10))
         out_row.grid_columnconfigure(0, weight=1)
 
         self._output_entry = ctk.CTkEntry(
             out_row,
             textvariable=self._output_var,
-            placeholder_text="เลือกโฟลเดอร์ปลายทาง...",
+            placeholder_text="โฟลเดอร์ปลายทาง (Output)...",
+            fg_color=PALETTE["bg_elevated"],
+            border_color=PALETTE["border"],
+            text_color=PALETTE["text"],
+            font=font(11),
+            height=30,
         )
-        self._output_entry.grid(row=0, column=0, sticky="ew", padx=(0, 8))
-        self._btn_output = ctk.CTkButton(out_row, text="เลือก...", width=72, command=self._choose_output_dir)
+        self._output_entry.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        self._btn_output = ctk.CTkButton(
+            out_row,
+            text="เลือก",
+            width=56,
+            height=30,
+            **secondary_button_style(font=font(11, bold=True)),
+            command=self._choose_output_dir,
+        )
         self._btn_output.grid(row=0, column=1)
 
-        # 3. Modular Task Selection
-        task_card = ctk.CTkFrame(scroll, corner_radius=10)
-        task_card.grid(row=4, column=0, sticky="ew", padx=8, pady=(2, 12))
+        # 2. Modular Task Selection
+        task_card = create_card(scroll, corner_radius=10, alt=True, border=True)
+        task_card.grid(row=3, column=0, sticky="ew", padx=8, pady=(0, 10))
         task_card.grid_columnconfigure(0, weight=1)
 
-        task_header = ctk.CTkFrame(task_card, fg_color="transparent")
-        task_header.grid(row=0, column=0, sticky="ew", padx=10, pady=(10, 6))
-        task_header.grid_columnconfigure(0, weight=1)
+        task_hdr = ctk.CTkFrame(task_card, fg_color="transparent")
+        task_hdr.grid(row=0, column=0, sticky="ew", padx=10, pady=(8, 4))
+        task_hdr.grid_columnconfigure(0, weight=1)
 
         ctk.CTkLabel(
-            task_header,
-            text="เลือกขั้นตอนการทำงาน (Select Tasks)",
-            font=ctk.CTkFont(size=13, weight="bold"),
+            task_hdr,
+            text="2. ขั้นตอน (Tasks)",
+            font=font(12, bold=True),
+            text_color=PALETTE["text"],
         ).grid(row=0, column=0, sticky="w")
 
-        shortcut_frame = ctk.CTkFrame(task_header, fg_color="transparent")
-        shortcut_frame.grid(row=0, column=1, sticky="e")
+        btn_wrap = ctk.CTkFrame(task_hdr, fg_color="transparent")
+        btn_wrap.grid(row=0, column=1, sticky="e")
 
         self._btn_tasks_all = ctk.CTkButton(
-            shortcut_frame,
-            text="เลือกทั้งหมด (All)",
-            width=100,
-            height=24,
-            font=ctk.CTkFont(size=11),
+            btn_wrap,
+            text="All",
+            width=40,
+            height=22,
+            **primary_button_style(font=font(10, bold=True), corner_radius=6),
             command=self.select_all_tasks,
         )
         self._btn_tasks_all.grid(row=0, column=0, padx=(0, 4))
 
         self._btn_tasks_clear = ctk.CTkButton(
-            shortcut_frame,
-            text="ล้าง (Clear)",
-            width=74,
-            height=24,
-            font=ctk.CTkFont(size=11),
-            fg_color="transparent",
-            border_width=1,
-            text_color=("gray20", "gray85"),
+            btn_wrap,
+            text="Clear",
+            width=46,
+            height=22,
+            **secondary_button_style(font=font(10), corner_radius=6),
             command=self.clear_task_selection,
         )
         self._btn_tasks_clear.grid(row=0, column=1)
 
         self._chk_task_blur = ctk.CTkCheckBox(
             task_card,
-            text="1. คัดแยกรูปเบลอและหลับตา (Blur & Closed-Eye)",
+            text="1. Blur & Closed-Eye",
             variable=self._task_blur_var,
-            font=ctk.CTkFont(size=12),
+            font=font(11),
+            text_color=PALETTE["text_secondary"],
+            fg_color=PALETTE["primary"],
+            hover_color=PALETTE["primary_hover"],
+            border_color=PALETTE["border"],
             command=self._on_task_selection_change,
         )
-        self._chk_task_blur.grid(row=1, column=0, sticky="w", padx=12, pady=(2, 6))
+        self._chk_task_blur.grid(row=1, column=0, sticky="w", padx=10, pady=(2, 4))
 
         self._chk_task_dup = ctk.CTkCheckBox(
             task_card,
-            text="2. คัดแยกรูปซ้ำเป๊ะ (Exact Duplicate - pHash)",
+            text="2. Exact Duplicates (pHash)",
             variable=self._task_dup_var,
-            font=ctk.CTkFont(size=12),
+            font=font(11),
+            text_color=PALETTE["text_secondary"],
+            fg_color=PALETTE["primary"],
+            hover_color=PALETTE["primary_hover"],
+            border_color=PALETTE["border"],
             command=self._on_task_selection_change,
         )
-        self._chk_task_dup.grid(row=2, column=0, sticky="w", padx=12, pady=(0, 6))
+        self._chk_task_dup.grid(row=2, column=0, sticky="w", padx=10, pady=(0, 4))
 
         task3_label = (
-            "3. จัดกลุ่มเซ็ตและเลือกใบที่ดีที่สุด (Fast Visual - 32-bit Lite)"
+            "3. Set & Best Pick (Lite)"
             if config.IS_32BIT
-            else "3. จัดกลุ่มเซ็ตและเลือกใบที่ดีที่สุด (SigLIP + MUSIQ)"
+            else "3. Set & Best Pick (SigLIP)"
         )
         self._chk_task_group = ctk.CTkCheckBox(
             task_card,
             text=task3_label,
             variable=self._task_group_var,
-            font=ctk.CTkFont(size=12),
+            font=font(11),
+            text_color=PALETTE["text_secondary"],
+            fg_color=PALETTE["primary"],
+            hover_color=PALETTE["primary_hover"],
+            border_color=PALETTE["border"],
             command=self._on_task_selection_change,
         )
-        self._chk_task_group.grid(row=3, column=0, sticky="w", padx=12, pady=(0, 8))
+        self._chk_task_group.grid(row=3, column=0, sticky="w", padx=10, pady=(0, 6))
 
         self._task_hint_label = ctk.CTkLabel(
             task_card,
-            text="โหมด All-in-One: รันครบ 1 → 2 → 3 ตามลำดับ",
-            font=ctk.CTkFont(size=11),
-            text_color=("gray40", "gray70"),
+            text="โหมด All-in-One: รันครบ 1 → 2 → 3",
+            font=font(10),
+            text_color=PALETTE["text_muted"],
+            wraplength=245,
+            justify="left",
         )
-        self._task_hint_label.grid(row=4, column=0, sticky="w", padx=12, pady=(0, 10))
+        self._task_hint_label.grid(row=4, column=0, sticky="w", padx=10, pady=(0, 8))
 
-        # 4. Blur slider
-        blur_header = ctk.CTkFrame(scroll, fg_color="transparent")
-        blur_header.grid(row=5, column=0, sticky="ew", padx=8, pady=(2, 2))
-        blur_header.grid_columnconfigure(0, weight=1)
+        # 3. File Mode (copy / move / inplace)
+        ctk.CTkLabel(
+            scroll,
+            text="3. โหมดไฟล์ (File Mode)",
+            font=font(12, bold=True),
+            text_color=PALETTE["text"],
+        ).grid(row=4, column=0, sticky="w", padx=8, pady=(0, 4))
+
+        self._mode_selector = ctk.CTkSegmentedButton(
+            scroll,
+            values=FILE_MODES,
+            variable=self._mode_var,
+            fg_color=PALETTE["bg_elevated"],
+            selected_color=PALETTE["primary"],
+            selected_hover_color=PALETTE["primary_hover"],
+            unselected_color=PALETTE["card_alt"],
+            unselected_hover_color=PALETTE["control_hover"],
+            text_color=PALETTE["text"],
+            font=font(11, bold=True),
+        )
+        self._mode_selector.grid(row=5, column=0, sticky="ew", padx=8, pady=(0, 10))
+
+        # 4. Blur Mode (protect_bokeh / strict / shake_only)
+        ctk.CTkLabel(
+            scroll,
+            text="4. โหมดเบลอ (Blur Mode)",
+            font=font(12, bold=True),
+            text_color=PALETTE["text"],
+        ).grid(row=6, column=0, sticky="w", padx=8, pady=(0, 4))
+
+        self._blur_mode_selector = ctk.CTkSegmentedButton(
+            scroll,
+            values=BLUR_MODES,
+            variable=self._blur_mode_var,
+            fg_color=PALETTE["bg_elevated"],
+            selected_color=PALETTE["primary"],
+            selected_hover_color=PALETTE["primary_hover"],
+            unselected_color=PALETTE["card_alt"],
+            unselected_hover_color=PALETTE["control_hover"],
+            text_color=PALETTE["text"],
+            font=font(10, bold=True),
+            command=self._on_blur_mode_change,
+        )
+        self._blur_mode_selector.grid(row=7, column=0, sticky="ew", padx=8, pady=(0, 3))
+
+        self._blur_mode_hint_label = ctk.CTkLabel(
+            scroll,
+            text=BLUR_MODE_HINTS["protect_bokeh"],
+            font=font(10),
+            text_color=PALETTE["text_muted"],
+            wraplength=260,
+            justify="left",
+        )
+        self._blur_mode_hint_label.grid(row=8, column=0, sticky="w", padx=8, pady=(0, 10))
+
+        # 5. Sharpness Threshold Slider
+        blur_hdr = ctk.CTkFrame(scroll, fg_color="transparent")
+        blur_hdr.grid(row=9, column=0, sticky="ew", padx=8, pady=(0, 2))
+        blur_hdr.grid_columnconfigure(0, weight=1)
 
         ctk.CTkLabel(
-            blur_header,
-            text="4. เกณฑ์ความเบลอ (Blur Threshold)",
-            font=ctk.CTkFont(size=13, weight="bold"),
+            blur_hdr,
+            text="5. เกณฑ์ความคมชัด (Blur Threshold)",
+            font=font(12, bold=True),
+            text_color=PALETTE["text"],
         ).grid(row=0, column=0, sticky="w")
 
         self._blur_value_label = ctk.CTkLabel(
-            blur_header,
+            blur_hdr,
             text=f"{self._blur_var.get():.0f}",
-            font=ctk.CTkFont(size=13, weight="bold"),
-            text_color=("#1f6aa5", "#60a5fa"),
+            font=font(12, bold=True),
+            text_color=PALETTE["primary"],
         )
         self._blur_value_label.grid(row=0, column=1, sticky="e")
 
@@ -405,174 +457,116 @@ class PhotoOrganizerApp(ctk.CTk):
             to=config.BLUR_THRESHOLD_MAX,
             number_of_steps=int((config.BLUR_THRESHOLD_MAX - config.BLUR_THRESHOLD_MIN) / 5),
             variable=self._blur_var,
+            fg_color=PALETTE["bg_elevated"],
+            progress_color=PALETTE["primary"],
+            button_color=PALETTE["primary"],
+            button_hover_color=PALETTE["primary_hover"],
             command=self._on_blur_slider_change,
         )
-        self._blur_slider.grid(row=6, column=0, sticky="ew", padx=8, pady=(4, 2))
+        self._blur_slider.grid(row=10, column=0, sticky="ew", padx=8, pady=(2, 10))
 
-        ctk.CTkLabel(
-            scroll,
-            text="ค่าน้อย = คัดเฉพาะภาพเบลอมาก | ค่ามาก = เข้มงวดขึ้น",
-            font=ctk.CTkFont(size=11),
-            text_color=("gray45", "gray65"),
-        ).grid(row=7, column=0, sticky="w", padx=8, pady=(0, 12))
+        # Pinned Sidebar Footer: TrashDialog button + Utilities
+        footer = ctk.CTkFrame(sidebar, fg_color="transparent")
+        footer.grid(row=2, column=0, sticky="ew", padx=12, pady=(4, 12))
+        footer.grid_columnconfigure(0, weight=1)
 
-        # 5. Copy / Move mode
-        ctk.CTkLabel(
-            scroll,
-            text="5. โหมดจัดการไฟล์ (Copy / Move)",
-            font=ctk.CTkFont(size=13, weight="bold"),
-        ).grid(row=8, column=0, sticky="w", padx=8, pady=(2, 6))
-
-        self._mode_selector = ctk.CTkSegmentedButton(
-            scroll,
-            values=["Copy", "Move"],
-            variable=self._mode_var,
-        )
-        self._mode_selector.grid(row=9, column=0, sticky="ew", padx=8, pady=(0, 10))
-
-        # Info box
-        info_box = ctk.CTkFrame(scroll, corner_radius=8)
-        info_box.grid(row=10, column=0, sticky="ew", padx=8, pady=(2, 6))
-        ctk.CTkLabel(
-            info_box,
-            text=(
-                f"ค่าตั้งต้น (config.py)\n"
-                f"• SigLIP ≥ {int(config.SIMILARITY_THRESHOLD * 100)}% | ช่วงเวลา ≤ {int(config.MAX_TIME_GAP_SECONDS)} วิ | pHash ≤ {config.PHASH_MAX_DISTANCE}\n"
-                f"• พักไฟล์ถังขยะ: {config.TRASH_RETENTION_DAYS} วัน ({self._trash_manager.trash_dir.name})"
-            ),
-            justify="left",
-            font=ctk.CTkFont(size=11),
-            text_color=("gray30", "gray80"),
-        ).pack(anchor="w", padx=10, pady=8)
-
-        # Pinned action buttons
-        btn_grid = ctk.CTkFrame(left, fg_color="transparent")
-        btn_grid.grid(row=2, column=0, sticky="ew", padx=16, pady=(6, 6))
-        btn_grid.grid_columnconfigure(0, weight=1, uniform="act")
-        btn_grid.grid_columnconfigure(1, weight=1, uniform="act")
-
-        self._btn_start = ctk.CTkButton(
-            btn_grid,
-            text="▶ Start",
-            height=40,
-            font=ctk.CTkFont(size=14, weight="bold"),
-            command=self._start_processing,
-        )
-        self._btn_start.grid(row=0, column=0, sticky="ew", padx=(0, 4), pady=(0, 6))
-
-        self._btn_pause = ctk.CTkButton(
-            btn_grid,
-            text="⏸ หยุดชั่วคราว (Pause)",
-            height=40,
-            font=ctk.CTkFont(size=13, weight="bold"),
-            fg_color=("#d97706", "#b45309"),
-            hover_color=("#b45309", "#92400e"),
-            state="disabled",
-            command=self._pause_processing,
-        )
-        self._btn_pause.grid(row=0, column=1, sticky="ew", padx=(4, 0), pady=(0, 6))
-
-        self._btn_resume = ctk.CTkButton(
-            btn_grid,
-            text="▶ ทำต่อ (Resume)",
+        self._btn_open_trash = ctk.CTkButton(
+            footer,
+            text="🗑 ถังขยะ (0 ไฟล์ • 0 B)",
             height=36,
-            font=ctk.CTkFont(size=13, weight="bold"),
-            fg_color=("#16a34a", "#15803d"),
-            hover_color=("#15803d", "#166534"),
-            state="disabled",
-            command=self._resume_processing,
+            corner_radius=8,
+            font=font(12, bold=True),
+            fg_color=PALETTE["card_alt"],
+            hover_color=PALETTE["control_hover"],
+            border_width=1,
+            border_color=PALETTE["duplicates"],
+            text_color=PALETTE["duplicates"],
+            command=self.open_trash_dialog,
         )
-        self._btn_resume.grid(row=1, column=0, sticky="ew", padx=(0, 4), pady=(0, 4))
+        self._btn_open_trash.grid(row=0, column=0, sticky="ew", pady=(0, 6))
 
-        self._btn_cancel = ctk.CTkButton(
-            btn_grid,
-            text="■ หยุด/ยกเลิก (Stop)",
-            height=36,
-            fg_color=("gray65", "gray30"),
-            hover_color=("#b91c1c", "#991b1b"),
-            state="disabled",
-            command=self._cancel_processing,
-        )
-        self._btn_cancel.grid(row=1, column=1, sticky="ew", padx=(4, 0), pady=(0, 4))
-
-        util_grid = ctk.CTkFrame(left, fg_color="transparent")
-        util_grid.grid(row=3, column=0, sticky="ew", padx=16, pady=(0, 12))
-        util_grid.grid_columnconfigure(0, weight=1, uniform="util")
-        util_grid.grid_columnconfigure(1, weight=1, uniform="util")
+        util_row = ctk.CTkFrame(footer, fg_color="transparent")
+        util_row.grid(row=1, column=0, sticky="ew")
+        util_row.grid_columnconfigure(0, weight=1, uniform="sutil")
+        util_row.grid_columnconfigure(1, weight=1, uniform="sutil")
 
         self._btn_clear_cache = ctk.CTkButton(
-            util_grid,
-            text="🗑 ล้างแคช (Clear Cache)",
-            height=34,
+            util_row,
+            text="🗑 ล้างแคช",
+            height=32,
+            corner_radius=8,
+            font=font(11, bold=True),
             fg_color="transparent",
+            hover_color="#2B1418",
             border_width=1,
-            border_color=("#dc2626", "#ef4444"),
-            text_color=("#b91c1c", "#fca5a5"),
-            hover_color=("#fee2e2", "#450a0a"),
+            border_color=PALETTE["blurry"],
+            text_color=PALETTE["blurry"],
             command=self._clear_cache_action,
         )
         self._btn_clear_cache.grid(row=0, column=0, sticky="ew", padx=(0, 4))
 
         self._btn_open_output = ctk.CTkButton(
-            util_grid,
-            text="เปิดโฟลเดอร์ Output",
-            height=34,
-            fg_color="transparent",
-            border_width=1,
-            text_color=("gray20", "gray90"),
+            util_row,
+            text="📂 เปิด Output",
+            height=32,
+            **secondary_button_style(font=font(11, bold=True)),
             state="disabled",
             command=self._open_output_folder,
         )
         self._btn_open_output.grid(row=0, column=1, sticky="ew", padx=(4, 0))
 
-    def _build_right_panel(self, parent: ctk.CTkFrame) -> None:
-        right = ctk.CTkFrame(parent, corner_radius=12)
-        right.grid(row=0, column=1, sticky="nsew", padx=(7, 4), pady=6)
-        right.grid_columnconfigure(0, weight=1)
-        right.grid_rowconfigure(3, weight=1)
+    # ==================================================================
+    # RIGHT WORKSPACE
+    # ==================================================================
+    def _build_workspace(self) -> None:
+        workspace = ctk.CTkFrame(self, fg_color="transparent")
+        workspace.grid(row=0, column=1, sticky="nsew", padx=(0, 12), pady=12)
+        workspace.grid_columnconfigure(0, weight=1)
+        workspace.grid_rowconfigure(2, weight=1)
 
-        # Row 0: Resume Banner
+        # Row 0: Resume Banner (shown automatically when is_unfinished == True or cache exists)
         self._resume_banner_frame = ctk.CTkFrame(
-            right,
+            workspace,
             corner_radius=10,
-            fg_color=("#fef3c7", "#422006"),
+            fg_color="#291F0D",
             border_width=1,
-            border_color=("#f59e0b", "#d97706"),
+            border_color=PALETTE["duplicates"],
         )
+        self._resume_banner_frame.grid_columnconfigure(0, weight=1)
+
         self._resume_banner_label = ctk.CTkLabel(
             self._resume_banner_frame,
             textvariable=self._resume_banner_var,
-            font=ctk.CTkFont(size=12, weight="bold"),
-            text_color=("#92400e", "#fde68a"),
+            font=font(12, bold=True),
+            text_color="#FDE68A",
             anchor="w",
             justify="left",
             wraplength=760,
         )
-        self._resume_banner_label.pack(fill="x", padx=14, pady=8)
+        self._resume_banner_label.grid(row=0, column=0, sticky="ew", padx=12, pady=8)
+
+        self._btn_banner_clear_cache = ctk.CTkButton(
+            self._resume_banner_frame,
+            text="ล้างแคช (Clear Cache)",
+            width=140,
+            height=28,
+            corner_radius=8,
+            font=font(11, bold=True),
+            fg_color="transparent",
+            hover_color="#451A1A",
+            border_width=1,
+            border_color=PALETTE["blurry"],
+            text_color=PALETTE["blurry"],
+            command=self._clear_cache_action,
+        )
+        self._btn_banner_clear_cache.grid(row=0, column=1, padx=(6, 12), pady=8)
         self._resume_banner_frame.grid_remove()
 
-        # Row 1: Progress Bar + Status
-        prog_frame = ctk.CTkFrame(right, corner_radius=10)
-        prog_frame.grid(row=1, column=0, sticky="ew", padx=12, pady=(10, 8))
-        prog_frame.grid_columnconfigure(0, weight=1)
-
-        self._status_label = ctk.CTkLabel(
-            prog_frame,
-            textvariable=self._status_var,
-            font=ctk.CTkFont(size=13, weight="bold"),
-            anchor="w",
-        )
-        self._status_label.grid(row=0, column=0, sticky="ew", padx=14, pady=(8, 4))
-
-        self._progress_bar = ctk.CTkProgressBar(prog_frame, height=12)
-        self._progress_bar.set(0.0)
-        self._progress_bar.grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 10))
-
-        # Row 2: 4 Compact Summary Cards
-        cards_frame = ctk.CTkFrame(right, fg_color="transparent")
-        cards_frame.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 8))
+        # Row 1: 4 Real-Time Summary Cards
+        cards_row = ctk.CTkFrame(workspace, fg_color="transparent")
+        cards_row.grid(row=1, column=0, sticky="ew", pady=(0, 10))
         for col in range(4):
-            cards_frame.grid_columnconfigure(col, weight=1, uniform="cards")
+            cards_row.grid_columnconfigure(col, weight=1, uniform="summary_cards")
 
         self._count_vars = {
             config.FOLDER_BEST_PICKS: ctk.StringVar(value="0"),
@@ -581,132 +575,537 @@ class PhotoOrganizerApp(ctk.CTk):
             config.FOLDER_BLURRY_OR_CLOSED_EYES: ctk.StringVar(value="0"),
         }
         card_specs = [
-            (config.FOLDER_BLURRY_OR_CLOSED_EYES, "Blurry / Closed Eyes", "#dc2626"),
-            (config.FOLDER_DUPLICATES, "Duplicates", "#d97706"),
-            (config.FOLDER_REVIEW_SETS, "Review Sets", "#2563eb"),
-            (config.FOLDER_BEST_PICKS, "Best Picks", "#16a34a"),
+            (config.FOLDER_BEST_PICKS, "1_Best_Picks", "Best Picks", PALETTE["best_picks"]),
+            (config.FOLDER_REVIEW_SETS, "2_Review_Sets", "Review Sets", PALETTE["review_sets"]),
+            (config.FOLDER_DUPLICATES, "3_Duplicates", "Duplicates", PALETTE["duplicates"]),
+            (config.FOLDER_BLURRY_OR_CLOSED_EYES, "4_Blurry_or_ClosedEyes", "Blurry / Eyes", PALETTE["blurry"]),
         ]
-        for idx, (key, title, accent) in enumerate(card_specs):
-            card = ctk.CTkFrame(cards_frame, corner_radius=8)
-            card.grid(row=0, column=idx, sticky="nsew", padx=(0 if idx == 0 else 6, 0))
+        for idx, (key, badge_text, title, accent) in enumerate(card_specs):
+            card = create_card(cards_row, corner_radius=12, alt=False, border=True)
+            card.grid(row=0, column=idx, sticky="nsew", padx=(0 if idx == 0 else 8, 0))
+            card.grid_columnconfigure(0, weight=1)
+
+            hdr = ctk.CTkFrame(card, fg_color="transparent")
+            hdr.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 2))
+            hdr.grid_columnconfigure(0, weight=1)
+
             ctk.CTkLabel(
-                card,
+                hdr,
                 text=title,
-                font=ctk.CTkFont(size=11, weight="bold"),
+                font=font(12, bold=True),
                 text_color=accent,
-            ).pack(anchor="w", padx=10, pady=(6, 0))
+                anchor="w",
+            ).grid(row=0, column=0, sticky="w")
+
+            create_badge(hdr, text=badge_text, tone=key).grid(row=0, column=1, sticky="e")
+
             ctk.CTkLabel(
                 card,
                 textvariable=self._count_vars[key],
-                font=ctk.CTkFont(size=22, weight="bold"),
-            ).pack(anchor="w", padx=10, pady=(0, 6))
+                font=font(24, bold=True),
+                text_color=PALETTE["text"],
+                anchor="w",
+            ).grid(row=1, column=0, sticky="w", padx=12, pady=(0, 10))
 
-        # Row 3: Real-time Gallery Review Container
-        gallery_box = ctk.CTkFrame(right, corner_radius=10)
-        gallery_box.grid(row=3, column=0, sticky="nsew", padx=12, pady=(0, 10))
-        gallery_box.grid_columnconfigure(0, weight=1)
-        gallery_box.grid_rowconfigure(2, weight=1)
+        # Row 2: 3-Tab Workspace Tabview
+        self._tabview = ctk.CTkTabview(
+            workspace,
+            corner_radius=12,
+            fg_color=PALETTE["card"],
+            border_width=1,
+            border_color=PALETTE["border"],
+            segmented_button_fg_color=PALETTE["bg_elevated"],
+            segmented_button_selected_color=PALETTE["primary"],
+            segmented_button_selected_hover_color=PALETTE["primary_hover"],
+            segmented_button_unselected_color=PALETTE["bg_elevated"],
+            segmented_button_unselected_hover_color=PALETTE["control_hover"],
+            text_color=PALETTE["text"],
+            command=self._on_tab_changed,
+        )
+        self._tabview.grid(row=2, column=0, sticky="nsew", pady=(0, 10))
 
-        # 3a. 4 Category Filter Tabs
-        tabs_bar = ctk.CTkFrame(gallery_box, fg_color="transparent")
-        tabs_bar.grid(row=0, column=0, sticky="ew", padx=10, pady=(10, 6))
+        self._tab_compare = self._tabview.add(TAB_COMPARE)
+        self._tab_gallery = self._tabview.add(TAB_GALLERY)
+        self._tab_history = self._tabview.add(TAB_HISTORY)
+
+        self._build_compare_tab(self._tab_compare)
+        self._build_gallery_tab(self._tab_gallery)
+        self._build_history_tab(self._tab_history)
+        self._tabview.set(TAB_GALLERY)
+
+        # Row 3: Bottom Control Bar (Start, Pause/Resume, Stop & ProgressBar)
+        ctrl_bar = create_card(workspace, corner_radius=12, alt=False, border=True)
+        ctrl_bar.grid(row=3, column=0, sticky="ew")
+        ctrl_bar.grid_columnconfigure(0, weight=1)
+
+        prog_wrap = ctk.CTkFrame(ctrl_bar, fg_color="transparent")
+        prog_wrap.grid(row=0, column=0, sticky="ew", padx=14, pady=(10, 6))
+        prog_wrap.grid_columnconfigure(0, weight=1)
+
+        self._status_label = ctk.CTkLabel(
+            prog_wrap,
+            textvariable=self._status_var,
+            font=font(12, bold=True),
+            text_color=PALETTE["text"],
+            anchor="w",
+        )
+        self._status_label.grid(row=0, column=0, sticky="ew", pady=(0, 4))
+
+        self._progress_bar = ctk.CTkProgressBar(
+            prog_wrap,
+            height=10,
+            fg_color=PALETTE["bg_elevated"],
+            progress_color=PALETTE["primary"],
+        )
+        self._progress_bar.set(0.0)
+        self._progress_bar.grid(row=1, column=0, sticky="ew")
+
+        btns_wrap = ctk.CTkFrame(ctrl_bar, fg_color="transparent")
+        btns_wrap.grid(row=0, column=1, sticky="e", padx=(0, 14), pady=10)
+
+        self._btn_start = ctk.CTkButton(
+            btns_wrap,
+            text="▶ Start",
+            width=108,
+            height=38,
+            **primary_button_style(font=font(13, bold=True)),
+            command=self._start_processing,
+        )
+        self._btn_start.grid(row=0, column=0, padx=(0, 6))
+
+        self._btn_pause = ctk.CTkButton(
+            btns_wrap,
+            text="⏸ Pause",
+            width=102,
+            height=38,
+            corner_radius=8,
+            font=font(12, bold=True),
+            fg_color=PALETTE["duplicates"],
+            hover_color="#D97706",
+            text_color="#111827",
+            state="disabled",
+            command=self._pause_processing,
+        )
+        self._btn_pause.grid(row=0, column=1, padx=(0, 6))
+
+        self._btn_resume = ctk.CTkButton(
+            btns_wrap,
+            text="▶ Resume",
+            width=106,
+            height=38,
+            corner_radius=8,
+            font=font(12, bold=True),
+            fg_color=PALETTE["best_picks"],
+            hover_color=PALETTE["best_picks_hover"],
+            text_color=PALETTE["primary_text"],
+            state="disabled",
+            command=self._resume_processing,
+        )
+        self._btn_resume.grid(row=0, column=2, padx=(0, 6))
+
+        self._btn_cancel = ctk.CTkButton(
+            btns_wrap,
+            text="■ Stop",
+            width=92,
+            height=38,
+            corner_radius=8,
+            font=font(12, bold=True),
+            fg_color=PALETTE["blurry"],
+            hover_color=PALETTE["blurry_hover"],
+            text_color=PALETTE["primary_text"],
+            state="disabled",
+            command=self._cancel_processing,
+        )
+        self._btn_cancel.grid(row=0, column=3)
+
+    # ==================================================================
+    # TAB 1: SIDE-BY-SIDE COMPARISON (ComparisonPair)
+    # ==================================================================
+    def _build_compare_tab(self, parent: ctk.CTkFrame) -> None:
+        parent.grid_columnconfigure(0, weight=1, uniform="cmp")
+        parent.grid_columnconfigure(1, weight=1, uniform="cmp")
+        parent.grid_rowconfigure(1, weight=1)
+
+        top = create_card(parent, corner_radius=10, alt=True, border=True)
+        top.grid(row=0, column=0, columnspan=2, sticky="ew", padx=6, pady=(6, 8))
+        top.grid_columnconfigure(0, weight=1)
+
+        self._compare_title_label = ctk.CTkLabel(
+            top,
+            text="ยังไม่มีคู่เปรียบเทียบ — กด Start เพื่อสแกนและสร้างคู่เปรียบเทียบอัตโนมัติ",
+            font=font(13, bold=True),
+            text_color=PALETTE["text"],
+            anchor="w",
+        )
+        self._compare_title_label.grid(row=0, column=0, sticky="ew", padx=12, pady=8)
+
+        self._compare_sim_badge = create_badge(top, text="0 / 0", tone="indigo")
+        self._compare_sim_badge.grid(row=0, column=1, padx=6, pady=8)
+
+        self._btn_cmp_prev = ctk.CTkButton(
+            top,
+            text="◀ คู่ก่อนหน้า",
+            width=104,
+            height=30,
+            **secondary_button_style(font=font(11, bold=True)),
+            state="disabled",
+            command=self._compare_prev,
+        )
+        self._btn_cmp_prev.grid(row=0, column=2, padx=(4, 4), pady=8)
+
+        self._btn_cmp_next = ctk.CTkButton(
+            top,
+            text="คู่ถัดไป ▶",
+            width=104,
+            height=30,
+            **secondary_button_style(font=font(11, bold=True)),
+            state="disabled",
+            command=self._compare_next,
+        )
+        self._btn_cmp_next.grid(row=0, column=3, padx=(0, 10), pady=8)
+
+        # Left & Right comparison cards
+        left_card = create_card(parent, corner_radius=12, alt=True, border=True)
+        left_card.grid(row=1, column=0, sticky="nsew", padx=(6, 5), pady=(0, 8))
+        left_card.grid_columnconfigure(0, weight=1)
+        left_card.grid_rowconfigure(1, weight=1)
+
+        self._cmp_left_badge = create_badge(left_card, text="Left", tone="best_picks")
+        self._cmp_left_badge.grid(row=0, column=0, sticky="w", padx=12, pady=(10, 4))
+
+        self._cmp_left_img_lbl = ctk.CTkLabel(
+            left_card,
+            text="ไม่มีภาพด้านซ้าย",
+            font=font(12),
+            text_color=PALETTE["text_muted"],
+        )
+        self._cmp_left_img_lbl.grid(row=1, column=0, sticky="nsew", padx=12, pady=6)
+
+        self._cmp_left_meta_lbl = ctk.CTkLabel(
+            left_card,
+            text="-",
+            font=font(11),
+            text_color=PALETTE["text_secondary"],
+            justify="left",
+            anchor="w",
+        )
+        self._cmp_left_meta_lbl.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 6))
+
+        self._btn_cmp_zoom_left = ctk.CTkButton(
+            left_card,
+            text="🔍 ขยายดูรูปซ้าย",
+            height=30,
+            **secondary_button_style(font=font(11, bold=True)),
+            state="disabled",
+            command=lambda: self._open_compare_zoom(side="left"),
+        )
+        self._btn_cmp_zoom_left.grid(row=3, column=0, sticky="ew", padx=12, pady=(0, 10))
+
+        right_card = create_card(parent, corner_radius=12, alt=True, border=True)
+        right_card.grid(row=1, column=1, sticky="nsew", padx=(5, 6), pady=(0, 8))
+        right_card.grid_columnconfigure(0, weight=1)
+        right_card.grid_rowconfigure(1, weight=1)
+
+        self._cmp_right_badge = create_badge(right_card, text="Right", tone="review_sets")
+        self._cmp_right_badge.grid(row=0, column=0, sticky="w", padx=12, pady=(10, 4))
+
+        self._cmp_right_img_lbl = ctk.CTkLabel(
+            right_card,
+            text="ไม่มีภาพด้านขวา",
+            font=font(12),
+            text_color=PALETTE["text_muted"],
+        )
+        self._cmp_right_img_lbl.grid(row=1, column=0, sticky="nsew", padx=12, pady=6)
+
+        self._cmp_right_meta_lbl = ctk.CTkLabel(
+            right_card,
+            text="-",
+            font=font(11),
+            text_color=PALETTE["text_secondary"],
+            justify="left",
+            anchor="w",
+        )
+        self._cmp_right_meta_lbl.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 6))
+
+        self._btn_cmp_zoom_right = ctk.CTkButton(
+            right_card,
+            text="🔍 ขยายดูรูปขวา",
+            height=30,
+            **secondary_button_style(font=font(11, bold=True)),
+            state="disabled",
+            command=lambda: self._open_compare_zoom(side="right"),
+        )
+        self._btn_cmp_zoom_right.grid(row=3, column=0, sticky="ew", padx=12, pady=(0, 10))
+
+        # Note bar
+        note_card = create_card(parent, corner_radius=10, alt=True, border=True)
+        note_card.grid(row=2, column=0, columnspan=2, sticky="ew", padx=6, pady=(0, 6))
+        self._cmp_note_label = ctk.CTkLabel(
+            note_card,
+            text="หมายเหตุ: -",
+            font=font(12),
+            text_color=PALETTE["text_secondary"],
+            anchor="w",
+        )
+        self._cmp_note_label.pack(fill="x", padx=12, pady=8)
+
+    def set_comparison_pairs(self, pairs: list[ComparisonPair]) -> None:
+        self._comparison_pairs = list(pairs)
+        self._compare_index = 0
+        self._render_comparison_pair()
+
+    def _compare_prev(self) -> None:
+        if self._compare_index > 0:
+            self._compare_index -= 1
+            self._render_comparison_pair()
+
+    def _compare_next(self) -> None:
+        if self._compare_index < len(self._comparison_pairs) - 1:
+            self._compare_index += 1
+            self._render_comparison_pair()
+
+    @staticmethod
+    def _tone_for_compare_label(label: str, category: str) -> str:
+        low = (label or "").lower()
+        if "best" in low or category == config.FOLDER_BEST_PICKS:
+            return "best_picks"
+        if "blur" in low or "eye" in low or category == config.FOLDER_BLURRY_OR_CLOSED_EYES:
+            return "blurry"
+        if "dup" in low or category == config.FOLDER_DUPLICATES:
+            return "duplicates"
+        if "review" in low or "alt" in low or category == config.FOLDER_REVIEW_SETS:
+            return "review_sets"
+        return "neutral"
+
+    def _load_preview_image(self, record: PhotoRecord, max_size: tuple[int, int]) -> Optional[ctk.CTkImage]:
+        img_path = (
+            record.destination_path
+            if (record.destination_path and record.destination_path.exists())
+            else record.path
+        )
+        if not img_path or not img_path.exists():
+            return None
+        try:
+            with open_pil_image(img_path) as im:
+                im = ImageOps.exif_transpose(im).convert("RGB")
+                im.thumbnail(max_size, Image.Resampling.LANCZOS)
+                return ctk.CTkImage(light_image=im.copy(), dark_image=im.copy(), size=im.size)
+        except Exception:
+            return None
+
+    def _render_comparison_pair(self) -> None:
+        if not self._comparison_pairs:
+            self._compare_title_label.configure(
+                text="ยังไม่มีคู่เปรียบเทียบ — กด Start เพื่อสแกนและสร้างคู่เปรียบเทียบอัตโนมัติ"
+            )
+            self._compare_sim_badge.configure(text="0 / 0", tone="neutral")
+            self._btn_cmp_prev.configure(state="disabled")
+            self._btn_cmp_next.configure(state="disabled")
+            self._btn_cmp_zoom_left.configure(state="disabled")
+            self._btn_cmp_zoom_right.configure(state="disabled")
+            self._compare_left_img = None
+            self._compare_right_img = None
+            self._cmp_left_img_lbl.configure(image=None, text="ไม่มีภาพด้านซ้าย")
+            self._cmp_right_img_lbl.configure(image=None, text="ไม่มีภาพด้านขวา")
+            self._cmp_left_meta_lbl.configure(text="-")
+            self._cmp_right_meta_lbl.configure(text="-")
+            self._cmp_note_label.configure(text="หมายเหตุ: -")
+            return
+
+        pair = self._comparison_pairs[self._compare_index]
+        self._compare_title_label.configure(text=pair.title)
+        sim_txt = (
+            f"คู่ที่ {self._compare_index + 1}/{len(self._comparison_pairs)} • คล้าย {pair.similarity * 100:.1f}%"
+            if pair.similarity is not None
+            else f"คู่ที่ {self._compare_index + 1}/{len(self._comparison_pairs)}"
+        )
+        self._compare_sim_badge.configure(text=sim_txt, tone="indigo")
+        self._btn_cmp_prev.configure(state="normal" if self._compare_index > 0 else "disabled")
+        self._btn_cmp_next.configure(
+            state="normal" if self._compare_index < len(self._comparison_pairs) - 1 else "disabled"
+        )
+
+        # Left photo
+        self._cmp_left_badge.configure(
+            text=pair.left_label,
+            tone=self._tone_for_compare_label(pair.left_label, pair.left_photo.category),
+        )
+        self._compare_left_img = self._load_preview_image(pair.left_photo, (380, 290))
+        self._cmp_left_img_lbl.configure(
+            image=self._compare_left_img,
+            text="" if self._compare_left_img is not None else "ไม่พบภาพ",
+        )
+        self._cmp_left_meta_lbl.configure(
+            text=(
+                f"{pair.left_photo.path.name}  |  Sharp: {pair.left_photo.effective_sharpness:.1f}  |  "
+                f"Quality: {pair.left_photo.quality_score:.1f}"
+            )
+        )
+        self._btn_cmp_zoom_left.configure(state="normal")
+
+        # Right photo
+        self._cmp_right_badge.configure(
+            text=pair.right_label,
+            tone=self._tone_for_compare_label(pair.right_label, pair.right_photo.category),
+        )
+        self._compare_right_img = self._load_preview_image(pair.right_photo, (380, 290))
+        self._cmp_right_img_lbl.configure(
+            image=self._compare_right_img,
+            text="" if self._compare_right_img is not None else "ไม่พบภาพ",
+        )
+        self._cmp_right_meta_lbl.configure(
+            text=(
+                f"{pair.right_photo.path.name}  |  Sharp: {pair.right_photo.effective_sharpness:.1f}  |  "
+                f"Quality: {pair.right_photo.quality_score:.1f}"
+            )
+        )
+        self._btn_cmp_zoom_right.configure(state="normal")
+        self._cmp_note_label.configure(text=f"หมายเหตุ: {pair.note or '-'}")
+
+    def _open_compare_zoom(self, side: str) -> Optional[ImageZoomDialog]:
+        if not self._comparison_pairs:
+            return None
+        pair = self._comparison_pairs[self._compare_index]
+        records = [pair.left_photo, pair.right_photo]
+        start_idx = 0 if side == "left" else 1
+        dlg = ImageZoomDialog(
+            master=self,
+            records=records,
+            start_index=start_idx,
+            is_selected_fn=lambda r: bool(self._selected_map.get(self._record_key(r), False)),
+            toggle_select_fn=lambda r, chk: self._on_card_checkbox_toggle(self._record_key(r), chk),
+        )
+        dlg.focus()
+        return dlg
+
+    # ==================================================================
+    # TAB 2: REAL-TIME 4-CATEGORY GALLERY + TRASH MANAGER
+    # ==================================================================
+    def _build_gallery_tab(self, parent: ctk.CTkFrame) -> None:
+        parent.grid_columnconfigure(0, weight=1)
+        parent.grid_rowconfigure(2, weight=1)
+
+        # 4 Category Filter Tabs
+        tabs_bar = ctk.CTkFrame(parent, fg_color="transparent")
+        tabs_bar.grid(row=0, column=0, sticky="ew", padx=6, pady=(6, 6))
         for col in range(4):
             tabs_bar.grid_columnconfigure(col, weight=1, uniform="gtabs")
 
-        for idx, (cat_key, label, accent, _def_chk) in enumerate(GALLERY_CATEGORIES):
+        for idx, (cat_key, label, _accent, _def_chk) in enumerate(GALLERY_CATEGORIES):
             btn = ctk.CTkButton(
                 tabs_bar,
                 text=f"{label} (0)",
                 height=34,
-                font=ctk.CTkFont(size=12, weight="bold"),
+                font=font(12, bold=True),
                 corner_radius=8,
                 command=lambda c=cat_key: self.switch_gallery_category(c),
             )
-            btn.grid(row=0, column=idx, sticky="ew", padx=(0 if idx == 0 else 5, 0))
+            btn.grid(row=0, column=idx, sticky="ew", padx=(0 if idx == 0 else 6, 0))
             self._cat_tab_buttons[cat_key] = btn
 
-        # 3b. Gallery Toolbar: Select All / Deselect All / Zoom Quick View / Pagination
-        toolbar = ctk.CTkFrame(gallery_box, fg_color="transparent")
-        toolbar.grid(row=1, column=0, sticky="ew", padx=10, pady=(0, 6))
+        # Gallery Toolbar
+        toolbar = ctk.CTkFrame(parent, fg_color="transparent")
+        toolbar.grid(row=1, column=0, sticky="ew", padx=6, pady=(0, 6))
         toolbar.grid_columnconfigure(3, weight=1)
 
         self._btn_gal_select_all = ctk.CTkButton(
             toolbar,
-            text="☑ ติ๊กเลือกทั้งหมด (Select All)",
+            text="☑ เลือกทั้งหมด",
             height=30,
-            width=180,
-            font=ctk.CTkFont(size=11),
+            width=126,
+            **secondary_button_style(font=font(11, bold=True)),
             command=self.gallery_select_all,
         )
         self._btn_gal_select_all.grid(row=0, column=0, padx=(0, 6))
 
         self._btn_gal_deselect_all = ctk.CTkButton(
             toolbar,
-            text="☐ ยกเลิกทั้งหมด (Deselect All)",
+            text="☐ ยกเลิกทั้งหมด",
             height=30,
-            width=180,
-            font=ctk.CTkFont(size=11),
-            fg_color="transparent",
-            border_width=1,
-            text_color=("gray20", "gray90"),
+            width=130,
+            **secondary_button_style(font=font(11)),
             command=self.gallery_deselect_all,
         )
         self._btn_gal_deselect_all.grid(row=0, column=1, padx=(0, 6))
 
         self._btn_gal_zoom = ctk.CTkButton(
             toolbar,
-            text="🔍 ขยายดูรูปเต็ม (Zoom / Quick View)",
+            text="🔍 ขยายดูรูปเต็ม (Zoom)",
             height=30,
-            width=210,
-            font=ctk.CTkFont(size=11, weight="bold"),
-            fg_color=("#2563eb", "#1d4ed8"),
+            width=176,
+            **primary_button_style(font=font(11, bold=True)),
             command=self.open_zoom_quick_view,
         )
         self._btn_gal_zoom.grid(row=0, column=2, padx=(0, 6))
 
-        # Pagination controls on far right
         page_box = ctk.CTkFrame(toolbar, fg_color="transparent")
         page_box.grid(row=0, column=3, sticky="e")
 
         self._btn_page_prev = ctk.CTkButton(
-            page_box, text="◀", width=30, height=28, state="disabled", command=self._gallery_prev_page
+            page_box,
+            text="◀",
+            width=30,
+            height=28,
+            **secondary_button_style(font=font(11, bold=True)),
+            state="disabled",
+            command=self._gallery_prev_page,
         )
         self._btn_page_prev.grid(row=0, column=0, padx=(0, 4))
 
-        self._page_label = ctk.CTkLabel(page_box, text="หน้า 1/1", font=ctk.CTkFont(size=11))
+        self._page_label = ctk.CTkLabel(
+            page_box,
+            text="หน้า 1/1",
+            font=font(11),
+            text_color=PALETTE["text_secondary"],
+        )
         self._page_label.grid(row=0, column=1, padx=4)
 
         self._btn_page_next = ctk.CTkButton(
-            page_box, text="▶", width=30, height=28, state="disabled", command=self._gallery_next_page
+            page_box,
+            text="▶",
+            width=30,
+            height=28,
+            **secondary_button_style(font=font(11, bold=True)),
+            state="disabled",
+            command=self._gallery_next_page,
         )
         self._btn_page_next.grid(row=0, column=2, padx=(4, 0))
 
-        # 3c. Scrollable Thumbnail Grid
-        self._gallery_scroll = ctk.CTkScrollableFrame(gallery_box, corner_radius=8)
-        self._gallery_scroll.grid(row=2, column=0, sticky="nsew", padx=10, pady=(0, 8))
+        # Scrollable Thumbnail Grid
+        self._gallery_scroll = ctk.CTkScrollableFrame(
+            parent,
+            corner_radius=10,
+            fg_color=PALETTE["bg_elevated"],
+            border_width=1,
+            border_color=PALETTE["border"],
+        )
+        self._gallery_scroll.grid(row=2, column=0, sticky="nsew", padx=6, pady=(0, 8))
         for col in range(GALLERY_COLUMNS):
             self._gallery_scroll.grid_columnconfigure(col, weight=1, uniform="gcol")
 
-        # 3d. Bottom Action Bar (Selection count + Orange 30-Day Trash + Red Permanent Delete)
-        action_bar = ctk.CTkFrame(gallery_box, corner_radius=8)
-        action_bar.grid(row=3, column=0, sticky="ew", padx=10, pady=(0, 10))
+        # Bottom Action Bar
+        action_bar = create_card(parent, corner_radius=10, alt=True, border=True)
+        action_bar.grid(row=3, column=0, sticky="ew", padx=6, pady=(0, 6))
         action_bar.grid_columnconfigure(0, weight=1)
 
         self._selection_summary_label = ctk.CTkLabel(
             action_bar,
             text="เลือกแล้ว 0 รูป (0 B) — ดับเบิลคลิกที่รูปเพื่อขยายดูรายละเอียด",
-            font=ctk.CTkFont(size=12, weight="bold"),
+            font=font(12, bold=True),
+            text_color=PALETTE["text_secondary"],
             anchor="w",
         )
         self._selection_summary_label.grid(row=0, column=0, sticky="ew", padx=12, pady=8)
 
         self._btn_move_trash = ctk.CTkButton(
             action_bar,
-            text="🗑 ย้ายลงถังขยะ 30 วัน (Move to 30-Day Trash)",
-            height=36,
-            font=ctk.CTkFont(size=12, weight="bold"),
-            fg_color=("#ea580c", "#c2410c"),
-            hover_color=("#c2410c", "#9a3412"),
+            text="🗑 ย้ายลงถังขยะ 30 วัน",
+            height=34,
+            corner_radius=8,
+            font=font(12, bold=True),
+            fg_color=PALETTE["duplicates"],
+            hover_color="#D97706",
+            text_color="#111827",
             state="disabled",
             command=self.action_move_selected_to_trash,
         )
@@ -714,11 +1113,13 @@ class PhotoOrganizerApp(ctk.CTk):
 
         self._btn_delete_perm = ctk.CTkButton(
             action_bar,
-            text="✖ ลบถาวรทันที (Delete Permanently)",
-            height=36,
-            font=ctk.CTkFont(size=12, weight="bold"),
-            fg_color=("#dc2626", "#b91c1c"),
-            hover_color=("#b91c1c", "#991b1b"),
+            text="✖ ลบถาวรทันที",
+            height=34,
+            corner_radius=8,
+            font=font(12, bold=True),
+            fg_color=PALETTE["blurry"],
+            hover_color=PALETTE["blurry_hover"],
+            text_color=PALETTE["primary_text"],
             state="disabled",
             command=self.action_delete_selected_permanently,
         )
@@ -727,9 +1128,6 @@ class PhotoOrganizerApp(ctk.CTk):
         self._update_gallery_tab_styles()
         self._render_gallery_page()
 
-    # ==================================================================
-    # REAL-TIME GALLERY LOGIC (LIVE STREAMING, CHECKBOXES, ZOOM, TRASH/DELETE)
-    # ==================================================================
     @staticmethod
     def _record_key(record: PhotoRecord) -> str:
         return normalize_path_key(record.path)
@@ -759,7 +1157,6 @@ class PhotoOrganizerApp(ctk.CTk):
         if existing is not None:
             old_cat, _old_rec = existing
             if old_cat == cat:
-                # Update record reference in-place (e.g. destination_path updated after organize_files)
                 items = self._gallery_items[cat]
                 for i, r in enumerate(items):
                     if self._record_key(r) == key:
@@ -767,29 +1164,25 @@ class PhotoOrganizerApp(ctk.CTk):
                         break
                 self._gallery_index_by_key[key] = (cat, record)
                 return
-            else:
-                # Category changed: remove from old bucket
-                self._gallery_items[old_cat] = [r for r in self._gallery_items[old_cat] if self._record_key(r) != key]
+            self._gallery_items[old_cat] = [
+                r for r in self._gallery_items[old_cat] if self._record_key(r) != key
+            ]
 
         self._gallery_items[cat].append(record)
         self._gallery_index_by_key[key] = (cat, record)
 
-        # Auto-check Blurry / Closed Eyes and Duplicates by default!
         if key not in self._selected_map:
             self._selected_map[key] = cat in AUTO_CHECK_CATEGORIES
 
-        # Update counts live
         self._count_vars[cat].set(str(len(self._gallery_items[cat])))
         self._update_gallery_tab_styles()
 
-        # Append card live if item belongs to currently visible category & page
         if cat == self._active_gallery_cat:
             items = self._gallery_items[cat]
             new_idx = len(items) - 1
             page_start = self._gallery_page * GALLERY_PAGE_SIZE
             page_end = page_start + GALLERY_PAGE_SIZE
             if new_idx == 0 and self._gallery_page == 0:
-                # Clear empty placeholder before rendering first live card
                 for child in self._gallery_scroll.winfo_children():
                     child.destroy()
             if page_start <= new_idx < page_end:
@@ -815,11 +1208,17 @@ class PhotoOrganizerApp(ctk.CTk):
             cnt = len(self._gallery_items[cat_key])
             btn.configure(text=f"{label} ({cnt:,})")
             if cat_key == self._active_gallery_cat:
-                btn.configure(fg_color=accent, text_color="#ffffff", border_width=0)
+                btn.configure(
+                    fg_color=accent,
+                    hover_color=accent,
+                    text_color="#FFFFFF",
+                    border_width=0,
+                )
             else:
                 btn.configure(
-                    fg_color=("gray85", "gray25"),
-                    text_color=("gray15", "gray90"),
+                    fg_color=PALETTE["card_alt"],
+                    hover_color=PALETTE["control_hover"],
+                    text_color=PALETTE["text_secondary"],
                     border_width=1,
                     border_color=accent,
                 )
@@ -831,11 +1230,15 @@ class PhotoOrganizerApp(ctk.CTk):
             self._thumb_cache.move_to_end(key)
             return cached
 
-        img_path = record.destination_path if (record.destination_path and record.destination_path.exists()) else record.path
+        img_path = (
+            record.destination_path
+            if (record.destination_path and record.destination_path.exists())
+            else record.path
+        )
         if not img_path or not img_path.exists():
             return None
         try:
-            with Image.open(img_path) as im:
+            with open_pil_image(img_path) as im:
                 im = ImageOps.exif_transpose(im).convert("RGB")
                 im.thumbnail((168, 118), Image.Resampling.LANCZOS)
                 cimg = ctk.CTkImage(light_image=im.copy(), dark_image=im.copy(), size=im.size)
@@ -855,17 +1258,18 @@ class PhotoOrganizerApp(ctk.CTk):
         is_checked = self._selected_map.get(key, record.category in AUTO_CHECK_CATEGORIES)
         is_focused = key == self._focused_record_key
 
-        card = ctk.CTkFrame(
+        card = create_card(
             self._gallery_scroll,
-            corner_radius=8,
+            corner_radius=10,
+            alt=False,
+            border=True,
             border_width=2 if is_focused else 1,
-            border_color=("#2563eb", "#60a5fa") if is_focused else ("gray78", "gray30"),
+            border_color=PALETTE["primary"] if is_focused else PALETTE["border"],
         )
         card.grid(row=row_i, column=col_i, sticky="nsew", padx=5, pady=5)
         card.grid_columnconfigure(0, weight=1)
         self._gallery_card_frames[key] = card
 
-        # Top overlay row: Checkbox in top-left corner + metric badge
         top_row = ctk.CTkFrame(card, fg_color="transparent")
         top_row.grid(row=0, column=0, sticky="ew", padx=6, pady=(6, 2))
         top_row.grid_columnconfigure(1, weight=1)
@@ -880,6 +1284,9 @@ class PhotoOrganizerApp(ctk.CTk):
             height=22,
             checkbox_width=18,
             checkbox_height=18,
+            fg_color=PALETTE["primary"],
+            hover_color=PALETTE["primary_hover"],
+            border_color=PALETTE["border"],
             command=lambda k=key, v=var: self._on_card_checkbox_toggle(k, bool(v.get())),
         )
         chk.grid(row=0, column=0, sticky="w")
@@ -888,36 +1295,35 @@ class PhotoOrganizerApp(ctk.CTk):
         lbl_badge = ctk.CTkLabel(
             top_row,
             text=badge_text,
-            font=ctk.CTkFont(size=10, weight="bold"),
-            text_color=("gray35", "gray75"),
+            font=font(10, bold=True),
+            text_color=PALETTE["text_muted"],
             anchor="e",
         )
         lbl_badge.grid(row=0, column=1, sticky="e")
 
-        # Thumbnail image
         thumb = self._get_thumbnail(record)
         img_lbl = ctk.CTkLabel(
             card,
             text="" if thumb is not None else "ไม่พบภาพ",
             image=thumb,
             height=120,
+            text_color=PALETTE["text_dim"],
             cursor="hand2",
         )
         img_lbl.grid(row=1, column=0, sticky="nsew", padx=6, pady=2)
 
-        # Filename caption
         short_name = record.path.name
         if len(short_name) > 22:
             short_name = short_name[:12] + "..." + short_name[-7:]
         lbl_name = ctk.CTkLabel(
             card,
             text=short_name,
-            font=ctk.CTkFont(size=11),
+            font=font(11),
+            text_color=PALETTE["text_secondary"],
             anchor="center",
         )
         lbl_name.grid(row=2, column=0, sticky="ew", padx=6, pady=(2, 6))
 
-        # Bind single-click to focus card, double-click to Zoom / Quick View!
         for w in (card, img_lbl, lbl_name, lbl_badge):
             w.bind("<Button-1>", lambda _e, k=key: self._focus_gallery_card(k))
             w.bind("<Double-Button-1>", lambda _e, k=key: self._open_zoom_for_key(k))
@@ -943,8 +1349,8 @@ class PhotoOrganizerApp(ctk.CTk):
             ctk.CTkLabel(
                 self._gallery_scroll,
                 text="ยังไม่มีรูปภาพในหมวดหมู่นี้ — รูปภาพจะแสดงขึ้นมาแบบเรียลไทม์ทันทีที่สแกนเจอ",
-                font=ctk.CTkFont(size=12),
-                text_color=("gray50", "gray65"),
+                font=font(12),
+                text_color=PALETTE["text_muted"],
             ).grid(row=0, column=0, columnspan=GALLERY_COLUMNS, pady=60)
             self._update_pagination_controls()
             return
@@ -982,16 +1388,17 @@ class PhotoOrganizerApp(ctk.CTk):
         prev = self._focused_record_key
         self._focused_record_key = key
         if prev and prev in self._gallery_card_frames:
-            self._gallery_card_frames[prev].configure(border_width=1, border_color=("gray78", "gray30"))
+            self._gallery_card_frames[prev].configure(border_width=1, border_color=PALETTE["border"])
         if key in self._gallery_card_frames:
-            self._gallery_card_frames[key].configure(border_width=2, border_color=("#2563eb", "#60a5fa"))
+            self._gallery_card_frames[key].configure(border_width=2, border_color=PALETTE["primary"])
 
     def _on_card_checkbox_toggle(self, key: str, checked: bool) -> None:
         self._selected_map[key] = checked
+        if key in self._gallery_check_vars:
+            self._gallery_check_vars[key].set(checked)
         self._update_selection_action_bar()
 
     def gallery_select_all(self) -> None:
-        """Check all photos in the currently active category tab."""
         for rec in self._gallery_items.get(self._active_gallery_cat, []):
             key = self._record_key(rec)
             self._selected_map[key] = True
@@ -1000,7 +1407,6 @@ class PhotoOrganizerApp(ctk.CTk):
         self._update_selection_action_bar()
 
     def gallery_deselect_all(self) -> None:
-        """Uncheck all photos in the currently active category tab."""
         for rec in self._gallery_items.get(self._active_gallery_cat, []):
             key = self._record_key(rec)
             self._selected_map[key] = False
@@ -1047,11 +1453,7 @@ class PhotoOrganizerApp(ctk.CTk):
             return bool(self._selected_map.get(self._record_key(rec), False))
 
         def _toggle_sel(rec: PhotoRecord, checked: bool) -> None:
-            k = self._record_key(rec)
-            self._selected_map[k] = checked
-            if k in self._gallery_check_vars:
-                self._gallery_check_vars[k].set(checked)
-            self._update_selection_action_bar()
+            self._on_card_checkbox_toggle(self._record_key(rec), checked)
 
         dlg = ImageZoomDialog(
             master=self,
@@ -1117,39 +1519,52 @@ class PhotoOrganizerApp(ctk.CTk):
             messagebox.showwarning("แจ้งเตือนบางรายการ", "\n".join(res.errors[:5]))
 
     # ==================================================================
-    # TAB 2: SCAN HISTORY & SEARCH
+    # TAB 3: SCAN HISTORY & SEARCH
     # ==================================================================
     def _build_history_tab(self, parent: ctk.CTkFrame) -> None:
-        parent.grid_columnconfigure(0, weight=0, minsize=390)
+        parent.grid_columnconfigure(0, weight=0, minsize=310)
         parent.grid_columnconfigure(1, weight=1)
         parent.grid_rowconfigure(1, weight=1)
 
-        top_bar = ctk.CTkFrame(parent, corner_radius=10)
-        top_bar.grid(row=0, column=0, columnspan=2, sticky="ew", padx=4, pady=(6, 8))
+        top_bar = create_card(parent, corner_radius=10, alt=True, border=True)
+        top_bar.grid(row=0, column=0, columnspan=2, sticky="ew", padx=6, pady=(6, 8))
         top_bar.grid_columnconfigure(1, weight=1)
 
-        ctk.CTkLabel(top_bar, text="🔍 ค้นหา:", font=ctk.CTkFont(size=13, weight="bold")).grid(
-            row=0, column=0, padx=(14, 8), pady=10
-        )
+        ctk.CTkLabel(
+            top_bar,
+            text="🔍 ค้นหา:",
+            font=font(12, bold=True),
+            text_color=PALETTE["text"],
+        ).grid(row=0, column=0, padx=(12, 8), pady=10)
 
         self._history_search_entry = ctk.CTkEntry(
             top_bar,
             textvariable=self._history_search_var,
             placeholder_text="พิมพ์ชื่อไฟล์รูปภาพ หรือชื่อโฟลเดอร์เพื่อค้นหาแบบเรียลไทม์...",
-            height=34,
+            fg_color=PALETTE["bg_elevated"],
+            border_color=PALETTE["border"],
+            text_color=PALETTE["text"],
+            height=32,
         )
         self._history_search_entry.grid(row=0, column=1, sticky="ew", padx=(0, 10), pady=10)
 
-        ctk.CTkLabel(top_bar, text="หมวดหมู่:", font=ctk.CTkFont(size=12, weight="bold")).grid(
-            row=0, column=2, padx=(4, 6), pady=10
-        )
+        ctk.CTkLabel(
+            top_bar,
+            text="หมวดหมู่:",
+            font=font(12, bold=True),
+            text_color=PALETTE["text"],
+        ).grid(row=0, column=2, padx=(4, 6), pady=10)
 
         self._history_category_menu = ctk.CTkOptionMenu(
             top_bar,
             values=list(HISTORY_CATEGORY_OPTIONS.keys()),
             variable=self._history_category_var,
-            width=190,
-            height=34,
+            fg_color=PALETTE["bg_elevated"],
+            button_color=PALETTE["control_bg"],
+            button_hover_color=PALETTE["control_hover"],
+            text_color=PALETTE["text"],
+            width=175,
+            height=32,
             command=lambda _: self._refresh_history_files_table(),
         )
         self._history_category_menu.grid(row=0, column=3, padx=(0, 8), pady=10)
@@ -1157,46 +1572,55 @@ class PhotoOrganizerApp(ctk.CTk):
         self._btn_history_all_sessions = ctk.CTkButton(
             top_bar,
             text="ดูทุกรอบ",
-            width=84,
-            height=34,
-            fg_color="transparent",
-            border_width=1,
-            text_color=("gray20", "gray90"),
+            width=78,
+            height=32,
+            **secondary_button_style(font=font(11, bold=True)),
             command=self._clear_selected_session,
         )
         self._btn_history_all_sessions.grid(row=0, column=4, padx=(0, 6), pady=10)
 
         self._btn_history_refresh = ctk.CTkButton(
-            top_bar, text="รีเฟรช", width=76, height=34, command=self.refresh_history_view
+            top_bar,
+            text="รีเฟรช",
+            width=72,
+            height=32,
+            **primary_button_style(font=font(11, bold=True)),
+            command=self.refresh_history_view,
         )
         self._btn_history_refresh.grid(row=0, column=5, padx=(0, 12), pady=10)
 
         # Left Pane: Session List
-        sess_panel = ctk.CTkFrame(parent, corner_radius=12)
-        sess_panel.grid(row=1, column=0, sticky="nsew", padx=(4, 7), pady=(0, 6))
+        sess_panel = create_card(parent, corner_radius=10, alt=True, border=True)
+        sess_panel.grid(row=1, column=0, sticky="nsew", padx=(6, 6), pady=(0, 6))
         sess_panel.grid_columnconfigure(0, weight=1)
         sess_panel.grid_rowconfigure(1, weight=1)
 
         self._session_list_header = ctk.CTkLabel(
-            sess_panel, text="ประวัติรอบการสแกน (0 รอบ)", font=ctk.CTkFont(size=14, weight="bold"), anchor="w"
+            sess_panel,
+            text="ประวัติรอบการสแกน (0 รอบ)",
+            font=font(13, bold=True),
+            text_color=PALETTE["text"],
+            anchor="w",
         )
-        self._session_list_header.grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 6))
+        self._session_list_header.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 6))
 
         self._session_scroll = ctk.CTkScrollableFrame(sess_panel, fg_color="transparent")
-        self._session_scroll.grid(row=1, column=0, sticky="nsew", padx=6, pady=(0, 8))
+        self._session_scroll.grid(row=1, column=0, sticky="nsew", padx=4, pady=(0, 8))
         self._session_scroll.grid_columnconfigure(0, weight=1)
 
         sess_actions = ctk.CTkFrame(sess_panel, fg_color="transparent")
-        sess_actions.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 12))
+        sess_actions.grid(row=2, column=0, sticky="ew", padx=10, pady=(0, 10))
         sess_actions.grid_columnconfigure(0, weight=1)
 
         self._btn_history_load_resume = ctk.CTkButton(
             sess_actions,
             text="▶ ทำต่อจากรอบนี้ (Load & Resume)",
-            height=38,
-            font=ctk.CTkFont(size=13, weight="bold"),
-            fg_color=("#16a34a", "#15803d"),
-            hover_color=("#15803d", "#166534"),
+            height=34,
+            corner_radius=8,
+            font=font(12, bold=True),
+            fg_color=PALETTE["best_picks"],
+            hover_color=PALETTE["best_picks_hover"],
+            text_color=PALETTE["primary_text"],
             state="disabled",
             command=self.load_and_resume_selected_session,
         )
@@ -1204,29 +1628,31 @@ class PhotoOrganizerApp(ctk.CTk):
 
         self._btn_history_open_output = ctk.CTkButton(
             sess_actions,
-            text="📂 เปิดโฟลเดอร์ปลายทาง (Open Output Folder)",
-            height=34,
-            fg_color="transparent",
-            border_width=1,
-            text_color=("gray20", "gray90"),
+            text="📂 เปิดโฟลเดอร์ปลายทาง",
+            height=32,
+            **secondary_button_style(font=font(11, bold=True)),
             state="disabled",
             command=self._open_selected_session_output,
         )
         self._btn_history_open_output.grid(row=1, column=0, sticky="ew")
 
         # Right Pane: File Results Treeview + Thumbnail Preview
-        files_panel = ctk.CTkFrame(parent, corner_radius=12)
-        files_panel.grid(row=1, column=1, sticky="nsew", padx=(7, 4), pady=(0, 6))
+        files_panel = create_card(parent, corner_radius=10, alt=True, border=True)
+        files_panel.grid(row=1, column=1, sticky="nsew", padx=(4, 6), pady=(0, 6))
         files_panel.grid_columnconfigure(0, weight=1)
         files_panel.grid_rowconfigure(1, weight=1)
 
         self._files_table_header = ctk.CTkLabel(
-            files_panel, text="รายชื่อไฟล์ผลลัพธ์ (0 รายการ)", font=ctk.CTkFont(size=14, weight="bold"), anchor="w"
+            files_panel,
+            text="รายชื่อไฟล์ผลลัพธ์ (0 รายการ)",
+            font=font(13, bold=True),
+            text_color=PALETTE["text"],
+            anchor="w",
         )
-        self._files_table_header.grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 6))
+        self._files_table_header.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 6))
 
-        tree_wrap = ctk.CTkFrame(files_panel, corner_radius=8)
-        tree_wrap.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 10))
+        tree_wrap = create_card(files_panel, corner_radius=8, alt=False, border=True)
+        tree_wrap.grid(row=1, column=0, sticky="nsew", padx=10, pady=(0, 8))
         tree_wrap.grid_columnconfigure(0, weight=1)
         tree_wrap.grid_rowconfigure(0, weight=1)
 
@@ -1242,11 +1668,11 @@ class PhotoOrganizerApp(ctk.CTk):
         self._history_tree.heading("set_group", text="เซ็ต")
         self._history_tree.heading("destination", text="ที่อยู่ไฟล์ปลายทาง (Destination Path)")
 
-        self._history_tree.column("filename", width=210, minwidth=140, anchor="w")
-        self._history_tree.column("category", width=150, minwidth=110, anchor="center")
-        self._history_tree.column("blur_score", width=95, minwidth=75, anchor="e")
-        self._history_tree.column("set_group", width=70, minwidth=55, anchor="center")
-        self._history_tree.column("destination", width=360, minwidth=180, anchor="w")
+        self._history_tree.column("filename", width=190, minwidth=120, anchor="w")
+        self._history_tree.column("category", width=135, minwidth=100, anchor="center")
+        self._history_tree.column("blur_score", width=85, minwidth=70, anchor="e")
+        self._history_tree.column("set_group", width=65, minwidth=50, anchor="center")
+        self._history_tree.column("destination", width=320, minwidth=160, anchor="w")
 
         vsb = ttk.Scrollbar(tree_wrap, orient="vertical", command=self._history_tree.yview)
         hsb = ttk.Scrollbar(tree_wrap, orient="horizontal", command=self._history_tree.xview)
@@ -1257,41 +1683,46 @@ class PhotoOrganizerApp(ctk.CTk):
         hsb.grid(row=1, column=0, sticky="ew", padx=(4, 0))
         self._history_tree.bind("<<TreeviewSelect>>", lambda _e: self._on_history_file_selected())
 
-        detail_card = ctk.CTkFrame(files_panel, corner_radius=10, height=185)
-        detail_card.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 12))
+        detail_card = create_card(files_panel, corner_radius=10, alt=False, border=True, height=170)
+        detail_card.grid(row=2, column=0, sticky="ew", padx=10, pady=(0, 10))
         detail_card.grid_columnconfigure(1, weight=1)
         detail_card.grid_propagate(False)
 
-        thumb_box = ctk.CTkFrame(detail_card, width=200, height=160, corner_radius=8)
-        thumb_box.grid(row=0, column=0, rowspan=2, padx=(12, 12), pady=12, sticky="ns")
+        thumb_box = create_card(detail_card, corner_radius=8, alt=True, border=True, width=185, height=146)
+        thumb_box.grid(row=0, column=0, rowspan=2, padx=(10, 12), pady=12, sticky="ns")
         thumb_box.grid_propagate(False)
         thumb_box.grid_columnconfigure(0, weight=1)
         thumb_box.grid_rowconfigure(0, weight=1)
 
         self._history_thumb_label = ctk.CTkLabel(
-            thumb_box, text="คลิกเลือกไฟล์\nเพื่อดูภาพตัวอย่าง", font=ctk.CTkFont(size=11), text_color=("gray50", "gray65")
+            thumb_box,
+            text="คลิกเลือกไฟล์\nเพื่อดูภาพตัวอย่าง",
+            font=font(11),
+            text_color=PALETTE["text_muted"],
         )
         self._history_thumb_label.grid(row=0, column=0, sticky="nsew", padx=4, pady=4)
 
         self._history_file_meta_label = ctk.CTkLabel(
             detail_card,
             text="เลือกไฟล์จากตารางด้านบนเพื่อดูรายละเอียดและเปิดตำแหน่งไฟล์",
-            font=ctk.CTkFont(size=12),
+            font=font(11),
+            text_color=PALETTE["text_secondary"],
             anchor="nw",
             justify="left",
-            wraplength=560,
+            wraplength=480,
         )
-        self._history_file_meta_label.grid(row=0, column=1, sticky="nsew", padx=(0, 12), pady=(14, 4))
+        self._history_file_meta_label.grid(row=0, column=1, sticky="nsew", padx=(0, 12), pady=(12, 4))
 
         self._btn_show_in_explorer = ctk.CTkButton(
             detail_card,
             text="📂 เปิดตำแหน่งไฟล์ (Show in Explorer)",
-            height=34,
-            width=240,
+            height=32,
+            width=230,
+            **secondary_button_style(font=font(11, bold=True)),
             state="disabled",
             command=self._show_selected_file_in_explorer,
         )
-        self._btn_show_in_explorer.grid(row=1, column=1, sticky="sw", padx=(0, 12), pady=(4, 14))
+        self._btn_show_in_explorer.grid(row=1, column=1, sticky="sw", padx=(0, 12), pady=(4, 12))
 
     def _configure_treeview_style(self) -> None:
         style = ttk.Style(self)
@@ -1299,23 +1730,35 @@ class PhotoOrganizerApp(ctk.CTk):
             style.theme_use("clam")
         except Exception:
             pass
-        is_dark = ctk.get_appearance_mode().lower() == "dark"
-        bg = "#1f2937" if is_dark else "#ffffff"
-        fg = "#f3f4f6" if is_dark else "#111827"
-        head_bg = "#374151" if is_dark else "#e5e7eb"
-        style.configure("History.Treeview", background=bg, foreground=fg, fieldbackground=bg, rowheight=28, font=("Segoe UI", 10))
-        style.configure("History.Treeview.Heading", background=head_bg, foreground=fg, font=("Segoe UI", 10, "bold"), relief="flat")
-        style.map("History.Treeview", background=[("selected", "#2563eb")], foreground=[("selected", "#ffffff")])
+        bg = PALETTE["bg_elevated"]
+        fg = PALETTE["text"]
+        head_bg = PALETTE["card_alt"]
+        style.configure(
+            "History.Treeview",
+            background=bg,
+            foreground=fg,
+            fieldbackground=bg,
+            rowheight=28,
+            font=("Segoe UI", 10),
+        )
+        style.configure(
+            "History.Treeview.Heading",
+            background=head_bg,
+            foreground=fg,
+            font=("Segoe UI", 10, "bold"),
+            relief="flat",
+        )
+        style.map(
+            "History.Treeview",
+            background=[("selected", PALETTE["primary"])],
+            foreground=[("selected", "#ffffff")],
+        )
 
-    # ------------------------------------------------------------------
-    # Scan History Tab Logic
-    # ------------------------------------------------------------------
     def _on_tab_changed(self) -> None:
         if self._tabview.get() == TAB_HISTORY:
             self.refresh_history_view()
 
     def _schedule_history_search_refresh(self) -> None:
-        """Debounce history search input so rapid typing does not query SQLite on every keystroke."""
         if self._history_search_after_id is not None:
             try:
                 self.after_cancel(self._history_search_after_id)
@@ -1337,7 +1780,10 @@ class PhotoOrganizerApp(ctk.CTk):
         self._history_sessions = sessions
 
         if self._selected_session is not None:
-            still_present = next((s for s in sessions if s.session_id == self._selected_session.session_id), None)
+            still_present = next(
+                (s for s in sessions if s.session_id == self._selected_session.session_id),
+                None,
+            )
             self._selected_session = still_present
 
         self._render_session_cards()
@@ -1348,26 +1794,33 @@ class PhotoOrganizerApp(ctk.CTk):
             child.destroy()
         self._session_cards.clear()
 
-        self._session_list_header.configure(text=f"ประวัติรอบการสแกน ({len(self._history_sessions):,} รอบ)")
+        self._session_list_header.configure(
+            text=f"ประวัติรอบการสแกน ({len(self._history_sessions):,} รอบ)"
+        )
 
         if not self._history_sessions:
             ctk.CTkLabel(
                 self._session_scroll,
                 text="ยังไม่มีประวัติการสแกนที่ตรงกับเงื่อนไข",
-                text_color=("gray50", "gray65"),
-                font=ctk.CTkFont(size=12),
+                text_color=PALETTE["text_muted"],
+                font=font(12),
             ).grid(row=0, column=0, pady=24, padx=10)
             self._btn_history_load_resume.configure(state="disabled")
             self._btn_history_open_output.configure(state="disabled")
             return
 
         for idx, sess in enumerate(self._history_sessions):
-            is_selected = self._selected_session is not None and self._selected_session.session_id == sess.session_id
-            card = ctk.CTkFrame(
+            is_selected = (
+                self._selected_session is not None
+                and self._selected_session.session_id == sess.session_id
+            )
+            card = create_card(
                 self._session_scroll,
                 corner_radius=10,
+                alt=False,
+                border=True,
                 border_width=2 if is_selected else 1,
-                border_color=("#2563eb", "#60a5fa") if is_selected else ("gray80", "gray30"),
+                border_color=PALETTE["primary"] if is_selected else PALETTE["border"],
                 cursor="hand2",
             )
             card.grid(row=idx, column=0, sticky="ew", padx=4, pady=(0, 8))
@@ -1379,15 +1832,32 @@ class PhotoOrganizerApp(ctk.CTk):
             top_row.grid_columnconfigure(0, weight=1)
 
             ts_display = sess.timestamp.replace("T", " ")[:19]
-            lbl_ts = ctk.CTkLabel(top_row, text=f"#{sess.session_id}  •  {ts_display}", font=ctk.CTkFont(size=11, weight="bold"), anchor="w")
+            lbl_ts = ctk.CTkLabel(
+                top_row,
+                text=f"#{sess.session_id}  •  {ts_display}",
+                font=font(11, bold=True),
+                text_color=PALETTE["text_secondary"],
+                anchor="w",
+            )
             lbl_ts.grid(row=0, column=0, sticky="w")
 
-            status_color = STATUS_COLOR_MAP.get(sess.status, "#6b7280")
-            lbl_status = ctk.CTkLabel(top_row, text=sess.status, font=ctk.CTkFont(size=11, weight="bold"), text_color=status_color)
+            status_color = STATUS_COLOR_MAP.get(sess.status, PALETTE["text_muted"])
+            lbl_status = ctk.CTkLabel(
+                top_row,
+                text=sess.status,
+                font=font(11, bold=True),
+                text_color=status_color,
+            )
             lbl_status.grid(row=0, column=1, sticky="e")
 
             folder_name = Path(sess.input_folder).name if sess.input_folder else "(ไม่ระบุ)"
-            lbl_folder = ctk.CTkLabel(card, text=f"📁 {folder_name}", font=ctk.CTkFont(size=13, weight="bold"), anchor="w")
+            lbl_folder = ctk.CTkLabel(
+                card,
+                text=f"📁 {folder_name}",
+                font=font(13, bold=True),
+                text_color=PALETTE["text"],
+                anchor="w",
+            )
             lbl_folder.grid(row=1, column=0, sticky="ew", padx=10, pady=(0, 2))
 
             lbl_summary = ctk.CTkLabel(
@@ -1396,8 +1866,8 @@ class PhotoOrganizerApp(ctk.CTk):
                     f"ทั้งหมด {sess.total_files:,} รูป ({sess.mode}) • {sess.tasks_run}\n"
                     f"Best: {sess.best_count} | Sets: {sess.set_count} | Dup: {sess.duplicate_count} | Blur: {sess.blurry_count}"
                 ),
-                font=ctk.CTkFont(size=11),
-                text_color=("gray35", "gray75"),
+                font=font(11),
+                text_color=PALETTE["text_muted"],
                 anchor="w",
                 justify="left",
             )
@@ -1414,9 +1884,9 @@ class PhotoOrganizerApp(ctk.CTk):
         self._selected_session = session
         for sid, card in self._session_cards.items():
             if sid == session.session_id:
-                card.configure(border_width=2, border_color=("#2563eb", "#60a5fa"))
+                card.configure(border_width=2, border_color=PALETTE["primary"])
             else:
-                card.configure(border_width=1, border_color=("gray80", "gray30"))
+                card.configure(border_width=1, border_color=PALETTE["border"])
         self._btn_history_load_resume.configure(state="normal")
         self._btn_history_open_output.configure(state="normal")
         self._refresh_history_files_table()
@@ -1424,7 +1894,7 @@ class PhotoOrganizerApp(ctk.CTk):
     def _clear_selected_session(self) -> None:
         self._selected_session = None
         for card in self._session_cards.values():
-            card.configure(border_width=1, border_color=("gray80", "gray30"))
+            card.configure(border_width=1, border_color=PALETTE["border"])
         self._btn_history_load_resume.configure(state="disabled")
         self._btn_history_open_output.configure(state="disabled")
         self._refresh_history_files_table()
@@ -1483,10 +1953,12 @@ class PhotoOrganizerApp(ctk.CTk):
 
         if target_path is not None:
             try:
-                with Image.open(target_path) as img:
+                with open_pil_image(target_path) as img:
                     img = ImageOps.exif_transpose(img).convert("RGB")
-                    img.thumbnail((184, 146), Image.Resampling.LANCZOS)
-                    self._history_thumb_img = ctk.CTkImage(light_image=img.copy(), dark_image=img.copy(), size=img.size)
+                    img.thumbnail((176, 138), Image.Resampling.LANCZOS)
+                    self._history_thumb_img = ctk.CTkImage(
+                        light_image=img.copy(), dark_image=img.copy(), size=img.size
+                    )
                     self._history_thumb_label.configure(image=self._history_thumb_img, text="")
             except Exception:
                 self._history_thumb_img = None
@@ -1513,13 +1985,14 @@ class PhotoOrganizerApp(ctk.CTk):
         if self._selected_session is None:
             return
         if self._run_state != "idle":
-            messagebox.showwarning("กำลังทำงาน", "กรุณาหยุดงานที่กำลังรันอยู่ในแท็บ Organizer ก่อนโหลดรอบอื่น")
+            messagebox.showwarning("กำลังทำงาน", "กรุณาหยุดงานที่กำลังรันอยู่ก่อนโหลดรอบอื่น")
             return
 
         sess = self._selected_session
         self._input_var.set(sess.input_folder)
         self._output_var.set(sess.output_folder)
-        self._mode_var.set("Move" if sess.mode.lower() == "move" else "Copy")
+        mode_norm = sess.mode.strip().lower()
+        self._mode_var.set(mode_norm if mode_norm in FILE_MODES else "copy")
         self._refresh_resume_banner()
         self._tabview.set(TAB_ORGANIZER)
         self._status_var.set(
@@ -1551,7 +2024,43 @@ class PhotoOrganizerApp(ctk.CTk):
         reveal_in_file_manager(target)
 
     # ==================================================================
-    # ORGANIZER TASK SELECTION & STATE HELPERS
+    # TRASH DIALOG & TRASH SUMMARY
+    # ==================================================================
+    def _refresh_trash_button(self) -> None:
+        summary = self._trash_manager.get_trash_summary()
+        if summary.item_count == 0:
+            self._btn_open_trash.configure(
+                text=f"🗑 ถังขยะ (0 ไฟล์ • {format_bytes(0)})"
+            )
+        else:
+            days = (
+                summary.min_days_remaining
+                if summary.min_days_remaining is not None
+                else config.TRASH_RETENTION_DAYS
+            )
+            self._btn_open_trash.configure(
+                text=(
+                    f"🗑 ถังขยะ ({summary.item_count:,} ไฟล์ • "
+                    f"{format_bytes(summary.total_bytes)} • เหลือ {days} วัน)"
+                )
+            )
+
+    def open_trash_dialog(self) -> TrashDialog:
+        dlg = TrashDialog(
+            master=self,
+            trash_manager=self._trash_manager,
+            on_changed_callback=self._on_trash_changed,
+        )
+        dlg.focus()
+        return dlg
+
+    def _on_trash_changed(self) -> None:
+        self._refresh_trash_button()
+        if self._tabview.get() == TAB_HISTORY:
+            self.refresh_history_view()
+
+    # ==================================================================
+    # TASK SELECTION, RESUME BANNER & UI STATE
     # ==================================================================
     def get_selected_tasks(self) -> TaskSelection:
         return TaskSelection(
@@ -1577,22 +2086,29 @@ class PhotoOrganizerApp(ctk.CTk):
         if not tasks.any_selected():
             self._task_hint_label.configure(
                 text="⚠ กรุณาติ๊กเลือกอย่างน้อย 1 ขั้นตอนการทำงาน",
-                text_color=("#dc2626", "#f87171"),
+                text_color=PALETTE["blurry"],
             )
         elif tasks.run_blur and tasks.run_duplicates and tasks.run_grouping:
             self._task_hint_label.configure(
-                text="โหมด All-in-One: รันครบ 1 → 2 → 3 ตามลำดับ",
-                text_color=("gray40", "gray70"),
+                text="โหมด All-in-One: รันครบ 1 → 2 → 3",
+                text_color=PALETTE["text_muted"],
             )
         else:
-            skipped_note = " (ข้ามการโหลด SigLIP — เปิดงานทันที)" if not tasks.run_grouping else ""
+            skipped_note = " (ข้าม SigLIP)" if not tasks.run_grouping else ""
             self._task_hint_label.configure(
                 text=f"โหมดแยกขั้น: {tasks.summary_label()}{skipped_note}",
-                text_color=("#1d4ed8", "#93c5fd"),
+                text_color=PALETTE["review_sets"],
             )
 
         if self._run_state == "idle":
-            self._blur_slider.configure(state="normal" if tasks.run_blur else "disabled")
+            blur_state = "normal" if tasks.run_blur else "disabled"
+            self._blur_slider.configure(state=blur_state)
+            self._blur_mode_selector.configure(state=blur_state)
+
+    def _on_blur_mode_change(self, value: str) -> None:
+        self._blur_mode_hint_label.configure(
+            text=BLUR_MODE_HINTS.get(value, "")
+        )
 
     def _refresh_resume_banner(self) -> None:
         input_dir = self._input_var.get().strip()
@@ -1609,9 +2125,10 @@ class PhotoOrganizerApp(ctk.CTk):
         if summary.has_cache and summary.cached_count > 0:
             if summary.is_unfinished:
                 self._resume_banner_frame.configure(
-                    fg_color=("#fef3c7", "#422006"), border_color=("#f59e0b", "#d97706")
+                    fg_color="#291F0D",
+                    border_color=PALETTE["duplicates"],
                 )
-                self._resume_banner_label.configure(text_color=("#92400e", "#fde68a"))
+                self._resume_banner_label.configure(text_color="#FDE68A")
                 self._resume_banner_var.set(
                     f"พบข้อมูลที่สแกนค้างไว้ {summary.cached_count:,} รูป "
                     f"(Blur: {summary.blur_done_count:,} | pHash: {summary.phash_done_count:,} | "
@@ -1619,15 +2136,16 @@ class PhotoOrganizerApp(ctk.CTk):
                 )
             else:
                 self._resume_banner_frame.configure(
-                    fg_color=("#dbeafe", "#172554"), border_color=("#3b82f6", "#2563eb")
+                    fg_color="#111F38",
+                    border_color=PALETTE["review_sets"],
                 )
-                self._resume_banner_label.configure(text_color=("#1e40af", "#bfdbfe"))
+                self._resume_banner_label.configure(text_color="#BFDBFE")
                 self._resume_banner_var.set(
                     f"พบแคชเดิมของโฟลเดอร์นี้ {summary.cached_count:,} รูป "
                     f"(Blur: {summary.blur_done_count:,} | pHash: {summary.phash_done_count:,} | "
                     f"SigLIP: {summary.embedding_done_count:,}) — กด Start เพื่อใช้แคชเดิม หรือล้างแคชเพื่อเริ่มใหม่"
                 )
-            self._resume_banner_frame.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 0))
+            self._resume_banner_frame.grid(row=0, column=0, sticky="ew", pady=(0, 10))
         else:
             self._resume_banner_frame.grid_remove()
 
@@ -1647,6 +2165,7 @@ class PhotoOrganizerApp(ctk.CTk):
         self._btn_output.configure(state=input_state)
         self._mode_selector.configure(state=input_state)
         self._btn_clear_cache.configure(state=input_state)
+        self._btn_banner_clear_cache.configure(state=input_state)
 
         self._chk_task_blur.configure(state=input_state)
         self._chk_task_dup.configure(state=input_state)
@@ -1654,8 +2173,9 @@ class PhotoOrganizerApp(ctk.CTk):
         self._btn_tasks_all.configure(state=input_state)
         self._btn_tasks_clear.configure(state=input_state)
 
-        blur_slider_state = "normal" if (is_idle and bool(self._task_blur_var.get())) else "disabled"
-        self._blur_slider.configure(state=blur_slider_state)
+        blur_state = "normal" if (is_idle and bool(self._task_blur_var.get())) else "disabled"
+        self._blur_slider.configure(state=blur_state)
+        self._blur_mode_selector.configure(state=blur_state)
 
         self._btn_start.configure(state="normal" if is_idle else "disabled")
         self._btn_pause.configure(state="normal" if is_running else "disabled")
@@ -1664,9 +2184,9 @@ class PhotoOrganizerApp(ctk.CTk):
         self._btn_resume.configure(state="normal" if can_resume else "disabled")
         self._btn_cancel.configure(state="normal" if (is_running or is_paused) else "disabled")
 
-    # ------------------------------------------------------------------
-    # Organizer Callbacks & Pipeline Runner
-    # ------------------------------------------------------------------
+    # ==================================================================
+    # PIPELINE EXECUTION (BACKGROUND THREAD + self.after(0, ...))
+    # ==================================================================
     def _choose_input_dir(self) -> None:
         folder = filedialog.askdirectory(title="เลือกโฟลเดอร์รูปภาพต้นทาง (Input)")
         if folder:
@@ -1744,9 +2264,11 @@ class PhotoOrganizerApp(ctk.CTk):
         if not input_dir or not Path(input_dir).is_dir():
             messagebox.showwarning("Input Folder", "กรุณาเลือกโฟลเดอร์รูปภาพต้นทาง (Input) ที่ถูกต้อง")
             return
-        if not output_dir:
+        if not output_dir and self._mode_var.get().strip().lower() != "inplace":
             messagebox.showwarning("Output Folder", "กรุณาเลือกโฟลเดอร์ปลายทาง (Output)")
             return
+        if not output_dir:
+            output_dir = input_dir
 
         mode = self._mode_var.get().strip().lower()
         if mode == "move":
@@ -1757,7 +2279,6 @@ class PhotoOrganizerApp(ctk.CTk):
             if not confirm:
                 return
 
-        # Default active gallery tab to the first enabled task's category
         if tasks.run_blur:
             self._active_gallery_cat = config.FOLDER_BLURRY_OR_CLOSED_EYES
         elif tasks.run_duplicates:
@@ -1769,12 +2290,14 @@ class PhotoOrganizerApp(ctk.CTk):
         self._btn_open_output.configure(state="disabled")
         self._update_counts_ui(0, 0, 0, 0)
         self._reset_gallery()
+        self.set_comparison_pairs([])
         self._update_progress_ui(0.0, f"กำลังเริ่มต้น ({tasks.summary_label()})...")
 
         blur_threshold = float(self._blur_var.get())
+        blur_mode = self._blur_mode_var.get().strip() or "protect_bokeh"
         self._worker_thread = threading.Thread(
             target=self._run_pipeline_worker,
-            args=(Path(input_dir), Path(output_dir), blur_threshold, mode, tasks),
+            args=(Path(input_dir), Path(output_dir), blur_threshold, mode, tasks, blur_mode),
             daemon=True,
         )
         self._worker_thread.start()
@@ -1803,6 +2326,15 @@ class PhotoOrganizerApp(ctk.CTk):
         self._btn_pause.configure(state="disabled")
         self._btn_resume.configure(state="disabled")
 
+    def _safe_after_ui(self, fn: object) -> None:
+        if self._closing:
+            return
+        try:
+            if self.winfo_exists():
+                self.after(0, fn)  # type: ignore[arg-type]
+        except Exception:
+            pass
+
     def _run_pipeline_worker(
         self,
         input_dir: Path,
@@ -1810,12 +2342,15 @@ class PhotoOrganizerApp(ctk.CTk):
         blur_threshold: float,
         mode: str,
         tasks: TaskSelection,
+        blur_mode: str = "protect_bokeh",
     ) -> None:
         def on_progress(frac: float, msg: str) -> None:
-            self.after(0, lambda: self._update_progress_ui(frac, msg))
+            self._safe_after_ui(lambda f=frac, m=msg: self._update_progress_ui(f, m))
 
         def on_counts(best: int, review: int, dup: int, blurry: int) -> None:
-            self.after(0, lambda: self._update_counts_ui(best, review, dup, blurry))
+            self._safe_after_ui(
+                lambda b=best, r=review, d=dup, bl=blurry: self._update_counts_ui(b, r, d, bl)
+            )
 
         def on_state(state: str, msg: str) -> None:
             def _apply() -> None:
@@ -1825,10 +2360,10 @@ class PhotoOrganizerApp(ctk.CTk):
                 if state == "paused":
                     self._refresh_resume_banner()
 
-            self.after(0, _apply)
+            self._safe_after_ui(_apply)
 
         def on_item(rec: PhotoRecord) -> None:
-            self.after(0, lambda r=rec: self.add_or_update_gallery_item(r))
+            self._safe_after_ui(lambda r=rec: self.add_or_update_gallery_item(r))
 
         try:
             result = self._pipeline.run(
@@ -1841,13 +2376,16 @@ class PhotoOrganizerApp(ctk.CTk):
                 counts_callback=on_counts,
                 state_callback=on_state,
                 item_callback=on_item,
+                blur_mode=blur_mode,
             )
-            self.after(0, lambda: self._finish_run(result))
+            self._safe_after_ui(lambda res=result: self._finish_run(res))
         except Exception as exc:
             err_msg = str(exc)
-            self.after(0, lambda: self._handle_worker_error(err_msg))
+            self._safe_after_ui(lambda msg=err_msg: self._handle_worker_error(msg))
 
     def _finish_run(self, result: PipelineResult) -> None:
+        if self._closing:
+            return
         self._last_result = result
         self._apply_ui_state("idle")
         self._refresh_resume_banner()
@@ -1859,7 +2397,7 @@ class PhotoOrganizerApp(ctk.CTk):
             return
 
         if result.total_scanned == 0:
-            self._update_progress_ui(0.0, "ไม่พบไฟล์รูปภาพ (.jpg, .png, .webp) ในโฟลเดอร์ที่เลือก")
+            self._update_progress_ui(0.0, "ไม่พบไฟล์รูปภาพ (.jpg, .png, .webp, .heic) ในโฟลเดอร์ที่เลือก")
             messagebox.showinfo("ไม่พบรูปภาพ", "ไม่พบไฟล์รูปภาพที่รองรับในโฟลเดอร์ Input")
             return
 
@@ -1869,9 +2407,12 @@ class PhotoOrganizerApp(ctk.CTk):
             len(result.duplicates),
             len(result.blurry_or_closed_eyes),
         )
-        # Ensure all final items are synced into gallery
         for rec in result.blurry_or_closed_eyes + result.duplicates + result.review_sets + result.best_picks:
             self.add_or_update_gallery_item(rec)
+
+        self.set_comparison_pairs(result.comparison_pairs)
+        if self._tabview.get() == TAB_HISTORY:
+            self.refresh_history_view()
 
         task_label = result.tasks_executed.summary_label() if result.tasks_executed else "All"
         cache_note = ""
@@ -1895,24 +2436,31 @@ class PhotoOrganizerApp(ctk.CTk):
             )
 
     def _handle_worker_error(self, error_message: str) -> None:
+        if self._closing:
+            return
         self._apply_ui_state("idle")
         self._refresh_resume_banner()
         self._update_progress_ui(0.0, f"เกิดข้อผิดพลาด: {error_message}")
         messagebox.showerror("เกิดข้อผิดพลาด", f"ไม่สามารถประมวลผลได้:\n{error_message}")
 
     def _on_close(self) -> None:
+        self._closing = True
         if self._history_search_after_id is not None:
             try:
                 self.after_cancel(self._history_search_after_id)
             except Exception:
                 pass
             self._history_search_after_id = None
+
         if self._run_state in ("running", "paused"):
-            self._pipeline.stop()
+            self._pipeline.pause()
             if self._worker_thread is not None and self._worker_thread.is_alive():
-                self._worker_thread.join(timeout=2.0)
+                # Give worker a brief window to hit pause_or_stop_check and flush checkpoint
+                self._worker_thread.join(timeout=0.5)
+
         self._cache_manager.flush()
-        self._cache_manager.close()
+        if self._worker_thread is None or not self._worker_thread.is_alive():
+            self._cache_manager.close()
         self.destroy()
 
 
