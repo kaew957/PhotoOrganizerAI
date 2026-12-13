@@ -10,6 +10,7 @@ import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime
 from pathlib import Path
 
 from PIL import Image
@@ -106,7 +107,7 @@ class TestMultiDeviceSecurityAndSync(unittest.TestCase):
         # Move to 30-day trash moves BOTH still image AND companion .MOV
         cm = CacheManager(self.root / "live_cache.db")
         tm = TrashManager(cm, trash_dir=self.root / "live_trash")
-        rec = PhotoRecord(path=img_path, category=config.FOLDER_BLURRY_OR_CLOSED_EYES)
+        rec = PhotoRecord(path=img_path, captured_at=datetime.now(), category=config.FOLDER_BLURRY_OR_CLOSED_EYES)
         res = tm.move_to_trash([rec])
         self.assertEqual(res.succeeded_count, 1)
         self.assertFalse(img_path.exists())
@@ -142,7 +143,7 @@ class TestMultiDeviceSecurityAndSync(unittest.TestCase):
         # Populate a gallery item and connect a live SSE listener
         photo = self.input_dir / "IMG_SYNC.jpg"
         Image.new("RGB", (200, 200), color=(200, 50, 50)).save(photo, format="JPEG")
-        rec = PhotoRecord(path=photo, category=config.FOLDER_BLURRY_OR_CLOSED_EYES)
+        rec = PhotoRecord(path=photo, captured_at=datetime.now(), category=config.FOLDER_BLURRY_OR_CLOSED_EYES)
         key = web_app.normalize_path_key(photo)
         self.state.gallery_items[config.FOLDER_BLURRY_OR_CLOSED_EYES][key] = rec
         self.state.checked_keys[config.FOLDER_BLURRY_OR_CLOSED_EYES].add(key)
