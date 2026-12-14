@@ -1,14 +1,14 @@
 {
-  "versionCode": 54,
-  "versionName": "1.8.0.54",
-  "apkFileName": "PhotoOrganizerAI-v1.8.0.54.apk",
-  "downloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.8.0.54/PhotoOrganizerAI-v1.8.0.54.apk",
-  "apkDownloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.8.0.54/PhotoOrganizerAI-v1.8.0.54.apk",
-  "sha256": "8661a0bd52782fa6f46bf8a262b22226a64a039cc1f2ed0d5d2776c275dee8a1",
-  "sizeBytes": 164702,
-  "publishedAt": "2026-12-14T07:45:46Z",
+  "versionCode": 57,
+  "versionName": "1.8.0.57",
+  "apkFileName": "PhotoOrganizerAI-v1.8.0.57.apk",
+  "downloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.8.0.57/PhotoOrganizerAI-v1.8.0.57.apk",
+  "apkDownloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.8.0.57/PhotoOrganizerAI-v1.8.0.57.apk",
+  "sha256": "814d797cfed8ce04f52847ac49e3fa3a7cf3b5f1a62d16a0d6315802134bade3",
+  "sizeBytes": 172894,
+  "publishedAt": "2026-12-14T08:27:53Z",
   "requires_reinstall": true,
   "min_compatible_version_code": 50,
   "reinstall_notice": "เวอร์ชันนี้เปลี่ยนมาใช้ลายเซ็นดิจิทัล (Keystore) มาตรฐานใหม่ร่วมกันทั้งมือถือและ Windows — กรุณาดาวน์โหลดไฟล์ APK ก่อน แล้วถอนการติดตั้งแอปเวอร์ชันเก่าออก 1 ครั้ง จากนั้นเปิดไฟล์ที่ดาวน์โหลดไว้เพื่อติดตั้งใหม่ (หลังจากนี้จะอัปเดตทับได้ทันที)\nThis release migrates to a unified signing keystore across Android and Windows. Please download the APK first, uninstall the previous version once, then open the downloaded APK to install (future updates will install seamlessly in-place).",
-  "notes": "PhotoOrganizerAI v1.8.0.54 — Cloud Storage (Google Drive, OneDrive, iCloud Drive, Dropbox, pCloud, Box via rclone), Recursive Image-Only Filter (22+ formats, excludes all videos & video/* MIME), Unified Keystore & Auto-Updater"
+  "notes": "PhotoOrganizerAI v1.8.0.57 — Interactive 8-Language Visual User Guide with SVG Diagrams, PDF Export & AI Help Search, Google Photos Picker/Takeout Workflow, Cloud Storage (rclone), Recursive Image-Only Filter & Auto-Updater"
 }
