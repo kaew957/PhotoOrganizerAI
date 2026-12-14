@@ -26,6 +26,7 @@ import time
 import urllib.parse
 import urllib.request
 import webbrowser
+import xml.etree.ElementTree as ET
 from collections import OrderedDict
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -39,9 +40,11 @@ from PIL import Image, ImageOps
 
 import config
 from core.cache_manager import CacheManager, normalize_path_key
+from core.cloud_manager import CLOUD_PROVIDERS, CloudStorageManager
 from core.image_loader import LIVE_PHOTO_VIDEO_EXTENSIONS, open_pil_image
 from core.models import PhotoRecord, PipelineResult, TaskSelection
 from core.pipeline import PhotoPipeline
+from core.scanner import is_excluded_video_file, is_supported_image_file, is_video_mime
 from core.set_grouper import SigLIPSetGrouper
 from core.trash_manager import TrashManager, estimate_records_total_bytes, format_bytes
 
@@ -176,55 +179,66 @@ def _lightweight_visual_embed(items: list[Any]) -> np.ndarray:
     """Fast, low-memory pure-NumPy/OpenCV visual descriptor fallback for mobile when PyTorch is absent."""
     vecs: list[np.ndarray] = []
     for item in items:
-        if isinstance(item, (Path, str)):
-            with Image.open(item) as opened:
-                try:
-                    # Use JPEG DCT fast downscale (1/8 resolution) to avoid decoding full 24MP+ images on mobile
-                    opened.draft("RGB", (128, 128))
-                except Exception:
-                    pass
-                pil_img = ImageOps.exif_transpose(opened).convert("RGB")
+        try:
+            if isinstance(item, (Path, str)):
+                with open_pil_image(item) as opened:
+                    try:
+                        # Use JPEG DCT fast downscale (1/8 resolution) to avoid decoding full 24MP+ images on mobile
+                        opened.draft("RGB", (128, 128))
+                    except Exception:
+                        pass
+                    pil_img = ImageOps.exif_transpose(opened).convert("RGB")
+                    rgb = np.asarray(pil_img.resize((64, 64), Image.Resampling.BILINEAR), dtype=np.uint8)
+            else:
+                pil_img = item.convert("RGB")
                 rgb = np.asarray(pil_img.resize((64, 64), Image.Resampling.BILINEAR), dtype=np.uint8)
-        else:
-            pil_img = item.convert("RGB")
-            rgb = np.asarray(pil_img.resize((64, 64), Image.Resampling.BILINEAR), dtype=np.uint8)
-        hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
-        # Global HSV histogram (16+8+8 -> 32 bins) + 4x4 downsampled RGB spatial layout (48 dims)
-        h_hist = cv2.calcHist([hsv], [0], None, [16], [0, 180]).flatten()
-        s_hist = cv2.calcHist([hsv], [1], None, [8], [0, 256]).flatten()
-        v_hist = cv2.calcHist([hsv], [2], None, [8], [0, 256]).flatten()
-        spatial = cv2.resize(rgb, (4, 4), interpolation=cv2.INTER_AREA).astype(np.float32).flatten() / 255.0
-        hist = np.concatenate([h_hist, s_hist, v_hist]).astype(np.float32)
-        h_norm = float(np.linalg.norm(hist))
-        if h_norm > 0:
-            hist /= h_norm
-        s_norm = float(np.linalg.norm(spatial))
-        if s_norm > 0:
-            spatial /= s_norm
-        vec = np.concatenate([hist * 0.65, spatial * 0.75]).astype(np.float32)
-        v_norm = float(np.linalg.norm(vec))
-        if v_norm > 0:
-            vec /= v_norm
-        vecs.append(vec)
+            hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+            # Global HSV histogram (16+8+8 -> 32 bins) + 4x4 downsampled RGB spatial layout (48 dims)
+            h_hist = cv2.calcHist([hsv], [0], None, [16], [0, 180]).flatten()
+            s_hist = cv2.calcHist([hsv], [1], None, [8], [0, 256]).flatten()
+            v_hist = cv2.calcHist([hsv], [2], None, [8], [0, 256]).flatten()
+            spatial = cv2.resize(rgb, (4, 4), interpolation=cv2.INTER_AREA).astype(np.float32).flatten() / 255.0
+            hist = np.concatenate([h_hist, s_hist, v_hist]).astype(np.float32)
+            h_norm = float(np.linalg.norm(hist))
+            if h_norm > 0:
+                hist /= h_norm
+            s_norm = float(np.linalg.norm(spatial))
+            if s_norm > 0:
+                spatial /= s_norm
+            vec = np.concatenate([hist * 0.65, spatial * 0.75]).astype(np.float32)
+            v_norm = float(np.linalg.norm(vec))
+            if v_norm > 0:
+                vec /= v_norm
+            vecs.append(vec)
+        except Exception:
+            fallback = np.zeros(80, dtype=np.float32)
+            fallback[0] = 1.0
+            vecs.append(fallback)
     return np.vstack(vecs) if vecs else np.zeros((0, 80), dtype=np.float32)
 
 
-def _count_images_quick(path: Path, depth: int = 0, max_depth: int = 2) -> int:
-    if depth > max_depth or not path.is_dir():
+def _count_images_quick(path: Path, depth: int = 0, max_depth: Optional[int] = 2) -> int:
+    if not path.is_dir():
+        return 0
+    if max_depth is not None and depth > max_depth:
         return 0
     cnt = 0
+    root_depth = len(path.parts)
     try:
-        for entry in path.iterdir():
-            if entry.name.startswith("."):
-                continue
-            if entry.is_file() and entry.suffix.lower() in config.SUPPORTED_EXTENSIONS:
-                cnt += 1
-                if cnt >= 9999:
-                    return cnt
-            elif entry.is_dir() and depth < max_depth:
-                cnt += _count_images_quick(entry, depth + 1, max_depth=max_depth)
-                if cnt >= 9999:
-                    return 9999
+        for dirpath, dirnames, filenames in os.walk(path, followlinks=False):
+            cur = Path(dirpath)
+            cur_rel_depth = len(cur.parts) - root_depth + depth
+            if max_depth is not None and cur_rel_depth >= max_depth:
+                dirnames[:] = []
+            else:
+                dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+            for fn in filenames:
+                if fn.startswith("."):
+                    continue
+                if is_supported_image_file(fn):
+                    cnt += 1
+                    if cnt >= 9999:
+                        return 9999
     except OSError:
         pass
     return cnt
@@ -473,6 +487,7 @@ class MobileAppState:
         self.lock = threading.RLock()
         self.cache_manager = CacheManager(db_path=cache_db_path)
         self.trash_manager = TrashManager(self.cache_manager, trash_dir=trash_dir)
+        self.cloud_manager = CloudStorageManager()
         self.has_siglip = _has_siglip_stack()
 
         grouper = None if self.has_siglip else SigLIPSetGrouper(
@@ -602,13 +617,12 @@ class MobileAppState:
             return None
         if not p.is_file():
             return None
-        allowed_exts = (
-            set(config.SUPPORTED_EXTENSIONS) | set(LIVE_PHOTO_VIDEO_EXTENSIONS)
-            if allow_video
-            else set(config.SUPPORTED_EXTENSIONS)
-        )
-        if p.suffix.lower() not in allowed_exts:
-            return None
+        if allow_video:
+            if not (is_supported_image_file(p) or p.suffix.lower() in LIVE_PHOTO_VIDEO_EXTENSIONS):
+                return None
+        else:
+            if not is_supported_image_file(p):
+                return None
         # Explicitly deny sensitive dot-directories (.ssh, .gemini, etc.) unless it is the exact trash/input dir
         p_parts_lower = {part.lower() for part in p.parts}
         forbidden_parts = {".ssh", ".gnupg", ".aws", ".kube", "etc", "proc", "sys"}
@@ -886,19 +900,36 @@ class MobileAppState:
             "upload_dir": str(_external_import_root()),
         }
 
-    def save_uploaded_photo(self, device: str, folder: str, filename: str, data: bytes) -> dict[str, Any]:
+    def save_uploaded_photo(
+        self,
+        device: str,
+        folder: str,
+        filename: str,
+        data: bytes,
+        content_type: str = "",
+    ) -> dict[str, Any]:
         safe_dev = re.sub(r"[^A-Za-z0-9ก-๙._ -]", "_", (device or "External").strip())[:40] or "External"
         safe_sub = re.sub(r"[^A-Za-z0-9ก-๙._ -]", "_", (folder or "").strip())[:50]
         safe_name = Path(filename or f"photo_{int(time.time()*1000)}.jpg").name
         safe_name = re.sub(r"[^A-Za-z0-9ก-๙._ -]", "_", safe_name)
-        if Path(safe_name).suffix.lower() not in config.SUPPORTED_EXTENSIONS:
+        if is_excluded_video_file(safe_name, mime_type=content_type):
+            return {
+                "ok": False,
+                "skipped": True,
+                "message": f"ข้ามไฟล์วิดีโอ ({safe_name}) — รองรับเฉพาะไฟล์รูปภาพเท่านั้น",
+            }
+        if not is_supported_image_file(safe_name):
             ext = ".jpg"
             if data[:4] == b"\x89PNG":
                 ext = ".png"
             elif data[:4] == b"RIFF" and data[8:12] == b"WEBP":
                 ext = ".webp"
+            elif data[:6] in (b"GIF87a", b"GIF89a"):
+                ext = ".gif"
             elif len(data) >= 12 and data[4:8] == b"ftyp" and data[8:11].lower() in (b"hei", b"mif", b"msf"):
                 ext = ".heic"
+            elif len(data) >= 12 and data[4:8] == b"ftyp" and data[8:12].lower() in (b"avif", b"avis"):
+                ext = ".avif"
             safe_name = safe_name + ext
         top_dir = _external_import_root() / safe_dev
         target_dir = top_dir
@@ -961,61 +992,377 @@ class MobileAppState:
             "message": f"ลบประวัติ #{session_id} แล้ว" if deleted else "ไม่พบประวัติที่ต้องการลบ",
         }
 
-    def pull_from_remote_http(self, base_url: str, username: str = "", password: str = "", device_name: str = "RemotePC") -> dict[str, Any]:
+    @staticmethod
+    def _parse_webdav_propfind_xml(xml_txt: str, cur_url: str) -> list[dict[str, Any]]:
+        """Parse WebDAV multistatus XML into [{url, is_dir, content_type}]."""
+        entries: list[dict[str, Any]] = []
+        try:
+            root = ET.fromstring(xml_txt.encode("utf-8", errors="replace"))
+            for elem in root.iter():
+                if elem.tag.split("}")[-1].lower() != "response":
+                    continue
+                href_val = ""
+                is_dir = False
+                ctype = ""
+                for child in elem.iter():
+                    local = child.tag.split("}")[-1].lower()
+                    if local == "href" and child.text and not href_val:
+                        href_val = child.text.strip()
+                    elif local == "collection":
+                        is_dir = True
+                    elif local == "getcontenttype" and child.text and not ctype:
+                        ctype = child.text.strip()
+                if not href_val:
+                    continue
+                full_url = urllib.parse.urljoin(cur_url, href_val)
+                if href_val.endswith("/"):
+                    is_dir = True
+                entries.append({"url": full_url, "is_dir": is_dir, "content_type": ctype})
+        except Exception:
+            for href in re.findall(r"<[^>]*href[^>]*>([^<]+)</[^>]*href>", xml_txt, flags=re.IGNORECASE):
+                hv = href.strip()
+                if not hv:
+                    continue
+                full_url = urllib.parse.urljoin(cur_url, hv)
+                entries.append({"url": full_url, "is_dir": hv.endswith("/"), "content_type": ""})
+        return entries
+
+    @staticmethod
+    def _safe_rel_path_from_url(base_url: str, item_url: str) -> str:
+        """Compute a safe POSIX relative path under base_url (no path traversal)."""
+        base_p = urllib.parse.unquote(urllib.parse.urlparse(base_url).path).rstrip("/")
+        item_p = urllib.parse.unquote(urllib.parse.urlparse(item_url).path).rstrip("/")
+        if base_p and item_p.startswith(base_p + "/"):
+            rel = item_p[len(base_p) + 1 :]
+        elif not base_p:
+            rel = item_p.lstrip("/")
+        else:
+            rel = Path(item_p).name
+        safe_parts: list[str] = []
+        for part in rel.split("/"):
+            p_clean = part.strip()
+            if not p_clean or p_clean in (".", ".."):
+                continue
+            p_clean = re.sub(r'[<>:"\\|?*\x00-\x1f]', "_", p_clean)
+            if p_clean:
+                safe_parts.append(p_clean)
+        return "/".join(safe_parts)
+
+    def pull_from_remote_http(
+        self,
+        base_url: str,
+        username: str = "",
+        password: str = "",
+        device_name: str = "RemotePC",
+        max_files: int = 2000,
+    ) -> dict[str, Any]:
         base_url = (base_url or "").strip()
         if not base_url.startswith(("http://", "https://")):
             return {"ok": False, "message": "URL ต้องขึ้นต้นด้วย http:// หรือ https://"}
         if not base_url.endswith("/"):
             base_url += "/"
-        headers = {"User-Agent": "PhotoOrganizerAI/1.0"}
+        headers = {"User-Agent": "PhotoOrganizerAI/1.8"}
         if username:
             tok = base64.b64encode(f"{username}:{password}".encode("utf-8")).decode("ascii")
             headers["Authorization"] = f"Basic {tok}"
 
-        image_urls: list[tuple[str, str]] = []
-        # Try WebDAV PROPFIND first, then fallback to HTML directory listing
-        try:
-            req = urllib.request.Request(base_url, method="PROPFIND", headers={**headers, "Depth": "1"})
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                xml_txt = resp.read().decode("utf-8", errors="replace")
-            for href in re.findall(r"<[^>]*href[^>]*>([^<]+)</[^>]*href>", xml_txt, flags=re.IGNORECASE):
-                full = urllib.parse.urljoin(base_url, href.strip())
-                name = Path(urllib.parse.unquote(urllib.parse.urlparse(full).path)).name
-                if name and Path(name).suffix.lower() in config.SUPPORTED_EXTENSIONS:
-                    image_urls.append((full, name))
-        except Exception:
-            try:
-                req = urllib.request.Request(base_url, headers=headers)
-                with urllib.request.urlopen(req, timeout=10) as resp:
-                    html_txt = resp.read().decode("utf-8", errors="replace")
-                for href in re.findall(r'href=["\']([^"\']+)["\']', html_txt, flags=re.IGNORECASE):
-                    full = urllib.parse.urljoin(base_url, href.strip())
-                    name = Path(urllib.parse.unquote(urllib.parse.urlparse(full).path)).name
-                    if name and Path(name).suffix.lower() in config.SUPPORTED_EXTENSIONS:
-                        image_urls.append((full, name))
-            except Exception as exc:
-                return {"ok": False, "message": f"เชื่อมต่อไม่สำเร็จ: {exc}"}
+        base_parsed = urllib.parse.urlparse(base_url)
+        base_origin = f"{base_parsed.scheme}://{base_parsed.netloc}"
+        base_path_norm = base_parsed.path.rstrip("/") + "/"
 
-        if not image_urls:
-            return {"ok": False, "message": "ไม่พบไฟล์รูปภาพที่ URL นี้ (ตรวจสอบว่าเปิดแชร์ WebDAV หรือ HTTP directory แล้ว)"}
+        image_items: list[tuple[str, str]] = []  # (full_url, rel_posix)
+        seen_files: set[str] = set()
+        skipped_videos = 0
+        webdav_ok = False
+        last_err = ""
+
+        def _is_under_base(candidate_url: str) -> bool:
+            cp = urllib.parse.urlparse(candidate_url)
+            if f"{cp.scheme}://{cp.netloc}" != base_origin:
+                return False
+            cpath = cp.path or "/"
+            return cpath == base_path_norm.rstrip("/") or cpath.startswith(base_path_norm)
+
+        def _norm_dir_url(u: str) -> str:
+            p = urllib.parse.urlparse(u)
+            path_part = p.path if p.path.endswith("/") else (p.path + "/")
+            return urllib.parse.urlunparse((p.scheme, p.netloc, path_part, "", "", ""))
+
+        # 1. Try recursive WebDAV PROPFIND (Depth: infinity first, fallback to recursive Depth: 1 BFS)
+        try:
+            req_inf = urllib.request.Request(
+                base_url,
+                method="PROPFIND",
+                headers={**headers, "Depth": "infinity"},
+            )
+            with urllib.request.urlopen(req_inf, timeout=15) as resp:
+                xml_txt = resp.read().decode("utf-8", errors="replace")
+            webdav_ok = True
+            for ent in self._parse_webdav_propfind_xml(xml_txt, base_url):
+                full = ent["url"]
+                if ent["is_dir"] or not _is_under_base(full):
+                    continue
+                rel = self._safe_rel_path_from_url(base_url, full)
+                if not rel or full in seen_files:
+                    continue
+                if is_excluded_video_file(rel, mime_type=ent["content_type"]):
+                    skipped_videos += 1
+                    continue
+                if is_supported_image_file(rel, mime_type=ent["content_type"]):
+                    seen_files.add(full)
+                    image_items.append((full, rel))
+        except Exception as exc_inf:
+            last_err = str(exc_inf)
+            # Fallback: recursive BFS PROPFIND with Depth: 1 (for WebDAV servers that disable Depth: infinity)
+            dir_queue: list[tuple[str, int]] = [(_norm_dir_url(base_url), 0)]
+            visited_dirs: set[str] = set()
+            while dir_queue:
+                cur_dir_url, depth = dir_queue.pop(0)
+                if cur_dir_url in visited_dirs or depth > 24:
+                    continue
+                visited_dirs.add(cur_dir_url)
+                try:
+                    req_d1 = urllib.request.Request(
+                        cur_dir_url,
+                        method="PROPFIND",
+                        headers={**headers, "Depth": "1"},
+                    )
+                    with urllib.request.urlopen(req_d1, timeout=12) as resp:
+                        xml_txt = resp.read().decode("utf-8", errors="replace")
+                    webdav_ok = True
+                except Exception as exc_d1:
+                    last_err = str(exc_d1)
+                    if not webdav_ok:
+                        break
+                    continue
+
+                for ent in self._parse_webdav_propfind_xml(xml_txt, cur_dir_url):
+                    full = ent["url"]
+                    if not _is_under_base(full):
+                        continue
+                    if ent["is_dir"]:
+                        sub_url = _norm_dir_url(full)
+                        if sub_url != cur_dir_url and sub_url not in visited_dirs:
+                            dir_queue.append((sub_url, depth + 1))
+                        continue
+                    rel = self._safe_rel_path_from_url(base_url, full)
+                    if not rel or full in seen_files:
+                        continue
+                    if is_excluded_video_file(rel, mime_type=ent["content_type"]):
+                        skipped_videos += 1
+                        continue
+                    if is_supported_image_file(rel, mime_type=ent["content_type"]):
+                        seen_files.add(full)
+                        image_items.append((full, rel))
+
+        # 2. Fallback: recursive HTML directory listing if server does not speak WebDAV PROPFIND
+        if not webdav_ok:
+            html_queue: list[tuple[str, int]] = [(_norm_dir_url(base_url), 0)]
+            visited_html: set[str] = set()
+            html_any_ok = False
+            while html_queue:
+                cur_dir_url, depth = html_queue.pop(0)
+                if cur_dir_url in visited_html or depth > 24:
+                    continue
+                visited_html.add(cur_dir_url)
+                try:
+                    req = urllib.request.Request(cur_dir_url, headers=headers)
+                    with urllib.request.urlopen(req, timeout=10) as resp:
+                        html_txt = resp.read().decode("utf-8", errors="replace")
+                    html_any_ok = True
+                except Exception as exc:
+                    last_err = str(exc)
+                    if not html_any_ok:
+                        return {"ok": False, "message": f"เชื่อมต่อไม่สำเร็จ: {exc}"}
+                    continue
+                for href in re.findall(r'href=["\']([^"\']+)["\']', html_txt, flags=re.IGNORECASE):
+                    hv = href.strip()
+                    if not hv or hv.startswith(("?", "#", "mailto:", "javascript:")):
+                        continue
+                    full = urllib.parse.urljoin(cur_dir_url, hv)
+                    if not _is_under_base(full):
+                        continue
+                    if hv.endswith("/"):
+                        sub_url = _norm_dir_url(full)
+                        if sub_url != cur_dir_url and sub_url not in visited_html:
+                            html_queue.append((sub_url, depth + 1))
+                        continue
+                    rel = self._safe_rel_path_from_url(base_url, full)
+                    if not rel or full in seen_files:
+                        continue
+                    if is_excluded_video_file(rel):
+                        skipped_videos += 1
+                        continue
+                    if is_supported_image_file(rel):
+                        seen_files.add(full)
+                        image_items.append((full, rel))
+
+        if not image_items:
+            vid_note = f" (ข้ามไฟล์วิดีโอ {skipped_videos} ไฟล์)" if skipped_videos else ""
+            return {
+                "ok": False,
+                "skipped_videos": skipped_videos,
+                "message": f"ไม่พบไฟล์รูปภาพที่ URL นี้{vid_note} (ตรวจสอบว่าเปิดแชร์ WebDAV หรือ HTTP directory แล้ว)",
+            }
 
         safe_dev = re.sub(r"[^A-Za-z0-9ก-๙._ -]", "_", (device_name or "RemotePC").strip())[:40] or "RemotePC"
         target_dir = _external_import_root() / safe_dev
         target_dir.mkdir(parents=True, exist_ok=True)
+        resolved_root = target_dir.resolve()
         downloaded = 0
-        for url, name in image_urls[:500]:
+        file_map: dict[str, dict[str, Any]] = {}
+        for url, rel in image_items[: max(1, int(max_files))]:
             try:
+                dest_path = (resolved_root / rel).resolve()
+                dest_path.relative_to(resolved_root)
                 req = urllib.request.Request(url, headers=headers)
-                with urllib.request.urlopen(req, timeout=15) as resp:
-                    (target_dir / name).write_bytes(resp.read())
+                with urllib.request.urlopen(req, timeout=20) as resp:
+                    resp_ct = str(resp.headers.get("Content-Type", "") or "")
+                    if is_video_mime(resp_ct):
+                        skipped_videos += 1
+                        continue
+                    raw_bytes = resp.read()
+                dest_path.parent.mkdir(parents=True, exist_ok=True)
+                dest_path.write_bytes(raw_bytes)
+                rel_posix = dest_path.relative_to(resolved_root).as_posix()
+                file_map[rel_posix] = {
+                    "remote_path": rel,
+                    "webdav_url": url,
+                }
                 downloaded += 1
             except Exception:
                 continue
+
+        if downloaded > 0:
+            self.session_imported_paths.add(str(resolved_root))
+            self.last_imported_path = str(resolved_root)
+            self.last_imported_label = safe_dev
+            self.external_import_ver += 1
+
+        vid_suffix = f" (คัดกรองข้ามวิดีโอ {skipped_videos} ไฟล์)" if skipped_videos else ""
+        return {
+            "ok": downloaded > 0,
+            "downloaded": downloaded,
+            "skipped_videos": skipped_videos,
+            "folder_path": str(resolved_root),
+            "file_map": file_map,
+            "message": (
+                f"ดึงรูปจาก {safe_dev} สำเร็จ {downloaded} รูป{vid_suffix}"
+                if downloaded > 0
+                else f"ไม่สามารถดาวน์โหลดรูปภาพจาก {safe_dev} ได้{vid_suffix}"
+            ),
+        }
+
+    # ------------------------------------------------------------------
+    # Cloud Storage (rclone: Google Drive, OneDrive, iCloud, Dropbox, pCloud, Box)
+    # ------------------------------------------------------------------
+
+    def get_cloud_status(self) -> dict[str, Any]:
+        return self.cloud_manager.get_status()
+
+    def get_cloud_remotes(self) -> dict[str, Any]:
+        st = self.cloud_manager.get_status()
         return {
             "ok": True,
-            "downloaded": downloaded,
-            "folder_path": str(target_dir),
-            "message": f"ดึงรูปจาก {safe_dev} สำเร็จ {downloaded} รูป",
+            "installed": st["installed"],
+            "version": st["version"],
+            "platform": st["platform"],
+            "providers": st["providers"],
+            "remotes": st["remotes"],
+            "active_servers": st["active_servers"],
+            "oauth_job": st["oauth_job"],
+        }
+
+    def install_rclone(self) -> dict[str, Any]:
+        return self.cloud_manager.install_rclone()
+
+    def connect_cloud_remote(self, body: dict[str, Any]) -> dict[str, Any]:
+        return self.cloud_manager.connect_remote(
+            name=str(body.get("name", "") or ""),
+            provider=str(body.get("provider", "") or ""),
+            credentials=body.get("credentials") if isinstance(body.get("credentials"), dict) else body,
+            use_oauth=bool(body.get("use_oauth", True)),
+        )
+
+    def delete_cloud_remote(self, body: dict[str, Any]) -> dict[str, Any]:
+        return self.cloud_manager.delete_remote(str(body.get("name", "") or ""))
+
+    def stop_cloud_server(self, body: dict[str, Any]) -> dict[str, Any]:
+        return self.cloud_manager.stop_webdav_server(str(body.get("remote", "") or ""))
+
+    def scan_cloud_remote(
+        self,
+        remote_name: str,
+        subpath: str = "",
+        max_files: int = 2000,
+    ) -> dict[str, Any]:
+        """Start `rclone serve webdav <remote>: --addr 127.0.0.1:<free_port>` and recursively pull image-only files."""
+        rname = (remote_name or "").strip().rstrip(":")
+        if not rname:
+            return {"ok": False, "message": "กรุณาเลือกบัญชีคลาวด์ที่ต้องการสแกน"}
+
+        remotes_list = self.cloud_manager.list_remotes()
+        rmeta = next((r for r in remotes_list if r["name"] == rname), None)
+        provider = rmeta["provider"] if rmeta else "cloud"
+
+        srv = self.cloud_manager.start_webdav_server(rname, subpath=subpath)
+        if not srv.get("ok"):
+            return srv
+
+        pull_res = self.pull_from_remote_http(
+            base_url=srv["url"],
+            device_name=f"Cloud_{rname}",
+            max_files=max_files,
+        )
+        if not pull_res.get("ok"):
+            return {
+                "ok": False,
+                "remote": rname,
+                "webdav_url": srv["url"],
+                "port": srv["port"],
+                "skipped_videos": int(pull_res.get("skipped_videos") or 0),
+                "message": pull_res.get("message", f"ไม่พบรูปภาพบนคลาวด์ {rname}"),
+            }
+
+        folder_path = str(pull_res["folder_path"])
+        raw_map = pull_res.get("file_map") or {}
+        sub_prefix = subpath.strip("/")
+        origin_entries: dict[str, dict[str, Any]] = {}
+        for rel_local, info in raw_map.items():
+            rpath = str(info.get("remote_path") or rel_local).lstrip("/")
+            if sub_prefix:
+                rpath = f"{sub_prefix}/{rpath}"
+            origin_entries[rel_local] = {
+                "remote": rname,
+                "provider": provider,
+                "remote_path": rpath,
+                "webdav_url": str(info.get("webdav_url") or ""),
+            }
+
+        self.cloud_manager.set_server_sync_dir(rname, folder_path)
+        self.cloud_manager.register_cloud_files(
+            sync_root=folder_path,
+            remote_name=rname,
+            provider=provider,
+            rel_entries=origin_entries,
+            subpath=sub_prefix,
+            webdav_base_url=srv["url"],
+        )
+
+        return {
+            "ok": True,
+            "remote": rname,
+            "provider": provider,
+            "webdav_url": srv["url"],
+            "port": srv["port"],
+            "folder_path": folder_path,
+            "downloaded": int(pull_res.get("downloaded") or 0),
+            "skipped_videos": int(pull_res.get("skipped_videos") or 0),
+            "message": (
+                f"☁️ เชื่อมต่อ {rname}: ผ่าน WebDAV ({srv['url']}) และดึงรูปภาพทั้งหมด "
+                f"{pull_res['downloaded']} รูปแล้ว"
+                + (f" (ข้ามวิดีโอ {pull_res['skipped_videos']} ไฟล์)" if pull_res.get("skipped_videos") else "")
+            ),
         }
 
     def get_status_payload(self) -> dict[str, Any]:
@@ -1423,19 +1770,35 @@ class MobileAppState:
                 return {"ok": False, "message": "คำสั่งไม่ถูกต้อง"}
 
             processed_norm = {normalize_path_key(p) for p in res.processed_paths}
-            for k in selected_keys:
+            cloud_affected = 0
+            cloud_errors: list[str] = []
+            for k, rec in zip(selected_keys, selected_recs):
                 if k in processed_norm:
+                    if action == "trash":
+                        cres = self.cloud_manager.trash_cloud_file(rec.path)
+                    else:
+                        cres = self.cloud_manager.delete_cloud_file(rec.path)
+                    if cres is not None:
+                        if cres.get("ok"):
+                            cloud_affected += 1
+                        elif cres.get("error"):
+                            cloud_errors.append(f"Cloud ({cres.get('remote')}:{cres.get('remote_path')}): {cres['error']}")
                     for c_key in self.gallery_items:
                         self.gallery_items[c_key].pop(k, None)
                         self.checked_keys[c_key].discard(k)
 
             verb = "ย้ายลงถังขยะ 30 วัน" if action == "trash" else "ลบถาวร"
             msg = f"{verb}สำเร็จ {res.succeeded_count} ไฟล์ ({format_bytes(res.bytes_affected)})"
+            if cloud_affected > 0:
+                cloud_verb = "ย้ายลงถังขยะบนคลาวด์" if action == "trash" else "ลบไฟล์จริงบนคลาวด์"
+                msg += f" • ☁️ {cloud_verb}แล้ว {cloud_affected} ไฟล์"
             out = {
                 "ok": True,
                 "succeeded": res.succeeded_count,
                 "bytes_fmt": format_bytes(res.bytes_affected),
-                "errors": res.errors,
+                "cloud_affected": cloud_affected,
+                "cloud_errors": cloud_errors,
+                "errors": list(res.errors) + cloud_errors,
                 "message": msg,
             }
         self.broadcast_sync("gallery_action", "all", msg)
@@ -2581,6 +2944,82 @@ MOBILE_HTML = r"""<!doctype html>
       </div>
     </div>
 
+    <div class="card" id="cloudStorageCard">
+      <div class="card-title">
+        <span>☁️ เชื่อมต่อ Cloud Storage (Google Drive, OneDrive, iCloud, Dropbox, pCloud)</span>
+        <button class="btn btn-soft" style="padding:5px 10px;font-size:0.74rem;" onclick="loadCloudStatus()">🔄 รีเฟรช</button>
+      </div>
+      <div id="rcloneStatusBox" style="background:#0b1220;border:1px solid var(--border);border-radius:12px;padding:10px 12px;margin-bottom:10px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <div>
+            <div id="rcloneStatusBadge" style="font-size:0.82rem;font-weight:700;color:#93c5fd;">กำลังตรวจสอบ rclone...</div>
+            <div id="rcloneStatusSub" style="font-size:0.72rem;color:var(--muted);margin-top:2px;">รองรับ Google Drive, OneDrive, iCloud Drive, Dropbox, pCloud และ Box</div>
+          </div>
+          <button class="btn btn-amber" id="btnInstallRclone" style="display:none;padding:8px 12px;font-size:0.76rem;" onclick="installRcloneAuto()">⬇️ ติดตั้ง rclone อัตโนมัติ (Windows / Termux)</button>
+        </div>
+      </div>
+
+      <div style="margin-bottom:12px;">
+        <div style="font-size:0.8rem;font-weight:700;color:#cbd5e1;margin-bottom:6px;">🔗 บัญชีคลาวด์ที่เชื่อมต่อแล้ว</div>
+        <div id="cloudRemotesList">
+          <div style="font-size:0.78rem;color:var(--muted);">ยังไม่มีบัญชีคลาวด์ที่เชื่อมต่อ</div>
+        </div>
+      </div>
+
+      <div style="border-top:1px solid var(--border);padding-top:11px;">
+        <div style="font-size:0.82rem;font-weight:700;margin-bottom:8px;">➕ เชื่อมต่อบัญชี Cloud Storage ใหม่</div>
+        <div class="btn-row" style="margin-top:0;">
+          <div class="field" style="margin-top:0;">
+            <label>ผู้ให้บริการคลาวด์</label>
+            <select id="cloudProviderSelect" onchange="onCloudProviderChange()" style="width:100%;padding:9px 10px;border-radius:10px;background:#0f172a;color:#f8fafc;border:1px solid var(--border);font-size:0.82rem;">
+              <option value="drive">🟢 Google Drive (OAuth)</option>
+              <option value="onedrive">🔵 OneDrive (OAuth)</option>
+              <option value="iclouddrive">🍎 iCloud Drive (Apple ID / Credentials)</option>
+              <option value="dropbox">📦 Dropbox (OAuth)</option>
+              <option value="pcloud">☁️ pCloud (OAuth)</option>
+              <option value="box">📁 Box (OAuth)</option>
+            </select>
+          </div>
+          <div class="field" style="margin-top:0;">
+            <label>ชื่อบัญชี (Remote Name)</label>
+            <input type="text" id="cloudRemoteName" value="google_drive" placeholder="เช่น my_gdrive">
+          </div>
+        </div>
+
+        <div id="cloudIcloudFields" style="display:none;margin-top:8px;">
+          <div class="btn-row" style="margin-top:0;">
+            <div class="field" style="margin-top:0;">
+              <label>Apple ID (อีเมล)</label>
+              <input type="text" id="cloudAppleId" placeholder="name@icloud.com">
+            </div>
+            <div class="field" style="margin-top:0;">
+              <label>รหัสผ่าน / App-Specific Password</label>
+              <input type="password" id="cloudApplePass" placeholder="••••••••">
+            </div>
+          </div>
+        </div>
+
+        <details id="cloudManualCreds" style="margin-top:8px;background:rgba(15,23,42,0.55);border:1px solid var(--border);border-radius:10px;padding:8px 10px;">
+          <summary style="cursor:pointer;font-size:0.74rem;color:#93c5fd;font-weight:600;">🔑 ใส่ OAuth Token / Client Credentials เอง (ไม่บังคับ)</summary>
+          <div class="field" style="margin-top:6px;">
+            <label>rclone OAuth Token JSON (ถ้าคัดลอกจากเครื่องอื่น)</label>
+            <input type="text" id="cloudTokenJson" placeholder='{"access_token":"..."}'>
+          </div>
+        </details>
+
+        <div id="cloudOauthBanner" style="display:none;margin-top:8px;background:rgba(59,130,246,0.14);border:1px solid rgba(59,130,246,0.45);border-radius:10px;padding:9px 11px;">
+          <div id="cloudOauthMsg" style="font-size:0.76rem;color:#bfdbfe;margin-bottom:6px;"></div>
+          <a id="cloudOauthLink" class="btn btn-primary" style="display:none;text-decoration:none;padding:7px 12px;font-size:0.76rem;" href="#" target="_blank" rel="noopener">🌐 เปิดหน้าล็อกอิน OAuth</a>
+        </div>
+
+        <button class="btn btn-primary" style="width:100%;margin-top:10px;" id="btnConnectCloud" onclick="connectCloudRemote()">☁️ เชื่อมต่อบัญชีคลาวด์นี้</button>
+        <div style="font-size:0.72rem;color:var(--muted);margin-top:7px;line-height:1.45;">
+          • ค้นหาทุกรูปภาพในทุกโฟลเดอร์ย่อยอัตโนมัติ (JPG, PNG, WebP, GIF, HEIC, AVIF, JXL, RAW/CR2/CR3/NEF/ARW/DNG ฯลฯ) และข้ามไฟล์วิดีโอทุกสกุล<br>
+          • เมื่อกด <strong>ย้ายลงถังขยะ / ลบถาวร</strong> ในหน้า Gallery ระบบจะซิงก์ย้ายหรือลบไฟล์จริงบนคลาวด์ให้ด้วยทันที
+        </div>
+      </div>
+    </div>
+
     <div class="card">
       <div class="card-title"><span>💻 ดึงรูปจาก PC / Mac / NAS (WebDAV / HTTP Share)</span></div>
       <div class="field" style="margin-top:0;">
@@ -2985,7 +3424,7 @@ function switchView(name) {
   document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.view === name));
   document.getElementById('galActionBar').classList.toggle('show', name === 'gallery' && galItems.some(i => i.checked));
   if (name === 'gallery') loadGallery();
-  if (name === 'connect') { loadExternalDrives(); loadConnectInfo(); loadWifiPeers(); loadBluetoothStatus(); }
+  if (name === 'connect') { loadExternalDrives(); loadConnectInfo(); loadWifiPeers(); loadBluetoothStatus(); loadCloudStatus(); }
   if (name === 'trash') loadTrash();
   if (name === 'history') loadHistory();
 }
@@ -4612,7 +5051,14 @@ async function uploadSelectedFiles(inputEl) {
   if (inputEl && 'value' in inputEl) {
     try { inputEl.value = ''; } catch (e) {}
   }
-  const files = rawList.filter(f => (f.type && f.type.startsWith('image/')) || /\.(jpe?g|png|webp|heic|heif)$/i.test(f.name || ''));
+  const _IMG_EXT_RE = /\.(jpe?g|jfif|png|webp|gif|bmp|tiff?|heic|heif|avif|jxl|raw|cr2|cr3|nef|arw|dng|orf|rw2|raf|srw)$/i;
+  const _VID_EXT_RE = /\.(mp4|mov|avi|mkv|wmv|flv|webm|m4v|3gp|3g2|mpe?g|ts|mts|m2ts|vob|ogv|rm|rmvb|asf)$/i;
+  const files = rawList.filter(f => {
+    const fn = f.name || '';
+    const tp = (f.type || '').toLowerCase();
+    if (tp.startsWith('video/') || _VID_EXT_RE.test(fn)) return false;
+    return tp.startsWith('image/') || _IMG_EXT_RE.test(fn);
+  });
   if (!files.length) {
     toast('ไม่พบไฟล์รูปภาพที่เลือก');
     return;
@@ -4700,6 +5146,177 @@ async function pullFromRemote() {
     btn.disabled = false;
     btn.textContent = '⬇ ดึงรูปจาก PC / Mac เข้ามาสแกน';
   }
+}
+
+let _cloudOauthTimer = null;
+
+function _escHtml(s) {
+  return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function onCloudProviderChange() {
+  const prov = document.getElementById('cloudProviderSelect').value;
+  const defaults = {
+    drive: 'google_drive',
+    onedrive: 'onedrive',
+    iclouddrive: 'icloud_drive',
+    dropbox: 'dropbox',
+    pcloud: 'pcloud',
+    box: 'box',
+  };
+  const nameEl = document.getElementById('cloudRemoteName');
+  if (nameEl) nameEl.value = defaults[prov] || prov;
+  const icloudBox = document.getElementById('cloudIcloudFields');
+  if (icloudBox) icloudBox.style.display = (prov === 'iclouddrive') ? 'block' : 'none';
+}
+
+async function loadCloudStatus() {
+  try {
+    const st = await api('/api/cloud/status');
+    const badge = document.getElementById('rcloneStatusBadge');
+    const sub = document.getElementById('rcloneStatusSub');
+    const btnInst = document.getElementById('btnInstallRclone');
+    if (st.installed) {
+      badge.textContent = '✅ ติดตั้ง rclone พร้อมใช้งาน' + (st.version ? ` (${st.version})` : '');
+      badge.style.color = '#4ade80';
+      sub.textContent = `พาธ: ${st.binary_path} • แพลตฟอร์ม: ${st.platform}`;
+      btnInst.style.display = 'none';
+    } else {
+      badge.textContent = '⚠️ ยังไม่ได้ติดตั้ง rclone';
+      badge.style.color = '#fbbf24';
+      sub.textContent = `กดปุ่มติดตั้งอัตโนมัติ หรือรันคำสั่ง: ${st.install_hint || 'pkg install rclone'}`;
+      btnInst.style.display = 'inline-flex';
+    }
+
+    const oauthJob = st.oauth_job || {};
+    const oauthBanner = document.getElementById('cloudOauthBanner');
+    const oauthMsg = document.getElementById('cloudOauthMsg');
+    const oauthLink = document.getElementById('cloudOauthLink');
+    if (oauthJob.status === 'pending' || oauthJob.status === 'success' || oauthJob.status === 'failed') {
+      oauthBanner.style.display = 'block';
+      oauthMsg.textContent = oauthJob.message || '';
+      if (oauthJob.auth_url && oauthJob.status === 'pending') {
+        oauthLink.href = oauthJob.auth_url;
+        oauthLink.style.display = 'inline-flex';
+      } else {
+        oauthLink.style.display = 'none';
+      }
+      if (oauthJob.status === 'pending' && !_cloudOauthTimer) {
+        _cloudOauthTimer = setTimeout(() => { _cloudOauthTimer = null; loadCloudStatus(); }, 3000);
+      }
+    } else {
+      oauthBanner.style.display = 'none';
+    }
+
+    const list = document.getElementById('cloudRemotesList');
+    const remotes = st.remotes || [];
+    if (!remotes.length) {
+      list.innerHTML = '<div style="font-size:0.78rem;color:var(--muted);padding:4px 0;">ยังไม่มีบัญชีคลาวด์ที่เชื่อมต่อ — เลือกผู้ให้บริการด้านล่างเพื่อเชื่อมต่อ</div>';
+      return;
+    }
+    list.innerHTML = '';
+    remotes.forEach(r => {
+      const row = document.createElement('div');
+      row.className = 'list-row';
+      const safeName = _escHtml(r.name);
+      const jsName = String(r.name || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+      const webdavTag = r.webdav_active ? ` • 🟢 WebDAV :${r.webdav_port}` : '';
+      row.innerHTML = `
+        <span style="font-size:1.3rem;">${_escHtml(r.icon || '☁️')}</span>
+        <div class="list-body">
+          <div class="list-title">${safeName}</div>
+          <div class="list-sub">${_escHtml(r.provider_name || r.provider)}${webdavTag}</div>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
+          <button class="btn btn-green" style="padding:7px 10px;font-size:0.73rem;" onclick="scanCloudRemote('${jsName}', this)">🔍 สแกนทุกโฟลเดอร์รูปภาพบนคลาวด์นี้</button>
+          <button class="btn btn-soft" style="padding:7px 9px;font-size:0.73rem;" title="ลบบัญชีคลาวด์" onclick="deleteCloudRemote('${jsName}')">🗑</button>
+        </div>
+      `;
+      list.appendChild(row);
+    });
+  } catch (e) {}
+}
+
+async function installRcloneAuto() {
+  const btn = document.getElementById('btnInstallRclone');
+  btn.disabled = true;
+  const prevTxt = btn.textContent;
+  btn.textContent = '⏳ กำลังติดตั้ง rclone...';
+  try {
+    const r = await api('/api/cloud/install-rclone', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({})
+    });
+    toast(r.message || (r.ok ? 'ติดตั้ง rclone สำเร็จ' : 'ติดตั้งไม่สำเร็จ'));
+    await loadCloudStatus();
+  } finally {
+    btn.disabled = false;
+    btn.textContent = prevTxt;
+  }
+}
+
+async function connectCloudRemote() {
+  const provider = document.getElementById('cloudProviderSelect').value;
+  const name = document.getElementById('cloudRemoteName').value.trim();
+  const appleId = (document.getElementById('cloudAppleId') ? document.getElementById('cloudAppleId').value.trim() : '');
+  const applePass = (document.getElementById('cloudApplePass') ? document.getElementById('cloudApplePass').value : '');
+  const tokenJson = (document.getElementById('cloudTokenJson') ? document.getElementById('cloudTokenJson').value.trim() : '');
+  const credentials = {};
+  if (appleId) credentials.apple_id = appleId;
+  if (applePass) credentials.password = applePass;
+  if (tokenJson) credentials.token = tokenJson;
+
+  const btn = document.getElementById('btnConnectCloud');
+  btn.disabled = true;
+  btn.textContent = '⏳ กำลังเชื่อมต่อคลาวด์...';
+  try {
+    const r = await api('/api/cloud/remotes/connect', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({name, provider, credentials, use_oauth: !tokenJson && provider !== 'iclouddrive'})
+    });
+    toast(r.message || (r.ok ? 'เริ่มเชื่อมต่อแล้ว' : 'เชื่อมต่อไม่สำเร็จ'));
+    if (r.auth_url) {
+      try { window.open(r.auth_url, '_blank', 'noopener'); } catch (e) {}
+    }
+    await loadCloudStatus();
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '☁️ เชื่อมต่อบัญชีคลาวด์นี้';
+  }
+}
+
+async function scanCloudRemote(remoteName, btnEl) {
+  if (!remoteName) return;
+  const prevTxt = btnEl ? btnEl.textContent : '';
+  if (btnEl) { btnEl.disabled = true; btnEl.textContent = '⏳ กำลังดึงรูปจากคลาวด์...'; }
+  toast(`กำลังเปิด WebDAV bridge และค้นหารูปภาพทุกโฟลเดอร์บน ${remoteName}: (ข้ามวิดีโอทุกสกุล)...`);
+  try {
+    const r = await api('/api/cloud/scan', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({remote: remoteName})
+    });
+    toast(r.message || (r.ok ? 'ดึงรูปจากคลาวด์สำเร็จ' : 'สแกนคลาวด์ไม่สำเร็จ'));
+    if (r.ok && r.folder_path) {
+      document.getElementById('inputDir').value = r.folder_path;
+      loadExternalDrives();
+      loadCloudStatus();
+      switchView('scan');
+      checkFolderResume();
+    }
+  } finally {
+    if (btnEl) { btnEl.disabled = false; btnEl.textContent = prevTxt; }
+  }
+}
+
+async function deleteCloudRemote(remoteName) {
+  if (!remoteName) return;
+  if (!confirm(`ต้องการยกเลิกการเชื่อมต่อบัญชีคลาวด์ "${remoteName}" ใช่หรือไม่?`)) return;
+  const r = await api('/api/cloud/remotes/delete', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({name: remoteName})
+  });
+  toast(r.message || (r.ok ? 'ลบบัญชีคลาวด์แล้ว' : 'ลบไม่สำเร็จ'));
+  loadCloudStatus();
 }
 
 async function checkFolderResume() {
@@ -5941,7 +6558,7 @@ def make_handler(state: MobileAppState):
                         if entry.is_dir():
                             subdirs.append({"name": entry.name, "path": str(entry)})
                         elif entry.is_file():
-                            if entry.suffix.lower() in config.SUPPORTED_EXTENSIONS:
+                            if is_supported_image_file(entry):
                                 photo_count += 1
                                 if len(sample_photos) < 24:
                                     sample_photos.append({"name": entry.name, "path": str(entry)})
@@ -6131,6 +6748,12 @@ def make_handler(state: MobileAppState):
             if path == "/api/external/connect-info":
                 self._send_json(state.get_connect_info())
                 return
+            if path == "/api/cloud/status":
+                self._send_json(state.get_cloud_status())
+                return
+            if path == "/api/cloud/remotes":
+                self._send_json(state.get_cloud_remotes())
+                return
             if path == "/api/external/wifi-peers":
                 self._send_json({"peers": []})
                 return
@@ -6157,11 +6780,37 @@ def make_handler(state: MobileAppState):
                     self._send_json({"ok": False, "message": "ขนาดไฟล์ไม่ถูกต้อง"}, status=400)
                     return
                 raw = self.rfile.read(length)
-                res = state.save_uploaded_photo(device, folder, filename, raw)
-                self._send_json(res)
+                ctype = str(self.headers.get("Content-Type", "") or "")
+                res = state.save_uploaded_photo(device, folder, filename, raw, content_type=ctype)
+                self._send_json(res, status=200 if res.get("ok") else 400)
                 return
 
             body = self._read_json()
+
+            if path == "/api/cloud/install-rclone":
+                res = state.install_rclone()
+                self._send_json(res, status=200 if res.get("ok") else 400)
+                return
+            if path == "/api/cloud/remotes/connect":
+                res = state.connect_cloud_remote(body)
+                self._send_json(res, status=200 if res.get("ok") else 400)
+                return
+            if path == "/api/cloud/remotes/delete":
+                res = state.delete_cloud_remote(body)
+                self._send_json(res, status=200 if res.get("ok") else 400)
+                return
+            if path == "/api/cloud/scan":
+                res = state.scan_cloud_remote(
+                    remote_name=str(body.get("remote", "") or ""),
+                    subpath=str(body.get("subpath", "") or ""),
+                    max_files=int(body.get("max_files", 2000) or 2000),
+                )
+                self._send_json(res, status=200 if res.get("ok") else 400)
+                return
+            if path == "/api/cloud/stop-server":
+                res = state.stop_cloud_server(body)
+                self._send_json(res, status=200)
+                return
 
             if path == "/api/external/lan-toggle":
                 state.lan_enabled = bool(body.get("enabled", False))
@@ -6253,12 +6902,23 @@ def make_handler(state: MobileAppState):
                 return
             if path == "/api/trash/restore":
                 ids = [int(x) for x in body.get("trash_ids", [])]
+                rows_before = state.cache_manager.get_trash_rows_by_ids(ids)
                 res = state.trash_manager.restore_items(ids)
+                cloud_restored = 0
+                for row in rows_before:
+                    orig_p = str(row.get("original_path") or "")
+                    if orig_p:
+                        cres = state.cloud_manager.restore_cloud_file(orig_p, restored_local_path=orig_p)
+                        if cres and cres.get("ok"):
+                            cloud_restored += 1
                 msg = f"กู้คืนสำเร็จ {res.succeeded_count} ไฟล์"
+                if cloud_restored > 0:
+                    msg += f" • ☁️ กู้คืนบนคลาวด์แล้ว {cloud_restored} ไฟล์"
                 state.broadcast_sync("trash_update", "all", msg)
                 self._send_json({
                     "ok": True,
                     "succeeded": res.succeeded_count,
+                    "cloud_restored": cloud_restored,
                     "message": msg,
                 })
                 return
@@ -6341,13 +7001,14 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8080, help="Bind port (default 8080)")
     args = parser.parse_args()
 
-    server, _ = create_server(host=args.host, port=args.port)
+    server, state = create_server(host=args.host, port=args.port)
     print(f"PhotoOrganizerAI Mobile App listening on http://{args.host}:{args.port}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        state.cloud_manager.close()
         server.server_close()
 
 

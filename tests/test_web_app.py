@@ -64,6 +64,7 @@ class TestMobileWebApp(unittest.TestCase):
     def tearDown(self) -> None:
         self.server.shutdown()
         self.server.server_close()
+        self.state.cloud_manager.close()
         self.state.cache_manager.close()
         shutil.rmtree(self.tmp, ignore_errors=True)
 
@@ -503,6 +504,374 @@ class TestMobileWebApp(unittest.TestCase):
         readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
         self.assertIn("ถอนการติดตั้ง", readme)
         self.assertIn("photoorganizer_dev.jks", readme)
+
+    def test_recursive_image_only_filter_all_extensions_and_excludes_all_videos(self) -> None:
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from core.scanner import is_excluded_video_file, is_supported_image_file, scan_photos
+
+        required_image_exts = [
+            ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".tif", ".tiff",
+            ".heic", ".heif", ".avif", ".jxl", ".raw", ".cr2", ".cr3", ".nef",
+            ".arw", ".dng", ".orf", ".rw2", ".raf", ".srw",
+        ]
+        required_video_exts = [
+            ".mp4", ".mov", ".avi", ".mkv", ".wmv", ".flv", ".webm", ".m4v",
+            ".3gp", ".3g2", ".mpeg", ".mpg", ".ts", ".mts", ".m2ts", ".vob",
+            ".ogv", ".rm", ".rmvb", ".asf",
+        ]
+
+        # 1. Verify config & helper cover all extensions (case-insensitive) and video/* MIME guard
+        for ext in required_image_exts:
+            self.assertIn(ext, config.SUPPORTED_EXTENSIONS)
+            self.assertTrue(is_supported_image_file(f"photo{ext}"))
+            self.assertTrue(is_supported_image_file(f"PHOTO{ext.upper()}"))
+            # Explicit video/* MIME type must immediately exclude even an image extension
+            self.assertFalse(is_supported_image_file(f"fake{ext}", mime_type="video/mp4"))
+            self.assertTrue(is_excluded_video_file(f"fake{ext}", mime_type="video/quicktime"))
+
+        for vext in required_video_exts:
+            self.assertIn(vext, config.EXCLUDED_VIDEO_EXTENSIONS)
+            self.assertFalse(is_supported_image_file(f"clip{vext}"))
+            self.assertFalse(is_supported_image_file(f"CLIP{vext.upper()}"))
+            self.assertTrue(is_excluded_video_file(f"clip{vext}"))
+
+        # 2. Create multi-level nested subdirectories with ALL 22 image types + ALL 20 video types
+        scan_root = self.tmp / "recursive_filter_root"
+        subdirs = [
+            scan_root / "2024" / "Trip_Japan",
+            scan_root / "2024" / "RAW_Camera" / "Day2",
+            scan_root / "2025" / "Phone" / "Nested" / "Deep",
+        ]
+        for sd in subdirs:
+            sd.mkdir(parents=True, exist_ok=True)
+
+        sample_jpg_bytes = (self.input_dir / "sharp_1.jpg").read_bytes()
+        expected_image_names: set[str] = set()
+        for idx, ext in enumerate(required_image_exts):
+            target_dir = subdirs[idx % len(subdirs)]
+            # Mix lowercase and uppercase extensions
+            actual_ext = ext.upper() if idx % 2 == 1 else ext
+            fname = f"img_{idx:02d}{actual_ext}"
+            (target_dir / fname).write_bytes(sample_jpg_bytes)
+            expected_image_names.add(fname)
+
+        for idx, vext in enumerate(required_video_exts):
+            target_dir = subdirs[idx % len(subdirs)]
+            actual_vext = vext.upper() if idx % 2 == 1 else vext
+            (target_dir / f"vid_{idx:02d}{actual_vext}").write_bytes(b"\x00\x00\x00\x18ftypmp42")
+
+        # Also add non-media document files that must be skipped
+        (subdirs[0] / "notes.txt").write_text("hello", encoding="utf-8")
+        (subdirs[1] / "archive.zip").write_bytes(b"PK\x03\x04")
+
+        records = scan_photos(scan_root)
+        found_names = {r.path.name for r in records}
+        self.assertEqual(found_names, expected_image_names)
+        self.assertEqual(len(records), len(required_image_exts))
+
+        # 3. Verify recursive WebDAV PROPFIND (Depth: infinity AND Depth: 1 fallback) + video/MIME filtering
+        depth_seen: list[str] = []
+        reject_infinity = {"flag": False}
+
+        class MockWebDAVHandler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args) -> None:
+                return
+
+            def do_PROPFIND(self) -> None:
+                depth = str(self.headers.get("Depth", "1")).lower()
+                depth_seen.append(depth)
+                if depth == "infinity" and reject_infinity["flag"]:
+                    self.send_response(403)
+                    self.end_headers()
+                    return
+                if depth == "infinity":
+                    xml = """<?xml version="1.0" encoding="utf-8"?>
+                    <D:multistatus xmlns:D="DAV:">
+                      <D:response><D:href>/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>
+                      <D:response><D:href>/root_pic.JPG</D:href><D:propstat><D:prop><D:getcontenttype>image/jpeg</D:getcontenttype></D:prop></D:propstat></D:response>
+                      <D:response><D:href>/sub/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>
+                      <D:response><D:href>/sub/deep_raw.CR3</D:href><D:propstat><D:prop><D:getcontenttype>image/x-canon-cr3</D:getcontenttype></D:prop></D:propstat></D:response>
+                      <D:response><D:href>/sub/modern.avif</D:href><D:propstat><D:prop><D:getcontenttype>image/avif</D:getcontenttype></D:prop></D:propstat></D:response>
+                      <D:response><D:href>/sub/movie.mp4</D:href><D:propstat><D:prop><D:getcontenttype>video/mp4</D:getcontenttype></D:prop></D:propstat></D:response>
+                      <D:response><D:href>/sub/clip.M2TS</D:href><D:propstat><D:prop><D:getcontenttype>application/octet-stream</D:getcontenttype></D:prop></D:propstat></D:response>
+                      <D:response><D:href>/sub/disguised_video.jpg</D:href><D:propstat><D:prop><D:getcontenttype>video/mp4</D:getcontenttype></D:prop></D:propstat></D:response>
+                    </D:multistatus>"""
+                elif self.path.rstrip("/") == "":
+                    xml = """<?xml version="1.0" encoding="utf-8"?>
+                    <D:multistatus xmlns:D="DAV:">
+                      <D:response><D:href>/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>
+                      <D:response><D:href>/root_pic.JPG</D:href><D:propstat><D:prop><D:getcontenttype>image/jpeg</D:getcontenttype></D:prop></D:propstat></D:response>
+                      <D:response><D:href>/sub/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>
+                    </D:multistatus>"""
+                else:
+                    xml = """<?xml version="1.0" encoding="utf-8"?>
+                    <D:multistatus xmlns:D="DAV:">
+                      <D:response><D:href>/sub/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>
+                      <D:response><D:href>/sub/deep_raw.CR3</D:href><D:propstat><D:prop><D:getcontenttype>image/x-canon-cr3</D:getcontenttype></D:prop></D:propstat></D:response>
+                      <D:response><D:href>/sub/modern.avif</D:href><D:propstat><D:prop><D:getcontenttype>image/avif</D:getcontenttype></D:prop></D:propstat></D:response>
+                      <D:response><D:href>/sub/movie.mkv</D:href><D:propstat><D:prop><D:getcontenttype>video/x-matroska</D:getcontenttype></D:prop></D:propstat></D:response>
+                    </D:multistatus>"""
+                raw = xml.encode("utf-8")
+                self.send_response(207)
+                self.send_header("Content-Type", "application/xml; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self) -> None:
+                self.send_response(200)
+                self.send_header("Content-Type", "image/jpeg")
+                self.send_header("Content-Length", str(len(sample_jpg_bytes)))
+                self.end_headers()
+                self.wfile.write(sample_jpg_bytes)
+
+        dav_srv = ThreadingHTTPServer(("127.0.0.1", 0), MockWebDAVHandler)
+        dav_port = dav_srv.server_address[1]
+        dav_thread = threading.Thread(target=dav_srv.serve_forever, daemon=True)
+        dav_thread.start()
+        try:
+            # 3a. Depth: infinity mode
+            res_inf = self.state.pull_from_remote_http(f"http://127.0.0.1:{dav_port}/", device_name="TestDAV_Inf")
+            self.assertTrue(res_inf["ok"])
+            self.assertEqual(res_inf["downloaded"], 3)
+            self.assertEqual(res_inf["skipped_videos"], 3)  # movie.mp4 + clip.M2TS + disguised_video.jpg (video/mp4)
+            self.assertIn("infinity", depth_seen)
+            inf_root = Path(res_inf["folder_path"])
+            self.assertTrue((inf_root / "root_pic.JPG").is_file())
+            self.assertTrue((inf_root / "sub" / "deep_raw.CR3").is_file())
+            self.assertTrue((inf_root / "sub" / "modern.avif").is_file())
+            self.assertFalse((inf_root / "sub" / "movie.mp4").exists())
+            self.assertFalse((inf_root / "sub" / "disguised_video.jpg").exists())
+            shutil.rmtree(inf_root, ignore_errors=True)
+
+            # 3b. Depth: 1 recursive BFS fallback when server forbids Depth: infinity
+            reject_infinity["flag"] = True
+            depth_seen.clear()
+            res_d1 = self.state.pull_from_remote_http(f"http://127.0.0.1:{dav_port}/", device_name="TestDAV_D1")
+            self.assertTrue(res_d1["ok"])
+            self.assertEqual(res_d1["downloaded"], 3)
+            self.assertEqual(res_d1["skipped_videos"], 1)
+            self.assertIn("infinity", depth_seen)
+            self.assertIn("1", depth_seen)
+            shutil.rmtree(Path(res_d1["folder_path"]), ignore_errors=True)
+        finally:
+            dav_srv.shutdown()
+            dav_srv.server_close()
+
+        # 4. Verify /api/external/upload rejects video files and video/* Content-Type
+        vid_req = urllib.request.Request(
+            self.base_url + "/api/external/upload?device=TestVid&filename=clip.mp4",
+            data=b"\x00\x00\x00\x18ftypmp42",
+            headers={"Content-Type": "video/mp4"},
+            method="POST",
+        )
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(vid_req, timeout=5)
+        self.assertEqual(ctx.exception.code, 400)
+        err_payload = json.loads(ctx.exception.read().decode("utf-8"))
+        self.assertFalse(err_payload["ok"])
+        self.assertTrue(err_payload.get("skipped"))
+
+    def test_cloud_storage_endpoints_ui_scan_and_remote_delete(self) -> None:
+        from datetime import datetime
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from unittest.mock import MagicMock, patch
+        import core.cloud_manager as cloud_mod
+        from core.cache_manager import normalize_path_key
+        from core.models import PhotoRecord
+
+        # 1. Verify Connect tab HTML contains Cloud Storage card, rclone controls, and scan button
+        html = self._get("/").decode("utf-8")
+        self.assertIn("☁️ เชื่อมต่อ Cloud Storage (Google Drive, OneDrive, iCloud, Dropbox, pCloud)", html)
+        self.assertIn("btnInstallRclone", html)
+        self.assertIn("สแกนทุกโฟลเดอร์รูปภาพบนคลาวด์นี้", html)
+        for prov_id in ("drive", "onedrive", "iclouddrive", "dropbox", "pcloud", "box"):
+            self.assertIn(f'value="{prov_id}"', html)
+
+        # 2. Verify /api/cloud/status when rclone is NOT installed
+        with patch.object(cloud_mod, "find_rclone_binary", return_value=None):
+            st_missing = self._get_json("/api/cloud/status")
+            self.assertTrue(st_missing["ok"])
+            self.assertFalse(st_missing["installed"])
+            self.assertEqual(st_missing["remotes"], [])
+            self.assertEqual(len(st_missing["providers"]), 6)
+
+        # 3. Verify /api/cloud/install-rclone endpoint (mocked auto-install)
+        with patch.object(cloud_mod, "find_rclone_binary", side_effect=[None, "/usr/bin/rclone", "/usr/bin/rclone"]), \
+             patch.object(cloud_mod, "_download_rclone_portable", return_value=(True, "/usr/bin/rclone", "installed")), \
+             patch.object(cloud_mod.shutil, "which", return_value=None), \
+             patch.object(self.state.cloud_manager, "get_rclone_version", return_value="rclone v1.68.2"):
+            inst_res = self._post_json("/api/cloud/install-rclone", {})
+            self.assertTrue(inst_res["ok"])
+            self.assertTrue(inst_res["installed"])
+            self.assertEqual(inst_res["version"], "rclone v1.68.2")
+
+        # 4. Verify /api/cloud/remotes, /api/cloud/remotes/connect, and /api/cloud/remotes/delete
+        rclone_calls: list[list[str]] = []
+
+        def fake_run_rclone(args: list[str], timeout: float = 20.0):
+            rclone_calls.append(list(args))
+            cp = MagicMock()
+            cp.returncode = 0
+            cp.stderr = ""
+            if args == ["version"]:
+                cp.stdout = "rclone v1.68.2\n- os/arch: linux/arm64\n"
+            elif args[:1] == ["listremotes"]:
+                cp.stdout = "my_gdrive:   drive\nmy_onedrive: onedrive\nmy_icloud:   iclouddrive\n"
+            else:
+                cp.stdout = "ok\n"
+            return cp
+
+        with patch.object(cloud_mod, "find_rclone_binary", return_value="/usr/bin/rclone"), \
+             patch.object(self.state.cloud_manager, "_run_rclone", side_effect=fake_run_rclone):
+            rem = self._get_json("/api/cloud/remotes")
+            self.assertTrue(rem["ok"])
+            self.assertTrue(rem["installed"])
+            names = [r["name"] for r in rem["remotes"]]
+            self.assertEqual(names, ["my_gdrive", "my_onedrive", "my_icloud"])
+
+            # Connect new iCloud remote via credentials
+            conn = self._post_json("/api/cloud/remotes/connect", {
+                "name": "my_icloud_2",
+                "provider": "iclouddrive",
+                "credentials": {"apple_id": "user@icloud.com", "password": "app-password-123"},
+                "use_oauth": False,
+            })
+            self.assertTrue(conn["ok"])
+            self.assertEqual(conn["remote"], "my_icloud_2")
+            self.assertTrue(any(c[:4] == ["config", "create", "my_icloud_2", "iclouddrive"] for c in rclone_calls))
+
+            # Reject invalid remote name (path/shell injection guard)
+            req_bad = urllib.request.Request(
+                self.base_url + "/api/cloud/remotes/connect",
+                data=json.dumps({"name": "bad;rm -rf", "provider": "drive", "use_oauth": False}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx_bad:
+                urllib.request.urlopen(req_bad, timeout=5)
+            self.assertEqual(ctx_bad.exception.code, 400)
+
+            # Delete remote
+            del_rem = self._post_json("/api/cloud/remotes/delete", {"name": "my_icloud_2"})
+            self.assertTrue(del_rem["ok"])
+            self.assertIn(["config", "delete", "my_icloud_2"], rclone_calls)
+
+        # 5. Verify start_webdav_server builds exact `rclone serve webdav <remote>: --addr 127.0.0.1:<free_port>`
+        popen_cmds: list[list[str]] = []
+        fake_proc = MagicMock()
+        fake_proc.poll.return_value = None
+        with patch.object(cloud_mod, "find_rclone_binary", return_value="/usr/bin/rclone"), \
+             patch.object(cloud_mod, "allocate_free_local_port", return_value=49123), \
+             patch.object(cloud_mod, "_wait_tcp_ready", return_value=True), \
+             patch.object(cloud_mod.subprocess, "Popen", side_effect=lambda cmd, **kw: (popen_cmds.append(cmd), fake_proc)[1]):
+            srv_res = self.state.cloud_manager.start_webdav_server("my_gdrive")
+            self.assertTrue(srv_res["ok"])
+            self.assertEqual(srv_res["url"], "http://127.0.0.1:49123/")
+            self.assertEqual(popen_cmds[0], ["/usr/bin/rclone", "serve", "webdav", "my_gdrive:", "--addr", "127.0.0.1:49123"])
+            self.state.cloud_manager.stop_webdav_server("my_gdrive")
+
+        # 6. End-to-end Cloud Scan + Gallery Trash/Delete + Trash Restore syncing to real cloud remote
+        sample_jpg = (self.input_dir / "sharp_1.jpg").read_bytes()
+
+        class CloudMockDAV(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args) -> None:
+                return
+
+            def do_PROPFIND(self) -> None:
+                xml = """<?xml version="1.0" encoding="utf-8"?>
+                <D:multistatus xmlns:D="DAV:">
+                  <D:response><D:href>/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>
+                  <D:response><D:href>/Vacation/beach_blur.jpg</D:href><D:propstat><D:prop><D:getcontenttype>image/jpeg</D:getcontenttype></D:prop></D:propstat></D:response>
+                  <D:response><D:href>/Vacation/dup_shot.png</D:href><D:propstat><D:prop><D:getcontenttype>image/png</D:getcontenttype></D:prop></D:propstat></D:response>
+                  <D:response><D:href>/Vacation/holiday_clip.mov</D:href><D:propstat><D:prop><D:getcontenttype>video/quicktime</D:getcontenttype></D:prop></D:propstat></D:response>
+                </D:multistatus>"""
+                raw = xml.encode("utf-8")
+                self.send_response(207)
+                self.send_header("Content-Type", "application/xml; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self) -> None:
+                self.send_response(200)
+                self.send_header("Content-Type", "image/jpeg")
+                self.send_header("Content-Length", str(len(sample_jpg)))
+                self.end_headers()
+                self.wfile.write(sample_jpg)
+
+        cdav = ThreadingHTTPServer(("127.0.0.1", 0), CloudMockDAV)
+        cdav_port = cdav.server_address[1]
+        cdav_url = f"http://127.0.0.1:{cdav_port}/"
+        threading.Thread(target=cdav.serve_forever, daemon=True).start()
+        cloud_sync_dir: Path | None = None
+        try:
+            rclone_calls.clear()
+            with patch.object(cloud_mod, "find_rclone_binary", return_value="/usr/bin/rclone"), \
+                 patch.object(self.state.cloud_manager, "_run_rclone", side_effect=fake_run_rclone), \
+                 patch.object(
+                     self.state.cloud_manager,
+                     "start_webdav_server",
+                     return_value={"ok": True, "remote": "my_gdrive", "port": cdav_port, "url": cdav_url},
+                 ):
+                scan_res = self._post_json("/api/cloud/scan", {"remote": "my_gdrive"})
+                self.assertTrue(scan_res["ok"])
+                self.assertEqual(scan_res["downloaded"], 2)
+                self.assertEqual(scan_res["skipped_videos"], 1)
+                cloud_sync_dir = Path(scan_res["folder_path"])
+                p_blur = cloud_sync_dir / "Vacation" / "beach_blur.jpg"
+                p_dup = cloud_sync_dir / "Vacation" / "dup_shot.png"
+                self.assertTrue(p_blur.is_file())
+                self.assertTrue(p_dup.is_file())
+                self.assertTrue((cloud_sync_dir / cloud_mod.CLOUD_MANIFEST_NAME).is_file())
+
+                # Inject into Gallery and confirm Trash -> moves real cloud file to _PhotoOrganizerAI_Trash
+                rec_blur = PhotoRecord(path=p_blur, captured_at=datetime.now(), category=config.FOLDER_BLURRY_OR_CLOSED_EYES)
+                k_blur = normalize_path_key(p_blur)
+                self.state.gallery_items[config.FOLDER_BLURRY_OR_CLOSED_EYES][k_blur] = rec_blur
+                self.state.checked_keys[config.FOLDER_BLURRY_OR_CLOSED_EYES].add(k_blur)
+
+                trash_res = self._post_json(
+                    "/api/gallery/action",
+                    {"category": config.FOLDER_BLURRY_OR_CLOSED_EYES, "action": "trash"},
+                )
+                self.assertTrue(trash_res["ok"])
+                self.assertEqual(trash_res["cloud_affected"], 1)
+                self.assertIn(
+                    ["moveto", "my_gdrive:Vacation/beach_blur.jpg", "my_gdrive:_PhotoOrganizerAI_Trash/Vacation/beach_blur.jpg"],
+                    rclone_calls,
+                )
+
+                # Restore from Trash -> restores real cloud file back
+                trash_list = self._get_json("/api/trash")["items"]
+                tid = next(it["trash_id"] for it in trash_list if it["filename"] == "beach_blur.jpg")
+                rest_res = self._post_json("/api/trash/restore", {"trash_ids": [tid]})
+                self.assertTrue(rest_res["ok"])
+                self.assertEqual(rest_res["cloud_restored"], 1)
+                self.assertIn(
+                    ["moveto", "my_gdrive:_PhotoOrganizerAI_Trash/Vacation/beach_blur.jpg", "my_gdrive:Vacation/beach_blur.jpg"],
+                    rclone_calls,
+                )
+
+                # Confirm Permanent Delete in Gallery -> calls `rclone deletefile` on actual cloud file
+                rec_dup = PhotoRecord(path=p_dup, captured_at=datetime.now(), category=config.FOLDER_DUPLICATES)
+                k_dup = normalize_path_key(p_dup)
+                self.state.gallery_items[config.FOLDER_DUPLICATES][k_dup] = rec_dup
+                self.state.checked_keys[config.FOLDER_DUPLICATES].add(k_dup)
+
+                del_res = self._post_json(
+                    "/api/gallery/action",
+                    {"category": config.FOLDER_DUPLICATES, "action": "delete"},
+                )
+                self.assertTrue(del_res["ok"])
+                self.assertEqual(del_res["cloud_affected"], 1)
+                self.assertIn(["deletefile", "my_gdrive:Vacation/dup_shot.png"], rclone_calls)
+                self.assertFalse(p_dup.exists())
+        finally:
+            cdav.shutdown()
+            cdav.server_close()
+            if cloud_sync_dir and cloud_sync_dir.exists():
+                shutil.rmtree(cloud_sync_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":

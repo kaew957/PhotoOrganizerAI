@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import mimetypes
+import os
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Optional
@@ -14,6 +16,54 @@ from core.models import PhotoRecord
 
 if TYPE_CHECKING:
     from core.cache_manager import CacheManager
+
+_EXCLUDED_VIDEO_EXT_SET = frozenset(ext.lower() for ext in config.EXCLUDED_VIDEO_EXTENSIONS)
+_DEFAULT_IMAGE_EXT_SET = frozenset(ext.lower() for ext in config.SUPPORTED_EXTENSIONS) - _EXCLUDED_VIDEO_EXT_SET
+
+
+def is_video_mime(mime_type: Optional[str]) -> bool:
+    """Return True if a MIME type string starts with 'video/'."""
+    if not mime_type:
+        return False
+    normalized = str(mime_type).split(";", 1)[0].strip().lower()
+    return normalized.startswith("video/")
+
+
+def is_excluded_video_file(name_or_path: Path | str, mime_type: Optional[str] = None) -> bool:
+    """Return True if filename/path is a video extension or has a video/* MIME type."""
+    if is_video_mime(mime_type):
+        return True
+    name_str = str(name_or_path or "").strip()
+    if not name_str:
+        return False
+    suffix = Path(name_str).suffix.lower()
+    if suffix in _EXCLUDED_VIDEO_EXT_SET:
+        return True
+    guessed_mime, _ = mimetypes.guess_type(name_str)
+    if is_video_mime(guessed_mime):
+        return True
+    return False
+
+
+def is_supported_image_file(
+    name_or_path: Path | str,
+    mime_type: Optional[str] = None,
+    supported_extensions: Optional[tuple[str, ...] | set[str] | frozenset[str]] = None,
+) -> bool:
+    """Recursive Image-Only Filter: allow all supported image types, strictly exclude all videos & video/* MIME."""
+    name_str = str(name_or_path or "").strip()
+    if not name_str:
+        return False
+    if is_excluded_video_file(name_str, mime_type=mime_type):
+        return False
+    suffix = Path(name_str).suffix.lower()
+    if not suffix:
+        return False
+    if supported_extensions is None:
+        ext_set = _DEFAULT_IMAGE_EXT_SET
+    else:
+        ext_set = {ext.lower() for ext in supported_extensions} - _EXCLUDED_VIDEO_EXT_SET
+    return suffix in ext_set
 
 # Standard EXIF tag IDs for capture time (in priority order)
 _EXIF_DATETIME_TAGS = (
@@ -108,29 +158,57 @@ def scan_photos(
     if not input_root.exists() or not input_root.is_dir():
         raise FileNotFoundError(f"Input directory not found: {input_root}")
 
-    ext_set = {ext.lower() for ext in supported_extensions}
+    ext_set = {ext.lower() for ext in supported_extensions} - _EXCLUDED_VIDEO_EXT_SET
     image_paths: list[Path] = []
 
-    for path in input_root.rglob("*"):
+    for dirpath, dirnames, filenames in os.walk(input_root, followlinks=False):
         if cancel_check and cancel_check():
             return []
         if pause_check and pause_check():
             return []
-        try:
-            if path.is_symlink() or not path.is_file():
-                continue
-            resolved_path = path.resolve()
-            resolved_path.relative_to(input_root)
-        except (OSError, ValueError):
-            continue
-        if output_root is not None:
+
+        cur_dir = Path(dirpath)
+        # Prune symlinked directories and output_root so we never traverse them
+        pruned_dirs: list[str] = []
+        for dname in dirnames:
+            sub = cur_dir / dname
             try:
-                resolved_path.relative_to(output_root)
+                if sub.is_symlink():
+                    continue
+                resolved_sub = sub.resolve()
+                resolved_sub.relative_to(input_root)
+                if output_root is not None:
+                    try:
+                        resolved_sub.relative_to(output_root)
+                        continue
+                    except ValueError:
+                        pass
+            except (OSError, ValueError):
                 continue
-            except ValueError:
-                pass
-        if path.suffix.lower() in ext_set:
-            image_paths.append(path)
+            pruned_dirs.append(dname)
+        dirnames[:] = pruned_dirs
+
+        for fname in filenames:
+            if cancel_check and cancel_check():
+                return []
+            if pause_check and pause_check():
+                return []
+            path = cur_dir / fname
+            try:
+                if path.is_symlink() or not path.is_file():
+                    continue
+                resolved_path = path.resolve()
+                resolved_path.relative_to(input_root)
+            except (OSError, ValueError):
+                continue
+            if output_root is not None:
+                try:
+                    resolved_path.relative_to(output_root)
+                    continue
+                except ValueError:
+                    pass
+            if is_supported_image_file(path, supported_extensions=ext_set):
+                image_paths.append(path)
 
     total = len(image_paths)
     records: list[PhotoRecord] = []

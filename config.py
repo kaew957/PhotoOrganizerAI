@@ -70,8 +70,56 @@ UPDATE_GITHUB_RELEASES_URL = "https://api.github.com/repos/kaew957/PhotoOrganize
 UPDATE_GITHUB_MANIFEST_URL = "https://raw.githubusercontent.com/kaew957/PhotoOrganizerAI/main/update.json"
 UPDATE_REPO_URL = "https://github.com/kaew957/PhotoOrganizerAI/releases"
 
-# Supported image extensions (lowercase, including Apple HEIC/HEIF)
-SUPPORTED_EXTENSIONS = (".jpg", ".jpeg", ".jfif", ".png", ".webp", ".bmp", ".tif", ".tiff", ".heic", ".heif")
+# Supported image extensions (lowercase, case-insensitive matching across all scanners)
+SUPPORTED_EXTENSIONS = (
+    ".jpg",
+    ".jpeg",
+    ".jfif",
+    ".png",
+    ".webp",
+    ".gif",
+    ".bmp",
+    ".tif",
+    ".tiff",
+    ".heic",
+    ".heif",
+    ".avif",
+    ".jxl",
+    ".raw",
+    ".cr2",
+    ".cr3",
+    ".nef",
+    ".arw",
+    ".dng",
+    ".orf",
+    ".rw2",
+    ".raf",
+    ".srw",
+)
+
+# Strictly excluded video/clip extensions (never scanned as images)
+EXCLUDED_VIDEO_EXTENSIONS = (
+    ".mp4",
+    ".mov",
+    ".avi",
+    ".mkv",
+    ".wmv",
+    ".flv",
+    ".webm",
+    ".m4v",
+    ".3gp",
+    ".3g2",
+    ".mpeg",
+    ".mpg",
+    ".ts",
+    ".mts",
+    ".m2ts",
+    ".vob",
+    ".ogv",
+    ".rm",
+    ".rmvb",
+    ".asf",
+)
 
 # Blur & Eye detection defaults
 DEFAULT_BLUR_THRESHOLD = 100.0
