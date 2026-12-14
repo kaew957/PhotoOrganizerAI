@@ -2815,7 +2815,7 @@ MOBILE_HTML = r"""<!doctype html>
     flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y pinch-zoom;
     padding: 14px 14px calc(86px + env(safe-area-inset-bottom, 0px)) 14px;
     display: flex; flex-direction: column; gap: 14px;
-    word-break: break-word; overflow-wrap: break-word;
+    overflow-wrap: break-word; word-break: normal;
   }
   .guide-fab-search {
     position: absolute; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom, 0px));
@@ -2924,21 +2924,37 @@ MOBILE_HTML = r"""<!doctype html>
   .guide-toc-btn:hover { border-color: #60a5fa; color: var(--text); }
   .guide-section {
     background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
-    padding: 15px 16px; display: flex; flex-direction: column; gap: 11px; word-break: break-word;
+    padding: 15px 16px; display: flex; flex-direction: column; gap: 11px;
+    overflow-wrap: break-word; word-break: normal;
   }
   .guide-section.matched {
     border-color: rgba(59,130,246,0.65); box-shadow: 0 0 0 1px rgba(59,130,246,0.28);
   }
-  .guide-sec-head {
-    display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  .guide-sec-head,
+  .guide-card-head {
+    display: flex; flex-direction: row; align-items: flex-start; justify-content: space-between;
+    gap: 12px; flex-wrap: wrap;
+  }
+  .guide-card-head-text {
+    flex: 1 1 260px; min-width: 0; max-width: 100%;
+    overflow-wrap: break-word; word-break: normal;
+  }
+  .guide-card-actions {
+    display: flex; flex-wrap: wrap; gap: 0.5rem; flex: 0 0 auto; align-items: center;
   }
   .guide-sec-badge {
     display: inline-block; font-size: 0.7rem; font-weight: 800; padding: 2px 9px; border-radius: 999px;
     background: rgba(59,130,246,0.18); color: #93c5fd; border: 1px solid rgba(96,165,250,0.4);
     margin-bottom: 5px;
   }
-  .guide-sec-title { font-size: 0.98rem; font-weight: 800; color: var(--text); line-height: 1.35; word-break: break-word; }
-  .guide-sec-summary { font-size: 0.79rem; color: var(--muted); margin-top: 3px; line-height: 1.5; word-break: break-word; }
+  .guide-sec-title {
+    font-size: 0.98rem; font-weight: 800; color: var(--text); line-height: 1.35;
+    overflow-wrap: break-word; word-break: normal;
+  }
+  .guide-sec-summary {
+    font-size: 0.79rem; color: var(--muted); margin-top: 3px; line-height: 1.5;
+    overflow-wrap: break-word; word-break: normal;
+  }
   .guide-diagram {
     border-radius: 13px; overflow: hidden; background: #0f172a; border: 1px solid var(--border);
     padding: 6px;
@@ -2949,19 +2965,58 @@ MOBILE_HTML = r"""<!doctype html>
   }
   .guide-step-card {
     background: var(--surface2); border: 1px solid var(--border); border-radius: 12px;
-    padding: 11px 12px; display: flex; flex-direction: column; gap: 5px; word-break: break-word;
+    padding: 11px 12px; display: flex; flex-direction: column; gap: 5px;
+    width: 100%; min-width: 0; max-width: 100%;
+    overflow-wrap: break-word; word-break: normal;
   }
-  .guide-step-top { display: flex; align-items: center; gap: 8px; }
+  .guide-step-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
   .guide-step-num {
     min-width: 1.5rem; height: 1.5rem; padding: 0 0.25rem; border-radius: 999px; flex: 0 0 auto;
     background: linear-gradient(135deg, #3b82f6, #6366f1); color: #fff;
     font-size: 0.72rem; font-weight: 800; display: grid; place-items: center;
   }
-  .guide-step-title { font-size: 0.82rem; font-weight: 700; color: var(--text); line-height: 1.3; word-break: break-word; }
-  .guide-step-desc { font-size: 0.75rem; color: var(--text-soft); line-height: 1.55; white-space: pre-line; word-break: break-word; }
+  .guide-step-title {
+    font-size: 0.82rem; font-weight: 700; color: var(--text); line-height: 1.35;
+    min-width: 0; overflow-wrap: break-word; word-break: normal;
+  }
+  .guide-step-desc {
+    font-size: 0.75rem; color: var(--text-soft); line-height: 1.55; white-space: pre-line;
+    width: 100%; min-width: 0; overflow-wrap: break-word; word-break: normal;
+  }
   .guide-tip {
     background: rgba(16,185,129,0.12); border: 1px solid rgba(16,185,129,0.38);
-    border-radius: 11px; padding: 9px 12px; font-size: 0.76rem; color: #a7f3d0; line-height: 1.48; word-break: break-word;
+    border-radius: 11px; padding: 9px 12px; font-size: 0.76rem; color: #a7f3d0; line-height: 1.48;
+    overflow-wrap: break-word; word-break: normal;
+  }
+  @media (max-width: 768px) {
+    #guideBody .guide-sec-head,
+    #guideBody .guide-card-head {
+      display: flex;
+      flex-direction: column !important;
+      align-items: stretch !important;
+    }
+    #guideBody .guide-card-head-text,
+    #guideBody .guide-sec-title,
+    #guideBody .guide-sec-summary,
+    #guideBody .guide-step-card,
+    #guideBody .guide-step-title,
+    #guideBody .guide-step-desc {
+      width: 100% !important;
+      min-width: 0;
+      max-width: 100%;
+      overflow-wrap: break-word;
+      word-break: normal;
+    }
+    #guideBody .guide-card-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      width: 100%;
+      margin-top: 0.6rem;
+    }
+    #guideBody .guide-steps {
+      grid-template-columns: 1fr;
+    }
   }
   body.theme-light .guide-tip { color: #065f46; background: rgba(16,185,129,0.10); }
   body.theme-light .guide-sec-badge { color: #1d4ed8; }
@@ -7437,16 +7492,16 @@ function renderGuideSections(sections, ui, matchedIds) {
     card.id = 'guide-sec-' + sec.id;
 
     const head = document.createElement('div');
-    head.className = 'guide-sec-head';
+    head.className = 'guide-sec-head guide-card-head';
     const left = document.createElement('div');
-    left.style.flex = '1';
+    left.className = 'guide-card-head-text';
     left.innerHTML = `<span class="guide-sec-badge">${_escHtml(sec.icon || '')} ${_escHtml(sec.badge || '')}</span>`
       + `<div class="guide-sec-title">${_escHtml(sec.title || '')}</div>`
       + `<div class="guide-sec-summary">${_escHtml(sec.summary || '')}</div>`;
     head.appendChild(left);
 
     const actions = document.createElement('div');
-    actions.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;flex:0 0 auto;';
+    actions.className = 'guide-card-actions';
     if (sec.target_view) {
       const jbtn = document.createElement('button');
       jbtn.type = 'button';

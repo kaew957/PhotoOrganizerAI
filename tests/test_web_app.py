@@ -1422,6 +1422,54 @@ class TestMobileWebApp(unittest.TestCase):
         self.assertIn("expandQueryTerms", guide_java)
         self.assertIn("getAllSupportedLangs", guide_java)
 
+    def test_guide_mobile_portrait_card_head_and_step_layout(self) -> None:
+        """Verify Guide Modal card header stacks vertically on mobile portrait (<=768px) with 100% width text and wrapped actions."""
+        html = self._get("/").decode("utf-8")
+        style_match = re.search(r"<style>(.*?)</style>", html, flags=re.S | re.I)
+        self.assertIsNotNone(style_match)
+        css = style_match.group(1)
+
+        # 1. Verify @media (max-width: 768px) block stacks .guide-card-head vertically and prevents word squeezing
+        mq_start = css.find("@media (max-width: 768px)")
+        self.assertGreaterEqual(mq_start, 0, "Expected @media (max-width: 768px) block for Guide mobile layout")
+        brace_open = css.find("{", mq_start)
+        depth = 0
+        mq_end = -1
+        for idx in range(brace_open, len(css)):
+            if css[idx] == "{":
+                depth += 1
+            elif css[idx] == "}":
+                depth -= 1
+                if depth == 0:
+                    mq_end = idx
+                    break
+        self.assertGreater(mq_end, brace_open, "Unclosed @media (max-width: 768px) block")
+        mq_body = css[brace_open + 1:mq_end]
+
+        self.assertIn("#guideBody .guide-card-head", mq_body)
+        self.assertIn("flex-direction: column !important;", mq_body)
+        self.assertIn("align-items: stretch !important;", mq_body)
+        self.assertIn("#guideBody .guide-card-head-text", mq_body)
+        self.assertIn("#guideBody .guide-step-card", mq_body)
+        self.assertIn("width: 100% !important;", mq_body)
+        self.assertIn("min-width: 0;", mq_body)
+        self.assertIn("max-width: 100%;", mq_body)
+        self.assertIn("overflow-wrap: break-word;", mq_body)
+        self.assertIn("word-break: normal;", mq_body)
+        self.assertNotIn("word-break: break-all", mq_body)
+
+        # 2. Verify action buttons stack underneath with full width and wrap
+        self.assertIn("#guideBody .guide-card-actions", mq_body)
+        self.assertIn("flex-wrap: wrap;", mq_body)
+        self.assertIn("gap: 0.5rem;", mq_body)
+        self.assertIn("width: 100%;", mq_body)
+        self.assertIn("margin-top: 0.6rem;", mq_body)
+
+        # 3. Verify renderGuideSections uses semantic classes instead of inline squeezed flex styles
+        self.assertIn("head.className = 'guide-sec-head guide-card-head';", html)
+        self.assertIn("left.className = 'guide-card-head-text';", html)
+        self.assertIn("actions.className = 'guide-card-actions';", html)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
