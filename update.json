@@ -1,14 +1,14 @@
 {
-  "versionCode": 50,
-  "versionName": "1.8.0.50",
-  "apkFileName": "PhotoOrganizerAI-v1.8.0.50.apk",
-  "downloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases",
-  "apkDownloadUrl": "/api/download-apk",
-  "sha256": "393f22dd94c1a66926e6d8e445fcf79f1682b0574472cc19208172b6a8a027f2",
+  "versionCode": 52,
+  "versionName": "1.8.0.52",
+  "apkFileName": "PhotoOrganizerAI-v1.8.0.52.apk",
+  "downloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.8.0.52/PhotoOrganizerAI-v1.8.0.52.apk",
+  "apkDownloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.8.0.52/PhotoOrganizerAI-v1.8.0.52.apk",
+  "sha256": "902efbc0158f6726a9406feaf4ef350fc52ad4432c5901a7f990f2f4f313e452",
   "sizeBytes": 160606,
-  "publishedAt": "2026-12-14T06:51:50Z",
+  "publishedAt": "2026-12-14T07:02:47Z",
   "requires_reinstall": true,
   "min_compatible_version_code": 50,
   "reinstall_notice": "เวอร์ชันนี้เปลี่ยนมาใช้ลายเซ็นดิจิทัล (Keystore) มาตรฐานใหม่ร่วมกันทั้งมือถือและ Windows — กรุณาดาวน์โหลดไฟล์ APK ก่อน แล้วถอนการติดตั้งแอปเวอร์ชันเก่าออก 1 ครั้ง จากนั้นเปิดไฟล์ที่ดาวน์โหลดไว้เพื่อติดตั้งใหม่ (หลังจากนี้จะอัปเดตทับได้ทันที)\nThis release migrates to a unified signing keystore across Android and Windows. Please download the APK first, uninstall the previous version once, then open the downloaded APK to install (future updates will install seamlessly in-place).",
-  "notes": "PhotoOrganizerAI v1.8.0.50 (Universal Android 6.0-15+, Windows 32/64-bit, Full 8-Language UI & Auto-Updater)"
+  "notes": "PhotoOrganizerAI v1.8.0.52 (Universal Android 6.0-15+, Windows 32/64-bit, Full 8-Language UI & Auto-Updater)"
 }
