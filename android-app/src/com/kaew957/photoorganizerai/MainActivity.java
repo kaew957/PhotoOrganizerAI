@@ -140,6 +140,21 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void openExternalUrl(final String url) {
+            if (url == null || url.trim().isEmpty()) return;
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        Intent browserIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(url.trim()));
+                        browserIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(browserIntent);
+                    } catch (Exception ignored) {}
+                }
+            });
+        }
+
+        @JavascriptInterface
         public void showReinstallDialog(final String versionName, final String savedPath, final String notice) {
             runOnUiThread(new Runnable() {
                 @Override

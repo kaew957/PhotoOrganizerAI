@@ -899,7 +899,10 @@ class CloudStorageManager:
                     ln = raw_ln.strip()
                     if ln:
                         captured_lines.append(ln)
-                    m = _URL_RE.search(ln)
+                    if "Redirect URL is set to" in ln:
+                        continue
+                    m_auth = re.search(r"https?://(?:127\.0\.0\.1|localhost)(?::\d+)?/auth[^\s\"'<>]*", ln)
+                    m = m_auth or (_URL_RE.search(ln) if ("following link" in ln.lower() or "oauth" in ln.lower() or "authorize" in ln.lower()) else None)
                     if m:
                         found_url = m.group(0).rstrip(".,);]")
                         with self._lock:

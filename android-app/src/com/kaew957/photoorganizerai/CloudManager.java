@@ -58,6 +58,7 @@ public class CloudManager {
     public static final String GOOGLE_PHOTOS_TAKEOUT_URL = "https://takeout.google.com/";
 
     private static final Pattern REMOTE_NAME_RE = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$");
+    private static final Pattern OAUTH_AUTH_URL_RE = Pattern.compile("https?://(?:127\\.0\\.0\\.1|localhost)(?::\\d+)?/auth[^\\s\"'<>]*");
     private static final Pattern URL_RE = Pattern.compile("https?://[^\\s\"'<>]+");
     private static final Pattern DAV_RESPONSE_RE = Pattern.compile("<(?:[A-Za-z0-9_]+:)?response\\b[^>]*>(.*?)</(?:[A-Za-z0-9_]+:)?response>", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
     private static final Pattern DAV_HREF_RE = Pattern.compile("<(?:[A-Za-z0-9_]+:)?href\\b[^>]*>([^<]+)</(?:[A-Za-z0-9_]+:)?href>", Pattern.CASE_INSENSITIVE);
@@ -209,20 +210,38 @@ public class CloudManager {
         }
     }
 
-    public File findRcloneBinary() {
-        // 1. Primary: app-private filesDir/bin/rclone
-        File privateBin = getRcloneTargetFile();
-        if (isUsableBinary(privateBin)) {
-            return privateBin;
-        }
-        // 2. Fallback: nativeLibraryDir/librclone.so (if bundled)
+    public File getNativeLibraryDir() {
         try {
             String nativeDir = appContext.getApplicationInfo().nativeLibraryDir;
-            if (nativeDir != null && !nativeDir.isEmpty()) {
-                File nativeBin = new File(nativeDir, "librclone.so");
-                if (isUsableBinary(nativeBin)) return nativeBin;
+            if (nativeDir != null && !nativeDir.trim().isEmpty()) {
+                return new File(nativeDir.trim());
             }
         } catch (Exception ignored) {}
+        return null;
+    }
+
+    public File getNativeRcloneFile() {
+        File nativeDir = getNativeLibraryDir();
+        return nativeDir != null ? new File(nativeDir, "librclone.so") : null;
+    }
+
+    public File getRcloneBinary() {
+        return findRcloneBinary();
+    }
+
+    public File findRcloneBinary() {
+        // 1. Primary (Android API 29+ W^X / SELinux compliant): bundled nativeLibraryDir/librclone.so
+        File nativeBin = getNativeRcloneFile();
+        if (isUsableBinary(nativeBin)) {
+            return nativeBin;
+        }
+        // 2. Fallback for Android < API 29: app-private filesDir/bin/rclone
+        if (Build.VERSION.SDK_INT < 29) {
+            File privateBin = getRcloneTargetFile();
+            if (isUsableBinary(privateBin)) {
+                return privateBin;
+            }
+        }
         // 3. Fallback: system PATH (skipping noexec shared storage)
         String pathEnv = System.getenv("PATH");
         if (pathEnv != null && !pathEnv.isEmpty()) {
@@ -479,8 +498,14 @@ public class CloudManager {
         return out;
     }
 
+    public JSONObject getCloudStatus() throws Exception {
+        return getStatusJson();
+    }
+
     public JSONObject getStatusJson() throws Exception {
-        File bin = findRcloneBinary();
+        File bin = getRcloneBinary();
+        File nativeBin = getNativeRcloneFile();
+        boolean bundledNative = isUsableBinary(nativeBin) && bin != null && bin.getAbsolutePath().equals(nativeBin.getAbsolutePath());
         boolean installed = (bin != null);
         JSONArray remotes = installed ? listRemotesArray() : new JSONArray();
         JSONArray activeList = new JSONArray();
@@ -501,15 +526,20 @@ public class CloudManager {
                 }
             }
         }
+        File nativeDir = getNativeLibraryDir();
         JSONObject resp = new JSONObject();
         resp.put("ok", true);
         resp.put("installed", installed);
+        resp.put("bundled_native_lib", bundledNative);
         resp.put("binary_path", installed ? bin.getAbsolutePath() : "");
-        resp.put("install_dir", getRcloneBinDir().getAbsolutePath());
+        resp.put("native_lib_dir", nativeDir != null ? nativeDir.getAbsolutePath() : "");
+        resp.put("install_dir", nativeDir != null ? nativeDir.getAbsolutePath() : getRcloneBinDir().getAbsolutePath());
         resp.put("download_url", getDownloadUrl());
         resp.put("version", installed ? getRcloneVersion() : "");
         resp.put("platform", "android");
-        resp.put("install_hint", "กดปุ่มติดตั้งอัตโนมัติ (ดาวน์โหลดไบนารี rclone ARM64 เข้า App Sandbox โดยไม่ต้องใช้ Termux)");
+        resp.put("install_hint", bundledNative
+            ? "พร้อมใช้งานจาก Native Library ในตัวแอป (librclone.so)"
+            : "ติดตั้ง APK เวอร์ชันล่าสุดที่มี librclone.so ในตัว (ไม่ต้องใช้ Termux)");
         resp.put("providers", buildProvidersArray());
         resp.put("remotes", remotes);
         resp.put("active_servers", activeList);
@@ -531,8 +561,27 @@ public class CloudManager {
         return resp;
     }
 
+    public JSONObject installRclone() throws Exception {
+        return installRcloneJson();
+    }
+
     public JSONObject installRcloneJson() throws Exception {
-        File existing = findRcloneBinary();
+        // 1. Prefer bundled SELinux/W^X-compliant nativeLibraryDir/librclone.so immediately
+        File nativeBin = getNativeRcloneFile();
+        if (isUsableBinary(nativeBin)) {
+            String ver = getRcloneVersion();
+            JSONObject resp = new JSONObject();
+            resp.put("ok", true);
+            resp.put("installed", true);
+            resp.put("bundled_native_lib", true);
+            resp.put("binary_path", nativeBin.getAbsolutePath());
+            resp.put("install_dir", nativeBin.getParent());
+            resp.put("version", ver);
+            resp.put("message", "rclone พร้อมใช้งานแล้วจาก Native Library ของแอป (" + (!ver.isEmpty() ? ver : nativeBin.getAbsolutePath()) + ")");
+            return resp;
+        }
+
+        File existing = getRcloneBinary();
         if (existing != null) {
             String ver = getRcloneVersion();
             JSONObject resp = new JSONObject();
@@ -543,6 +592,19 @@ public class CloudManager {
             resp.put("version", ver);
             resp.put("message", "ติดตั้ง rclone ไว้แล้ว (" + (!ver.isEmpty() ? ver : existing.getAbsolutePath()) + ")");
             return resp;
+        }
+
+        // On Android 10+ (API 29+), SELinux W^X blocks executing downloaded binaries in files/bin/rclone.
+        // Require bundled nativeLibraryDir/librclone.so instead of writing an unexecutable file.
+        if (Build.VERSION.SDK_INT >= 29) {
+            File nativeDir = getNativeLibraryDir();
+            String nativeLoc = nativeBin != null ? nativeBin.getAbsolutePath() : "nativeLibraryDir/librclone.so";
+            return buildInstallError(
+                "ไม่พบไฟล์ Native Library 'librclone.so' ที่ " + nativeLoc
+                    + " (Android 10+ บล็อกการรันไฟล์ที่ดาวน์โหลดลง files/bin ด้วยนโยบาย W^X/SELinux — กรุณาอัปเดต APK เวอร์ชันที่มี librclone.so ในตัว)",
+                nativeDir != null ? nativeDir : getRcloneBinDir(),
+                getDownloadUrl()
+            );
         }
 
         String url = getDownloadUrl();
@@ -692,6 +754,23 @@ public class CloudManager {
         throw new IOException("Too many redirects downloading " + urlStr);
     }
 
+    private static String extractOauthAuthUrl(String line) {
+        if (line == null || line.isEmpty()) return null;
+        if (line.contains("Redirect URL is set to")) return null;
+        Matcher mAuth = OAUTH_AUTH_URL_RE.matcher(line);
+        if (mAuth.find()) {
+            return mAuth.group(0).replaceAll("[.,);\\]]+$", "");
+        }
+        String low = line.toLowerCase(Locale.US);
+        if (low.contains("following link") || low.contains("authorize") || low.contains("oauth")) {
+            Matcher m = URL_RE.matcher(line);
+            if (m.find()) {
+                return m.group(0).replaceAll("[.,);\\]]+$", "");
+            }
+        }
+        return null;
+    }
+
     private void openUrlInExternalBrowser(String url) {
         if (url == null || url.trim().isEmpty()) return;
         try {
@@ -822,9 +901,8 @@ public class CloudManager {
                                 captured.add(trimmed);
                                 if (captured.size() > 30) captured.remove(0);
                             }
-                            Matcher m = URL_RE.matcher(trimmed);
-                            if (m.find()) {
-                                String foundUrl = m.group(0).replaceAll("[.,);\\]]+$", "");
+                            String foundUrl = extractOauthAuthUrl(trimmed);
+                            if (foundUrl != null) {
                                 synchronized (lock) {
                                     oauthAuthUrl = foundUrl;
                                     oauthMessage = "กรุณาล็อกอิน " + provName + " ในเบราว์เซอร์";

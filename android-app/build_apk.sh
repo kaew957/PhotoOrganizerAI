@@ -156,6 +156,43 @@ pathlib.Path(sys.argv[4]).write_text(bundle_text, encoding="utf-8")
 print("Wrote assets/user_guide_bundle.json:", len(bundle_text), "chars (", len(user_guide.SUPPORTED_GUIDE_LANGS), "langs )")
 EOF
 
+echo "=== 1b. Ensure bundled rclone native libraries (arm64-v8a & armeabi-v7a) ==="
+NATIVE_LIBS_DIR="$SCRIPT_DIR/native-libs"
+python3 - "$NATIVE_LIBS_DIR" << 'EOF'
+import io, os, ssl, sys, urllib.request, zipfile
+from pathlib import Path
+
+base = Path(sys.argv[1])
+ca_file = os.environ.get("SSL_CERT_FILE") or "/data/user/0/com.agy/files/usr/etc/tls/cert.pem"
+ctx = ssl.create_default_context(cafile=ca_file) if os.path.isfile(ca_file) else ssl.create_default_context()
+targets = [
+    ("arm64-v8a", "https://downloads.rclone.org/rclone-current-linux-arm64.zip"),
+    ("armeabi-v7a", "https://downloads.rclone.org/rclone-current-linux-arm-v7.zip"),
+]
+for abi, url in targets:
+    out_path = base / abi / "librclone.so"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    if out_path.is_file() and out_path.stat().st_size > 1_000_000:
+        with open(out_path, "rb") as fp:
+            if fp.read(4) == b"\x7fELF":
+                print(f"Using cached {abi}/librclone.so ({out_path.stat().st_size:,} bytes)")
+                continue
+    print(f"Downloading rclone ({abi}) from {url} ...")
+    req = urllib.request.Request(url, headers={"User-Agent": "PhotoOrganizerAI-Build/1.8"})
+    with urllib.request.urlopen(req, context=ctx, timeout=120) as resp:
+        raw = resp.read()
+    with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+        member = next((i for i in zf.infolist() if not i.is_dir() and Path(i.filename).name == "rclone"), None)
+        if member is None:
+            raise RuntimeError(f"rclone binary not found in {url}")
+        data = zf.read(member)
+    if data[:4] != b"\x7fELF":
+        raise RuntimeError(f"Invalid ELF binary for {abi}")
+    out_path.write_bytes(data)
+    os.chmod(out_path, 0o755)
+    print(f"Extracted {abi}/librclone.so ({len(data):,} bytes)")
+EOF
+
 echo "=== 2. Compile Android resources with aapt2 ==="
 aapt2 compile --dir "$SCRIPT_DIR/res" -o "$BUILD_DIR/compiled_res/res.zip"
 aapt2 link \
@@ -190,11 +227,12 @@ d8 \
   --output "$BUILD_DIR/dex" \
   "${CLASS_FILES[@]}"
 
-echo "=== 5. Package classes.dex into APK with 4-byte alignment ==="
-python3 - "$BUILD_DIR/unsigned.apk" "$BUILD_DIR/dex/classes.dex" "$BUILD_DIR/unaligned.apk" << 'EOF'
-import sys, zipfile
+echo "=== 5. Package classes.dex & native libs (librclone.so) into APK with 4-byte alignment ==="
+python3 - "$BUILD_DIR/unsigned.apk" "$BUILD_DIR/dex/classes.dex" "$BUILD_DIR/unaligned.apk" "$NATIVE_LIBS_DIR" << 'EOF'
+import shutil, sys, zipfile
+from pathlib import Path
 
-src_apk, dex_path, out_apk = sys.argv[1], sys.argv[2], sys.argv[3]
+src_apk, dex_path, out_apk, native_dir = sys.argv[1], sys.argv[2], sys.argv[3], Path(sys.argv[4])
 with zipfile.ZipFile(src_apk, "r") as zin, zipfile.ZipFile(out_apk, "w", compression=zipfile.ZIP_DEFLATED) as zout:
     for info in zin.infolist():
         data = zin.read(info.filename)
@@ -204,7 +242,20 @@ with zipfile.ZipFile(src_apk, "r") as zin, zipfile.ZipFile(out_apk, "w", compres
     zi = zipfile.ZipInfo("classes.dex")
     zi.compress_type = zipfile.ZIP_DEFLATED
     zout.writestr(zi, dex_data)
-print("Packaged unaligned.apk with classes.dex")
+
+    packaged_libs = []
+    for abi in ("arm64-v8a", "armeabi-v7a"):
+        so_path = native_dir / abi / "librclone.so"
+        if not so_path.is_file() or so_path.stat().st_size <= 0:
+            raise RuntimeError(f"Missing required native library: {so_path}")
+        arc_name = f"lib/{abi}/librclone.so"
+        zi_lib = zipfile.ZipInfo(arc_name)
+        zi_lib.compress_type = zipfile.ZIP_DEFLATED
+        zi_lib.external_attr = 0o755 << 16
+        with open(so_path, "rb") as src_f, zout.open(zi_lib, "w") as dst_f:
+            shutil.copyfileobj(src_f, dst_f, length=1024 * 1024)
+        packaged_libs.append(f"{arc_name} ({so_path.stat().st_size:,} B)")
+print("Packaged unaligned.apk with classes.dex +", ", ".join(packaged_libs))
 EOF
 
 zipalign -f -p 4 "$BUILD_DIR/unaligned.apk" "$BUILD_DIR/aligned.apk"

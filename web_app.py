@@ -5833,7 +5833,13 @@ async function connectCloudRemote() {
     });
     toast(r.message || (r.ok ? 'เริ่มเชื่อมต่อแล้ว' : 'เชื่อมต่อไม่สำเร็จ'));
     if (r.auth_url) {
-      try { window.open(r.auth_url, '_blank', 'noopener'); } catch (e) {}
+      try {
+        if (window.AndroidBridge && typeof window.AndroidBridge.openExternalUrl === 'function') {
+          window.AndroidBridge.openExternalUrl(r.auth_url);
+        } else {
+          window.open(r.auth_url, '_blank', 'noopener');
+        }
+      } catch (e) {}
     }
     await loadCloudStatus();
   } finally {

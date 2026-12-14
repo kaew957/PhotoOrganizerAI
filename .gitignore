@@ -39,6 +39,7 @@ Thumbs.db
 android-app/dist/
 android-app/assets/index.html
 android-app/assets/user_guide_bundle.json
+android-app/native-libs/
 
 # Windows EXE build outputs & local runtime dirs
 build/

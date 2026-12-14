@@ -284,6 +284,41 @@ print("Wrote assets/user_guide_bundle.json:", len(bundle_text), "chars (", len(u
 '@
 Invoke-Native -FilePath $PythonExe -Arguments @("-c", $SyncHtmlScript, $ProjectRoot, (Join-Path $AssetsDir "index.html"), $VersionName, (Join-Path $AssetsDir "user_guide_bundle.json")) -StepName "Sync assets/index.html & user_guide_bundle.json"
 
+Write-Host "=== 1b. Ensure bundled rclone native libraries (arm64-v8a & armeabi-v7a) ===" -ForegroundColor Cyan
+$NativeLibsDir = Join-Path $ScriptDir "native-libs"
+$FetchRcloneScript = @'
+import io, os, sys, urllib.request, zipfile
+from pathlib import Path
+
+base = Path(sys.argv[1])
+targets = [
+    ("arm64-v8a", "https://downloads.rclone.org/rclone-current-linux-arm64.zip"),
+    ("armeabi-v7a", "https://downloads.rclone.org/rclone-current-linux-arm-v7.zip"),
+]
+for abi, url in targets:
+    out_path = base / abi / "librclone.so"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    if out_path.is_file() and out_path.stat().st_size > 1_000_000:
+        with open(out_path, "rb") as fp:
+            if fp.read(4) == b"\x7fELF":
+                print(f"Using cached {abi}/librclone.so ({out_path.stat().st_size:,} bytes)")
+                continue
+    print(f"Downloading rclone ({abi}) from {url} ...")
+    req = urllib.request.Request(url, headers={"User-Agent": "PhotoOrganizerAI-Build/1.8"})
+    with urllib.request.urlopen(req, timeout=120) as resp:
+        raw = resp.read()
+    with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+        member = next((i for i in zf.infolist() if not i.is_dir() and Path(i.filename).name == "rclone"), None)
+        if member is None:
+            raise RuntimeError(f"rclone binary not found in {url}")
+        data = zf.read(member)
+    if data[:4] != b"\x7fELF":
+        raise RuntimeError(f"Invalid ELF binary for {abi}")
+    out_path.write_bytes(data)
+    print(f"Extracted {abi}/librclone.so ({len(data):,} bytes)")
+'@
+Invoke-Native -FilePath $PythonExe -Arguments @("-c", $FetchRcloneScript, $NativeLibsDir) -StepName "Fetch bundled librclone.so"
+
 Write-Host "=== 2. Compile Android resources with aapt2 ===" -ForegroundColor Cyan
 $ResZip = Join-Path $BuildDir "compiled_res\res.zip"
 $UnsignedApk = Join-Path $BuildDir "unsigned.apk"
@@ -329,12 +364,14 @@ $ClassFiles = @(Get-ChildItem -Path $ClassesDir -Recurse -Filter "*.class" | For
 $D8Args = @("--min-api", "23", "--lib", $AndroidJar, "--output", $DexDir) + $ClassFiles
 Invoke-Native -FilePath $D8Bat -Arguments $D8Args -StepName "d8"
 
-Write-Host "=== 5. Package classes.dex into APK with 4-byte alignment ===" -ForegroundColor Cyan
+Write-Host "=== 5. Package classes.dex & native libs (librclone.so) into APK with 4-byte alignment ===" -ForegroundColor Cyan
 $UnalignedApk = Join-Path $BuildDir "unaligned.apk"
 $AlignedApk = Join-Path $BuildDir "aligned.apk"
 $PackageDexScript = @'
-import sys, zipfile
-src_apk, dex_path, out_apk = sys.argv[1], sys.argv[2], sys.argv[3]
+import shutil, sys, zipfile
+from pathlib import Path
+
+src_apk, dex_path, out_apk, native_dir = sys.argv[1], sys.argv[2], sys.argv[3], Path(sys.argv[4])
 with zipfile.ZipFile(src_apk, "r") as zin, zipfile.ZipFile(out_apk, "w", compression=zipfile.ZIP_DEFLATED) as zout:
     for info in zin.infolist():
         zout.writestr(info, zin.read(info.filename))
@@ -343,9 +380,21 @@ with zipfile.ZipFile(src_apk, "r") as zin, zipfile.ZipFile(out_apk, "w", compres
     zi = zipfile.ZipInfo("classes.dex")
     zi.compress_type = zipfile.ZIP_DEFLATED
     zout.writestr(zi, dex_data)
-print("Packaged unaligned.apk with classes.dex")
+    packaged = []
+    for abi in ("arm64-v8a", "armeabi-v7a"):
+        so_path = native_dir / abi / "librclone.so"
+        if not so_path.is_file() or so_path.stat().st_size <= 0:
+            raise RuntimeError(f"Missing required native library: {so_path}")
+        arc = f"lib/{abi}/librclone.so"
+        zi_lib = zipfile.ZipInfo(arc)
+        zi_lib.compress_type = zipfile.ZIP_DEFLATED
+        zi_lib.external_attr = 0o755 << 16
+        with open(so_path, "rb") as src_f, zout.open(zi_lib, "w") as dst_f:
+            shutil.copyfileobj(src_f, dst_f, length=1024 * 1024)
+        packaged.append(arc)
+print("Packaged unaligned.apk with classes.dex +", ", ".join(packaged))
 '@
-Invoke-Native -FilePath $PythonExe -Arguments @("-c", $PackageDexScript, $UnsignedApk, (Join-Path $DexDir "classes.dex"), $UnalignedApk) -StepName "Package classes.dex"
+Invoke-Native -FilePath $PythonExe -Arguments @("-c", $PackageDexScript, $UnsignedApk, (Join-Path $DexDir "classes.dex"), $UnalignedApk, $NativeLibsDir) -StepName "Package classes.dex & librclone.so"
 Invoke-Native -FilePath $ZipalignExe -Arguments @("-f", "-p", "4", $UnalignedApk, $AlignedApk) -StepName "zipalign"
 
 Write-Host "=== 6. Ensure shared keystore (create ONLY if missing) & sign APK ===" -ForegroundColor Cyan
