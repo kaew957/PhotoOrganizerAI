@@ -2220,8 +2220,23 @@ MOBILE_HTML = r"""<!doctype html>
 <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <title>PhotoOrganizerAI</title>
+<script>
+(function(){
+  try {
+    var s = parseFloat(localStorage.getItem('photoai_font_scale') || '1');
+    var valid = [1, 1.15, 1.3, 1.5];
+    var best = 1;
+    for (var i = 0; i < valid.length; i++) {
+      if (Math.abs(valid[i] - s) < 0.03) { best = valid[i]; break; }
+    }
+    document.documentElement.style.setProperty('--font-scale', String(best));
+    document.documentElement.dataset.fontScale = String(Math.round(best * 100));
+  } catch (e) {}
+})();
+</script>
 <style>
   :root {
+    --font-scale: 1;
     --bg: #070b14;
     --bg-grad: radial-gradient(circle at 12% 0%, rgba(59,130,246,0.16), transparent 42%), radial-gradient(circle at 88% 12%, rgba(139,92,246,0.13), transparent 38%);
     --surface: rgba(17, 24, 39, 0.88);
@@ -2243,7 +2258,7 @@ MOBILE_HTML = r"""<!doctype html>
     --red: #ef4444;
     --radius: 16px;
     --shadow-card: 0 8px 28px rgba(0, 0, 0, 0.28);
-    --sidebar-w: 248px;
+    --sidebar-w: clamp(248px, 16rem, 320px);
     --safe-bottom: env(safe-area-inset-bottom, 0px);
   }
   body.theme-light {
@@ -2263,11 +2278,15 @@ MOBILE_HTML = r"""<!doctype html>
     --shadow-card: 0 6px 22px rgba(15, 23, 42, 0.06);
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html {
+    font-size: calc(16px * var(--font-scale, 1));
+  }
   html, body {
     margin: 0; padding: 0; background: var(--bg); background-image: var(--bg-grad); background-attachment: fixed; color: var(--text);
     font-family: "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, "Noto Sans Thai", Roboto, sans-serif;
     min-height: 100vh; min-height: 100dvh; overscroll-behavior-y: contain;
     transition: background-color 0.2s ease, color 0.2s ease;
+    overflow-x: hidden;
   }
   ::-webkit-scrollbar { width: 8px; height: 8px; }
   ::-webkit-scrollbar-track { background: transparent; }
@@ -2283,19 +2302,50 @@ MOBILE_HTML = r"""<!doctype html>
     display: flex; flex-direction: column; gap: 8px;
   }
   .topbar-row1 {
-    display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; flex-wrap: wrap;
   }
   .topbar-row2 {
-    display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%;
+    display: flex; align-items: center; justify-content: flex-start; gap: 6px; width: 100%; flex-wrap: wrap;
   }
+  .font-zoom-group {
+    display: inline-flex; align-items: center; flex: 0 0 auto;
+    background: var(--surface2); border: 1px solid var(--border);
+    border-radius: 10px; overflow: hidden;
+  }
+  .font-zoom-group.is-zoomed {
+    border-color: rgba(59,130,246,0.55);
+    box-shadow: 0 0 0 1px rgba(59,130,246,0.22);
+  }
+  .font-zoom-btn, .font-zoom-val {
+    border: none; background: transparent; color: var(--text);
+    font-weight: 700; font-size: 0.76rem; line-height: 1.1;
+    padding: 0.42rem 0.55rem; cursor: pointer; white-space: nowrap;
+    display: inline-flex; align-items: center; justify-content: center;
+    transition: background-color 0.14s ease, color 0.14s ease, opacity 0.14s ease;
+  }
+  .font-zoom-btn:hover:not(:disabled), .font-zoom-val:hover {
+    background: rgba(59,130,246,0.16); color: #60a5fa;
+  }
+  body.theme-light .font-zoom-btn:hover:not(:disabled), body.theme-light .font-zoom-val:hover {
+    color: #2563eb;
+  }
+  .font-zoom-btn:disabled { opacity: 0.38; cursor: not-allowed; }
+  .font-zoom-val {
+    border-left: 1px solid var(--border); border-right: 1px solid var(--border);
+    min-width: 3.1em; color: var(--text-soft); font-variant-numeric: tabular-nums;
+  }
+  .font-zoom-group.is-zoomed .font-zoom-val {
+    color: #60a5fa; background: rgba(59,130,246,0.12);
+  }
+  body.theme-light .font-zoom-group.is-zoomed .font-zoom-val { color: #2563eb; }
   .brand { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
   .brand-icon {
-    width: 36px; height: 36px; border-radius: 11px; flex: 0 0 auto;
+    width: 2.25rem; height: 2.25rem; border-radius: 11px; flex: 0 0 auto;
     background: linear-gradient(135deg,#3b82f6,#8b5cf6);
-    display: grid; place-items: center; font-size: 18px; box-shadow: 0 4px 14px var(--primary-glow);
+    display: grid; place-items: center; font-size: 1.125rem; box-shadow: 0 4px 14px var(--primary-glow);
   }
   .brand-text { min-width: 0; overflow: hidden; }
-  .brand-title { font-weight: 800; font-size: 1.05rem; letter-spacing: -0.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .brand-title { font-weight: 800; font-size: 1.05rem; letter-spacing: -0.02em; word-break: break-word; overflow-wrap: break-word; }
   .brand-sub { font-size: 0.74rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .pill-badge {
     font-size: 0.74rem; padding: 5px 12px; border-radius: 999px; white-space: nowrap; flex: 0 0 auto;
@@ -2305,7 +2355,7 @@ MOBILE_HTML = r"""<!doctype html>
   body.theme-light .pill-badge { color: #2563eb; background: rgba(59,130,246,0.12); }
 
   main {
-    padding: 16px 14px calc(92px + var(--safe-bottom));
+    padding: 16px 14px calc(5.8rem + var(--safe-bottom));
     max-width: 740px; margin: 0 auto;
   }
   .view { display: none; animation: fadeIn 0.18s ease-out; }
@@ -2315,20 +2365,21 @@ MOBILE_HTML = r"""<!doctype html>
   .card {
     background: var(--surface); border: 1px solid var(--border);
     border-radius: var(--radius); padding: 16px; margin-bottom: 14px;
-    box-shadow: var(--shadow-card);
+    box-shadow: var(--shadow-card); word-break: break-word; overflow-wrap: break-word;
     transition: border-color 0.18s ease, box-shadow 0.18s ease;
   }
   .card:hover { border-color: var(--border-strong); }
   .card-title {
     font-size: 0.9rem; font-weight: 700; color: var(--text);
     margin: 0 0 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+    word-break: break-word; overflow-wrap: break-word;
   }
 
   .chips { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 6px; scrollbar-width: none; }
   .chips::-webkit-scrollbar { display: none; }
   .chip {
     flex: 0 0 auto; border: 1px solid var(--border); background: var(--surface2);
-    color: var(--text); border-radius: 999px; padding: 8px 14px;
+    color: var(--text); border-radius: 999px; padding: 0.48rem 0.85rem;
     font-size: 0.82rem; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
     transition: all 0.14s ease;
   }
@@ -2338,11 +2389,12 @@ MOBILE_HTML = r"""<!doctype html>
   body.theme-light .chip:not(.active) .cnt { background: rgba(15,23,42,0.10); color: var(--text-soft); }
 
   .field { margin-top: 12px; }
-  .field label { display: block; font-size: 0.78rem; font-weight: 600; color: var(--muted); margin-bottom: 6px; }
-  .input-row { display: flex; gap: 8px; align-items: center; }
+  .field label { display: block; font-size: 0.78rem; font-weight: 600; color: var(--muted); margin-bottom: 6px; word-break: break-word; }
+  .input-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .input-row input { flex: 1 1 180px; min-width: 150px; }
   input[type="text"], input[type="search"], input[type="url"], select {
     width: 100%; background: var(--input-bg); border: 1px solid var(--border); color: var(--text);
-    border-radius: 12px; padding: 11px 13px; font-size: 0.88rem; outline: none;
+    border-radius: 12px; padding: 0.65rem 0.8rem; font-size: 0.88rem; outline: none;
     transition: border-color 0.15s ease, box-shadow 0.15s ease;
   }
   input[type="text"]:focus, input[type="search"]:focus, input[type="url"]:focus, select:focus {
@@ -2350,13 +2402,13 @@ MOBILE_HTML = r"""<!doctype html>
   }
 
   .task-item {
-    display: flex; align-items: center; justify-content: space-between;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
     padding: 11px 0; border-bottom: 1px solid var(--border);
   }
   .task-item:last-child { border-bottom: none; padding-bottom: 2px; }
-  .task-info { padding-right: 12px; }
-  .task-name { font-size: 0.91rem; font-weight: 600; color: var(--text); }
-  .task-desc { font-size: 0.76rem; color: var(--muted); margin-top: 2px; }
+  .task-info { padding-right: 8px; min-width: 0; flex: 1; word-break: break-word; overflow-wrap: break-word; }
+  .task-name { font-size: 0.91rem; font-weight: 600; color: var(--text); word-break: break-word; }
+  .task-desc { font-size: 0.76rem; color: var(--muted); margin-top: 2px; word-break: break-word; }
 
   /* iOS / Material Toggle Switch */
   .switch { position: relative; width: 48px; height: 28px; flex: 0 0 auto; }
@@ -2373,69 +2425,71 @@ MOBILE_HTML = r"""<!doctype html>
   .switch input:checked + .slider-sw:before { transform: translateX(20px); }
 
   .seg {
-    display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px;
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); gap: 5px;
     background: var(--input-bg); padding: 4px; border-radius: 12px; border: 1px solid var(--border);
   }
   .seg button {
     border: none; background: transparent; color: var(--muted); font-weight: 600;
-    padding: 9px 6px; border-radius: 9px; font-size: 0.78rem; cursor: pointer; transition: all 0.15s ease;
+    padding: 0.55rem 0.45rem; border-radius: 9px; font-size: 0.78rem; cursor: pointer;
+    word-break: break-word; line-height: 1.25; transition: all 0.15s ease;
   }
   .seg button:hover { color: var(--text); }
   .seg button.active { background: linear-gradient(135deg, var(--primary), var(--primary-2)); color: #fff; box-shadow: 0 3px 10px var(--primary-glow); }
 
   .range-row { display: flex; align-items: center; gap: 12px; margin-top: 6px; }
   input[type="range"] { flex: 1; accent-color: var(--primary); height: 6px; cursor: pointer; }
-  .range-val { min-width: 48px; text-align: right; font-weight: 800; color: var(--primary); font-size: 0.95rem; }
+  .range-val { min-width: 3rem; text-align: right; font-weight: 800; color: var(--primary); font-size: 0.95rem; }
   .preset-row { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
   .preset-pill {
     border: 1px solid var(--border); background: var(--input-bg); color: var(--text-soft);
-    border-radius: 999px; padding: 4px 10px; font-size: 0.72rem; font-weight: 600; cursor: pointer;
-    transition: all 0.14s ease;
+    border-radius: 999px; padding: 0.28rem 0.65rem; font-size: 0.72rem; font-weight: 600; cursor: pointer;
+    word-break: break-word; transition: all 0.14s ease;
   }
   .preset-pill:hover, .preset-pill.active { border-color: var(--primary); color: var(--primary); background: rgba(59,130,246,0.12); }
 
   .btn {
-    border: none; border-radius: 12px; padding: 12px 16px; font-size: 0.9rem;
+    border: none; border-radius: 12px; padding: 0.72rem 0.95rem; font-size: 0.9rem;
     font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+    flex-wrap: wrap; text-align: center; line-height: 1.25; word-break: break-word; overflow-wrap: break-word;
     transition: transform 0.1s ease, opacity 0.15s ease, box-shadow 0.15s ease, filter 0.15s ease;
   }
   .btn:hover:not(:disabled) { filter: brightness(1.07); }
   .btn:active:not(:disabled) { transform: scale(0.97); }
   .btn:disabled { opacity: 0.42; cursor: not-allowed; transform: none; }
   .btn-primary { width: 100%; background: linear-gradient(135deg,#3b82f6,#4f46e5); color: #fff; box-shadow: 0 6px 18px var(--primary-glow); }
-  .btn-soft { background: var(--surface2); color: var(--text); border: 1px solid var(--border); padding: 10px 13px; font-size: 0.82rem; }
+  .btn-soft { background: var(--surface2); color: var(--text); border: 1px solid var(--border); padding: 0.6rem 0.8rem; font-size: 0.82rem; }
   .btn-amber { background: linear-gradient(135deg,#f59e0b,#d97706); color: #fff; }
   .btn-danger { background: linear-gradient(135deg,#ef4444,#dc2626); color: #fff; }
   .btn-green { background: linear-gradient(135deg,#22c55e,#16a34a); color: #fff; }
-  .btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
+  .btn-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); gap: 8px; margin-top: 8px; }
 
-  .prog-head { display: flex; align-items: center; justify-content: space-between; margin-top: 14px; font-size: 0.78rem; color: var(--muted); font-weight: 600; }
+  .prog-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; margin-top: 14px; font-size: 0.78rem; color: var(--muted); font-weight: 600; }
   .prog-pct { color: var(--primary); font-weight: 800; font-size: 0.88rem; }
   .prog-track { width: 100%; height: 11px; background: var(--input-bg); border: 1px solid var(--border); border-radius: 999px; overflow: hidden; margin: 6px 0 8px; }
   .prog-fill { height: 100%; width: 0%; background: linear-gradient(90deg,#3b82f6,#6366f1,#22c55e); transition: width 0.28s ease; border-radius: 999px; }
-  .status-txt { font-size: 0.83rem; color: var(--text-soft); line-height: 1.45; }
+  .status-txt { font-size: 0.83rem; color: var(--text-soft); line-height: 1.45; word-break: break-word; overflow-wrap: break-word; }
 
-  .stats-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 14px; }
+  .stats-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 14px; }
   .stat-box {
     background: var(--input-bg); border: 1px solid var(--border); border-radius: 14px;
-    padding: 12px 8px; text-align: center; cursor: pointer;
+    padding: 12px 6px; text-align: center; cursor: pointer; min-width: 0; word-break: break-word;
     transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
   }
   .stat-box:hover { transform: translateY(-2px); border-color: var(--primary); box-shadow: 0 6px 16px rgba(0,0,0,0.2); }
   .stat-num { font-size: 1.35rem; font-weight: 800; line-height: 1.15; }
-  .stat-lbl { font-size: 0.71rem; color: var(--muted); margin-top: 4px; font-weight: 600; }
+  .stat-lbl { font-size: 0.71rem; color: var(--muted); margin-top: 4px; font-weight: 600; word-break: break-word; }
 
   .guide-card {
     background: linear-gradient(135deg, rgba(59,130,246,0.10), rgba(99,102,241,0.08));
     border: 1px solid rgba(99,102,241,0.26);
-    border-radius: var(--radius); padding: 14px 16px; margin-bottom: 14px;
+    border-radius: var(--radius); padding: 14px 16px; margin-bottom: 14px; word-break: break-word;
   }
-  .guide-steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 10px; }
+  .guide-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 10px; }
   .guide-step {
     background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 10px;
-    font-size: 0.76rem; color: var(--text-soft); line-height: 1.4;
+    font-size: 0.76rem; color: var(--text-soft); line-height: 1.4; word-break: break-word;
   }
-  .guide-step strong { display: block; color: var(--text); font-size: 0.8rem; margin-bottom: 3px; }
+  .guide-step strong { display: block; color: var(--text); font-size: 0.8rem; margin-bottom: 3px; word-break: break-word; }
 
   /* Gallery Grid */
   .gal-toolbar {
@@ -2458,7 +2512,7 @@ MOBILE_HTML = r"""<!doctype html>
   .pcard-chk {
     position: absolute; top: 7px; left: 7px; width: 26px; height: 26px; border-radius: 50%;
     background: rgba(15,23,42,0.78); border: 2px solid rgba(255,255,255,0.88);
-    display: grid; place-items: center; color: #fff; font-size: 13px; font-weight: 800;
+    display: grid; place-items: center; color: #fff; font-size: 0.8125rem; font-weight: 800;
     transition: transform 0.12s ease, background-color 0.12s ease;
   }
   .pcard-chk:hover { transform: scale(1.1); }
@@ -2492,33 +2546,39 @@ MOBILE_HTML = r"""<!doctype html>
     padding-bottom: 186px;
   }
   .gal-pager {
-    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
     margin-top: 14px; padding: 10px 14px;
     background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
   }
-  .gal-pager-info { font-size: 0.84rem; font-weight: 700; color: var(--text-soft); }
+  .gal-pager-info { font-size: 0.84rem; font-weight: 700; color: var(--text-soft); word-break: break-word; }
   .sticky-action {
-    position: fixed; left: 12px; right: 12px; bottom: calc(74px + var(--safe-bottom));
+    position: fixed; left: 12px; right: 12px; bottom: calc(4.8rem + var(--safe-bottom));
     max-width: 720px; margin: 0 auto; z-index: 25;
     background: var(--nav-bg); backdrop-filter: blur(18px);
     border: 1px solid rgba(239,68,68,0.42); border-radius: 18px; padding: 12px 14px;
     box-shadow: 0 14px 36px rgba(0,0,0,0.48); display: none;
   }
   .sticky-action.show { display: block; }
-  .sticky-top { display: flex; justify-content: space-between; font-size: 0.84rem; margin-bottom: 8px; color: #f87171; font-weight: 700; }
+  .sticky-top { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px; font-size: 0.84rem; margin-bottom: 8px; color: #f87171; font-weight: 700; }
 
   /* List rows for Trash & History */
   .list-row {
-    display: flex; align-items: center; gap: 12px; padding: 11px 12px;
+    display: flex; align-items: center; gap: 12px; padding: 11px 12px; flex-wrap: wrap;
     background: var(--surface); border: 1px solid var(--border); border-radius: 14px; margin-bottom: 8px;
     transition: border-color 0.14s ease, transform 0.12s ease;
   }
   .list-row:hover { border-color: var(--border-strong); }
   .list-thumb { width: 58px; height: 58px; border-radius: 10px; object-fit: cover; background: var(--input-bg); flex: 0 0 auto; }
-  .list-body { flex: 1; min-width: 0; }
+  .list-body { flex: 1 1 160px; min-width: 0; word-break: break-word; overflow-wrap: break-word; }
   .list-title { font-size: 0.9rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .list-sub { font-size: 0.75rem; color: var(--muted); margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .empty { text-align: center; padding: 48px 16px; color: var(--muted); font-size: 0.92rem; line-height: 1.6; }
+  html[data-font-scale="130"] .list-title,
+  html[data-font-scale="150"] .list-title,
+  html[data-font-scale="130"] .list-sub,
+  html[data-font-scale="150"] .list-sub {
+    white-space: normal; word-break: break-word; overflow-wrap: break-word;
+  }
+  .empty { text-align: center; padding: 48px 16px; color: var(--muted); font-size: 0.92rem; line-height: 1.6; word-break: break-word; }
 
   /* Bottom Navigation Bar (Mobile) -> Sidebar (Desktop) */
   .sidebar-brand { display: none; }
@@ -2528,22 +2588,36 @@ MOBILE_HTML = r"""<!doctype html>
     background: var(--nav-bg); backdrop-filter: blur(18px);
     border-top: 1px solid var(--border);
     padding: 6px 4px calc(8px + var(--safe-bottom));
-    display: grid; grid-template-columns: repeat(5, 1fr); gap: 2px;
+    display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 2px;
   }
   .nav-btn {
     border: none; background: transparent; color: var(--muted);
-    display: flex; flex-direction: column; align-items: center; gap: 3px;
-    padding: 6px 2px; border-radius: 12px; cursor: pointer; position: relative;
-    font-size: 0.7rem; font-weight: 600; transition: all 0.15s ease;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+    padding: 0.35rem 0.15rem; border-radius: 12px; cursor: pointer; position: relative; min-width: 0;
+    font-size: 0.7rem; font-weight: 600; line-height: 1.15; text-align: center;
+    word-break: break-word; overflow-wrap: break-word; transition: all 0.15s ease;
   }
   .nav-btn:hover { color: var(--text); background: rgba(148,163,184,0.10); }
   .nav-btn .ico { font-size: 1.25rem; line-height: 1; }
   .nav-btn.active { color: #3b82f6; background: rgba(59,130,246,0.14); }
   .nav-badge {
-    position: absolute; top: 2px; right: 18%; background: var(--red); color: #fff;
+    position: absolute; top: 2px; right: 12%; background: var(--red); color: #fff;
     font-size: 0.64rem; font-weight: 800; padding: 1px 6px; border-radius: 999px; display: none;
   }
   .nav-badge.show { display: inline-block; }
+  @media (max-width: 560px) {
+    html[data-font-scale="130"] .stats-grid,
+    html[data-font-scale="150"] .stats-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    html[data-font-scale="130"] .guide-steps,
+    html[data-font-scale="150"] .guide-steps {
+      grid-template-columns: 1fr;
+    }
+    html[data-font-scale="150"] .nav-btn {
+      font-size: 0.62rem;
+    }
+  }
 
   /* Fullscreen Lightbox & Folder Browser Modal */
   .modal {
@@ -2633,11 +2707,11 @@ MOBILE_HTML = r"""<!doctype html>
       padding: 6px 8px 16px; margin-bottom: 6px;
       border-bottom: 1px solid var(--border);
     }
-    .sidebar-brand .brand-icon { width: 42px; height: 42px; font-size: 21px; border-radius: 13px; }
+    .sidebar-brand .brand-icon { width: 2.6rem; height: 2.6rem; font-size: 1.3125rem; border-radius: 13px; }
     .sidebar-brand .brand-title { font-size: 1.08rem; }
     .nav-btn {
       flex-direction: row; justify-content: flex-start; gap: 12px;
-      padding: 12px 14px; font-size: 0.9rem; width: 100%; border-radius: 13px;
+      padding: 0.72rem 0.85rem; font-size: 0.9rem; width: 100%; border-radius: 13px; text-align: left;
     }
     .nav-btn .ico { font-size: 1.18rem; width: 22px; text-align: center; }
     .nav-btn.active {
@@ -2654,13 +2728,13 @@ MOBILE_HTML = r"""<!doctype html>
 
     .topbar {
       margin-left: var(--sidebar-w);
-      flex-direction: row; align-items: center; justify-content: space-between;
+      flex-direction: row; align-items: center; justify-content: space-between; flex-wrap: wrap;
       padding: 12px 28px; min-height: 64px;
     }
-    .topbar-row1 { width: auto; flex: 1; }
+    .topbar-row1 { width: auto; flex: 1 1 240px; }
     .topbar-row1 .brand-icon { display: none; }
-    .topbar-row2 { width: auto; flex: 0 0 auto; gap: 10px; }
-    .topbar-row2 #btnTopInstall { flex: 0 0 auto; padding: 8px 14px; }
+    .topbar-row2 { width: auto; flex: 0 1 auto; gap: 8px; justify-content: flex-end; }
+    .topbar-row2 #btnTopInstall { flex: 0 0 auto; padding: 0.48rem 0.85rem; }
 
     main {
       margin-left: var(--sidebar-w);
@@ -2710,24 +2784,25 @@ MOBILE_HTML = r"""<!doctype html>
   .guide-search-bar {
     padding: 12px 16px; background: var(--surface); border-bottom: 1px solid var(--border);
   }
-  .guide-search-row { display: flex; gap: 8px; align-items: center; }
-  .guide-search-row input { flex: 1; }
+  .guide-search-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .guide-search-row input { flex: 1 1 180px; min-width: 160px; }
   .guide-suggest-chips {
     display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px;
   }
   .guide-suggest-chip {
     border: 1px solid var(--border); background: var(--surface2); color: var(--text-soft);
-    border-radius: 999px; padding: 4px 10px; font-size: 0.72rem; font-weight: 600;
-    cursor: pointer; transition: all 0.15s ease;
+    border-radius: 999px; padding: 0.28rem 0.65rem; font-size: 0.72rem; font-weight: 600;
+    cursor: pointer; word-break: break-word; transition: all 0.15s ease;
   }
   .guide-suggest-chip:hover { border-color: #60a5fa; color: #93c5fd; background: rgba(59,130,246,0.14); }
   .guide-body {
     flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 14px;
+    word-break: break-word; overflow-wrap: break-word;
   }
   .guide-ai-box {
     display: none; border-radius: 14px; padding: 13px 15px;
     background: linear-gradient(135deg, rgba(59,130,246,0.16), rgba(99,102,241,0.14));
-    border: 1px solid rgba(96,165,250,0.45);
+    border: 1px solid rgba(96,165,250,0.45); word-break: break-word;
   }
   .guide-ai-box.show { display: block; }
   .guide-ai-head {
@@ -2738,19 +2813,20 @@ MOBILE_HTML = r"""<!doctype html>
     font-size: 0.68rem; font-weight: 700; padding: 2px 8px; border-radius: 999px;
     background: rgba(34,197,94,0.18); color: #86efac; border: 1px solid rgba(34,197,94,0.42);
   }
-  .guide-ai-answer { font-size: 0.84rem; line-height: 1.6; color: var(--text); white-space: pre-line; }
+  .guide-ai-answer { font-size: 0.84rem; line-height: 1.6; color: var(--text); white-space: pre-line; word-break: break-word; }
   .guide-ai-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
   .guide-toc {
     display: flex; gap: 7px; flex-wrap: wrap; align-items: center;
   }
   .guide-toc-btn {
     border: 1px solid var(--border); background: var(--surface2); color: var(--text-soft);
-    border-radius: 10px; padding: 6px 11px; font-size: 0.74rem; font-weight: 700; cursor: pointer;
+    border-radius: 10px; padding: 0.38rem 0.7rem; font-size: 0.74rem; font-weight: 700; cursor: pointer;
+    word-break: break-word; text-align: left;
   }
   .guide-toc-btn:hover { border-color: #60a5fa; color: var(--text); }
   .guide-section {
     background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
-    padding: 15px 16px; display: flex; flex-direction: column; gap: 11px;
+    padding: 15px 16px; display: flex; flex-direction: column; gap: 11px; word-break: break-word;
   }
   .guide-section.matched {
     border-color: rgba(59,130,246,0.65); box-shadow: 0 0 0 1px rgba(59,130,246,0.28);
@@ -2763,8 +2839,8 @@ MOBILE_HTML = r"""<!doctype html>
     background: rgba(59,130,246,0.18); color: #93c5fd; border: 1px solid rgba(96,165,250,0.4);
     margin-bottom: 5px;
   }
-  .guide-sec-title { font-size: 0.98rem; font-weight: 800; color: var(--text); line-height: 1.35; }
-  .guide-sec-summary { font-size: 0.79rem; color: var(--muted); margin-top: 3px; line-height: 1.5; }
+  .guide-sec-title { font-size: 0.98rem; font-weight: 800; color: var(--text); line-height: 1.35; word-break: break-word; }
+  .guide-sec-summary { font-size: 0.79rem; color: var(--muted); margin-top: 3px; line-height: 1.5; word-break: break-word; }
   .guide-diagram {
     border-radius: 13px; overflow: hidden; background: #0f172a; border: 1px solid var(--border);
     padding: 6px;
@@ -2775,19 +2851,19 @@ MOBILE_HTML = r"""<!doctype html>
   }
   .guide-step-card {
     background: var(--surface2); border: 1px solid var(--border); border-radius: 12px;
-    padding: 11px 12px; display: flex; flex-direction: column; gap: 5px;
+    padding: 11px 12px; display: flex; flex-direction: column; gap: 5px; word-break: break-word;
   }
   .guide-step-top { display: flex; align-items: center; gap: 8px; }
   .guide-step-num {
-    width: 22px; height: 22px; border-radius: 999px; flex: 0 0 auto;
+    min-width: 1.5rem; height: 1.5rem; padding: 0 0.25rem; border-radius: 999px; flex: 0 0 auto;
     background: linear-gradient(135deg, #3b82f6, #6366f1); color: #fff;
     font-size: 0.72rem; font-weight: 800; display: grid; place-items: center;
   }
-  .guide-step-title { font-size: 0.82rem; font-weight: 700; color: var(--text); line-height: 1.3; }
-  .guide-step-desc { font-size: 0.75rem; color: var(--text-soft); line-height: 1.55; white-space: pre-line; }
+  .guide-step-title { font-size: 0.82rem; font-weight: 700; color: var(--text); line-height: 1.3; word-break: break-word; }
+  .guide-step-desc { font-size: 0.75rem; color: var(--text-soft); line-height: 1.55; white-space: pre-line; word-break: break-word; }
   .guide-tip {
     background: rgba(16,185,129,0.12); border: 1px solid rgba(16,185,129,0.38);
-    border-radius: 11px; padding: 9px 12px; font-size: 0.76rem; color: #a7f3d0; line-height: 1.48;
+    border-radius: 11px; padding: 9px 12px; font-size: 0.76rem; color: #a7f3d0; line-height: 1.48; word-break: break-word;
   }
   body.theme-light .guide-tip { color: #065f46; background: rgba(16,185,129,0.10); }
   body.theme-light .guide-sec-badge { color: #1d4ed8; }
@@ -2876,10 +2952,15 @@ MOBILE_HTML = r"""<!doctype html>
     <span class="pill-badge" id="runStatePill">Ready</span>
   </div>
   <div class="topbar-row2">
-    <button class="btn btn-soft" style="padding:7px 11px;font-size:0.78rem;border-radius:10px;white-space:nowrap;" onclick="toggleTheme()" id="btnThemeToggle" title="Toggle Dark/Light Theme">☀️ Light</button>
-    <button class="btn btn-soft" style="padding:7px 12px;font-size:0.76rem;border-radius:10px;white-space:nowrap;flex:1;" onclick="openInstallModal()" id="btnTopInstall">📲 Install / Update</button>
-    <button class="btn btn-soft" style="padding:7px 11px;font-size:0.76rem;border-radius:10px;white-space:nowrap;flex:0 0 auto;border-color:rgba(96,165,250,0.42);" onclick="toggleUserGuide()" id="btnTopGuide" title="Interactive Visual User Guide">📖 คู่มือ / Guide</button>
-    <select id="langSelect" onchange="setLanguage(this.value)" style="width:auto;background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:7px 10px;font-size:0.76rem;font-weight:600;outline:none;flex:0 0 auto;">
+    <button class="btn btn-soft" style="padding:0.42rem 0.65rem;font-size:0.78rem;border-radius:10px;white-space:nowrap;" onclick="toggleTheme()" id="btnThemeToggle" title="Toggle Dark/Light Theme">☀️ Light</button>
+    <div class="font-zoom-group" id="fontZoomGroup" role="group" aria-label="Font Size">
+      <button type="button" class="font-zoom-btn" id="btnFontDec" onclick="stepFontScale(-1)" title="Decrease text size (A-)" aria-label="Decrease text size">A-</button>
+      <button type="button" class="font-zoom-val" id="btnFontReset" onclick="resetFontScale()" title="Tap to reset text size to 100%" aria-label="Reset text size to 100%">100%</button>
+      <button type="button" class="font-zoom-btn" id="btnFontInc" onclick="stepFontScale(1)" title="Increase text size (A+)" aria-label="Increase text size">A+</button>
+    </div>
+    <button class="btn btn-soft" style="padding:0.42rem 0.7rem;font-size:0.76rem;border-radius:10px;flex:1 1 auto;" onclick="openInstallModal()" id="btnTopInstall">📲 Install / Update</button>
+    <button class="btn btn-soft" style="padding:0.42rem 0.65rem;font-size:0.76rem;border-radius:10px;flex:0 0 auto;border-color:rgba(96,165,250,0.42);" onclick="toggleUserGuide()" id="btnTopGuide" title="Interactive Visual User Guide">📖 คู่มือ / Guide</button>
+    <select id="langSelect" onchange="setLanguage(this.value)" style="width:auto;background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:0.42rem 0.6rem;font-size:0.76rem;font-weight:600;outline:none;flex:0 0 auto;">
       <option value="en">🇺🇸 English</option>
       <option value="th">🇹🇭 ภาษาไทย</option>
       <option value="zh">🇨🇳 中文</option>
@@ -3432,7 +3513,12 @@ MOBILE_HTML = r"""<!doctype html>
         <div style="font-size:0.74rem;color:var(--muted);margin-top:2px;" id="guideModalSub">คู่มือแบบภาพประกอบครบทุกขั้นตอน • รองรับทุกภาษา • บันทึก PDF และค้นหาด้วย AI</div>
       </div>
       <div class="guide-head-actions">
-        <select id="guideLangSelect" onchange="setLanguage(this.value)" style="width:auto;background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:6px 9px;font-size:0.74rem;font-weight:600;outline:none;">
+        <div class="font-zoom-group" id="guideFontZoomGroup" role="group" aria-label="Font Size">
+          <button type="button" class="font-zoom-btn" id="btnGuideFontDec" onclick="stepFontScale(-1)" title="Decrease text size (A-)" aria-label="Decrease text size">A-</button>
+          <button type="button" class="font-zoom-val" id="btnGuideFontReset" onclick="resetFontScale()" title="Tap to reset text size to 100%" aria-label="Reset text size to 100%">100%</button>
+          <button type="button" class="font-zoom-btn" id="btnGuideFontInc" onclick="stepFontScale(1)" title="Increase text size (A+)" aria-label="Increase text size">A+</button>
+        </div>
+        <select id="guideLangSelect" onchange="setLanguage(this.value)" style="width:auto;background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:0.38rem 0.55rem;font-size:0.74rem;font-weight:600;outline:none;">
           <option value="en">🇺🇸 English</option>
           <option value="th">🇹🇭 ภาษาไทย</option>
           <option value="zh">🇨🇳 中文</option>
@@ -3891,6 +3977,7 @@ async function init() {
     checkFolderResume();
   });
   initTheme();
+  initFontScale();
   initLanguage();
   renderCatChips({});
   loadExternalDrives();
@@ -3951,6 +4038,107 @@ function applyTheme(theme) {
 function toggleTheme() {
   const isLight = document.body.classList.contains('theme-light');
   applyTheme(isLight ? 'dark' : 'light');
+}
+
+// ------------------------------------------------------------------
+// Accessibility Font Size / Zoom Controller (4 Levels, 8 Languages)
+// ------------------------------------------------------------------
+const FONT_SCALE_STORAGE_KEY = 'photoai_font_scale';
+const FONT_SCALE_LEVELS = [
+  { scale: 1.0,  pct: 100, key: 'font_lvl_100' },
+  { scale: 1.15, pct: 115, key: 'font_lvl_115' },
+  { scale: 1.3,  pct: 130, key: 'font_lvl_130' },
+  { scale: 1.5,  pct: 150, key: 'font_lvl_150' }
+];
+let currentFontScaleIdx = 0;
+
+function resolveFontScaleIdx(rawVal) {
+  const num = parseFloat(rawVal);
+  if (!isFinite(num)) return 0;
+  let bestIdx = 0;
+  let bestDiff = Infinity;
+  for (let i = 0; i < FONT_SCALE_LEVELS.length; i++) {
+    const diff = Math.abs(FONT_SCALE_LEVELS[i].scale - num);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      bestIdx = i;
+    }
+  }
+  return bestDiff <= 0.08 ? bestIdx : 0;
+}
+
+function initFontScale() {
+  let saved = '1';
+  try { saved = localStorage.getItem(FONT_SCALE_STORAGE_KEY) || '1'; } catch (_) {}
+  currentFontScaleIdx = resolveFontScaleIdx(saved);
+  applyFontScale(FONT_SCALE_LEVELS[currentFontScaleIdx].scale, true);
+}
+
+function refreshFontScaleUi() {
+  const lvl = FONT_SCALE_LEVELS[currentFontScaleIdx] || FONT_SCALE_LEVELS[0];
+  const isMin = currentFontScaleIdx <= 0;
+  const isMax = currentFontScaleIdx >= FONT_SCALE_LEVELS.length - 1;
+  const isZoomed = currentFontScaleIdx > 0;
+  const lvlName = tr(lvl.key);
+  const groupLabel = tr('font_group_label');
+  const decTitle = tr('font_dec_title');
+  const incTitle = tr('font_inc_title');
+  const resetTitle = `${lvl.pct}% (${lvlName}) — ${tr('font_reset_title')}`;
+
+  [
+    { grp: 'fontZoomGroup', dec: 'btnFontDec', val: 'btnFontReset', inc: 'btnFontInc' },
+    { grp: 'guideFontZoomGroup', dec: 'btnGuideFontDec', val: 'btnGuideFontReset', inc: 'btnGuideFontInc' }
+  ].forEach(ids => {
+    const g = document.getElementById(ids.grp);
+    if (g) {
+      g.classList.toggle('is-zoomed', isZoomed);
+      g.setAttribute('aria-label', groupLabel);
+    }
+    const bDec = document.getElementById(ids.dec);
+    if (bDec) {
+      bDec.disabled = isMin;
+      bDec.title = decTitle;
+      bDec.setAttribute('aria-label', decTitle);
+    }
+    const bVal = document.getElementById(ids.val);
+    if (bVal) {
+      bVal.textContent = `${lvl.pct}%`;
+      bVal.title = resetTitle;
+      bVal.setAttribute('aria-label', resetTitle);
+    }
+    const bInc = document.getElementById(ids.inc);
+    if (bInc) {
+      bInc.disabled = isMax;
+      bInc.title = incTitle;
+      bInc.setAttribute('aria-label', incTitle);
+    }
+  });
+}
+
+function applyFontScale(scaleVal, silent) {
+  currentFontScaleIdx = resolveFontScaleIdx(scaleVal);
+  const lvl = FONT_SCALE_LEVELS[currentFontScaleIdx];
+  document.documentElement.style.setProperty('--font-scale', String(lvl.scale));
+  document.documentElement.dataset.fontScale = String(lvl.pct);
+  try { localStorage.setItem(FONT_SCALE_STORAGE_KEY, String(lvl.scale)); } catch (_) {}
+  refreshFontScaleUi();
+  if (!silent) {
+    toast(`${tr('font_toast_prefix')}: ${lvl.pct}% (${tr(lvl.key)})`);
+  }
+}
+
+function stepFontScale(delta) {
+  const nextIdx = Math.max(0, Math.min(FONT_SCALE_LEVELS.length - 1, currentFontScaleIdx + (delta || 0)));
+  if (nextIdx === currentFontScaleIdx) {
+    const lvl = FONT_SCALE_LEVELS[currentFontScaleIdx];
+    toast(`${tr('font_toast_prefix')}: ${lvl.pct}% (${tr(lvl.key)})`);
+    return;
+  }
+  applyFontScale(FONT_SCALE_LEVELS[nextIdx].scale, false);
+}
+
+function resetFontScale() {
+  applyFontScale(FONT_SCALE_LEVELS[0].scale, false);
 }
 
 function onBlurRangeChange(val) {
@@ -4314,7 +4502,9 @@ const UI_I18N = {
     upd_later: 'Later', upd_settings: '⚙ Settings', upd_now_btn: '⬇ Update Now',
     zoom_close: '✕ Close', zoom_select: 'Select', zoom_save: '⬇ Save',
     br_title: '📂 Select Photo Folder', br_this_pc: '💻 This PC (All Drives)', br_up: '⬆ Up One Level', br_win_dlg: '🖥 Windows Dialog', br_cancel: 'Cancel', br_use: '✓ Use This Folder',
-    geo_switch_btn: 'Switch to English'
+    geo_switch_btn: 'Switch to English',
+    font_group_label: 'Font Size', font_dec_title: 'Decrease text size (A-)', font_inc_title: 'Increase text size (A+)', font_reset_title: 'Tap to reset text size to 100%',
+    font_lvl_100: 'Normal', font_lvl_115: 'Large', font_lvl_130: 'Extra Large', font_lvl_150: 'Maximum', font_toast_prefix: '🔤 Text size'
   },
   th: {
     theme_light: '☀️ สว่าง', theme_dark: '🌙 มืด', quit_btn: 'ปิด',
@@ -4358,7 +4548,9 @@ const UI_I18N = {
     upd_later: 'ไว้ทีหลัง', upd_settings: '⚙ ตั้งค่า', upd_now_btn: '⬇ อัปเดตเลย',
     zoom_close: '✕ ปิด', zoom_select: 'ติ๊กเลือก', zoom_save: '⬇ บันทึก',
     br_title: '📂 เลือกโฟลเดอร์รูปภาพ', br_this_pc: '💻 This PC (ทุกไดรฟ์)', br_up: '⬆ ขึ้นไป 1 ชั้น', br_win_dlg: '🖥 หน้าต่าง Windows', br_cancel: 'ยกเลิก', br_use: '✓ ใช้โฟลเดอร์นี้',
-    geo_switch_btn: '✓ เปลี่ยนเป็นภาษาไทย'
+    geo_switch_btn: '✓ เปลี่ยนเป็นภาษาไทย',
+    font_group_label: 'ขนาดตัวอักษร', font_dec_title: 'ลดขนาดตัวอักษร (A-)', font_inc_title: 'ขยายขนาดตัวอักษร (A+)', font_reset_title: 'แตะเพื่อรีเซ็ตขนาดตัวอักษรกลับ 100%',
+    font_lvl_100: 'ปกติ', font_lvl_115: 'ใหญ่', font_lvl_130: 'ใหญ่มาก', font_lvl_150: 'ใหญ่พิเศษ', font_toast_prefix: '🔤 ขนาดตัวอักษร'
   },
   zh: {
     theme_light: '☀️ 浅色', theme_dark: '🌙 深色', quit_btn: '退出',
@@ -4396,7 +4588,9 @@ const UI_I18N = {
     upd_later: '稍后', upd_settings: '⚙ 设置', upd_now_btn: '⬇ 立即更新',
     zoom_close: '✕ 关闭', zoom_select: '勾选', zoom_save: '⬇ 保存',
     br_title: '📂 选择照片文件夹', br_this_pc: '💻 此电脑 (所有磁盘)', br_up: '⬆ 上一级', br_win_dlg: '🖥 Windows 对话框', br_cancel: '取消', br_use: '✓ 使用此文件夹',
-    geo_switch_btn: '✓ 切换为简体中文'
+    geo_switch_btn: '✓ 切换为简体中文',
+    font_group_label: '字体大小', font_dec_title: '缩小字体 (A-)', font_inc_title: '放大字体 (A+)', font_reset_title: '点击重置字体为 100%',
+    font_lvl_100: '标准', font_lvl_115: '大', font_lvl_130: '特大', font_lvl_150: '超大', font_toast_prefix: '🔤 字体大小'
   },
   ja: {
     theme_light: '☀️ ライト', theme_dark: '🌙 ダーク', quit_btn: '終了',
@@ -4433,7 +4627,9 @@ const UI_I18N = {
     upd_later: '後で', upd_settings: '⚙ 設定', upd_now_btn: '⬇ 今すぐ更新',
     zoom_close: '✕ 閉じる', zoom_select: '選択', zoom_save: '⬇ 保存',
     br_title: '📂 写真フォルダを選択', br_this_pc: '💻 PC (すべてのドライブ)', br_up: '⬆ 上の階層へ', br_win_dlg: '🖥 Windows 選択画面', br_cancel: 'キャンセル', br_use: '✓ このフォルダを使用',
-    geo_switch_btn: '✓ 日本語に切り替え'
+    geo_switch_btn: '✓ 日本語に切り替え',
+    font_group_label: '文字サイズ', font_dec_title: '文字を小さくする (A-)', font_inc_title: '文字を大きくする (A+)', font_reset_title: 'タップで 100% にリセット',
+    font_lvl_100: '標準', font_lvl_115: '大', font_lvl_130: '特大', font_lvl_150: '最大', font_toast_prefix: '🔤 文字サイズ'
   },
   ko: {
     theme_light: '☀️ 라이트', theme_dark: '🌙 다크', quit_btn: '종료',
@@ -4470,7 +4666,9 @@ const UI_I18N = {
     upd_later: '나중에', upd_settings: '⚙ 설정', upd_now_btn: '⬇ 지금 업데이트',
     zoom_close: '✕ 닫기', zoom_select: '선택', zoom_save: '⬇ 저장',
     br_title: '📂 사진 폴더 선택', br_this_pc: '💻 내 PC (모든 드라이브)', br_up: '⬆ 상위 폴더', br_win_dlg: '🖥 Windows 창', br_cancel: '취소', br_use: '✓ 이 폴더 사용',
-    geo_switch_btn: '✓ 한국어로 변경'
+    geo_switch_btn: '✓ 한국어로 변경',
+    font_group_label: '글자 크기', font_dec_title: '글자 축소 (A-)', font_inc_title: '글자 확대 (A+)', font_reset_title: '탭하여 100%로 초기화',
+    font_lvl_100: '보통', font_lvl_115: '크게', font_lvl_130: '아주 크게', font_lvl_150: '최대', font_toast_prefix: '🔤 글자 크기'
   },
   es: {
     theme_light: '☀️ Claro', theme_dark: '🌙 Oscuro', quit_btn: 'Salir',
@@ -4507,7 +4705,9 @@ const UI_I18N = {
     upd_later: 'Más tarde', upd_settings: '⚙ Ajustes', upd_now_btn: '⬇ Actualizar',
     zoom_close: '✕ Cerrar', zoom_select: 'Seleccionar', zoom_save: '⬇ Guardar',
     br_title: '📂 Seleccionar carpeta', br_this_pc: '💻 Este equipo', br_up: '⬆ Subir nivel', br_win_dlg: '🖥 Diálogo Windows', br_cancel: 'Cancelar', br_use: '✓ Usar esta carpeta',
-    geo_switch_btn: '✓ Cambiar a Español'
+    geo_switch_btn: '✓ Cambiar a Español',
+    font_group_label: 'Tamaño de texto', font_dec_title: 'Reducir texto (A-)', font_inc_title: 'Aumentar texto (A+)', font_reset_title: 'Toca para restablecer al 100%',
+    font_lvl_100: 'Normal', font_lvl_115: 'Grande', font_lvl_130: 'Muy grande', font_lvl_150: 'Extra grande', font_toast_prefix: '🔤 Tamaño de texto'
   },
   fr: {
     theme_light: '☀️ Clair', theme_dark: '🌙 Sombre', quit_btn: 'Quitter',
@@ -4544,7 +4744,9 @@ const UI_I18N = {
     upd_later: 'Plus tard', upd_settings: '⚙ Réglages', upd_now_btn: '⬇ Mettre à jour',
     zoom_close: '✕ Fermer', zoom_select: 'Sélectionner', zoom_save: '⬇ Enregistrer',
     br_title: '📂 Choisir un dossier', br_this_pc: '💻 Ce PC (Disques)', br_up: '⬆ Niveau parent', br_win_dlg: '🖥 Fenêtre Windows', br_cancel: 'Annuler', br_use: '✓ Utiliser ce dossier',
-    geo_switch_btn: '✓ Passer en Français'
+    geo_switch_btn: '✓ Passer en Français',
+    font_group_label: 'Taille du texte', font_dec_title: 'Réduire le texte (A-)', font_inc_title: 'Agrandir le texte (A+)', font_reset_title: 'Appuyez pour réinitialiser à 100 %',
+    font_lvl_100: 'Normal', font_lvl_115: 'Grand', font_lvl_130: 'Très grand', font_lvl_150: 'Extra grand', font_toast_prefix: '🔤 Taille du texte'
   },
   de: {
     theme_light: '☀️ Hell', theme_dark: '🌙 Dunkel', quit_btn: 'Beenden',
@@ -4581,7 +4783,9 @@ const UI_I18N = {
     upd_later: 'Später', upd_settings: '⚙ Einstellungen', upd_now_btn: '⬇ Jetzt aktualisieren',
     zoom_close: '✕ Schließen', zoom_select: 'Auswählen', zoom_save: '⬇ Speichern',
     br_title: '📂 Foto-Ordner wählen', br_this_pc: '💻 Dieser PC (Laufwerke)', br_up: '⬆ Eine Ebene hoch', br_win_dlg: '🖥 Windows-Dialog', br_cancel: 'Abbrechen', br_use: '✓ Diesen Ordner nutzen',
-    geo_switch_btn: '✓ Auf Deutsch umstellen'
+    geo_switch_btn: '✓ Auf Deutsch umstellen',
+    font_group_label: 'Schriftgröße', font_dec_title: 'Text verkleinern (A-)', font_inc_title: 'Text vergrößern (A+)', font_reset_title: 'Tippen zum Zurücksetzen auf 100 %',
+    font_lvl_100: 'Normal', font_lvl_115: 'Groß', font_lvl_130: 'Sehr groß', font_lvl_150: 'Extra groß', font_toast_prefix: '🔤 Schriftgröße'
   }
 };
 
@@ -4654,10 +4858,11 @@ function setLanguage(lang, silent) {
   document.getElementById('btnRescan').textContent = t.btn_rescan;
   document.getElementById('btnClearCache').textContent = t.btn_clear;
 
-  // Refresh dynamic UI labels (theme button, mode hint, run state pill, gallery chips)
+  // Refresh dynamic UI labels (theme button, font zoom controls, mode hint, run state pill, gallery chips)
   const isLight = document.body.classList.contains('theme-light');
   const themeBtn = document.getElementById('btnThemeToggle');
   if (themeBtn) themeBtn.textContent = isLight ? tr('theme_dark') : tr('theme_light');
+  refreshFontScaleUi();
   setMode(currentMode);
   const pill = document.getElementById('runStatePill');
   if (pill) {

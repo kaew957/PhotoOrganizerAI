@@ -1265,6 +1265,53 @@ class TestMobileWebApp(unittest.TestCase):
                 self.assertIn("PermissionError", res_perm["message"])
                 self.assertIn("Operation not permitted", res_perm["message"])
 
+    def test_accessibility_font_size_zoom_controls_and_css_scaling(self) -> None:
+        html = self._get("/").decode("utf-8")
+
+        # 1. CSS root font-size scaling & anti-overflow wrapping rules
+        self.assertIn("--font-scale: 1;", html)
+        self.assertIn("font-size: calc(16px * var(--font-scale, 1));", html)
+        self.assertIn("flex-wrap: wrap;", html)
+        self.assertIn("word-break: break-word;", html)
+
+        # 2. Topbar A- / 100% / A+ controls & Guide Modal synced controls
+        self.assertIn('id="fontZoomGroup"', html)
+        self.assertIn('id="btnFontDec"', html)
+        self.assertIn('id="btnFontReset"', html)
+        self.assertIn('id="btnFontInc"', html)
+        self.assertIn('>A-</button>', html)
+        self.assertIn('>100%</button>', html)
+        self.assertIn('>A+</button>', html)
+        self.assertIn('onclick="stepFontScale(-1)"', html)
+        self.assertIn('onclick="resetFontScale()"', html)
+        self.assertIn('onclick="stepFontScale(1)"', html)
+        self.assertIn('id="guideFontZoomGroup"', html)
+        self.assertIn('id="btnGuideFontDec"', html)
+        self.assertIn('id="btnGuideFontReset"', html)
+        self.assertIn('id="btnGuideFontInc"', html)
+
+        # 3. 4 zoom levels + localStorage persistence key
+        self.assertIn("photoai_font_scale", html)
+        self.assertIn("{ scale: 1.0,  pct: 100, key: 'font_lvl_100' }", html)
+        self.assertIn("{ scale: 1.15, pct: 115, key: 'font_lvl_115' }", html)
+        self.assertIn("{ scale: 1.3,  pct: 130, key: 'font_lvl_130' }", html)
+        self.assertIn("{ scale: 1.5,  pct: 150, key: 'font_lvl_150' }", html)
+
+        # 4. All 8 languages carry font size translations (en, th, zh, ja, ko, es, fr, de)
+        for sample_label in (
+            "font_group_label: 'Font Size'",
+            "font_group_label: 'ขนาดตัวอักษร'",
+            "font_group_label: '字体大小'",
+            "font_group_label: '文字サイズ'",
+            "font_group_label: '글자 크기'",
+            "font_group_label: 'Tamaño de texto'",
+            "font_group_label: 'Taille du texte'",
+            "font_group_label: 'Schriftgröße'",
+        ):
+            self.assertIn(sample_label, html)
+        self.assertEqual(html.count("font_lvl_150:"), 8)
+        self.assertEqual(html.count("font_reset_title:"), 8)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
