@@ -1,31 +1,135 @@
 #!/data/user/0/com.agy/files/usr/bin/bash
 set -euo pipefail
 
-export PATH="/data/user/0/com.agy/files/usr/bin:$PATH"
-export HOME="/data/user/0/com.agy/files"
-export JAVA_HOME="/data/user/0/com.agy/files/usr/lib/jvm/java-17-openjdk"
-export PATH="$JAVA_HOME/bin:$PATH"
+# Configure environment for Antigravity Android / Termux / Linux
+if [ -d "/data/user/0/com.agy/files/usr/bin" ]; then
+  export PATH="/data/user/0/com.agy/files/usr/bin:$PATH"
+  export HOME="${HOME:-/data/user/0/com.agy/files}"
+fi
+if [ -z "${JAVA_HOME:-}" ] && [ -d "/data/user/0/com.agy/files/usr/lib/jvm/java-17-openjdk" ]; then
+  export JAVA_HOME="/data/user/0/com.agy/files/usr/lib/jvm/java-17-openjdk"
+fi
+if [ -n "${JAVA_HOME:-}" ] && [ -d "$JAVA_HOME/bin" ]; then
+  export PATH="$JAVA_HOME/bin:$PATH"
+fi
+export GIT_CONFIG_NOSYSTEM=1
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-ANDROID_JAR="/data/user/0/com.agy/files/.android-sdk/android-34.jar"
-KEYSTORE="${PHOTOAI_KEYSTORE:-/data/user/0/com.agy/files/.ssh/photoai-android.jks}"
-KEY_ALIAS="${PHOTOAI_KEY_ALIAS:-photoai}"
-KEY_PASS_FILE="/data/user/0/com.agy/files/.ssh/photoai-android.pass"
-if [ -n "${PHOTOAI_KEYSTORE_PASS:-}" ]; then
-  KEY_PASS="$PHOTOAI_KEYSTORE_PASS"
-elif [ -f "$KEY_PASS_FILE" ]; then
-  KEY_PASS="$(cat "$KEY_PASS_FILE")"
+MANIFEST_PATH="$SCRIPT_DIR/AndroidManifest.xml"
+
+# Resolve android.jar
+if [ -n "${ANDROID_JAR:-}" ] && [ -f "$ANDROID_JAR" ]; then
+  :
+elif [ -f "/data/user/0/com.agy/files/.android-sdk/android-34.jar" ]; then
+  ANDROID_JAR="/data/user/0/com.agy/files/.android-sdk/android-34.jar"
 else
-  KEY_PASS="change-me-local-dev-pass"
+  SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+  ANDROID_JAR=""
+  if [ -n "$SDK_ROOT" ] && [ -d "$SDK_ROOT/platforms" ]; then
+    if [ -f "$SDK_ROOT/platforms/android-34/android.jar" ]; then
+      ANDROID_JAR="$SDK_ROOT/platforms/android-34/android.jar"
+    else
+      ANDROID_JAR="$(find "$SDK_ROOT/platforms" -maxdepth 2 -name "android.jar" | sort -V | tail -n 1 || true)"
+    fi
+  fi
 fi
 
-BUILD_DIR="/data/user/0/com.agy/files/.gemini/antigravity-app/scratch/photoai-apk-build"
+if [ -z "${ANDROID_JAR:-}" ] || [ ! -f "$ANDROID_JAR" ]; then
+  echo "ERROR: android.jar not found. Set ANDROID_JAR or ANDROID_SDK_ROOT." >&2
+  exit 1
+fi
+
+# Unified shared project keystore (identical across Android/Linux and Windows builds)
+KEYSTORE_DIR="$SCRIPT_DIR/keystore"
+KEYSTORE="$KEYSTORE_DIR/photoorganizer_dev.jks"
+KEY_ALIAS="photoorganizer_dev"
+STORE_PASS="PhotoOrganizerDev2026"
+KEY_PASS="PhotoOrganizerDev2026"
+KEY_DNAME="CN=PhotoOrganizerAI, OU=Mobile, O=kaew957, L=Bangkok, S=Bangkok, C=TH"
+
+if [ -d "/data/user/0/com.agy/files/.gemini/antigravity-app/scratch" ]; then
+  BUILD_DIR="/data/user/0/com.agy/files/.gemini/antigravity-app/scratch/photoai-apk-build"
+else
+  BUILD_DIR="${TMPDIR:-/tmp}/photoai-apk-build"
+fi
 DIST_DIR="$SCRIPT_DIR/dist"
 DOWNLOAD_APK="/storage/emulated/0/Download/PhotoOrganizerAI.apk"
 
 rm -rf "$BUILD_DIR"
-mkdir -p "$BUILD_DIR/compiled_res" "$BUILD_DIR/gen" "$BUILD_DIR/classes" "$BUILD_DIR/dex" "$SCRIPT_DIR/assets" "$DIST_DIR"
+mkdir -p "$BUILD_DIR/compiled_res" "$BUILD_DIR/gen" "$BUILD_DIR/classes" "$BUILD_DIR/dex" "$SCRIPT_DIR/assets" "$DIST_DIR" "$KEYSTORE_DIR"
+
+echo "=== 0. Compute auto-increment versionCode & sync AndroidManifest.xml ==="
+git config --global --add safe.directory "$PROJECT_ROOT" >/dev/null 2>&1 || true
+GIT_COMMIT_COUNT="$(git -C "$PROJECT_ROOT" rev-list --count HEAD 2>/dev/null || echo 0)"
+if ! [[ "$GIT_COMMIT_COUNT" =~ ^[0-9]+$ ]]; then
+  GIT_COMMIT_COUNT=0
+fi
+
+VERSION_INFO="$(python3 - "$PROJECT_ROOT" "$MANIFEST_PATH" "$GIT_COMMIT_COUNT" "${PHOTOAI_VERSION_CODE:-}" << 'EOF'
+import re, sys
+from pathlib import Path
+
+project_root = Path(sys.argv[1])
+manifest_path = Path(sys.argv[2])
+git_count = int(sys.argv[3] or 0)
+override_code = sys.argv[4].strip()
+
+manifest_xml = manifest_path.read_text(encoding="utf-8")
+m_code = re.search(r'android:versionCode="(\d+)"', manifest_xml)
+m_name = re.search(r'android:versionName="([^"]+)"', manifest_xml)
+cur_code = int(m_code.group(1)) if m_code else 1
+cur_name = m_name.group(1) if m_name else "1.8.0"
+
+# Determine base semantic version (MAJOR.MINOR.PATCH) from config.py or manifest
+base_ver = ""
+cfg_path = project_root / "config.py"
+if cfg_path.is_file():
+    cfg_text = cfg_path.read_text(encoding="utf-8")
+    m_cfg = re.search(r'APP_VERSION_NAME\s*=\s*["\']([^"\']+)["\']', cfg_text)
+    if m_cfg:
+        base_ver = m_cfg.group(1).strip()
+
+if not base_ver:
+    base_ver = cur_name
+
+parts = re.findall(r'\d+', base_ver)
+while len(parts) < 3:
+    parts.append("0")
+base_semver = ".".join(parts[:3])
+
+if override_code.isdigit() and int(override_code) > 0:
+    new_code = int(override_code)
+elif git_count > 0:
+    new_code = max(git_count, cur_code)
+else:
+    new_code = cur_code + 1
+
+new_name = f"{base_semver}.{new_code}"
+
+updated_xml = re.sub(
+    r'android:versionCode="\d+"',
+    f'android:versionCode="{new_code}"',
+    manifest_xml,
+    count=1,
+)
+updated_xml = re.sub(
+    r'android:versionName="[^"]+"',
+    f'android:versionName="{new_name}"',
+    updated_xml,
+    count=1,
+)
+
+if updated_xml != manifest_xml:
+    manifest_path.write_text(updated_xml, encoding="utf-8")
+
+print(f"{new_code}|{new_name}")
+EOF
+)"
+
+VERSION_CODE="${VERSION_INFO%%|*}"
+VERSION_NAME="${VERSION_INFO#*|}"
+echo "Resolved versionCode=$VERSION_CODE (git commits=$GIT_COMMIT_COUNT), versionName=$VERSION_NAME"
 
 echo "=== 1. Sync latest mobile HTML into assets/index.html ==="
 python3 - "$PROJECT_ROOT" "$SCRIPT_DIR/assets/index.html" << 'EOF'
@@ -41,7 +145,9 @@ aapt2 compile --dir "$SCRIPT_DIR/res" -o "$BUILD_DIR/compiled_res/res.zip"
 aapt2 link \
   -o "$BUILD_DIR/unsigned.apk" \
   -I "$ANDROID_JAR" \
-  --manifest "$SCRIPT_DIR/AndroidManifest.xml" \
+  --manifest "$MANIFEST_PATH" \
+  --version-code "$VERSION_CODE" \
+  --version-name "$VERSION_NAME" \
   -A "$SCRIPT_DIR/assets" \
   --java "$BUILD_DIR/gen" \
   --auto-add-overlay \
@@ -87,22 +193,25 @@ EOF
 
 zipalign -f -p 4 "$BUILD_DIR/unaligned.apk" "$BUILD_DIR/aligned.apk"
 
-echo "=== 6. Generate keystore (if needed) & sign APK ==="
+echo "=== 6. Ensure shared keystore (create ONLY if missing) & sign APK ==="
 if [ ! -f "$KEYSTORE" ]; then
+  echo "Keystore not found. Generating shared keystore at: $KEYSTORE"
   keytool -genkeypair -v \
+    -storetype PKCS12 \
     -keystore "$KEYSTORE" \
-    -storepass "$KEY_PASS" \
+    -storepass "$STORE_PASS" \
     -keypass "$KEY_PASS" \
     -alias "$KEY_ALIAS" \
     -keyalg RSA -keysize 2048 -validity 10000 \
-    -dname "CN=PhotoOrganizerAI, OU=Mobile, O=kaew957, L=Bangkok, S=Bangkok, C=TH"
-  chmod 600 "$KEYSTORE"
+    -dname "$KEY_DNAME"
+else
+  echo "Using existing shared keystore: $KEYSTORE (not regenerating)"
 fi
 
 apksigner sign \
   --ks "$KEYSTORE" \
   --ks-key-alias "$KEY_ALIAS" \
-  --ks-pass "pass:$KEY_PASS" \
+  --ks-pass "pass:$STORE_PASS" \
   --key-pass "pass:$KEY_PASS" \
   --min-sdk-version 23 \
   --v1-signing-enabled true \
@@ -112,11 +221,15 @@ apksigner sign \
   "$BUILD_DIR/aligned.apk"
 
 echo "=== 7. Verify signed APK ==="
-apksigner verify --verbose "$DIST_DIR/PhotoOrganizerAI.apk"
-cp "$DIST_DIR/PhotoOrganizerAI.apk" "$DOWNLOAD_APK"
+apksigner verify --verbose --print-certs "$DIST_DIR/PhotoOrganizerAI.apk"
+
+if [ -d "$(dirname "$DOWNLOAD_APK")" ] && [ -w "$(dirname "$DOWNLOAD_APK")" ]; then
+  cp "$DIST_DIR/PhotoOrganizerAI.apk" "$DOWNLOAD_APK"
+  echo "Copied APK to $DOWNLOAD_APK"
+fi
 
 echo "=== 8. Generate update.json manifest with SHA-256 ==="
-python3 - "$SCRIPT_DIR/AndroidManifest.xml" "$DIST_DIR/PhotoOrganizerAI.apk" "$PROJECT_ROOT/update.json" << 'EOF'
+python3 - "$MANIFEST_PATH" "$DIST_DIR/PhotoOrganizerAI.apk" "$PROJECT_ROOT/update.json" << 'EOF'
 import hashlib, json, re, sys, datetime
 from pathlib import Path
 
@@ -151,4 +264,7 @@ out_json.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encodi
 print("Wrote update.json:", doc["versionName"], "code=", doc["versionCode"], "sha256=", sha[:16] + "...")
 EOF
 
-ls -lh "$DIST_DIR/PhotoOrganizerAI.apk" "$DOWNLOAD_APK" "$PROJECT_ROOT/update.json"
+ls -lh "$DIST_DIR/PhotoOrganizerAI.apk" "$PROJECT_ROOT/update.json" "$KEYSTORE"
+if [ -f "$DOWNLOAD_APK" ]; then
+  ls -lh "$DOWNLOAD_APK"
+fi

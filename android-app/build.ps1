@@ -1,0 +1,411 @@
+# Build & sign PhotoOrganizerAI Android APK on Windows
+# Uses the SAME unified project keystore and auto-incrementing versionCode as build_apk.sh
+$ErrorActionPreference = "Stop"
+
+$ScriptDir = $PSScriptRoot
+$ProjectRoot = Split-Path -Parent $ScriptDir
+$ManifestPath = Join-Path $ScriptDir "AndroidManifest.xml"
+$DistDir = Join-Path $ScriptDir "dist"
+$AssetsDir = Join-Path $ScriptDir "assets"
+
+# Unified shared project keystore (MUST match android-app/build_apk.sh)
+$KeystoreDir = Join-Path $ScriptDir "keystore"
+$KeystorePath = Join-Path $KeystoreDir "photoorganizer_dev.jks"
+$KeyAlias = "photoorganizer_dev"
+$StorePass = "PhotoOrganizerDev2026"
+$KeyPass = "PhotoOrganizerDev2026"
+$KeyDname = "CN=PhotoOrganizerAI, OU=Mobile, O=kaew957, L=Bangkok, S=Bangkok, C=TH"
+
+function Find-Tool {
+    param(
+        [string[]]$CandidatePaths,
+        [string]$CommandName
+    )
+    foreach ($p in $CandidatePaths) {
+        if ($p -and (Test-Path $p)) {
+            return (Resolve-Path $p).Path
+        }
+    }
+    $cmd = Get-Command $CommandName -ErrorAction SilentlyContinue
+    if ($cmd) {
+        return $cmd.Source
+    }
+    return $null
+}
+
+function Invoke-Native {
+    param(
+        [string]$FilePath,
+        [string[]]$Arguments,
+        [string]$StepName
+    )
+    $prevPref = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        & $FilePath @Arguments
+        $code = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prevPref
+    }
+    if ($code -ne 0) {
+        throw "$StepName failed with exit code $code"
+    }
+}
+
+# 1. Locate Python
+$PythonExe = Find-Tool -CandidatePaths @(
+    (Join-Path $ProjectRoot "venv\Scripts\python.exe"),
+    (Join-Path $ProjectRoot ".venv\Scripts\python.exe")
+) -CommandName "python"
+if (-not $PythonExe) {
+    $PythonExe = Find-Tool -CandidatePaths @() -CommandName "python3"
+}
+if (-not $PythonExe) {
+    throw "Python not found. Please install Python 3 or activate the project virtualenv."
+}
+
+# 2. Locate JDK (javac & keytool)
+$JavaBinCandidates = @()
+if ($env:JAVA_HOME) {
+    $JavaBinCandidates += (Join-Path $env:JAVA_HOME "bin")
+}
+$JavaSearchRoots = @(
+    "C:\Program Files\Android\Android Studio\jbr\bin",
+    "C:\Program Files\Eclipse Adoptium",
+    "C:\Program Files\Java",
+    "C:\Program Files\Microsoft"
+)
+foreach ($root in $JavaSearchRoots) {
+    if (Test-Path $root) {
+        if (Test-Path (Join-Path $root "javac.exe")) {
+            $JavaBinCandidates += $root
+        } else {
+            Get-ChildItem -Path $root -Directory -ErrorAction SilentlyContinue |
+                Sort-Object Name -Descending |
+                ForEach-Object {
+                    $b = Join-Path $_.FullName "bin"
+                    if (Test-Path (Join-Path $b "javac.exe")) {
+                        $JavaBinCandidates += $b
+                    }
+                }
+        }
+    }
+}
+
+$JavacExe = Find-Tool -CandidatePaths ($JavaBinCandidates | ForEach-Object { Join-Path $_ "javac.exe" }) -CommandName "javac"
+$KeytoolExe = Find-Tool -CandidatePaths ($JavaBinCandidates | ForEach-Object { Join-Path $_ "keytool.exe" }) -CommandName "keytool"
+if (-not $JavacExe) { throw "javac.exe not found. Please install JDK 11/17+ and set JAVA_HOME." }
+if (-not $KeytoolExe) { throw "keytool.exe not found. Please install JDK 11/17+ and set JAVA_HOME." }
+
+# Ensure JAVA_HOME and PATH include the discovered JDK so d8.bat & apksigner.bat find java.exe
+$JdkBinDir = Split-Path -Parent $JavacExe
+if (-not $env:JAVA_HOME) {
+    $env:JAVA_HOME = Split-Path -Parent $JdkBinDir
+}
+if ($env:PATH -notlike "*$JdkBinDir*") {
+    $env:PATH = "$JdkBinDir;$env:PATH"
+}
+
+# 3. Locate Android SDK (build-tools & android.jar)
+$SdkCandidates = @(
+    $env:ANDROID_SDK_ROOT,
+    $env:ANDROID_HOME,
+    (Join-Path $env:LOCALAPPDATA "Android\Sdk"),
+    "C:\Android\Sdk"
+) | Where-Object { $_ -and (Test-Path $_) }
+
+$SdkRoot = $SdkCandidates | Select-Object -First 1
+if (-not $SdkRoot) {
+    throw "Android SDK not found. Install Android SDK build-tools & platform-34, or set ANDROID_SDK_ROOT / ANDROID_HOME."
+}
+
+$BuildToolsDir = $null
+$BuildToolsParent = Join-Path $SdkRoot "build-tools"
+if (Test-Path $BuildToolsParent) {
+    $BuildToolsDir = Get-ChildItem -Path $BuildToolsParent -Directory |
+        Sort-Object {
+            try { [version]($_.Name -replace '[^0-9\.].*$', '') } catch { [version]"0.0.0" }
+        } -Descending |
+        Where-Object {
+            (Test-Path (Join-Path $_.FullName "aapt2.exe")) -and
+            (Test-Path (Join-Path $_.FullName "apksigner.bat"))
+        } |
+        Select-Object -First 1 -ExpandProperty FullName
+}
+if (-not $BuildToolsDir) {
+    throw "Android SDK build-tools (with aapt2.exe and apksigner.bat) not found under $BuildToolsParent"
+}
+
+$Aapt2Exe = Join-Path $BuildToolsDir "aapt2.exe"
+$D8Bat = Join-Path $BuildToolsDir "d8.bat"
+$ZipalignExe = Join-Path $BuildToolsDir "zipalign.exe"
+$ApksignerBat = Join-Path $BuildToolsDir "apksigner.bat"
+
+$AndroidJar = $env:ANDROID_JAR
+if (-not ($AndroidJar -and (Test-Path $AndroidJar))) {
+    $PreferredJar = Join-Path $SdkRoot "platforms\android-34\android.jar"
+    if (Test-Path $PreferredJar) {
+        $AndroidJar = $PreferredJar
+    } else {
+        $PlatformsParent = Join-Path $SdkRoot "platforms"
+        if (Test-Path $PlatformsParent) {
+            $AndroidJar = Get-ChildItem -Path $PlatformsParent -Directory |
+                Sort-Object {
+                    if ($_.Name -match '(\d+)') { [int]$Matches[1] } else { 0 }
+                } -Descending |
+                ForEach-Object { Join-Path $_.FullName "android.jar" } |
+                Where-Object { Test-Path $_ } |
+                Select-Object -First 1
+        }
+    }
+}
+if (-not ($AndroidJar -and (Test-Path $AndroidJar))) {
+    throw "android.jar not found under $SdkRoot\platforms. Please install Android SDK Platform 34."
+}
+
+Write-Host "Using Android SDK: $SdkRoot" -ForegroundColor DarkGray
+Write-Host "Using Build-Tools: $BuildToolsDir" -ForegroundColor DarkGray
+Write-Host "Using android.jar: $AndroidJar" -ForegroundColor DarkGray
+
+$BuildDir = Join-Path $env:TEMP "photoai-apk-build"
+if (Test-Path $BuildDir) {
+    Remove-Item -Recurse -Force $BuildDir
+}
+New-Item -ItemType Directory -Force -Path `
+    (Join-Path $BuildDir "compiled_res"),
+    (Join-Path $BuildDir "gen"),
+    (Join-Path $BuildDir "classes"),
+    (Join-Path $BuildDir "dex"),
+    $AssetsDir,
+    $DistDir,
+    $KeystoreDir | Out-Null
+
+Write-Host "=== 0. Compute auto-increment versionCode & sync AndroidManifest.xml ===" -ForegroundColor Cyan
+$GitCommitCount = 0
+try {
+    $prevPref = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    $rawCount = (& git -C $ProjectRoot rev-list --count HEAD 2>$null | Out-String).Trim()
+    $ErrorActionPreference = $prevPref
+    if ($rawCount -match '^\d+$') {
+        $GitCommitCount = [int]$rawCount
+    }
+} catch {
+    $GitCommitCount = 0
+}
+
+$VersionScript = @'
+import re, sys
+from pathlib import Path
+
+project_root = Path(sys.argv[1])
+manifest_path = Path(sys.argv[2])
+git_count = int(sys.argv[3] or 0)
+override_code = sys.argv[4].strip()
+
+manifest_xml = manifest_path.read_text(encoding="utf-8")
+m_code = re.search(r'android:versionCode="(\d+)"', manifest_xml)
+m_name = re.search(r'android:versionName="([^"]+)"', manifest_xml)
+cur_code = int(m_code.group(1)) if m_code else 1
+cur_name = m_name.group(1) if m_name else "1.8.0"
+
+base_ver = ""
+cfg_path = project_root / "config.py"
+if cfg_path.is_file():
+    cfg_text = cfg_path.read_text(encoding="utf-8")
+    m_cfg = re.search(r'APP_VERSION_NAME\s*=\s*["\']([^"\']+)["\']', cfg_text)
+    if m_cfg:
+        base_ver = m_cfg.group(1).strip()
+
+if not base_ver:
+    base_ver = cur_name
+
+parts = re.findall(r'\d+', base_ver)
+while len(parts) < 3:
+    parts.append("0")
+base_semver = ".".join(parts[:3])
+
+if override_code.isdigit() and int(override_code) > 0:
+    new_code = int(override_code)
+elif git_count > 0:
+    new_code = max(git_count, cur_code)
+else:
+    new_code = cur_code + 1
+
+new_name = f"{base_semver}.{new_code}"
+
+updated_xml = re.sub(
+    r'android:versionCode="\d+"',
+    f'android:versionCode="{new_code}"',
+    manifest_xml,
+    count=1,
+)
+updated_xml = re.sub(
+    r'android:versionName="[^"]+"',
+    f'android:versionName="{new_name}"',
+    updated_xml,
+    count=1,
+)
+
+if updated_xml != manifest_xml:
+    manifest_path.write_text(updated_xml, encoding="utf-8")
+
+print(f"{new_code}|{new_name}")
+'@
+
+$OverrideCode = if ($env:PHOTOAI_VERSION_CODE) { $env:PHOTOAI_VERSION_CODE } else { "" }
+$VersionInfo = (& $PythonExe -c $VersionScript $ProjectRoot $ManifestPath "$GitCommitCount" "$OverrideCode").Trim()
+if ($LASTEXITCODE -ne 0) { throw "Failed to compute versionCode/versionName" }
+$Parts = $VersionInfo -split '\|'
+$VersionCode = $Parts[0]
+$VersionName = $Parts[1]
+Write-Host "Resolved versionCode=$VersionCode (git commits=$GitCommitCount), versionName=$VersionName" -ForegroundColor Green
+
+Write-Host "=== 1. Sync latest mobile HTML into assets/index.html ===" -ForegroundColor Cyan
+$SyncHtmlScript = @'
+import sys, pathlib
+sys.path.insert(0, sys.argv[1])
+import web_app
+pathlib.Path(sys.argv[2]).write_text(web_app.MOBILE_HTML, encoding="utf-8")
+print("Wrote assets/index.html:", len(web_app.MOBILE_HTML), "chars")
+'@
+Invoke-Native -FilePath $PythonExe -Arguments @("-c", $SyncHtmlScript, $ProjectRoot, (Join-Path $AssetsDir "index.html")) -StepName "Sync assets/index.html"
+
+Write-Host "=== 2. Compile Android resources with aapt2 ===" -ForegroundColor Cyan
+$ResZip = Join-Path $BuildDir "compiled_res\res.zip"
+$UnsignedApk = Join-Path $BuildDir "unsigned.apk"
+$GenDir = Join-Path $BuildDir "gen"
+
+Invoke-Native -FilePath $Aapt2Exe -Arguments @("compile", "--dir", (Join-Path $ScriptDir "res"), "-o", $ResZip) -StepName "aapt2 compile"
+
+Invoke-Native -FilePath $Aapt2Exe -Arguments @(
+    "link",
+    "-o", $UnsignedApk,
+    "-I", $AndroidJar,
+    "--manifest", $ManifestPath,
+    "--version-code", $VersionCode,
+    "--version-name", $VersionName,
+    "-A", $AssetsDir,
+    "--java", $GenDir,
+    "--auto-add-overlay",
+    $ResZip
+) -StepName "aapt2 link"
+
+Write-Host "=== 3. Compile Java sources ===" -ForegroundColor Cyan
+$ClassesDir = Join-Path $BuildDir "classes"
+$SourcesFile = Join-Path $BuildDir "sources.txt"
+$JavaFiles = @(
+    Get-ChildItem -Path (Join-Path $ScriptDir "src") -Recurse -Filter "*.java"
+    Get-ChildItem -Path $GenDir -Recurse -Filter "*.java"
+) | ForEach-Object { '"' + ($_.FullName -replace '\\', '/') + '"' }
+
+[System.IO.File]::WriteAllLines($SourcesFile, $JavaFiles, (New-Object System.Text.UTF8Encoding($false)))
+
+Invoke-Native -FilePath $JavacExe -Arguments @(
+    "-source", "11", "-target", "11",
+    "-encoding", "UTF-8",
+    "-cp", $AndroidJar,
+    "-d", $ClassesDir,
+    "@$SourcesFile"
+) -StepName "javac"
+
+Write-Host "=== 4. Dex bytecode with d8 ===" -ForegroundColor Cyan
+$DexDir = Join-Path $BuildDir "dex"
+$ClassFiles = @(Get-ChildItem -Path $ClassesDir -Recurse -Filter "*.class" | ForEach-Object { $_.FullName })
+
+$D8Args = @("--min-api", "23", "--lib", $AndroidJar, "--output", $DexDir) + $ClassFiles
+Invoke-Native -FilePath $D8Bat -Arguments $D8Args -StepName "d8"
+
+Write-Host "=== 5. Package classes.dex into APK with 4-byte alignment ===" -ForegroundColor Cyan
+$UnalignedApk = Join-Path $BuildDir "unaligned.apk"
+$AlignedApk = Join-Path $BuildDir "aligned.apk"
+$PackageDexScript = @'
+import sys, zipfile
+src_apk, dex_path, out_apk = sys.argv[1], sys.argv[2], sys.argv[3]
+with zipfile.ZipFile(src_apk, "r") as zin, zipfile.ZipFile(out_apk, "w", compression=zipfile.ZIP_DEFLATED) as zout:
+    for info in zin.infolist():
+        zout.writestr(info, zin.read(info.filename))
+    with open(dex_path, "rb") as df:
+        dex_data = df.read()
+    zi = zipfile.ZipInfo("classes.dex")
+    zi.compress_type = zipfile.ZIP_DEFLATED
+    zout.writestr(zi, dex_data)
+print("Packaged unaligned.apk with classes.dex")
+'@
+Invoke-Native -FilePath $PythonExe -Arguments @("-c", $PackageDexScript, $UnsignedApk, (Join-Path $DexDir "classes.dex"), $UnalignedApk) -StepName "Package classes.dex"
+Invoke-Native -FilePath $ZipalignExe -Arguments @("-f", "-p", "4", $UnalignedApk, $AlignedApk) -StepName "zipalign"
+
+Write-Host "=== 6. Ensure shared keystore (create ONLY if missing) & sign APK ===" -ForegroundColor Cyan
+if (-not (Test-Path $KeystorePath)) {
+    Write-Host "Keystore not found. Generating shared keystore at: $KeystorePath" -ForegroundColor Yellow
+    Invoke-Native -FilePath $KeytoolExe -Arguments @(
+        "-genkeypair", "-v",
+        "-storetype", "PKCS12",
+        "-keystore", $KeystorePath,
+        "-storepass", $StorePass,
+        "-keypass", $KeyPass,
+        "-alias", $KeyAlias,
+        "-keyalg", "RSA", "-keysize", "2048", "-validity", "10000",
+        "-dname", $KeyDname
+    ) -StepName "keytool -genkeypair"
+} else {
+    Write-Host "Using existing shared keystore: $KeystorePath (not regenerating)" -ForegroundColor Green
+}
+
+$OutApk = Join-Path $DistDir "PhotoOrganizerAI.apk"
+Invoke-Native -FilePath $ApksignerBat -Arguments @(
+    "sign",
+    "--ks", $KeystorePath,
+    "--ks-key-alias", $KeyAlias,
+    "--ks-pass", "pass:$StorePass",
+    "--key-pass", "pass:$KeyPass",
+    "--min-sdk-version", "23",
+    "--v1-signing-enabled", "true",
+    "--v2-signing-enabled", "true",
+    "--v3-signing-enabled", "true",
+    "--out", $OutApk,
+    $AlignedApk
+) -StepName "apksigner sign"
+
+Write-Host "=== 7. Verify signed APK ===" -ForegroundColor Cyan
+Invoke-Native -FilePath $ApksignerBat -Arguments @("verify", "--verbose", "--print-certs", $OutApk) -StepName "apksigner verify"
+
+Write-Host "=== 8. Generate update.json manifest with SHA-256 ===" -ForegroundColor Cyan
+$UpdateJsonScript = @'
+import hashlib, json, re, sys, datetime
+from pathlib import Path
+
+manifest_xml = Path(sys.argv[1]).read_text(encoding="utf-8")
+apk_path = Path(sys.argv[2])
+out_json = Path(sys.argv[3])
+
+vcode = int(re.search(r'versionCode="(\d+)"', manifest_xml).group(1))
+vname = re.search(r'versionName="([^"]+)"', manifest_xml).group(1)
+sha = hashlib.sha256(apk_path.read_bytes()).hexdigest()
+
+prev_notes = ""
+if out_json.exists():
+    try:
+        prev = json.loads(out_json.read_text(encoding="utf-8"))
+        if str(prev.get("versionName", "")) == vname and prev.get("notes"):
+            prev_notes = str(prev["notes"])
+    except Exception:
+        pass
+
+doc = {
+    "versionCode": vcode,
+    "versionName": vname,
+    "downloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases",
+    "apkDownloadUrl": "/api/download-apk",
+    "sha256": sha,
+    "sizeBytes": apk_path.stat().st_size,
+    "publishedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    "notes": prev_notes or f"PhotoOrganizerAI v{vname} (Universal Android 6.0-15+, Windows 32/64-bit, Full 8-Language UI & Auto-Updater)",
+}
+out_json.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+print("Wrote update.json:", doc["versionName"], "code=", doc["versionCode"], "sha256=", sha[:16] + "...")
+'@
+Invoke-Native -FilePath $PythonExe -Arguments @("-c", $UpdateJsonScript, $ManifestPath, $OutApk, (Join-Path $ProjectRoot "update.json")) -StepName "Generate update.json"
+
+Write-Host "Build completed successfully!" -ForegroundColor Green
+Get-Item $OutApk, (Join-Path $ProjectRoot "update.json"), $KeystorePath | Format-Table Name, Length, LastWriteTime
