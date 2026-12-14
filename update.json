@@ -1,14 +1,14 @@
 {
-  "versionCode": 71,
-  "versionName": "1.8.0.71",
-  "apkFileName": "PhotoOrganizerAI-v1.8.0.71.apk",
-  "downloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.8.0.71/PhotoOrganizerAI-v1.8.0.71.apk",
-  "apkDownloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.8.0.71/PhotoOrganizerAI-v1.8.0.71.apk",
-  "sha256": "08e61960f4d29981440b2151449fee2cd7d45de424f1af69fdf463b82fb05571",
+  "versionCode": 73,
+  "versionName": "1.8.0.73",
+  "apkFileName": "PhotoOrganizerAI-v1.8.0.73.apk",
+  "downloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.8.0.73/PhotoOrganizerAI-v1.8.0.73.apk",
+  "apkDownloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.8.0.73/PhotoOrganizerAI-v1.8.0.73.apk",
+  "sha256": "35960b5b67cdb9af9fef0ab90b5c89a7188ca823177d8d00a373db72e29842bf",
   "sizeBytes": 54006843,
-  "publishedAt": "2026-12-14T11:38:41Z",
+  "publishedAt": "2026-12-14T11:51:54Z",
   "requires_reinstall": true,
   "min_compatible_version_code": 50,
   "reinstall_notice": "เวอร์ชันนี้เปลี่ยนมาใช้ลายเซ็นดิจิทัล (Keystore) มาตรฐานใหม่ร่วมกันทั้งมือถือและ Windows — กรุณาดาวน์โหลดไฟล์ APK ก่อน แล้วถอนการติดตั้งแอปเวอร์ชันเก่าออก 1 ครั้ง จากนั้นเปิดไฟล์ที่ดาวน์โหลดไว้เพื่อติดตั้งใหม่ (หลังจากนี้จะอัปเดตทับได้ทันที)\nThis release migrates to a unified signing keystore across Android and Windows. Please download the APK first, uninstall the previous version once, then open the downloaded APK to install (future updates will install seamlessly in-place).",
-  "notes": "PhotoOrganizerAI v1.8.0.71 — Floating Auto-Collapse AI Guide Search Panel (compact header, bottom-right 🔍 ค้นหา AI pill button, 4s idle & scroll auto-collapse, tap-to-jump highlight) + Cross-Language Search across all 8 languages & Thai-English Synonym Dictionary (ลบรูปถาวร/กู้คืน/เบลอ/ซ้ำ/คลาวด์)"
+  "notes": "PhotoOrganizerAI v1.8.0.73 — Fix Mobile Portrait Guide Modal Card Layout (stack .guide-card-head vertically <=768px, full 100% width titles/summaries/step cards with normal word-break, wrapped shortcut action buttons underneath) + Floating Auto-Collapse AI Guide Search & Cross-Language Synonyms"
 }
