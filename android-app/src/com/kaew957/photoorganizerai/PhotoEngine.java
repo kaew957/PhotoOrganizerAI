@@ -55,7 +55,7 @@ public class PhotoEngine {
     public static final String CAT_BLUR = "4_Blurry_or_ClosedEyes";
     public static final String[] ALL_CATS = new String[]{CAT_BLUR, CAT_DUP, CAT_SET, CAT_BEST};
 
-    private static final Set<String> SUPPORTED_EXT = new HashSet<>(Arrays.asList(".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif"));
+    private static final Set<String> SUPPORTED_EXT = CloudManager.SUPPORTED_IMAGE_EXT;
     private static final long TRASH_RETENTION_MS = 30L * 24L * 3600L * 1000L;
     private static final int PHASH_MAX_DISTANCE = 5;
     private static final double SIMILARITY_THRESHOLD = 0.90;
@@ -114,6 +114,11 @@ public class PhotoEngine {
     private final File trashDir;
     private final Object stateLock = new Object();
     private ProgressListener progressListener;
+    private CloudManager cloudManager;
+
+    public void setCloudManager(CloudManager cm) {
+        this.cloudManager = cm;
+    }
 
     // Live scan state
     private volatile String runState = "idle"; // idle | running | paused | stopping
@@ -668,8 +673,7 @@ public class PhotoEngine {
             URL full = new URL(baseUrl, href);
             String path = URLDecoder.decode(full.getPath(), "UTF-8");
             String name = new File(path).getName();
-            String lower = name.toLowerCase(Locale.US);
-            if (lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png") || lower.endsWith(".webp")) {
+            if (CloudManager.isSupportedImageName(name)) {
                 out.add(new String[]{full.toString(), name});
             }
         } catch (Exception ignored) {}
@@ -2145,6 +2149,8 @@ public class PhotoEngine {
     private JSONObject executeBulkGalleryAction(List<PhotoItem> items, String action, String outputSnapshot) throws Exception {
         int okCount = 0;
         int extraCopiesCleaned = 0;
+        int cloudAffected = 0;
+        JSONArray cloudErrors = new JSONArray();
         long totalBytes = 0;
         long expiresAtMs = System.currentTimeMillis() + TRASH_RETENTION_MS;
         String tsPrefix = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
@@ -2209,6 +2215,16 @@ public class PhotoEngine {
                             chunkRemovedKeys.add(rec.path);
                             okCount++;
                             totalBytes += sz;
+                            if (cloudManager != null) {
+                                JSONObject cres = cloudManager.trashCloudFile(rec.path);
+                                if (cres != null) {
+                                    if (cres.optBoolean("ok")) {
+                                        cloudAffected++;
+                                    } else if (!cres.optString("error", "").isEmpty()) {
+                                        cloudErrors.put("Cloud (" + cres.optString("remote") + ":" + cres.optString("remote_path") + "): " + cres.optString("error"));
+                                    }
+                                }
+                            }
                         } else if ("delete".equals(action)) {
                             File companion = findLivePhotoCompanion(primary);
                             if (primary.delete()) {
@@ -2228,6 +2244,16 @@ public class PhotoEngine {
                                 chunkRemovedKeys.add(rec.path);
                                 okCount++;
                                 totalBytes += sz;
+                                if (cloudManager != null) {
+                                    JSONObject cres = cloudManager.deleteCloudFile(rec.path);
+                                    if (cres != null) {
+                                        if (cres.optBoolean("ok")) {
+                                            cloudAffected++;
+                                        } else if (!cres.optString("error", "").isEmpty()) {
+                                            cloudErrors.put("Cloud (" + cres.optString("remote") + ":" + cres.optString("remote_path") + "): " + cres.optString("error"));
+                                        }
+                                    }
+                                }
                             }
                         }
                     } catch (Exception ignored) {}
@@ -2263,7 +2289,12 @@ public class PhotoEngine {
             cleanupEmptySetSubfolders(outputRoots);
 
             String extraMsg = extraCopiesCleaned > 0 ? (" • ลบสำเนาในโฟลเดอร์ย่อยอื่นอีก " + extraCopiesCleaned + " ไฟล์") : "";
-            String finalMsg = verb + "สำเร็จ " + okCount + " ไฟล์ (" + formatBytes(totalBytes) + ")" + extraMsg;
+            String cloudMsg = "";
+            if (cloudAffected > 0) {
+                String cVerb = "trash".equals(action) ? "ย้ายลงถังขยะบนคลาวด์" : "ลบไฟล์จริงบนคลาวด์";
+                cloudMsg = " • ☁️ " + cVerb + "แล้ว " + cloudAffected + " ไฟล์";
+            }
+            String finalMsg = verb + "สำเร็จ " + okCount + " ไฟล์ (" + formatBytes(totalBytes) + ")" + extraMsg + cloudMsg;
             if (total > 20) {
                 notifyService(finalMsg, 1.0, false);
             }
@@ -2273,6 +2304,8 @@ public class PhotoEngine {
             resp.put("async", false);
             resp.put("succeeded", okCount);
             resp.put("extra_copies_cleaned", extraCopiesCleaned);
+            resp.put("cloud_affected", cloudAffected);
+            resp.put("cloud_errors", cloudErrors);
             resp.put("bytes_fmt", formatBytes(totalBytes));
             resp.put("message", finalMsg);
             bulkDoneMessage = finalMsg;
@@ -2639,6 +2672,7 @@ public class PhotoEngine {
 
     public JSONObject restoreTrash(JSONArray ids) throws Exception {
         int ok = 0;
+        int cloudRestored = 0;
         for (int i = 0; i < ids.length(); i++) {
             long id = ids.optLong(i, -1);
             CacheDb.TrashRow r = db.getTrashRowById(id);
@@ -2663,12 +2697,19 @@ public class PhotoEngine {
                 }
                 db.updateTrashStatus(id, "restored");
                 ok++;
+                if (cloudManager != null) {
+                    JSONObject cres = cloudManager.restoreCloudFile(r.originalPath, dest.getAbsolutePath());
+                    if (cres != null && cres.optBoolean("ok")) {
+                        cloudRestored++;
+                    }
+                }
             } catch (Exception ignored) {}
         }
         JSONObject resp = new JSONObject();
         resp.put("ok", true);
         resp.put("succeeded", ok);
-        resp.put("message", "กู้คืนสำเร็จ " + ok + " ไฟล์");
+        resp.put("cloud_restored", cloudRestored);
+        resp.put("message", "กู้คืนสำเร็จ " + ok + " ไฟล์" + (cloudRestored > 0 ? (" • ☁️ กู้คืนบนคลาวด์ " + cloudRestored + " ไฟล์") : ""));
         return resp;
     }
 

@@ -38,6 +38,7 @@ Thumbs.db
 # Android APK build outputs
 android-app/dist/
 android-app/assets/index.html
+android-app/assets/user_guide_bundle.json
 
 # Windows EXE build outputs & local runtime dirs
 build/

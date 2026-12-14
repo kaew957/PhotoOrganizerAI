@@ -262,17 +262,27 @@ $VersionName = $Parts[1]
 $ApkFileName = "PhotoOrganizerAI-v$VersionName.apk"
 Write-Host "Resolved versionCode=$VersionCode (git commits=$GitCommitCount), versionName=$VersionName, apk=$ApkFileName" -ForegroundColor Green
 
-Write-Host "=== 1. Sync latest mobile HTML into assets/index.html ===" -ForegroundColor Cyan
+Write-Host "=== 1. Sync latest mobile HTML & multilingual user guide bundle into assets/ ===" -ForegroundColor Cyan
 $SyncHtmlScript = @'
-import sys, pathlib
+import json, sys, pathlib
 sys.path.insert(0, sys.argv[1])
 import web_app
 import config
+from core import user_guide
 html = web_app.MOBILE_HTML.replace(f"v{config.APP_VERSION_NAME}", f"v{sys.argv[3]}")
 pathlib.Path(sys.argv[2]).write_text(html, encoding="utf-8")
 print("Wrote assets/index.html:", len(html), "chars (baked v" + sys.argv[3] + ")")
+
+bundle = {
+    "supported_langs": list(user_guide.SUPPORTED_GUIDE_LANGS),
+    "content_by_lang": {lang: user_guide.get_guide_content(lang) for lang in user_guide.SUPPORTED_GUIDE_LANGS},
+    "intents": user_guide.GUIDE_INTENTS,
+}
+bundle_text = json.dumps(bundle, ensure_ascii=False, separators=(",", ":"))
+pathlib.Path(sys.argv[4]).write_text(bundle_text, encoding="utf-8")
+print("Wrote assets/user_guide_bundle.json:", len(bundle_text), "chars (", len(user_guide.SUPPORTED_GUIDE_LANGS), "langs )")
 '@
-Invoke-Native -FilePath $PythonExe -Arguments @("-c", $SyncHtmlScript, $ProjectRoot, (Join-Path $AssetsDir "index.html"), $VersionName) -StepName "Sync assets/index.html"
+Invoke-Native -FilePath $PythonExe -Arguments @("-c", $SyncHtmlScript, $ProjectRoot, (Join-Path $AssetsDir "index.html"), $VersionName, (Join-Path $AssetsDir "user_guide_bundle.json")) -StepName "Sync assets/index.html & user_guide_bundle.json"
 
 Write-Host "=== 2. Compile Android resources with aapt2 ===" -ForegroundColor Cyan
 $ResZip = Join-Path $BuildDir "compiled_res\res.zip"

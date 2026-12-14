@@ -45,6 +45,8 @@ public class ScanService extends Service {
     private static final int MAX_SSE_CLIENTS = 8;
 
     private PhotoEngine engine;
+    private CloudManager cloudManager;
+    private GuideHelper guideHelper;
     private BluetoothHelper btHelper;
     private WifiDiscoveryHelper wifiDiscovery;
     private UpdateManager updateManager;
@@ -67,6 +69,9 @@ public class ScanService extends Service {
         cachedIndexHtml = readAssetBytes("index.html");
         cachedAppleIcon = readAssetBytes("apple-touch-icon.png");
         engine = new PhotoEngine(this);
+        cloudManager = new CloudManager(this);
+        guideHelper = new GuideHelper(this);
+        engine.setCloudManager(cloudManager);
         btHelper = new BluetoothHelper(this);
         wifiDiscovery = new WifiDiscoveryHelper(this);
         updateManager = new UpdateManager(this);
@@ -104,6 +109,7 @@ public class ScanService extends Service {
     public void onDestroy() {
         running = false;
         updateWakeLock(false);
+        if (cloudManager != null) cloudManager.close();
         if (btHelper != null) btHelper.stopServer();
         if (wifiDiscovery != null) wifiDiscovery.shutdown();
         try {
@@ -576,6 +582,25 @@ public class ScanService extends Service {
             sendJson(out, 200, btHelper.getBluetoothStatusJson());
             return;
         }
+        if ("/api/cloud/status".equals(path)) {
+            sendJson(out, 200, cloudManager.getStatusJson());
+            return;
+        }
+        if ("/api/cloud/remotes".equals(path)) {
+            sendJson(out, 200, cloudManager.getRemotesJson());
+            return;
+        }
+        if ("/api/guide/content".equals(path)) {
+            String lang = qs.containsKey("lang") ? qs.get("lang") : "th";
+            sendJson(out, 200, guideHelper.getGuideContentJson(lang));
+            return;
+        }
+        if ("/api/guide/search".equals(path)) {
+            String q = qs.containsKey("q") ? qs.get("q") : (qs.containsKey("query") ? qs.get("query") : "");
+            String lang = qs.containsKey("lang") ? qs.get("lang") : "th";
+            sendJson(out, 200, guideHelper.searchGuideJson(q, lang, true));
+            return;
+        }
         if ("/api/update/status".equals(path)) {
             sendJson(out, 200, updateManager.getSettingsJson());
             return;
@@ -665,6 +690,59 @@ public class ScanService extends Service {
                 body.optString("device_name", "PC_Mac")
             );
             sendJson(out, r.optBoolean("ok") ? 200 : 400, r);
+            return;
+        }
+        if ("/api/cloud/install-rclone".equals(path)) {
+            JSONObject r;
+            try {
+                r = cloudManager.installRcloneJson();
+            } catch (Exception exc) {
+                String detail = exc.getClass().getSimpleName() + ": " + (exc.getMessage() != null ? exc.getMessage() : exc.toString());
+                r = new JSONObject()
+                    .put("ok", false)
+                    .put("installed", false)
+                    .put("binary_path", "")
+                    .put("version", "")
+                    .put("error", detail)
+                    .put("message", "ติดตั้ง rclone อัตโนมัติไม่สำเร็จ: " + detail);
+            }
+            sendJson(out, r.optBoolean("ok") ? 200 : 400, r);
+            return;
+        }
+        if ("/api/cloud/remotes/connect".equals(path)) {
+            JSONObject r = cloudManager.connectRemoteJson(body);
+            sendJson(out, r.optBoolean("ok") ? 200 : 400, r);
+            return;
+        }
+        if ("/api/cloud/remotes/delete".equals(path)) {
+            JSONObject r = cloudManager.deleteRemoteJson(body);
+            sendJson(out, r.optBoolean("ok") ? 200 : 400, r);
+            return;
+        }
+        if ("/api/cloud/scan".equals(path)) {
+            JSONObject r = cloudManager.scanCloudRemoteJson(
+                body.optString("remote", ""),
+                body.optString("subpath", ""),
+                body.optInt("max_files", 2000)
+            );
+            sendJson(out, r.optBoolean("ok") ? 200 : 400, r);
+            return;
+        }
+        if ("/api/cloud/stop-server".equals(path)) {
+            JSONObject r = cloudManager.stopWebdavServer(body.optString("remote", ""));
+            sendJson(out, 200, r);
+            return;
+        }
+        if ("/api/cloud/google-photos/takeout-inspect".equals(path)) {
+            JSONObject r = cloudManager.inspectGoogleTakeoutFolderJson(body.optString("path", ""));
+            sendJson(out, r.optBoolean("ok") ? 200 : 400, r);
+            return;
+        }
+        if ("/api/guide/search".equals(path)) {
+            String q = body.has("query") ? body.optString("query", "") : body.optString("q", "");
+            String lang = body.optString("lang", "th");
+            boolean useAi = body.optBoolean("use_ai_api", true);
+            sendJson(out, 200, guideHelper.searchGuideJson(q, lang, useAi));
             return;
         }
         if ("/api/scan/start".equals(path)) {

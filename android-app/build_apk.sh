@@ -135,15 +135,25 @@ COMPAT_DIST_APK="$DIST_DIR/PhotoOrganizerAI.apk"
 DOWNLOAD_APK="$DOWNLOAD_DIR/$APK_FILENAME"
 echo "Resolved versionCode=$VERSION_CODE (git commits=$GIT_COMMIT_COUNT), versionName=$VERSION_NAME, apk=$APK_FILENAME"
 
-echo "=== 1. Sync latest mobile HTML into assets/index.html ==="
-python3 - "$PROJECT_ROOT" "$SCRIPT_DIR/assets/index.html" "$VERSION_NAME" << 'EOF'
-import sys, pathlib
+echo "=== 1. Sync latest mobile HTML & multilingual user guide bundle into assets/ ==="
+python3 - "$PROJECT_ROOT" "$SCRIPT_DIR/assets/index.html" "$VERSION_NAME" "$SCRIPT_DIR/assets/user_guide_bundle.json" << 'EOF'
+import json, sys, pathlib
 sys.path.insert(0, sys.argv[1])
 import web_app
 import config
+from core import user_guide
 html = web_app.MOBILE_HTML.replace(f"v{config.APP_VERSION_NAME}", f"v{sys.argv[3]}")
 pathlib.Path(sys.argv[2]).write_text(html, encoding="utf-8")
 print("Wrote assets/index.html:", len(html), "chars (baked v" + sys.argv[3] + ")")
+
+bundle = {
+    "supported_langs": list(user_guide.SUPPORTED_GUIDE_LANGS),
+    "content_by_lang": {lang: user_guide.get_guide_content(lang) for lang in user_guide.SUPPORTED_GUIDE_LANGS},
+    "intents": user_guide.GUIDE_INTENTS,
+}
+bundle_text = json.dumps(bundle, ensure_ascii=False, separators=(",", ":"))
+pathlib.Path(sys.argv[4]).write_text(bundle_text, encoding="utf-8")
+print("Wrote assets/user_guide_bundle.json:", len(bundle_text), "chars (", len(user_guide.SUPPORTED_GUIDE_LANGS), "langs )")
 EOF
 
 echo "=== 2. Compile Android resources with aapt2 ==="

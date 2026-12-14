@@ -248,6 +248,18 @@ public class MainActivity extends Activity {
                     // Guard against iOS Apple Shortcuts links in Android WebView to prevent net::ERR_UNKNOWN_URL_SCHEME
                     return true;
                 }
+                if ((lower.startsWith("http://") || lower.startsWith("https://"))
+                    && !lower.startsWith("http://127.0.0.1:" + ScanService.PORT)
+                    && !lower.startsWith("http://localhost:" + ScanService.PORT)) {
+                    // Open OAuth login pages (rclone 127.0.0.1:53682, Google/Microsoft/Dropbox OAuth),
+                    // Google Photos Web, and Google Takeout in the real Android browser.
+                    try {
+                        Intent browserIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                        browserIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(browserIntent);
+                        return true;
+                    } catch (Exception ignored) {}
+                }
                 return false;
             }
 
