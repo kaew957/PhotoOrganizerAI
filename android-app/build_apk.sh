@@ -150,6 +150,7 @@ bundle = {
     "supported_langs": list(user_guide.SUPPORTED_GUIDE_LANGS),
     "content_by_lang": {lang: user_guide.get_guide_content(lang) for lang in user_guide.SUPPORTED_GUIDE_LANGS},
     "intents": user_guide.GUIDE_INTENTS,
+    "synonyms": user_guide.GUIDE_SYNONYMS,
 }
 bundle_text = json.dumps(bundle, ensure_ascii=False, separators=(",", ":"))
 pathlib.Path(sys.argv[4]).write_text(bundle_text, encoding="utf-8")

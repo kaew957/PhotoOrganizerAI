@@ -17,6 +17,10 @@ GUIDE_UI_STRINGS: dict[str, dict[str, Any]] = {
         "subtitle": "คู่มือแบบภาพประกอบครบทุกขั้นตอน • รองรับทุกภาษา • บันทึก PDF และค้นหาด้วย AI",
         "search_placeholder": "ถาม AI เช่น \"ลบรูป iPhone\", \"เชื่อม Google Drive\", \"สแกนแล้วรูปหายไหม\"...",
         "search_btn": "✨ ค้นหา AI",
+        "floating_search_btn": "🔍 ค้นหา AI",
+        "floating_search_title": "✨ ค้นหาคู่มือด้วย AI (ไทย / English)",
+        "matches_count_tpl": "พบ {n} หัวข้อ",
+        "collapse_btn": "พับเก็บ",
         "search_clear": "ล้าง",
         "pdf_btn": "📄 บันทึกเป็น PDF / พิมพ์คู่มือ",
         "close_btn": "ปิด",
@@ -44,6 +48,10 @@ GUIDE_UI_STRINGS: dict[str, dict[str, Any]] = {
         "subtitle": "Interactive visual step-by-step guide • Multilingual • PDF Export & AI Search",
         "search_placeholder": "Ask AI e.g. \"delete iPhone photos\", \"connect Google Drive\", \"will scan delete photos?\"...",
         "search_btn": "✨ AI Search",
+        "floating_search_btn": "🔍 AI Search",
+        "floating_search_title": "✨ AI Guide Search (Cross-Language)",
+        "matches_count_tpl": "{n} matches",
+        "collapse_btn": "Minimize",
         "search_clear": "Clear",
         "pdf_btn": "📄 Save PDF / Print Guide",
         "close_btn": "Close",
@@ -71,6 +79,10 @@ GUIDE_UI_STRINGS: dict[str, dict[str, Any]] = {
         "subtitle": "图文分步教程 • 多语言同步 • 导出 PDF 与 AI 智能搜索",
         "search_placeholder": "向 AI 提问，例如「删除 iPhone 照片」「连接 Google Drive」「扫描会删原图吗」...",
         "search_btn": "✨ AI 搜索",
+        "floating_search_btn": "🔍 AI 搜索",
+        "floating_search_title": "✨ AI 指南搜索（跨语言）",
+        "matches_count_tpl": "找到 {n} 项",
+        "collapse_btn": "收起",
         "search_clear": "清除",
         "pdf_btn": "📄 导出 PDF / 打印指南",
         "close_btn": "关闭",
@@ -98,6 +110,10 @@ GUIDE_UI_STRINGS: dict[str, dict[str, Any]] = {
         "subtitle": "図解ステップバイステップ • 多言語対応 • PDF保存＆AI検索",
         "search_placeholder": "AIに質問（例：「iPhone 写真を削除」「Google Drive 接続」「スキャンで写真は消える？」）...",
         "search_btn": "✨ AI検索",
+        "floating_search_btn": "🔍 AI検索",
+        "floating_search_title": "✨ AIガイド検索（多言語対応）",
+        "matches_count_tpl": "{n}件一致",
+        "collapse_btn": "折りたたむ",
         "search_clear": "クリア",
         "pdf_btn": "📄 PDF保存 / 印刷",
         "close_btn": "閉じる",
@@ -125,6 +141,10 @@ GUIDE_UI_STRINGS: dict[str, dict[str, Any]] = {
         "subtitle": "시각적 단계별 안내 • 다국어 지원 • PDF 저장 및 AI 검색",
         "search_placeholder": "AI에게 질문하세요 (예: \"iPhone 사진 삭제\", \"Google Drive 연결\", \"스캔하면 사진이 삭제되나요?\")...",
         "search_btn": "✨ AI 검색",
+        "floating_search_btn": "🔍 AI 검색",
+        "floating_search_title": "✨ AI 가이드 검색 (다국어)",
+        "matches_count_tpl": "{n}개 일치",
+        "collapse_btn": "접기",
         "search_clear": "지우기",
         "pdf_btn": "📄 PDF 저장 / 인쇄",
         "close_btn": "닫기",
@@ -152,6 +172,10 @@ GUIDE_UI_STRINGS: dict[str, dict[str, Any]] = {
         "subtitle": "Guía paso a paso con diagramas • Multilingüe • Exportar PDF y Búsqueda IA",
         "search_placeholder": "Pregunta a la IA (ej. \"borrar fotos iPhone\", \"conectar Google Drive\", \"¿se borran fotos al escanear?\")...",
         "search_btn": "✨ Buscar IA",
+        "floating_search_btn": "🔍 Buscar IA",
+        "floating_search_title": "✨ Búsqueda IA (Multilingüe)",
+        "matches_count_tpl": "{n} coincidencias",
+        "collapse_btn": "Minimizar",
         "search_clear": "Limpiar",
         "pdf_btn": "📄 Guardar PDF / Imprimir",
         "close_btn": "Cerrar",
@@ -179,6 +203,10 @@ GUIDE_UI_STRINGS: dict[str, dict[str, Any]] = {
         "subtitle": "Guide illustré étape par étape • Multilingue • Export PDF et Recherche IA",
         "search_placeholder": "Demandez à l'IA (ex. \"supprimer photos iPhone\", \"connecter Google Drive\", \"le scan efface-t-il mes photos ?\")...",
         "search_btn": "✨ Recherche IA",
+        "floating_search_btn": "🔍 Recherche IA",
+        "floating_search_title": "✨ Recherche IA (Multilingue)",
+        "matches_count_tpl": "{n} résultats",
+        "collapse_btn": "Réduire",
         "search_clear": "Effacer",
         "pdf_btn": "📄 Enregistrer PDF / Imprimer",
         "close_btn": "Fermer",
@@ -206,6 +234,10 @@ GUIDE_UI_STRINGS: dict[str, dict[str, Any]] = {
         "subtitle": "Visuelle Schritt-für-Schritt-Anleitung • Mehrsprachig • PDF-Export & KI-Suche",
         "search_placeholder": "KI fragen (z. B. \"iPhone Fotos löschen\", \"Google Drive verbinden\", \"löscht der Scan meine Fotos?\")...",
         "search_btn": "✨ KI-Suche",
+        "floating_search_btn": "🔍 KI-Suche",
+        "floating_search_title": "✨ KI-Suche (Mehrsprachig)",
+        "matches_count_tpl": "{n} Treffer",
+        "collapse_btn": "Minimieren",
         "search_clear": "Leeren",
         "pdf_btn": "📄 Als PDF speichern / Drucken",
         "close_btn": "Schließen",
@@ -858,6 +890,66 @@ GUIDE_SECTIONS_I18N: dict[str, list[dict[str, Any]]] = {
     ],
 }
 
+# Cross-Language Thai <-> English Synonym Dictionary for instant & backend guide search
+GUIDE_SYNONYMS: dict[str, list[str]] = {
+    "ลบรูปถาวร": ["permanently delete", "empty trash", "permanent delete", "delete permanently", "trash", "ถังขยะ", "ลบถาวร", "ล้างถังขยะ"],
+    "ลบถาวร": ["permanently delete", "empty trash", "permanent delete", "delete permanently", "trash", "ถังขยะ", "ลบรูปถาวร", "ล้างถังขยะ"],
+    "ลบออกถาวร": ["permanently delete", "empty trash", "permanent delete", "trash", "ถังขยะ", "ลบรูปถาวร"],
+    "ลบจริง": ["permanently delete", "empty trash", "delete permanently", "trash", "ลบรูปถาวร"],
+    "ล้างถังขยะ": ["empty trash", "permanently delete", "trash", "30-day trash", "ลบถาวร", "ลบรูปถาวร"],
+    "ถังขยะ": ["trash", "30-day trash", "empty trash", "restore", "permanently delete"],
+    "กู้คืน": ["restore", "recover", "undo", "trash", "30-day trash", "กู้รูป"],
+    "กู้รูป": ["restore", "recover", "undo", "trash", "30-day trash", "กู้คืน"],
+    "ลบผิด": ["restore", "undo", "recover", "trash", "กู้คืน"],
+    "เบลอ": ["blur", "blurry", "soft blur", "motion blur", "bokeh", "closed eyes", "strictness"],
+    "ภาพเบลอ": ["blur", "blurry", "closed eyes", "bokeh", "portrait"],
+    "ไม่ชัด": ["blur", "blurry", "out of focus", "sharpness"],
+    "หลับตา": ["closed eyes", "blur", "blurry", "portrait", "mediapipe"],
+    "หน้าชัดหลังเบลอ": ["bokeh", "portrait", "blur", "depth of field"],
+    "ซ้ำ": ["duplicate", "duplicates", "exact duplicate", "near duplicate", "burst"],
+    "ภาพซ้ำ": ["duplicate", "duplicates", "burst", "best pick"],
+    "รูปซ้ำ": ["duplicate", "duplicates", "burst", "best pick"],
+    "ช็อตต่อเนื่อง": ["burst", "burst sets", "review sets", "best pick", "star"],
+    "ถ่ายรัว": ["burst", "burst sets", "review sets", "best pick"],
+    "รูปดีที่สุด": ["best pick", "best picks", "star", "musiq", "burst"],
+    "คลาวด์": ["cloud", "cloud storage", "google drive", "onedrive", "icloud drive", "dropbox", "pcloud", "box", "rclone"],
+    "ไดรฟ์": ["google drive", "gdrive", "onedrive", "icloud drive", "cloud", "rclone"],
+    "กูเกิลไดรฟ์": ["google drive", "gdrive", "cloud", "rclone", "oauth"],
+    "วันไดรฟ์": ["onedrive", "cloud", "rclone"],
+    "ดรอปบ็อกซ์": ["dropbox", "cloud", "rclone"],
+    "ไอคลาวด์": ["icloud", "icloud drive", "cloud", "rclone"],
+    "กูเกิลโฟโต้": ["google photos", "takeout", "picker"],
+    "กูเกิล โฟโต้": ["google photos", "takeout", "picker"],
+    "ไอโฟน": ["iphone", "ipad", "ios", "apple photos", "photoai send", "shortcuts"],
+    "ไอแพด": ["ipad", "iphone", "ios", "photoai send", "shortcuts"],
+    "ทางลัด": ["shortcut", "shortcuts", "photoai send", "iphone"],
+    "แฟลชไดรฟ์": ["usb", "ssd", "otg", "external", "sd card"],
+    "ฮาร์ดดิสก์": ["ssd", "usb", "external", "drive"],
+    "ไวไฟ": ["wifi", "wi-fi", "lan", "pin", "qr"],
+    "บลูทูธ": ["bluetooth", "bt", "direct"],
+    "สแกน": ["scan", "in-place", "copy", "move", "folder", "resume"],
+    "รูปหาย": ["will scan delete", "safe", "originals", "in-place", "copy", "lose photos"],
+    "หายไหม": ["will scan delete", "safe", "originals", "in-place", "copy"],
+    "ปลอดภัย": ["safe", "in-place", "30-day trash", "originals"],
+    "แกลเลอรี": ["gallery", "review", "lightbox", "zoom", "category"],
+    "ประวัติ": ["history", "sessions", "resume", "cache"],
+    "หยุดชั่วคราว": ["pause", "resume", "cache"],
+    "ทำต่อ": ["resume", "pause", "cache"],
+    "พิมพ์คู่มือ": ["pdf", "print", "save pdf"],
+    "บันทึก pdf": ["pdf", "print", "save pdf"],
+    "วิดีโอ": ["video", "skip video", "image-only", "recursive"],
+    "permanently delete": ["ลบรูปถาวร", "ลบถาวร", "ล้างถังขยะ", "empty trash", "trash", "permanent delete"],
+    "permanent delete": ["ลบรูปถาวร", "ลบถาวร", "ล้างถังขยะ", "empty trash", "permanently delete"],
+    "empty trash": ["ล้างถังขยะ", "ลบรูปถาวร", "ลบถาวร", "permanently delete", "trash"],
+    "restore": ["กู้คืน", "กู้รูป", "ลบผิด", "recover", "undo", "trash"],
+    "blurry": ["เบลอ", "ภาพเบลอ", "หลับตา", "blur", "bokeh"],
+    "blur": ["เบลอ", "ภาพเบลอ", "หน้าชัดหลังเบลอ", "blurry", "bokeh"],
+    "duplicate": ["ซ้ำ", "ภาพซ้ำ", "รูปซ้ำ", "duplicates", "burst"],
+    "duplicates": ["ซ้ำ", "ภาพซ้ำ", "รูปซ้ำ", "duplicate", "burst"],
+    "cloud": ["คลาวด์", "ไดรฟ์", "google drive", "rclone", "onedrive", "dropbox"],
+    "google drive": ["คลาวด์", "ไดรฟ์", "กูเกิลไดรฟ์", "cloud", "rclone", "gdrive"],
+}
+
 # Multilingual Smart Intent & Synonym Knowledge Base for fast offline AI Help Search
 GUIDE_INTENTS: list[dict[str, Any]] = [
     {
@@ -946,6 +1038,29 @@ GUIDE_INTENTS: list[dict[str, Any]] = [
             "es": "¡No! Escanear nunca borra tus fotos. En los modos 'In-Place' y 'Copy', la app solo analiza y clasifica en la Galería; tus originales permanecen 100 % intactos hasta que confirmes enviarlos a la Papelera de 30 días.",
             "fr": "Non ! L'analyse ne supprime jamais vos photos. En modes « Sur place » et « Copier », vos originaux restent intacts à 100 % tant que vous ne confirmez pas leur envoi dans la Corbeille 30 jours.",
             "de": "Nein! Beim Scannen gehen keine Fotos verloren. In den Modi „In-Place“ und „Kopieren“ bleiben Ihre Originale zu 100 % unverändert, bis Sie Dateien manuell in den 30-Tage-Papierkorb verschieben.",
+        },
+    },
+    {
+        "id": "permanent_delete",
+        "section_id": "gallery_trash",
+        "target_view": "trash",
+        "target_element": "trashList",
+        "secondary_view": "gallery",
+        "keywords": [
+            "ลบรูปถาวร", "ลบถาวร", "ลบออกถาวร", "ลบจริง", "ล้างถังขยะ", "ลบถาวรทันที",
+            "permanently delete", "permanent delete", "delete permanently", "empty trash", "wipe trash", "hard delete",
+            "永久删除", "清空回收站", "完全削除", "ゴミ箱を空", "영구 삭제", "휴지통 비우기",
+            "eliminar permanentemente", "vaciar papelera", "supprimer définitivement", "vider la corbeille", "dauerhaft löschen", "papierkorb leeren",
+        ],
+        "answers": {
+            "th": "วิธีลบรูปถาวร (Permanent Delete / Empty Trash): (1) แนะนำให้ย้ายรูปลง '🗑 ถังขยะ 30 วัน' ก่อนเพื่อความปลอดภัย จากนั้นเปิดแท็บ '🗑 ถังขยะ (Trash)' แล้วกด 'ลบถาวร' หรือ 'ล้างถังขยะ (Empty Trash)' เพื่อคืนพื้นที่ทันที (2) หรือในหน้า 'แกลเลอรี (Gallery)' เลือกรูปแล้วกดลบถาวรโดยตรง (ไม่สามารถกู้คืนได้ หากเป็นไฟล์ Cloud Storage ที่เชื่อมผ่าน rclone จะสั่งลบไฟล์จริงบนคลาวด์ให้ด้วย)",
+            "en": "To permanently delete photos (Permanent Delete / Empty Trash): (1) Open the '🗑 Trash' tab to permanently delete specific items or tap 'Empty Trash' to reclaim storage immediately. (2) You can also select photos in 'Gallery' and choose Permanent Delete directly (cannot be undone; for rclone Cloud Storage files, the remote cloud file is deleted as well).",
+            "zh": "永久删除照片 / 清空回收站：(1) 打开「🗑 回收站」标签页，点击永久删除指定项目或「清空回收站」立即释放空间；(2) 也可在「图库」中勾选照片后直接选择永久删除（不可恢复；rclone 云盘文件会同步从云端删除）。",
+            "ja": "写真を完全削除 / ゴミ箱を空にするには：(1)「🗑 ゴミ箱」タブで項目を完全削除または「ゴミ箱を空にする」を押して空き容量を確保します。(2)「ギャラリー」から直接完全削除することもできます（復元不可。rcloneクラウドのファイルも同期削除されます）。",
+            "ko": "사진 영구 삭제 / 휴지통 비우기: (1) '🗑 휴지통' 탭에서 항목을 영구 삭제하거나 '휴지통 비우기'를 눌러 즉시 저장 공간을 확보하세요. (2) '갤러리'에서 사진을 선택해 바로 영구 삭제할 수도 있습니다(복구 불가, rclone 클라우드 파일도 함께 삭제됨).",
+            "es": "Para eliminar fotos permanentemente o vaciar la papelera: (1) Abre '🗑 Papelera' y pulsa 'Eliminar permanentemente' o 'Vaciar papelera' para liberar espacio al instante. (2) También puedes seleccionar fotos en 'Galería' y borrarlas permanentemente (no se puede deshacer; también borra en la nube rclone).",
+            "fr": "Pour supprimer définitivement des photos ou vider la corbeille : (1) Ouvrez « 🗑 Corbeille » et choisissez « Supprimer définitivement » ou « Vider la corbeille ». (2) Vous pouvez aussi supprimer définitivement directement depuis la « Galerie » (irréversible ; synchronisé avec le cloud rclone).",
+            "de": "Fotos dauerhaft löschen / Papierkorb leeren: (1) Öffnen Sie „🗑 Papierkorb“ und wählen Sie „Dauerhaft löschen“ oder „Papierkorb leeren“. (2) Alternativ können Sie Fotos direkt in der „Galerie“ dauerhaft löschen (nicht rückgängig machbar; synchronisiert auch mit rclone-Cloud-Speichern).",
         },
     },
     {
@@ -1063,8 +1178,36 @@ def normalize_guide_lang(lang: Optional[str]) -> str:
     return "en"
 
 
+_SECTION_SEARCH_CORPUS_CACHE: dict[str, str] = {}
+
+
+def _get_section_all_langs_corpus(section_id: str) -> str:
+    """Build combined lowercase searchable text across ALL 8 languages + intent keywords for instant cross-lang search."""
+    cached = _SECTION_SEARCH_CORPUS_CACHE.get(section_id)
+    if cached is not None:
+        return cached
+    parts: list[str] = []
+    for lang_code in SUPPORTED_GUIDE_LANGS:
+        for sec in GUIDE_SECTIONS_I18N.get(lang_code, []):
+            if sec.get("id") != section_id:
+                continue
+            parts.append(str(sec.get("badge", "")))
+            parts.append(str(sec.get("title", "")))
+            parts.append(str(sec.get("summary", "")))
+            parts.append(str(sec.get("tip", "")))
+            for st in sec.get("steps", []):
+                parts.append(str(st.get("title", "")))
+                parts.append(str(st.get("desc", "")))
+    for intent in GUIDE_INTENTS:
+        if intent.get("section_id") == section_id:
+            parts.extend(str(k) for k in intent.get("keywords", []))
+    corpus = " ".join(p for p in parts if p).lower()
+    _SECTION_SEARCH_CORPUS_CACHE[section_id] = corpus
+    return corpus
+
+
 def get_guide_content(lang: str = "th") -> dict[str, Any]:
-    """Return full localized visual user guide payload including inline SVG diagrams."""
+    """Return full localized visual user guide payload including inline SVG diagrams & cross-language search index."""
     code = normalize_guide_lang(lang)
     ui = GUIDE_UI_STRINGS.get(code, GUIDE_UI_STRINGS["en"])
     raw_sections = GUIDE_SECTIONS_I18N.get(code, GUIDE_SECTIONS_I18N["en"])
@@ -1081,6 +1224,7 @@ def get_guide_content(lang: str = "th") -> dict[str, Any]:
             enriched["secondary_view"] = meta["secondary_view"]
             enriched["secondary_element"] = meta.get("secondary_element", "")
         enriched["diagram_svg"] = SECTION_DIAGRAMS.get(sid, "")
+        enriched["search_text_all_langs"] = _get_section_all_langs_corpus(sid)
         sections.append(enriched)
     return {
         "ok": True,
@@ -1107,8 +1251,47 @@ def _tokenize_query(text: str) -> list[str]:
     return out
 
 
-def _score_intent(query_low: str, tokens: list[str], intent: dict[str, Any]) -> float:
+def _expand_query_terms(query_low: str, tokens: list[str]) -> tuple[list[str], list[str]]:
+    """Expand query with Thai <-> English cross-language synonyms."""
+    expanded_phrases: list[str] = []
+    seen_phrases: set[str] = set()
+    expanded_tokens: list[str] = []
+    seen_tokens: set[str] = set(tokens)
+
+    def _add_phrase(p: str) -> None:
+        pl = p.strip().lower()
+        if not pl or pl == query_low:
+            return
+        if pl not in seen_phrases:
+            seen_phrases.add(pl)
+            expanded_phrases.append(pl)
+        for tok in _tokenize_query(pl):
+            if len(tok) >= 2 and tok not in seen_tokens:
+                seen_tokens.add(tok)
+                expanded_tokens.append(tok)
+
+    for key, syns in GUIDE_SYNONYMS.items():
+        k_low = key.strip().lower()
+        if not k_low:
+            continue
+        matched = (k_low in query_low) or any((len(t) >= 2 and (t == k_low or k_low in t)) for t in tokens)
+        if matched:
+            for syn in syns:
+                _add_phrase(syn)
+
+    return expanded_phrases, expanded_tokens
+
+
+def _score_intent(
+    query_low: str,
+    tokens: list[str],
+    intent: dict[str, Any],
+    expanded_phrases: Optional[list[str]] = None,
+    expanded_tokens: Optional[list[str]] = None,
+) -> float:
     score = 0.0
+    exp_phrases = expanded_phrases or []
+    exp_tokens = expanded_tokens or []
     for kw in intent.get("keywords", []):
         kw_low = kw.lower().strip()
         if not kw_low:
@@ -1116,15 +1299,27 @@ def _score_intent(query_low: str, tokens: list[str], intent: dict[str, Any]) -> 
         if kw_low in query_low:
             # Longer exact phrase matches score higher
             score += 6.0 + min(len(kw_low), 20) * 0.25
+        elif any(kw_low == ep or kw_low in ep or (len(ep) >= 3 and ep in kw_low) for ep in exp_phrases):
+            score += 4.5 + min(len(kw_low), 16) * 0.15
         else:
             kw_toks = _tokenize_query(kw_low)
             for t in tokens:
                 if len(t) >= 2 and (t in kw_low or any(t == kt for kt in kw_toks)):
                     score += 2.2
+            for et in exp_tokens:
+                if len(et) >= 2 and (et == kw_low or any(et == kt for kt in kw_toks)):
+                    score += 1.4
     return score
 
 
-def _score_section(query_low: str, tokens: list[str], sec: dict[str, Any], intent_boost: float = 0.0) -> float:
+def _score_section(
+    query_low: str,
+    tokens: list[str],
+    sec: dict[str, Any],
+    intent_boost: float = 0.0,
+    expanded_phrases: Optional[list[str]] = None,
+    expanded_tokens: Optional[list[str]] = None,
+) -> float:
     score = intent_boost
     title_low = str(sec.get("title", "")).lower()
     summary_low = str(sec.get("summary", "")).lower()
@@ -1150,6 +1345,28 @@ def _score_section(query_low: str, tokens: list[str], sec: dict[str, Any], inten
             score += 1.6
         if tok in tip_low:
             score += 1.2
+    for ep in (expanded_phrases or []):
+        if len(ep) < 2:
+            continue
+        if ep in title_low:
+            score += 5.5
+        if ep in summary_low:
+            score += 3.5
+        if ep in steps_low:
+            score += 2.8
+        if ep in tip_low:
+            score += 1.8
+    for et in (expanded_tokens or []):
+        if len(et) < 2:
+            continue
+        if et in title_low:
+            score += 2.0
+        if et in summary_low:
+            score += 1.3
+        if et in steps_low:
+            score += 1.0
+        if et in tip_low:
+            score += 0.7
     return round(score, 2)
 
 
@@ -1254,34 +1471,68 @@ def search_guide(
             "answer": "",
             "matched_intents": [],
             "results": sections,
+            "total_matches": len(sections),
+            "expanded_terms": [],
             "quick_actions": [],
             "suggested_queries": ui.get("suggested_queries", []),
         }
 
     q_low = q_clean.lower()
     tokens = _tokenize_query(q_clean)
+    expanded_phrases, expanded_tokens = _expand_query_terms(q_low, tokens)
 
-    # 1. Rank multilingual intents (works even if user asks in Thai while UI is English or vice versa)
+    # 1. Rank multilingual intents (works across ALL languages + Thai/English synonyms)
     scored_intents: list[tuple[float, dict[str, Any]]] = []
     section_boosts: dict[str, float] = {}
     for intent in GUIDE_INTENTS:
-        sc = _score_intent(q_low, tokens, intent)
+        sc = _score_intent(
+            q_low,
+            tokens,
+            intent,
+            expanded_phrases=expanded_phrases,
+            expanded_tokens=expanded_tokens,
+        )
         if sc > 0:
             scored_intents.append((sc, intent))
             sid = intent["section_id"]
             section_boosts[sid] = max(section_boosts.get(sid, 0.0), sc)
     scored_intents.sort(key=lambda pair: pair[0], reverse=True)
 
-    # 2. Score all localized sections (also cross-match against English & Thai texts for bilingual queries)
-    en_map = {s["id"]: s for s in GUIDE_SECTIONS_I18N["en"]}
-    th_map = {s["id"]: s for s in GUIDE_SECTIONS_I18N["th"]}
+    # 2. Score all localized sections across ALL supported languages simultaneously
+    lang_section_maps: dict[str, dict[str, dict[str, Any]]] = {
+        lc: {s["id"]: s for s in GUIDE_SECTIONS_I18N.get(lc, [])}
+        for lc in SUPPORTED_GUIDE_LANGS
+    }
     scored_sections: list[tuple[float, dict[str, Any]]] = []
     for sec in sections:
         sid = sec["id"]
-        sc_local = _score_section(q_low, tokens, sec, intent_boost=section_boosts.get(sid, 0.0))
-        sc_en = _score_section(q_low, tokens, en_map[sid], intent_boost=0.0) * 0.65 if code != "en" else 0.0
-        sc_th = _score_section(q_low, tokens, th_map[sid], intent_boost=0.0) * 0.65 if code != "th" else 0.0
-        total_sc = round(max(sc_local, section_boosts.get(sid, 0.0) + sc_en, section_boosts.get(sid, 0.0) + sc_th), 2)
+        boost = section_boosts.get(sid, 0.0)
+        sc_local = _score_section(
+            q_low,
+            tokens,
+            sec,
+            intent_boost=boost,
+            expanded_phrases=expanded_phrases,
+            expanded_tokens=expanded_tokens,
+        )
+        best_cross = 0.0
+        for other_lang, sec_map in lang_section_maps.items():
+            if other_lang == code:
+                continue
+            other_sec = sec_map.get(sid)
+            if other_sec is None:
+                continue
+            sc_other = _score_section(
+                q_low,
+                tokens,
+                other_sec,
+                intent_boost=0.0,
+                expanded_phrases=expanded_phrases,
+                expanded_tokens=expanded_tokens,
+            ) * 0.78
+            if sc_other > best_cross:
+                best_cross = sc_other
+        total_sc = round(max(sc_local, boost + best_cross), 2)
         if total_sc > 0:
             item = dict(sec)
             item["score"] = total_sc
@@ -1350,6 +1601,8 @@ def search_guide(
         "answer": final_answer,
         "matched_intents": [it["id"] for _, it in scored_intents[:3]],
         "results": matched_results,
+        "total_matches": len(matched_results),
+        "expanded_terms": expanded_phrases[:8],
         "quick_actions": quick_actions,
         "suggested_queries": ui.get("suggested_queries", []),
     }

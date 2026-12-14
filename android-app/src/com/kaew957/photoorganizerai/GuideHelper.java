@@ -12,10 +12,13 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -27,12 +30,44 @@ import java.util.regex.Pattern;
 /**
  * Interactive 8-Language Visual User Guide & Offline Smart-Intent / Optional AI API Search
  * for Android standalone APK. Loads baked bundle `assets/user_guide_bundle.json` synced from
- * `core/user_guide.py` during APK build so all 8 languages, SVG diagrams, and intents match 100%.
+ * `core/user_guide.py` during APK build so all 8 languages, SVG diagrams, synonyms, and intents match 100%.
  */
 public class GuideHelper {
 
     private static final String BUNDLE_ASSET = "user_guide_bundle.json";
     private static final Pattern TOKEN_RE = Pattern.compile("[a-z0-9]+|[\\u0e00-\\u0e7f]+|[\\u4e00-\\u9fff\\u3040-\\u30ff\\uac00-\\ud7af]+");
+
+    // Built-in Thai <-> English fallback synonym map (augmented by bundle "synonyms" at runtime)
+    private static final Map<String, List<String>> BUILTIN_SYNONYMS = new LinkedHashMap<>();
+    static {
+        BUILTIN_SYNONYMS.put("ลบรูปถาวร", Arrays.asList("permanently delete", "empty trash", "permanent delete", "delete permanently", "trash", "ถังขยะ", "ลบถาวร", "ล้างถังขยะ"));
+        BUILTIN_SYNONYMS.put("ลบถาวร", Arrays.asList("permanently delete", "empty trash", "permanent delete", "delete permanently", "trash", "ถังขยะ", "ลบรูปถาวร", "ล้างถังขยะ"));
+        BUILTIN_SYNONYMS.put("ลบออกถาวร", Arrays.asList("permanently delete", "empty trash", "permanent delete", "trash", "ถังขยะ"));
+        BUILTIN_SYNONYMS.put("ล้างถังขยะ", Arrays.asList("empty trash", "permanently delete", "trash", "30-day trash", "ลบถาวร"));
+        BUILTIN_SYNONYMS.put("ถังขยะ", Arrays.asList("trash", "30-day trash", "empty trash", "restore", "permanently delete"));
+        BUILTIN_SYNONYMS.put("กู้คืน", Arrays.asList("restore", "recover", "undo", "trash", "30-day trash", "กู้รูป"));
+        BUILTIN_SYNONYMS.put("กู้รูป", Arrays.asList("restore", "recover", "undo", "trash", "กู้คืน"));
+        BUILTIN_SYNONYMS.put("ลบผิด", Arrays.asList("restore", "undo", "recover", "trash", "กู้คืน"));
+        BUILTIN_SYNONYMS.put("เบลอ", Arrays.asList("blur", "blurry", "soft blur", "motion blur", "bokeh", "closed eyes", "strictness"));
+        BUILTIN_SYNONYMS.put("ภาพเบลอ", Arrays.asList("blur", "blurry", "closed eyes", "bokeh", "portrait"));
+        BUILTIN_SYNONYMS.put("หลับตา", Arrays.asList("closed eyes", "blur", "blurry", "portrait"));
+        BUILTIN_SYNONYMS.put("หน้าชัดหลังเบลอ", Arrays.asList("bokeh", "portrait", "blur"));
+        BUILTIN_SYNONYMS.put("ซ้ำ", Arrays.asList("duplicate", "duplicates", "burst", "best pick"));
+        BUILTIN_SYNONYMS.put("ภาพซ้ำ", Arrays.asList("duplicate", "duplicates", "burst", "best pick"));
+        BUILTIN_SYNONYMS.put("ช็อตต่อเนื่อง", Arrays.asList("burst", "burst sets", "review sets", "best pick", "star"));
+        BUILTIN_SYNONYMS.put("คลาวด์", Arrays.asList("cloud", "cloud storage", "google drive", "onedrive", "icloud drive", "dropbox", "pcloud", "box", "rclone"));
+        BUILTIN_SYNONYMS.put("ไดรฟ์", Arrays.asList("google drive", "gdrive", "onedrive", "icloud drive", "cloud", "rclone"));
+        BUILTIN_SYNONYMS.put("กูเกิลไดรฟ์", Arrays.asList("google drive", "gdrive", "cloud", "rclone", "oauth"));
+        BUILTIN_SYNONYMS.put("กูเกิลโฟโต้", Arrays.asList("google photos", "takeout", "picker"));
+        BUILTIN_SYNONYMS.put("ไอโฟน", Arrays.asList("iphone", "ipad", "ios", "apple photos", "photoai send", "shortcuts"));
+        BUILTIN_SYNONYMS.put("permanently delete", Arrays.asList("ลบรูปถาวร", "ลบถาวร", "ล้างถังขยะ", "empty trash", "trash"));
+        BUILTIN_SYNONYMS.put("empty trash", Arrays.asList("ล้างถังขยะ", "ลบรูปถาวร", "ลบถาวร", "permanently delete", "trash"));
+        BUILTIN_SYNONYMS.put("restore", Arrays.asList("กู้คืน", "กู้รูป", "ลบผิด", "recover", "undo", "trash"));
+        BUILTIN_SYNONYMS.put("blurry", Arrays.asList("เบลอ", "ภาพเบลอ", "หลับตา", "blur", "bokeh"));
+        BUILTIN_SYNONYMS.put("duplicate", Arrays.asList("ซ้ำ", "ภาพซ้ำ", "duplicates", "burst"));
+        BUILTIN_SYNONYMS.put("cloud", Arrays.asList("คลาวด์", "ไดรฟ์", "google drive", "rclone", "onedrive", "dropbox"));
+        BUILTIN_SYNONYMS.put("google drive", Arrays.asList("คลาวด์", "ไดรฟ์", "กูเกิลไดรฟ์", "cloud", "rclone", "gdrive"));
+    }
 
     private final Context appContext;
     private volatile JSONObject bundle;
@@ -106,7 +141,63 @@ public class GuideHelper {
         return new ArrayList<>(seen);
     }
 
-    private static double scoreIntent(String queryLow, List<String> tokens, JSONObject intent) {
+    private Map<String, List<String>> getSynonymsMap() {
+        Map<String, List<String>> merged = new LinkedHashMap<>();
+        for (Map.Entry<String, List<String>> e : BUILTIN_SYNONYMS.entrySet()) {
+            merged.put(e.getKey(), new ArrayList<>(e.getValue()));
+        }
+        JSONObject synObj = getBundle().optJSONObject("synonyms");
+        if (synObj != null) {
+            Iterator<String> keys = synObj.keys();
+            while (keys.hasNext()) {
+                String k = keys.next();
+                if (k == null || k.trim().isEmpty()) continue;
+                JSONArray arr = synObj.optJSONArray(k);
+                if (arr == null) continue;
+                List<String> list = new ArrayList<>();
+                for (int i = 0; i < arr.length(); i++) {
+                    String s = arr.optString(i, "").trim();
+                    if (!s.isEmpty()) list.add(s);
+                }
+                if (!list.isEmpty()) merged.put(k.trim().toLowerCase(Locale.US), list);
+            }
+        }
+        return merged;
+    }
+
+    private void expandQueryTerms(String queryLow, List<String> tokens, List<String> outPhrases, List<String> outTokens) {
+        Map<String, List<String>> synMap = getSynonymsMap();
+        Set<String> seenPhrases = new LinkedHashSet<>();
+        Set<String> seenTokens = new LinkedHashSet<>(tokens);
+        for (Map.Entry<String, List<String>> entry : synMap.entrySet()) {
+            String keyLow = entry.getKey() == null ? "" : entry.getKey().trim().toLowerCase(Locale.US);
+            if (keyLow.isEmpty()) continue;
+            boolean matched = queryLow.contains(keyLow);
+            if (!matched) {
+                for (String t : tokens) {
+                    if (t.length() >= 2 && (t.equals(keyLow) || t.contains(keyLow))) {
+                        matched = true;
+                        break;
+                    }
+                }
+            }
+            if (!matched) continue;
+            for (String syn : entry.getValue()) {
+                String pl = syn == null ? "" : syn.trim().toLowerCase(Locale.US);
+                if (pl.isEmpty() || pl.equals(queryLow)) continue;
+                if (seenPhrases.add(pl)) {
+                    outPhrases.add(pl);
+                }
+                for (String tok : tokenizeQuery(pl)) {
+                    if (tok.length() >= 2 && seenTokens.add(tok)) {
+                        outTokens.add(tok);
+                    }
+                }
+            }
+        }
+    }
+
+    private static double scoreIntent(String queryLow, List<String> tokens, List<String> expPhrases, List<String> expTokens, JSONObject intent) {
         double score = 0.0;
         JSONArray kws = intent.optJSONArray("keywords");
         if (kws == null) return 0.0;
@@ -116,10 +207,26 @@ public class GuideHelper {
             if (queryLow.contains(kwLow)) {
                 score += 6.0 + Math.min(kwLow.length(), 20) * 0.25;
             } else {
-                List<String> kwToks = tokenizeQuery(kwLow);
-                for (String t : tokens) {
-                    if (t.length() >= 2 && (kwLow.contains(t) || kwToks.contains(t))) {
-                        score += 2.2;
+                boolean phraseMatched = false;
+                for (String ep : expPhrases) {
+                    if (kwLow.equals(ep) || ep.contains(kwLow) || (ep.length() >= 3 && kwLow.contains(ep))) {
+                        phraseMatched = true;
+                        break;
+                    }
+                }
+                if (phraseMatched) {
+                    score += 4.5 + Math.min(kwLow.length(), 16) * 0.15;
+                } else {
+                    List<String> kwToks = tokenizeQuery(kwLow);
+                    for (String t : tokens) {
+                        if (t.length() >= 2 && (kwLow.contains(t) || kwToks.contains(t))) {
+                            score += 2.2;
+                        }
+                    }
+                    for (String et : expTokens) {
+                        if (et.length() >= 2 && (kwLow.equals(et) || kwToks.contains(et))) {
+                            score += 1.4;
+                        }
                     }
                 }
             }
@@ -127,7 +234,7 @@ public class GuideHelper {
         return score;
     }
 
-    private static double scoreSection(String queryLow, List<String> tokens, JSONObject sec, double intentBoost) {
+    private static double scoreSection(String queryLow, List<String> tokens, List<String> expPhrases, List<String> expTokens, JSONObject sec, double intentBoost) {
         double score = intentBoost;
         if (sec == null) return score;
         String titleLow = sec.optString("title", "").toLowerCase(Locale.US);
@@ -158,6 +265,20 @@ public class GuideHelper {
             if (stepsLow.contains(tok)) score += 1.6;
             if (tipLow.contains(tok)) score += 1.2;
         }
+        for (String ep : expPhrases) {
+            if (ep.length() < 2) continue;
+            if (titleLow.contains(ep)) score += 5.5;
+            if (summaryLow.contains(ep)) score += 3.5;
+            if (stepsLow.contains(ep)) score += 2.8;
+            if (tipLow.contains(ep)) score += 1.8;
+        }
+        for (String et : expTokens) {
+            if (et.length() < 2) continue;
+            if (titleLow.contains(et)) score += 2.0;
+            if (summaryLow.contains(et)) score += 1.3;
+            if (stepsLow.contains(et)) score += 1.0;
+            if (tipLow.contains(et)) score += 0.7;
+        }
         return Math.round(score * 100.0) / 100.0;
     }
 
@@ -185,14 +306,19 @@ public class GuideHelper {
                 .put("answer", "")
                 .put("matched_intents", new JSONArray())
                 .put("results", sections)
+                .put("total_matches", sections.length())
+                .put("expanded_terms", new JSONArray())
                 .put("quick_actions", new JSONArray())
                 .put("suggested_queries", ui.optJSONArray("suggested_queries") != null ? ui.optJSONArray("suggested_queries") : new JSONArray());
         }
 
         String qLow = qClean.toLowerCase(Locale.US);
         List<String> tokens = tokenizeQuery(qClean);
+        List<String> expPhrases = new ArrayList<>();
+        List<String> expTokens = new ArrayList<>();
+        expandQueryTerms(qLow, tokens, expPhrases, expTokens);
 
-        // 1. Score multilingual intents
+        // 1. Score multilingual intents with cross-language synonym expansion
         JSONArray intents = getBundle().optJSONArray("intents");
         List<ScoredObj> scoredIntents = new ArrayList<>();
         Map<String, Double> sectionBoosts = new HashMap<>();
@@ -200,7 +326,7 @@ public class GuideHelper {
             for (int i = 0; i < intents.length(); i++) {
                 JSONObject it = intents.optJSONObject(i);
                 if (it == null) continue;
-                double sc = scoreIntent(qLow, tokens, it);
+                double sc = scoreIntent(qLow, tokens, expPhrases, expTokens, it);
                 if (sc > 0) {
                     scoredIntents.add(new ScoredObj(sc, it));
                     String sid = it.optString("section_id", "");
@@ -216,19 +342,29 @@ public class GuideHelper {
             }
         });
 
-        // 2. Score sections (local + bilingual EN/TH fallback)
-        Map<String, JSONObject> enMap = buildSectionMap("en");
-        Map<String, JSONObject> thMap = buildSectionMap("th");
+        // 2. Score sections across ALL supported languages simultaneously
+        List<String> allLangs = getAllSupportedLangs();
+        Map<String, Map<String, JSONObject>> allLangMaps = new HashMap<>();
+        for (String lc : allLangs) {
+            if (!lc.equals(code)) {
+                allLangMaps.put(lc, buildSectionMap(lc));
+            }
+        }
         List<ScoredObj> scoredSections = new ArrayList<>();
         for (int i = 0; i < sections.length(); i++) {
             JSONObject sec = sections.optJSONObject(i);
             if (sec == null) continue;
             String sid = sec.optString("id", "");
             double boost = sectionBoosts.containsKey(sid) ? sectionBoosts.get(sid) : 0.0;
-            double scLocal = scoreSection(qLow, tokens, sec, boost);
-            double scEn = !"en".equals(code) ? (scoreSection(qLow, tokens, enMap.get(sid), 0.0) * 0.65) : 0.0;
-            double scTh = !"th".equals(code) ? (scoreSection(qLow, tokens, thMap.get(sid), 0.0) * 0.65) : 0.0;
-            double total = Math.round(Math.max(scLocal, Math.max(boost + scEn, boost + scTh)) * 100.0) / 100.0;
+            double scLocal = scoreSection(qLow, tokens, expPhrases, expTokens, sec, boost);
+            double bestCross = 0.0;
+            for (Map<String, JSONObject> otherMap : allLangMaps.values()) {
+                JSONObject otherSec = otherMap.get(sid);
+                if (otherSec == null) continue;
+                double scOther = scoreSection(qLow, tokens, expPhrases, expTokens, otherSec, 0.0) * 0.78;
+                if (scOther > bestCross) bestCross = scOther;
+            }
+            double total = Math.round(Math.max(scLocal, boost + bestCross) * 100.0) / 100.0;
             if (total > 0) {
                 JSONObject item = new JSONObject(sec.toString());
                 item.put("score", total);
@@ -325,6 +461,11 @@ public class GuideHelper {
             matchedIntents.put(scoredIntents.get(i).obj.optString("id", ""));
         }
 
+        JSONArray expandedTermsArr = new JSONArray();
+        for (int i = 0; i < Math.min(8, expPhrases.size()); i++) {
+            expandedTermsArr.put(expPhrases.get(i));
+        }
+
         return new JSONObject()
             .put("ok", true)
             .put("query", qClean)
@@ -333,8 +474,35 @@ public class GuideHelper {
             .put("answer", finalAnswer)
             .put("matched_intents", matchedIntents)
             .put("results", matchedResults)
+            .put("total_matches", matchedResults.length())
+            .put("expanded_terms", expandedTermsArr)
             .put("quick_actions", quickActions)
             .put("suggested_queries", ui.optJSONArray("suggested_queries") != null ? ui.optJSONArray("suggested_queries") : new JSONArray());
+    }
+
+    private List<String> getAllSupportedLangs() {
+        List<String> out = new ArrayList<>();
+        JSONObject b = getBundle();
+        JSONArray langs = b.optJSONArray("supported_langs");
+        if (langs != null) {
+            for (int i = 0; i < langs.length(); i++) {
+                String c = langs.optString(i, "").trim();
+                if (!c.isEmpty() && !out.contains(c)) out.add(c);
+            }
+        }
+        JSONObject contentByLang = b.optJSONObject("content_by_lang");
+        if (contentByLang != null) {
+            Iterator<String> keys = contentByLang.keys();
+            while (keys.hasNext()) {
+                String k = keys.next();
+                if (k != null && !k.trim().isEmpty() && !out.contains(k)) out.add(k);
+            }
+        }
+        if (out.isEmpty()) {
+            out.add("th");
+            out.add("en");
+        }
+        return out;
     }
 
     private Map<String, JSONObject> buildSectionMap(String langCode) {

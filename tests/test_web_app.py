@@ -1348,6 +1348,80 @@ class TestMobileWebApp(unittest.TestCase):
         self.assertIn("webView.setVerticalScrollBarEnabled(true);", main_act)
         self.assertNotIn("setOnTouchListener", main_act)
 
+    def test_floating_guide_search_autocollapse_and_cross_language_synonyms(self) -> None:
+        """Verify floating auto-collapse #floatingGuideSearch UI and cross-language Thai/English synonym search."""
+        from unittest.mock import patch
+
+        html = self._get("/").decode("utf-8")
+
+        # 1. Compact Guide header without bulky top search bar; floating pill button + #floatingGuideSearch panel
+        self.assertNotIn('<div class="guide-search-bar">', html)
+        self.assertIn('id="btnFloatingGuideSearch"', html)
+        self.assertIn("🔍 ค้นหา AI", html)
+        self.assertIn('id="floatingGuideSearch"', html)
+        self.assertIn('id="guideFloatingResults"', html)
+        self.assertIn('id="guideSearchCountBadge"', html)
+        self.assertIn('id="btnGuideFloatCollapse"', html)
+        self.assertIn("flex-wrap: nowrap; overflow-x: auto;", html)
+
+        # 2. Auto-collapse logic hooks (4-second idle timer, guideBody scroll collapse, result tap collapse & highlight)
+        self.assertIn("const GUIDE_AUTOCOLLAPSE_MS = 4000;", html)
+        self.assertIn("function openFloatingGuideSearch()", html)
+        self.assertIn("function collapseFloatingGuideSearch()", html)
+        self.assertIn("function selectGuideSearchResult(secId)", html)
+        self.assertIn("body.addEventListener('scroll'", html)
+        self.assertIn("expandGuideQueryClient", html)
+        self.assertIn("search_text_all_langs", html)
+        self.assertIn("ลบรูปถาวร", html)
+
+        # 3. /api/guide/content includes all-language search index per section for instant JS search
+        en_content = self._get_json("/api/guide/content?lang=en")
+        self.assertTrue(en_content["ok"])
+        for sec in en_content["sections"]:
+            self.assertIn("search_text_all_langs", sec)
+            self.assertIn("ถังขยะ", next(s["search_text_all_langs"] for s in en_content["sections"] if s["id"] == "gallery_trash"))
+
+        # 4. Cross-language /api/guide/search with Thai query "ลบรูปถาวร" while UI is English AND Thai
+        with patch.dict("os.environ", {"GEMINI_API_KEY": "", "OPENAI_API_KEY": "", "PHOTOAI_GUIDE_GEMINI_API_KEY": "", "PHOTOAI_GUIDE_OPENAI_API_KEY": ""}, clear=False):
+            r_perm_en = self._post_json("/api/guide/search", {"query": "ลบรูปถาวร", "lang": "en"})
+            self.assertTrue(r_perm_en["ok"])
+            self.assertEqual(r_perm_en["lang"], "en")
+            self.assertGreaterEqual(len(r_perm_en["results"]), 1)
+            self.assertEqual(r_perm_en["results"][0]["id"], "gallery_trash")
+            self.assertIn("permanent_delete", r_perm_en["matched_intents"])
+            self.assertIn("permanently delete", r_perm_en["expanded_terms"])
+            self.assertIn("empty trash", r_perm_en["expanded_terms"])
+            self.assertIn("Trash", r_perm_en["answer"])
+            self.assertTrue(any(a["target_view"] == "trash" for a in r_perm_en["quick_actions"]))
+
+            r_perm_th = self._post_json("/api/guide/search", {"query": "ลบรูปถาวร", "lang": "th"})
+            self.assertTrue(r_perm_th["ok"])
+            self.assertEqual(r_perm_th["results"][0]["id"], "gallery_trash")
+            self.assertIn("ถังขยะ", r_perm_th["answer"])
+
+            # Additional Thai <-> English cross-language synonym checks while viewing English guide
+            cross_cases = [
+                ("ลบถาวร", "gallery_trash"),
+                ("กู้คืน", "gallery_trash"),
+                ("เบลอ", "ai_settings"),
+                ("ซ้ำ", "ai_settings"),
+                ("คลาวด์", "connect_cloud"),
+                ("ไดรฟ์", "connect_cloud"),
+            ]
+            for q_th, expected_sec in cross_cases:
+                res = self._post_json("/api/guide/search", {"query": q_th, "lang": "en"})
+                self.assertTrue(res["ok"], f"Query {q_th} failed")
+                self.assertGreaterEqual(len(res["results"]), 1, f"Query {q_th} returned no results in English UI")
+                self.assertEqual(res["results"][0]["id"], expected_sec, f"Query {q_th} top section mismatch")
+
+        # 5. Verify Android GuideHelper.java includes cross-language synonym expansion & all-language search
+        guide_java = (PROJECT_ROOT / "android-app" / "src" / "com" / "kaew957" / "photoorganizerai" / "GuideHelper.java").read_text(encoding="utf-8")
+        self.assertIn("BUILTIN_SYNONYMS", guide_java)
+        self.assertIn("ลบรูปถาวร", guide_java)
+        self.assertIn("permanently delete", guide_java)
+        self.assertIn("expandQueryTerms", guide_java)
+        self.assertIn("getAllSupportedLangs", guide_java)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
