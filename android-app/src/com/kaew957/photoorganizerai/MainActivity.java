@@ -25,6 +25,7 @@ import android.webkit.JsResult;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -36,6 +37,7 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 public class MainActivity extends Activity {
 
@@ -178,6 +180,30 @@ public class MainActivity extends Activity {
         webView.addJavascriptInterface(new AndroidJsBridge(), "AndroidBridge");
 
         webView.setWebViewClient(new WebViewClient() {
+            private boolean handleCustomUrlScheme(String url) {
+                if (url == null) return false;
+                String lower = url.toLowerCase(Locale.US);
+                if (lower.startsWith("shortcuts://")) {
+                    // Guard against iOS Apple Shortcuts links in Android WebView to prevent net::ERR_UNKNOWN_URL_SCHEME
+                    return true;
+                }
+                return false;
+            }
+
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                if (request != null && request.getUrl() != null) {
+                    return handleCustomUrlScheme(request.getUrl().toString());
+                }
+                return false;
+            }
+
+            @Override
+            @SuppressWarnings("deprecation")
+            public boolean shouldOverrideUrlLoading(WebView view, String url) {
+                return handleCustomUrlScheme(url);
+            }
+
             @Override
             public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
                 // Auto-recover from Android WebView renderer OOM/crash instead of showing a blank white screen

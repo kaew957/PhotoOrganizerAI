@@ -412,6 +412,19 @@ class TestMobileWebApp(unittest.TestCase):
         self._post_json("/api/external/clear-imports", {"path": str(Path(j_ip["folder_path"]).parent)})
         self._post_json("/api/external/clear-imports", {"path": str(Path(j_pad["folder_path"]).parent)})
 
+    def test_ios_delete_shortcut_button_only_on_ios_and_android_scheme_guard(self) -> None:
+        html = self._get("/").decode("utf-8")
+        # Must gate #btnIosDelete strictly on isIOSClient (never OR galHasImported)
+        self.assertIn("if (btnIos) btnIos.style.display = isIOSClient ? 'flex' : 'none';", html)
+        self.assertNotIn("(isIOSClient || galHasImported)", html)
+        self.assertIn("!/Android|Windows|Linux/i.test(navigator.userAgent || '')", html)
+        self.assertIn("!window.AndroidBridge", html)
+
+        # Android MainActivity must intercept shortcuts:// in shouldOverrideUrlLoading
+        main_java = (PROJECT_ROOT / "android-app" / "src" / "com" / "kaew957" / "photoorganizerai" / "MainActivity.java").read_text(encoding="utf-8")
+        self.assertIn("shouldOverrideUrlLoading", main_java)
+        self.assertIn('lower.startsWith("shortcuts://")', main_java)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

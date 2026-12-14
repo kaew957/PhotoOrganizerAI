@@ -2820,7 +2820,9 @@ let galHasImported = false;
 let iosDeleteStems = [];
 let iosDeleteBatchIdx = 0;
 const IOS_DELETE_BATCH_SIZE = 150;
-const isIOSClient = /iPhone|iPad|iPod/i.test(navigator.userAgent || '') || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isIOSClient = !window.AndroidBridge
+  && !/Android|Windows|Linux/i.test(navigator.userAgent || '')
+  && (/iPhone|iPad|iPod/i.test(navigator.userAgent || '') || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
 let zoomIndex = 0;
 let browserCurPath = '';
 let browserTargetField = 'inputDir';
@@ -4881,7 +4883,7 @@ async function loadGallery() {
   document.getElementById('selSummary').textContent = `เลือกไว้ ${data.checked_count} รูป`;
   document.getElementById('selBytes').textContent = `ประหยัดพื้นที่ ${data.checked_bytes_fmt}`;
   const btnIos = document.getElementById('btnIosDelete');
-  if (btnIos) btnIos.style.display = (isIOSClient || galHasImported) ? 'flex' : 'none';
+  if (btnIos) btnIos.style.display = isIOSClient ? 'flex' : 'none';
   bar.classList.toggle('show', currentView === 'gallery' && data.checked_count > 0);
 }
 
@@ -5035,6 +5037,10 @@ document.addEventListener('visibilitychange', () => {
 refreshIosSendInstallUi();
 
 async function openIosDeleteModal() {
+  if (!isIOSClient) {
+    toast('ปุ่ม "ลบจากไลบรารี (shortcuts://)" ใช้ได้เฉพาะบน iPhone / iPad เท่านั้น');
+    return;
+  }
   document.getElementById('iosDeleteModal').classList.add('open');
   const chk = document.getElementById('chkDelBothSides');
   if (chk) {
@@ -5151,6 +5157,10 @@ function copyIosDeleteList() {
 }
 
 function runIosDeleteShortcut(testOneOnly = false) {
+  if (!isIOSClient) {
+    toast('คำสั่งลัด shortcuts://run-shortcut ใช้ได้เฉพาะบน iPhone / iPad เท่านั้น');
+    return;
+  }
   const batch = testOneOnly ? iosDeleteStems.slice(0, 1) : getIosCurrentBatch();
   if (!batch.length) { toast('ยังไม่ได้เลือกรูป'); return; }
   const payload = batch.join('\n');
