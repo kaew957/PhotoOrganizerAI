@@ -9,11 +9,14 @@ import platform
 import re
 import shutil
 import socket
+import ssl
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -24,6 +27,15 @@ import config
 
 CLOUD_MANIFEST_NAME = ".cloud_origin.json"
 CLOUD_TRASH_PREFIX = "_PhotoOrganizerAI_Trash"
+RCLONE_ANDROID_ARM64_URL = "https://downloads.rclone.org/rclone-current-linux-arm64.zip"
+_NOEXEC_ANDROID_PREFIXES = (
+    "/storage/emulated/",
+    "/storage/self/",
+    "/sdcard/",
+    "/mnt/sdcard/",
+    "/mnt/user/",
+    "/mnt/runtime/",
+)
 _REMOTE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$")
 _URL_RE = re.compile(r"https?://[^\s\"'<>]+")
 
@@ -110,20 +122,190 @@ CLOUD_PROVIDERS: list[dict[str, Any]] = [
 CLOUD_PROVIDER_MAP: dict[str, dict[str, Any]] = {p["id"]: p for p in CLOUD_PROVIDERS}
 
 
-def detect_platform_kind() -> str:
-    """Return 'windows', 'android_termux', 'macos', or 'linux'."""
+def _is_noexec_android_storage(path: Path | str) -> bool:
+    """Return True if path resides on Android shared storage mounted with noexec."""
     if os.name == "nt":
-        return "windows"
+        return False
+    raw = str(path).replace("\\", "/")
+    candidates = [raw]
+    try:
+        resolved = str(Path(path).resolve()).replace("\\", "/")
+        if resolved not in candidates:
+            candidates.append(resolved)
+    except OSError:
+        pass
+    for p in candidates:
+        for prefix in _NOEXEC_ANDROID_PREFIXES:
+            bare = prefix.rstrip("/")
+            if p == bare or p.startswith(prefix):
+                return True
+    return False
+
+
+def _is_dir_writable(path: Path) -> bool:
+    """Return True if directory exists (or can be created) and accepts file writes."""
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        probe = path / ".poai_rclone_probe"
+        probe.write_bytes(b"ok")
+        probe.unlink(missing_ok=True)
+        return True
+    except OSError:
+        return False
+
+
+def _detect_android_package_files_dir() -> Optional[Path]:
+    """Best-effort lookup of Android Context.getFilesDir() from /proc/self/cmdline."""
+    if os.name == "nt":
+        return None
+    try:
+        cmdline_path = Path("/proc/self/cmdline")
+        if not cmdline_path.is_file():
+            return None
+        raw = cmdline_path.read_bytes().split(b"\x00", 1)[0].decode("utf-8", errors="ignore").strip()
+        pkg = raw.split(":", 1)[0].strip()
+        if not pkg or "/" in pkg or "." not in pkg:
+            return None
+        for root in (Path("/data/user/0"), Path("/data/data")):
+            cand = root / pkg / "files"
+            if cand.exists() and _is_dir_writable(cand):
+                return cand
+    except OSError:
+        pass
+    return None
+
+
+def is_android_environment() -> bool:
+    """Return True when running on Android (APK sandbox, Chaquopy, AGY, or Termux)."""
+    if os.name == "nt":
+        return False
+    env_markers = (
+        "ANDROID_ROOT",
+        "ANDROID_DATA",
+        "ANDROID_PRIVATE",
+        "ANDROID_ARGUMENT",
+        "ANDROID_FILES_DIR",
+        "FILES_DIR",
+        "APP_PRIVATE_DIR",
+        "PHOTO_ORGANIZER_APP_PRIVATE_DIR",
+        "TERMUX_VERSION",
+    )
+    if any(os.environ.get(k) for k in env_markers):
+        return True
+    try:
+        base_str = str(config.BASE_DIR).replace("\\", "/")
+        if base_str.startswith(("/data/user/", "/data/data/", "/storage/emulated/")):
+            return True
+    except Exception:
+        pass
     if (
-        os.environ.get("ANDROID_ROOT")
-        or os.environ.get("TERMUX_VERSION")
+        Path("/system/build.prop").exists()
         or Path("/data/data/com.termux").exists()
         or Path("/data/user/0/com.agy").exists()
     ):
-        return "android_termux"
+        return True
+    return False
+
+
+def detect_platform_kind() -> str:
+    """Return 'windows', 'android', 'macos', or 'linux'."""
+    if os.name == "nt":
+        return "windows"
+    if is_android_environment():
+        return "android"
     if sys.platform == "darwin":
         return "macos"
     return "linux"
+
+
+def get_app_private_dir() -> Path:
+    """Return an app-private writable/executable directory (e.g. Android filesDir or app DB dir).
+
+    Explicitly avoids Android shared storage (/storage/emulated/0, /sdcard) which is mounted noexec,
+    and never depends on cross-app Termux paths blocked by Android SELinux.
+    """
+    for env_key in (
+        "PHOTO_ORGANIZER_APP_PRIVATE_DIR",
+        "APP_PRIVATE_DIR",
+        "ANDROID_FILES_DIR",
+        "FILES_DIR",
+        "ANDROID_PRIVATE",
+        "ANDROID_APP_PATH",
+    ):
+        val = (os.environ.get(env_key) or "").strip()
+        if val:
+            cand = Path(val)
+            if not _is_noexec_android_storage(cand):
+                return cand
+
+    if is_android_environment():
+        android_candidates: list[Path] = []
+        try:
+            android_candidates.append(Path(config.CACHE_DB_PATH).resolve().parent)
+        except Exception:
+            pass
+        try:
+            android_candidates.append(Path(config.BASE_DIR))
+        except Exception:
+            pass
+        pkg_files = _detect_android_package_files_dir()
+        if pkg_files is not None:
+            android_candidates.append(pkg_files)
+        home_env = (os.environ.get("HOME") or "").strip()
+        if home_env and home_env != "/":
+            android_candidates.append(Path(home_env))
+        try:
+            home_path = Path.home()
+            if str(home_path) != "/":
+                android_candidates.append(home_path)
+        except Exception:
+            pass
+        try:
+            android_candidates.append(Path(tempfile.gettempdir()) / "PhotoOrganizerAI")
+        except Exception:
+            pass
+
+        seen: set[str] = set()
+        for cand in android_candidates:
+            key = str(cand)
+            if key in seen:
+                continue
+            seen.add(key)
+            if _is_noexec_android_storage(cand):
+                continue
+            if _is_dir_writable(cand):
+                return cand
+
+    return Path(config.BASE_DIR)
+
+
+def get_rclone_install_dir(create: bool = True) -> Path:
+    """Return `os.path.join(app_private_dir, 'bin')` where the rclone executable is stored."""
+    d = Path(os.path.join(str(get_app_private_dir()), "bin"))
+    if create:
+        d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _default_rclone_install_dir() -> Path:
+    return get_rclone_install_dir(create=True)
+
+
+def _is_usable_rclone_binary(path: Path | str) -> bool:
+    """Return True if path points to a non-empty executable rclone binary outside noexec storage."""
+    try:
+        cand = Path(path)
+        if _is_noexec_android_storage(cand):
+            return False
+        if not cand.is_file():
+            return False
+        if cand.stat().st_size <= 0:
+            return False
+        if os.name != "nt" and not os.access(cand, os.X_OK):
+            return False
+        return True
+    except OSError:
+        return False
 
 
 def validate_remote_name(name: str) -> str:
@@ -154,23 +336,35 @@ def _wait_tcp_ready(host: str, port: int, timeout: float = 6.0, proc: Optional[s
     return False
 
 
-def _default_rclone_install_dir() -> Path:
-    d = config.BASE_DIR / "bin"
-    d.mkdir(parents=True, exist_ok=True)
-    return d
-
-
 def find_rclone_binary() -> Optional[str]:
-    """Locate the rclone executable in PATH or common Windows/Termux/Android/local bin paths."""
+    """Locate the rclone executable in App Sandbox private bin, system PATH, or safe local bin paths."""
+    exe_name = "rclone.exe" if os.name == "nt" else "rclone"
+
+    # 1. Check App Sandbox private bin first (e.g. filesDir/bin/rclone)
+    try:
+        sandbox_bin = Path(os.path.join(str(get_app_private_dir()), "bin", exe_name))
+        if _is_usable_rclone_binary(sandbox_bin):
+            return str(sandbox_bin)
+    except OSError:
+        pass
+
+    # 2. Check system PATH
     found = shutil.which("rclone")
-    if found:
+    if found and _is_usable_rclone_binary(found):
         return found
 
-    exe_name = "rclone.exe" if os.name == "nt" else "rclone"
-    candidates: list[Path] = [
-        config.BASE_DIR / "bin" / exe_name,
-        Path.home() / ".local" / "bin" / exe_name,
-    ]
+    # 3. Check additional app-private and standard executable directories
+    candidates: list[Path] = []
+    try:
+        candidates.append(Path(config.CACHE_DB_PATH).resolve().parent / "bin" / exe_name)
+    except Exception:
+        pass
+    candidates.append(Path(config.BASE_DIR) / "bin" / exe_name)
+    try:
+        candidates.append(Path.home() / ".local" / "bin" / exe_name)
+    except Exception:
+        pass
+
     if os.name == "nt":
         local_app = os.environ.get("LOCALAPPDATA")
         if local_app:
@@ -179,20 +373,25 @@ def find_rclone_binary() -> Optional[str]:
         candidates.append(Path("C:/Program Files/rclone/rclone.exe"))
         candidates.append(Path("C:/rclone/rclone.exe"))
     else:
+        prefix_env = (os.environ.get("PREFIX") or "").strip()
+        if prefix_env:
+            candidates.append(Path(prefix_env) / "bin" / "rclone")
+        if os.environ.get("TERMUX_VERSION"):
+            candidates.append(Path("/data/data/com.termux/files/usr/bin/rclone"))
         candidates.extend([
-            Path("/data/user/0/com.agy/files/usr/bin/rclone"),
-            Path("/data/data/com.termux/files/usr/bin/rclone"),
             Path("/opt/homebrew/bin/rclone"),
             Path("/usr/local/bin/rclone"),
             Path("/usr/bin/rclone"),
         ])
 
+    seen: set[str] = set()
     for cand in candidates:
-        try:
-            if cand.is_file() and (os.name == "nt" or os.access(cand, os.X_OK)):
-                return str(cand)
-        except OSError:
+        key = str(cand)
+        if key in seen:
             continue
+        seen.add(key)
+        if _is_usable_rclone_binary(cand):
+            return str(cand)
     return None
 
 
@@ -210,7 +409,15 @@ def _rclone_download_url() -> str:
     if plat == "macos":
         arch = "arm64" if ("arm" in mach or "aarch64" in mach) else "amd64"
         return f"https://downloads.rclone.org/rclone-current-osx-{arch}.zip"
-    # linux / android_termux
+    if plat == "android":
+        if "x86_64" in mach or "amd64" in mach:
+            return "https://downloads.rclone.org/rclone-current-linux-amd64.zip"
+        if "i686" in mach or "i386" in mach or mach == "x86":
+            return "https://downloads.rclone.org/rclone-current-linux-386.zip"
+        if ("armv7" in mach or "armeabi" in mach) and "64" not in mach:
+            return "https://downloads.rclone.org/rclone-current-linux-arm-v7.zip"
+        return RCLONE_ANDROID_ARM64_URL
+    # linux
     if "aarch64" in mach or "arm64" in mach:
         arch = "arm64"
     elif "arm" in mach:
@@ -223,31 +430,101 @@ def _rclone_download_url() -> str:
 
 
 def _download_rclone_portable() -> tuple[bool, str, str]:
-    """Download official rclone binary zip into config.BASE_DIR/bin without needing admin rights."""
+    """Download official rclone binary zip into app private bin using pure Python urllib + zipfile."""
     url = _rclone_download_url()
-    dest_dir = _default_rclone_install_dir()
     exe_name = "rclone.exe" if os.name == "nt" else "rclone"
+    try:
+        dest_dir = _default_rclone_install_dir()
+    except Exception as exc:
+        return (
+            False,
+            "",
+            f"ไม่สามารถสร้างโฟลเดอร์ติดตั้ง rclone ภายใน App Sandbox ได้ ({type(exc).__name__}: {exc})",
+        )
+
+    if _is_noexec_android_storage(dest_dir):
+        return (
+            False,
+            "",
+            f"โฟลเดอร์เป้าหมาย {dest_dir} อยู่บนพื้นที่จัดเก็บที่ติด noexec ไม่สามารถรันไฟล์ไบนารีได้ (ต้องใช้โฟลเดอร์ภายใน App Sandbox เช่น filesDir/bin)",
+        )
+
     dest_bin = dest_dir / exe_name
+    tmp_bin = dest_dir / f".{exe_name}.tmp"
+
+    # 1. Download zip archive via Python urllib.request
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "PhotoOrganizerAI/1.8"})
-        with urllib.request.urlopen(req, timeout=45) as resp:
+        try:
+            resp_ctx = urllib.request.urlopen(req, timeout=60)
+        except urllib.error.URLError as url_exc:
+            if isinstance(getattr(url_exc, "reason", None), ssl.SSLError):
+                try:
+                    import certifi  # type: ignore[import-not-found]
+                    ssl_ctx = ssl.create_default_context(cafile=certifi.where())
+                    resp_ctx = urllib.request.urlopen(req, timeout=60, context=ssl_ctx)
+                except Exception:
+                    raise url_exc
+            else:
+                raise
+        with resp_ctx as resp:
             raw_zip = resp.read()
-        with zipfile.ZipFile(io.BytesIO(raw_zip)) as zf:
-            target_member = None
-            for member in zf.namelist():
-                base = Path(member).name.lower()
-                if base == exe_name.lower():
-                    target_member = member
-                    break
-            if not target_member:
-                return False, "", f"ไม่พบไฟล์ {exe_name} ในแพ็กเกจที่ดาวน์โหลด"
-            dest_bin.write_bytes(zf.read(target_member))
-        if os.name != "nt":
-            st = dest_bin.stat().st_mode
-            dest_bin.chmod(st | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-        return True, str(dest_bin), f"ดาวน์โหลดและติดตั้ง rclone สำเร็จที่ {dest_bin}"
+        if not raw_zip:
+            return False, "", f"ดาวน์โหลดไฟล์จาก {url} ได้ข้อมูลว่างเปล่า (0 bytes)"
+    except urllib.error.HTTPError as exc:
+        return False, "", f"ดาวน์โหลด rclone ไม่สำเร็จ (HTTP {exc.code} {exc.reason}) จาก {url}"
+    except urllib.error.URLError as exc:
+        return False, "", f"เชื่อมต่อเซิร์ฟเวอร์ดาวน์โหลด rclone ไม่สำเร็จ ({exc.reason}) จาก {url}"
+    except (TimeoutError, socket.timeout) as exc:
+        return False, "", f"ดาวน์โหลด rclone หมดเวลาเชื่อมต่อ (timeout: {exc}) จาก {url}"
     except Exception as exc:
-        return False, "", f"ดาวน์โหลด rclone ไม่สำเร็จ: {exc}"
+        return False, "", f"ดาวน์โหลด rclone ไม่สำเร็จ ({type(exc).__name__}: {exc}) จาก {url}"
+
+    # 2. Extract only the rclone binary using Python's built-in zipfile module
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw_zip)) as zf:
+            target_info = None
+            for info in zf.infolist():
+                if info.is_dir():
+                    continue
+                if Path(info.filename).name.lower() == exe_name.lower():
+                    target_info = info
+                    break
+            if target_info is None:
+                sample = ", ".join(zf.namelist()[:5]) or "(empty)"
+                return False, "", f"ไม่พบไฟล์ไบนารี '{exe_name}' ในไฟล์ ZIP จาก {url} (พบไฟล์: {sample})"
+            with zf.open(target_info, "r") as src_fp, open(tmp_bin, "wb") as dst_fp:
+                shutil.copyfileobj(src_fp, dst_fp)
+    except zipfile.BadZipFile as exc:
+        tmp_bin.unlink(missing_ok=True)
+        return False, "", f"ไฟล์ ZIP ที่ดาวน์โหลดจาก {url} เสียหายหรือไม่สมบูรณ์ (BadZipFile: {exc})"
+    except OSError as exc:
+        tmp_bin.unlink(missing_ok=True)
+        return False, "", f"แตกไฟล์และเขียนไบนารีไปที่ {dest_bin} ไม่สำเร็จ ({type(exc).__name__}: {exc})"
+    except Exception as exc:
+        tmp_bin.unlink(missing_ok=True)
+        return False, "", f"แตกไฟล์ ZIP rclone ไม่สำเร็จ ({type(exc).__name__}: {exc})"
+
+    # 3. Apply executable permissions (0o755) and atomically move into place
+    try:
+        if os.name != "nt":
+            os.chmod(tmp_bin, 0o755)
+        os.replace(tmp_bin, dest_bin)
+        if os.name != "nt":
+            os.chmod(dest_bin, 0o755)
+            if not os.access(dest_bin, os.X_OK):
+                return (
+                    False,
+                    "",
+                    f"บันทึกไฟล์ที่ {dest_bin} แล้ว แต่ตั้งสิทธิ์รันไฟล์ไม่สำเร็จ (chmod 0755 / X_OK=False — พาธอาจติด noexec)",
+                )
+        if not dest_bin.is_file() or dest_bin.stat().st_size <= 0:
+            return False, "", f"ไฟล์ไบนารีปลายทาง {dest_bin} ว่างเปล่าหรือไม่พบหลังการติดตั้ง"
+    except OSError as exc:
+        tmp_bin.unlink(missing_ok=True)
+        return False, "", f"ตั้งสิทธิ์รันไฟล์ (chmod 0755) หรือบันทึกที่ {dest_bin} ไม่สำเร็จ ({type(exc).__name__}: {exc})"
+
+    return True, str(dest_bin), f"ดาวน์โหลดและติดตั้ง rclone สำเร็จที่ {dest_bin}"
 
 
 class CloudStorageManager:
@@ -268,6 +545,36 @@ class CloudStorageManager:
         self._origin_cache: dict[str, dict[str, Any]] = {}
         self._manifest_roots: set[str] = set()
 
+    def _build_rclone_env(self) -> dict[str, str]:
+        """Build subprocess environment ensuring private bin is on PATH and config is writable on Android."""
+        env = os.environ.copy()
+        try:
+            bin_dir = str(get_rclone_install_dir(create=False))
+            cur_path = env.get("PATH", "")
+            parts = cur_path.split(os.pathsep) if cur_path else []
+            if bin_dir and bin_dir not in parts:
+                env["PATH"] = f"{bin_dir}{os.pathsep}{cur_path}" if cur_path else bin_dir
+        except Exception:
+            pass
+
+        if is_android_environment() and not env.get("RCLONE_CONFIG"):
+            try:
+                app_dir = get_app_private_dir()
+                cur_home = (env.get("HOME") or "").strip()
+                home_usable = bool(cur_home and cur_home != "/" and not _is_noexec_android_storage(cur_home))
+                if not home_usable:
+                    env["HOME"] = str(app_dir)
+                default_conf = Path(env["HOME"]) / ".config" / "rclone" / "rclone.conf"
+                if not default_conf.is_file():
+                    cfg_dir = app_dir / "rclone"
+                    if _is_dir_writable(cfg_dir):
+                        env["RCLONE_CONFIG"] = str(cfg_dir / "rclone.conf")
+                env.setdefault("XDG_CONFIG_HOME", str(app_dir / ".config"))
+                env.setdefault("XDG_CACHE_HOME", str(app_dir / ".cache"))
+            except Exception:
+                pass
+        return env
+
     def _run_rclone(self, args: list[str], timeout: float = 20.0) -> subprocess.CompletedProcess[str]:
         rclone_bin = find_rclone_binary()
         if not rclone_bin:
@@ -279,6 +586,7 @@ class CloudStorageManager:
             text=True,
             timeout=timeout,
             shell=False,
+            env=self._build_rclone_env(),
             creationflags=creationflags,
         )
 
@@ -296,7 +604,7 @@ class CloudStorageManager:
         return ""
 
     def install_rclone(self) -> dict[str, Any]:
-        """Auto-install rclone for Windows (winget / portable zip) or Termux/Android (pkg / ARM64 binary)."""
+        """Auto-install rclone for Android APK (direct ARM64 zip into app private bin), Windows, macOS, or Linux."""
         existing = find_rclone_binary()
         if existing:
             ver = self.get_rclone_version()
@@ -304,11 +612,18 @@ class CloudStorageManager:
                 "ok": True,
                 "installed": True,
                 "binary_path": existing,
+                "install_dir": str(Path(existing).parent),
                 "version": ver,
                 "message": f"ติดตั้ง rclone ไว้แล้ว ({ver or existing})",
             }
 
         plat = detect_platform_kind()
+        download_url = _rclone_download_url()
+        install_dir_str = ""
+        try:
+            install_dir_str = str(get_rclone_install_dir(create=False))
+        except Exception:
+            pass
         errors: list[str] = []
 
         if plat == "windows":
@@ -338,54 +653,39 @@ class CloudStorageManager:
                                 "ok": True,
                                 "installed": True,
                                 "binary_path": found,
+                                "install_dir": str(Path(found).parent),
                                 "version": ver,
                                 "message": f"ติดตั้ง rclone ผ่าน winget สำเร็จ ({ver})",
                             }
                 except Exception as exc:
-                    errors.append(f"winget: {exc}")
+                    errors.append(f"winget: {type(exc).__name__}: {exc}")
 
-        elif plat == "android_termux":
-            pkg_bin = shutil.which("pkg")
-            if pkg_bin:
-                # AGY pkg does NOT accept -y; standard Termux pkg accepts -y
-                is_agy = Path("/data/user/0/com.agy").exists() and "/com.agy/" in pkg_bin
-                cmd = [pkg_bin, "install", "rclone"] if is_agy else [pkg_bin, "install", "-y", "rclone"]
-                try:
-                    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120, shell=False)
-                    if proc.returncode == 0:
-                        found = find_rclone_binary()
-                        if found:
-                            ver = self.get_rclone_version()
-                            return {
-                                "ok": True,
-                                "installed": True,
-                                "binary_path": found,
-                                "version": ver,
-                                "message": f"ติดตั้ง rclone ผ่าน pkg สำเร็จ ({ver})",
-                            }
-                    else:
-                        errors.append(f"pkg: {(proc.stderr or proc.stdout or '').strip()[:160]}")
-                except Exception as exc:
-                    errors.append(f"pkg: {exc}")
-
-        # Portable direct download fallback (works on Windows, Termux/Android ARM64, macOS, Linux)
+        # Pure Python download + zipfile extract + chmod 0755 directly into App Sandbox private bin
+        # (works on Android APK ARM64 without Termux/pkg/unzip, as well as Windows/macOS/Linux)
         ok, bin_path, dl_msg = _download_rclone_portable()
         if ok:
             ver = self.get_rclone_version()
+            msg = f"{dl_msg} ({ver})" if ver and ver not in dl_msg else dl_msg
             return {
                 "ok": True,
                 "installed": True,
                 "binary_path": bin_path,
+                "install_dir": str(Path(bin_path).parent),
+                "download_url": download_url,
                 "version": ver,
-                "message": dl_msg,
+                "message": msg,
             }
         errors.append(dl_msg)
+        detail = " | ".join(e for e in errors if e) or "ไม่ทราบสาเหตุ"
         return {
             "ok": False,
             "installed": False,
             "binary_path": "",
+            "install_dir": install_dir_str,
+            "download_url": download_url,
             "version": "",
-            "message": "ติดตั้ง rclone อัตโนมัติไม่สำเร็จ: " + " | ".join(errors),
+            "error": detail,
+            "message": f"ติดตั้ง rclone อัตโนมัติไม่สำเร็จ: {detail}",
         }
 
     def list_remotes(self) -> list[dict[str, Any]]:
@@ -441,8 +741,17 @@ class CloudStorageManager:
         install_hint = (
             "winget install Rclone.Rclone"
             if plat == "windows"
-            else ("pkg install rclone" if plat == "android_termux" else "curl https://rclone.org/install.sh | sudo bash")
+            else (
+                "กดปุ่มติดตั้งอัตโนมัติ (ดาวน์โหลดไบนารี rclone ARM64 เข้า App Sandbox โดยไม่ต้องใช้ Termux)"
+                if plat == "android"
+                else "curl https://rclone.org/install.sh | sudo bash"
+            )
         )
+        install_dir_str = ""
+        try:
+            install_dir_str = str(get_rclone_install_dir(create=False))
+        except Exception:
+            pass
         remotes = self.list_remotes() if installed else []
         with self._lock:
             oauth_job = dict(self._oauth_job)
@@ -463,6 +772,8 @@ class CloudStorageManager:
             "ok": True,
             "installed": installed,
             "binary_path": rclone_bin or "",
+            "install_dir": install_dir_str,
+            "download_url": _rclone_download_url(),
             "version": self.get_rclone_version() if installed else "",
             "platform": plat,
             "install_hint": install_hint,
@@ -579,6 +890,7 @@ class CloudStorageManager:
                     stderr=subprocess.STDOUT,
                     text=True,
                     shell=False,
+                    env=self._build_rclone_env(),
                     creationflags=creationflags,
                 )
                 captured_lines: list[str] = []
@@ -693,6 +1005,7 @@ class CloudStorageManager:
                 stderr=subprocess.PIPE,
                 text=True,
                 shell=False,
+                env=self._build_rclone_env(),
                 creationflags=creationflags,
             )
         except Exception as exc:

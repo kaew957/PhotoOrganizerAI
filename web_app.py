@@ -3225,8 +3225,9 @@ MOBILE_HTML = r"""<!doctype html>
             <div id="rcloneStatusBadge" style="font-size:0.82rem;font-weight:700;color:#93c5fd;">กำลังตรวจสอบ rclone...</div>
             <div id="rcloneStatusSub" style="font-size:0.72rem;color:var(--muted);margin-top:2px;">รองรับ Google Drive, Google Photos (โหมด Picker / Takeout), OneDrive, iCloud Drive, Dropbox, pCloud และ Box</div>
           </div>
-          <button class="btn btn-amber" id="btnInstallRclone" style="display:none;padding:8px 12px;font-size:0.76rem;" onclick="installRcloneAuto()">⬇️ ติดตั้ง rclone อัตโนมัติ (Windows / Termux)</button>
+          <button class="btn btn-amber" id="btnInstallRclone" style="display:none;padding:8px 12px;font-size:0.76rem;" onclick="installRcloneAuto()">⬇️ ติดตั้ง rclone อัตโนมัติ (Android / Windows)</button>
         </div>
+        <div id="rcloneInstallError" style="display:none;margin-top:8px;padding:8px 10px;border-radius:8px;background:rgba(239,68,68,0.14);border:1px solid rgba(248,113,113,0.45);color:#fecaca;font-size:0.74rem;line-height:1.45;word-break:break-word;"></div>
       </div>
 
       <div style="margin-bottom:12px;">
@@ -5701,15 +5702,22 @@ async function loadCloudStatus() {
     const badge = document.getElementById('rcloneStatusBadge');
     const sub = document.getElementById('rcloneStatusSub');
     const btnInst = document.getElementById('btnInstallRclone');
+    const errBox = document.getElementById('rcloneInstallError');
     if (st.installed) {
       badge.textContent = '✅ ติดตั้ง rclone พร้อมใช้งาน' + (st.version ? ` (${st.version})` : '');
       badge.style.color = '#4ade80';
       sub.textContent = `พาธ: ${st.binary_path} • แพลตฟอร์ม: ${st.platform}`;
       btnInst.style.display = 'none';
+      if (errBox) { errBox.style.display = 'none'; errBox.textContent = ''; }
     } else {
       badge.textContent = '⚠️ ยังไม่ได้ติดตั้ง rclone';
       badge.style.color = '#fbbf24';
-      sub.textContent = `กดปุ่มติดตั้งอัตโนมัติ หรือรันคำสั่ง: ${st.install_hint || 'pkg install rclone'}`;
+      if (st.platform === 'android') {
+        const dirNote = st.install_dir ? ` (ปลายทาง: ${st.install_dir})` : '';
+        sub.textContent = (st.install_hint || 'กดปุ่มติดตั้งอัตโนมัติ (ดาวน์โหลด rclone ARM64 เข้า App Sandbox โดยไม่ต้องใช้ Termux)') + dirNote;
+      } else {
+        sub.textContent = `กดปุ่มติดตั้งอัตโนมัติ หรือรันคำสั่ง: ${st.install_hint || 'rclone'}`;
+      }
       btnInst.style.display = 'inline-flex';
     }
 
@@ -5765,16 +5773,35 @@ async function loadCloudStatus() {
 
 async function installRcloneAuto() {
   const btn = document.getElementById('btnInstallRclone');
+  const errBox = document.getElementById('rcloneInstallError');
   btn.disabled = true;
   const prevTxt = btn.textContent;
-  btn.textContent = '⏳ กำลังติดตั้ง rclone...';
+  btn.textContent = '⏳ กำลังดาวน์โหลดและติดตั้ง rclone...';
+  if (errBox) { errBox.style.display = 'none'; errBox.textContent = ''; }
   try {
     const r = await api('/api/cloud/install-rclone', {
       method: 'POST', headers: {'Content-Type':'application/json'},
       body: JSON.stringify({})
     });
-    toast(r.message || (r.ok ? 'ติดตั้ง rclone สำเร็จ' : 'ติดตั้งไม่สำเร็จ'));
+    if (r && r.ok) {
+      if (errBox) { errBox.style.display = 'none'; errBox.textContent = ''; }
+      toast(r.message || 'ติดตั้ง rclone สำเร็จ');
+    } else {
+      const detail = (r && (r.message || r.error)) || 'ติดตั้ง rclone ไม่สำเร็จ (ไม่ได้รับรายละเอียดข้อผิดพลาดจากเซิร์ฟเวอร์)';
+      if (errBox) {
+        errBox.textContent = '❌ ' + detail;
+        errBox.style.display = 'block';
+      }
+      toast(detail);
+    }
     await loadCloudStatus();
+  } catch (err) {
+    const errMsg = 'ติดตั้ง rclone ไม่สำเร็จ: ' + ((err && err.message) ? err.message : String(err || 'เกิดข้อผิดพลาดในการเชื่อมต่อ'));
+    if (errBox) {
+      errBox.textContent = '❌ ' + errMsg;
+      errBox.style.display = 'block';
+    }
+    toast(errMsg);
   } finally {
     btn.disabled = false;
     btn.textContent = prevTxt;
@@ -7647,7 +7674,22 @@ def make_handler(state: MobileAppState):
             body = self._read_json()
 
             if path == "/api/cloud/install-rclone":
-                res = state.install_rclone()
+                try:
+                    res = state.install_rclone()
+                except Exception as exc:
+                    detail = f"{type(exc).__name__}: {exc}"
+                    res = {
+                        "ok": False,
+                        "installed": False,
+                        "binary_path": "",
+                        "version": "",
+                        "error": detail,
+                        "message": f"ติดตั้ง rclone อัตโนมัติไม่สำเร็จ: {detail}",
+                    }
+                if not res.get("ok") and not str(res.get("message") or "").strip():
+                    detail = str(res.get("error") or "ไม่ทราบสาเหตุ")
+                    res["error"] = detail
+                    res["message"] = f"ติดตั้ง rclone อัตโนมัติไม่สำเร็จ: {detail}"
                 self._send_json(res, status=200 if res.get("ok") else 400)
                 return
             if path == "/api/cloud/remotes/connect":

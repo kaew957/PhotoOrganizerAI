@@ -1057,6 +1057,214 @@ class TestMobileWebApp(unittest.TestCase):
             self.assertEqual(r_ai["source"], "ai_api")
             self.assertIn("สรุปจาก AI API", r_ai["answer"])
 
+    def test_android_rclone_private_bin_install_detection_and_detailed_errors(self) -> None:
+        """Verify pure-Python Android ARM64 rclone download/unzip/chmod 0755 into app private bin & detailed errors."""
+        import io
+        import os
+        import stat
+        import zipfile
+        from unittest.mock import patch
+        import core.cloud_manager as cloud_mod
+
+        # 1. Verify UI includes dedicated detailed error element and Android/Windows auto-install button
+        html = self._get("/").decode("utf-8")
+        self.assertIn('id="rcloneInstallError"', html)
+        self.assertIn("ติดตั้ง rclone อัตโนมัติ (Android / Windows)", html)
+
+        # 2. Verify noexec Android storage detection & app private dir resolution skipping /storage/emulated/0
+        if os.name != "nt":
+            self.assertTrue(cloud_mod._is_noexec_android_storage("/storage/emulated/0/Documents/PhotoOrganizerAI/bin/rclone"))
+            self.assertTrue(cloud_mod._is_noexec_android_storage("/sdcard/bin/rclone"))
+
+        app_private_dir = self.tmp / "android_filesDir"
+        app_private_dir.mkdir(parents=True, exist_ok=True)
+        expected_exe = "rclone.exe" if os.name == "nt" else "rclone"
+        expected_target = os.path.join(str(app_private_dir), "bin", expected_exe)
+
+        # Verify fallback to app DB dir when BASE_DIR is on noexec /storage/emulated/0 and env vars are unset
+        if os.name != "nt":
+            cleared_env = {
+                "PHOTO_ORGANIZER_APP_PRIVATE_DIR": "",
+                "APP_PRIVATE_DIR": "",
+                "ANDROID_FILES_DIR": "",
+                "FILES_DIR": "",
+                "ANDROID_PRIVATE": "",
+                "ANDROID_APP_PATH": "",
+                "ANDROID_ROOT": "/system",
+            }
+            with patch.dict(os.environ, cleared_env, clear=False), \
+                 patch.object(cloud_mod, "is_android_environment", return_value=True), \
+                 patch.object(cloud_mod.config, "BASE_DIR", Path("/storage/emulated/0/Documents/PhotoOrganizerAI")), \
+                 patch.object(cloud_mod.config, "CACHE_DB_PATH", app_private_dir / "cache.db"):
+                resolved_priv = cloud_mod.get_app_private_dir()
+                self.assertEqual(resolved_priv.resolve(), app_private_dir.resolve())
+
+        # Build a realistic rclone-current-linux-arm64.zip in memory
+        zip_buf = io.BytesIO()
+        fake_binary_bytes = b"#!/bin/sh\necho 'rclone v1.69.0'\n"
+        with zipfile.ZipFile(zip_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("rclone-v1.69.0-linux-arm64/README.txt", "readme")
+            zf.writestr(f"rclone-v1.69.0-linux-arm64/{expected_exe}", fake_binary_bytes)
+        valid_zip_bytes = zip_buf.getvalue()
+
+        real_urlopen = urllib.request.urlopen
+        downloaded_urls: list[str] = []
+
+        class _FakeResp:
+            def __init__(self, payload: bytes) -> None:
+                self._payload = payload
+
+            def read(self) -> bytes:
+                return self._payload
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb) -> None:
+                return None
+
+        def _fake_urlopen_ok(req, *args, **kwargs):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            if url.startswith("https://downloads.rclone.org/"):
+                downloaded_urls.append(url)
+                return _FakeResp(valid_zip_bytes)
+            return real_urlopen(req, *args, **kwargs)
+
+        # Simulate Android ARM64 APK sandbox without Termux / pkg / unzip in PATH
+        env_patch = {
+            "APP_PRIVATE_DIR": str(app_private_dir),
+            "ANDROID_ROOT": "/system",
+            "TERMUX_VERSION": "",
+            "PREFIX": "",
+        }
+        with patch.dict(os.environ, env_patch, clear=False), \
+             patch.object(cloud_mod, "detect_platform_kind", return_value="android"), \
+             patch.object(cloud_mod, "is_android_environment", return_value=True), \
+             patch.object(cloud_mod.platform, "machine", return_value="aarch64"), \
+             patch.object(cloud_mod.shutil, "which", return_value=None), \
+             patch.object(cloud_mod.config, "BASE_DIR", Path("/storage/emulated/0/Documents/PhotoOrganizerAI")), \
+             patch.object(cloud_mod.config, "CACHE_DB_PATH", app_private_dir / "cache.db"), \
+             patch.object(cloud_mod.urllib.request, "urlopen", side_effect=_fake_urlopen_ok), \
+             patch.object(self.state.cloud_manager, "get_rclone_version", return_value="rclone v1.69.0"):
+
+            # Confirm download URL targets Linux ARM64 zip
+            self.assertEqual(
+                cloud_mod._rclone_download_url(),
+                "https://downloads.rclone.org/rclone-current-linux-arm64.zip",
+            )
+            # Before install: binary not yet present in app private bin or PATH
+            self.assertIsNone(cloud_mod.find_rclone_binary())
+            st_before = self._get_json("/api/cloud/status")
+            self.assertTrue(st_before["ok"])
+            self.assertFalse(st_before["installed"])
+            self.assertEqual(st_before["platform"], "android")
+            self.assertEqual(st_before["install_dir"], os.path.join(str(app_private_dir), "bin"))
+
+            # Trigger auto-install via API (pure Python urllib + zipfile + chmod 0755, no pkg/unzip)
+            inst_ok = self._post_json("/api/cloud/install-rclone", {})
+            self.assertTrue(inst_ok["ok"])
+            self.assertTrue(inst_ok["installed"])
+            self.assertEqual(inst_ok["binary_path"], expected_target)
+            self.assertEqual(inst_ok["version"], "rclone v1.69.0")
+            self.assertEqual(downloaded_urls, ["https://downloads.rclone.org/rclone-current-linux-arm64.zip"])
+
+            # Verify binary extracted cleanly into app_private_dir/bin/rclone with 0o755 & no README extracted
+            self.assertTrue(os.path.isfile(expected_target))
+            self.assertEqual(Path(expected_target).read_bytes(), fake_binary_bytes)
+            self.assertFalse((app_private_dir / "bin" / "README.txt").exists())
+            if os.name != "nt":
+                mode = stat.S_IMODE(os.stat(expected_target).st_mode)
+                self.assertEqual(mode, 0o755)
+                self.assertTrue(os.access(expected_target, os.X_OK))
+
+            # Verify find_rclone_binary() & /api/cloud/status now discover the app-sandbox binary
+            self.assertEqual(cloud_mod.find_rclone_binary(), expected_target)
+            st_after = self._get_json("/api/cloud/status")
+            self.assertTrue(st_after["installed"])
+            self.assertEqual(st_after["binary_path"], expected_target)
+
+        # 3. Verify detailed error messages are returned on failure (instead of terse "ติดตั้งไม่สำเร็จ")
+        err_private_dir = self.tmp / "android_filesDir_err"
+        err_private_dir.mkdir(parents=True, exist_ok=True)
+        env_err = {
+            "APP_PRIVATE_DIR": str(err_private_dir),
+            "ANDROID_ROOT": "/system",
+            "TERMUX_VERSION": "",
+            "PREFIX": "",
+        }
+
+        def _post_install_expect_400() -> dict:
+            req = urllib.request.Request(
+                self.base_url + "/api/cloud/install-rclone",
+                data=b"{}",
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                real_urlopen(req, timeout=5)
+            self.assertEqual(ctx.exception.code, 400)
+            payload = json.loads(ctx.exception.read().decode("utf-8"))
+            ctx.exception.close()
+            return payload
+
+        # 3a. Network / DNS error
+        def _fake_urlopen_net_err(req, *args, **kwargs):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            if url.startswith("https://downloads.rclone.org/"):
+                raise urllib.error.URLError("DNS lookup failed: Temporary failure in name resolution")
+            return real_urlopen(req, *args, **kwargs)
+
+        with patch.dict(os.environ, env_err, clear=False), \
+             patch.object(cloud_mod, "detect_platform_kind", return_value="android"), \
+             patch.object(cloud_mod, "is_android_environment", return_value=True), \
+             patch.object(cloud_mod.platform, "machine", return_value="aarch64"), \
+             patch.object(cloud_mod.shutil, "which", return_value=None), \
+             patch.object(cloud_mod.config, "BASE_DIR", Path("/storage/emulated/0/Documents/PhotoOrganizerAI")), \
+             patch.object(cloud_mod.config, "CACHE_DB_PATH", err_private_dir / "cache.db"), \
+             patch.object(cloud_mod.urllib.request, "urlopen", side_effect=_fake_urlopen_net_err):
+            res_net = _post_install_expect_400()
+            self.assertFalse(res_net["ok"])
+            self.assertFalse(res_net["installed"])
+            self.assertIn("DNS lookup failed", res_net["message"])
+            self.assertIn("DNS lookup failed", res_net.get("error", ""))
+            self.assertIn("rclone-current-linux-arm64.zip", res_net["message"])
+
+        # 3b. Corrupt ZIP file error (BadZipFile)
+        def _fake_urlopen_bad_zip(req, *args, **kwargs):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            if url.startswith("https://downloads.rclone.org/"):
+                return _FakeResp(b"not-a-valid-zip-payload")
+            return real_urlopen(req, *args, **kwargs)
+
+        with patch.dict(os.environ, env_err, clear=False), \
+             patch.object(cloud_mod, "detect_platform_kind", return_value="android"), \
+             patch.object(cloud_mod, "is_android_environment", return_value=True), \
+             patch.object(cloud_mod.platform, "machine", return_value="aarch64"), \
+             patch.object(cloud_mod.shutil, "which", return_value=None), \
+             patch.object(cloud_mod.config, "BASE_DIR", Path("/storage/emulated/0/Documents/PhotoOrganizerAI")), \
+             patch.object(cloud_mod.config, "CACHE_DB_PATH", err_private_dir / "cache.db"), \
+             patch.object(cloud_mod.urllib.request, "urlopen", side_effect=_fake_urlopen_bad_zip):
+            res_zip = _post_install_expect_400()
+            self.assertFalse(res_zip["ok"])
+            self.assertIn("BadZipFile", res_zip["message"])
+            self.assertIn("BadZipFile", res_zip.get("error", ""))
+
+        # 3c. chmod PermissionError detail
+        if os.name != "nt":
+            with patch.dict(os.environ, env_err, clear=False), \
+                 patch.object(cloud_mod, "detect_platform_kind", return_value="android"), \
+                 patch.object(cloud_mod, "is_android_environment", return_value=True), \
+                 patch.object(cloud_mod.platform, "machine", return_value="aarch64"), \
+                 patch.object(cloud_mod.shutil, "which", return_value=None), \
+                 patch.object(cloud_mod.config, "BASE_DIR", Path("/storage/emulated/0/Documents/PhotoOrganizerAI")), \
+                 patch.object(cloud_mod.config, "CACHE_DB_PATH", err_private_dir / "cache.db"), \
+                 patch.object(cloud_mod.urllib.request, "urlopen", side_effect=_fake_urlopen_ok), \
+                 patch.object(cloud_mod.os, "chmod", side_effect=PermissionError(13, "Operation not permitted")):
+                res_perm = _post_install_expect_400()
+                self.assertFalse(res_perm["ok"])
+                self.assertIn("PermissionError", res_perm["message"])
+                self.assertIn("Operation not permitted", res_perm["message"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
