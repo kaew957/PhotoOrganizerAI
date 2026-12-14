@@ -1,0 +1,21 @@
+# Normalize line endings across Windows, macOS, Linux, and Android
+* text=auto
+
+# Windows batch and PowerShell scripts MUST use CRLF so cmd.exe never fails with "in was unexpected at this time"
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# Shell scripts and macOS commands MUST use LF
+*.sh text eol=lf
+*.command text eol=lf
+
+# Binary assets
+*.apk binary
+*.ico binary
+*.png binary
+*.jpg binary
+*.jks binary
+*.so binary
+*.task binary
+*.db binary

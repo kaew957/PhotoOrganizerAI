@@ -1,7 +1,7 @@
 @echo off
 setlocal enabledelayedexpansion
 echo ============================================================
-echo  PhotoOrganizerAI — Build Windows 64-bit Full AI Edition
+echo  PhotoOrganizerAI - Build Windows 64-bit Full AI Edition
 echo ============================================================
 
 where python >nul 2>&1

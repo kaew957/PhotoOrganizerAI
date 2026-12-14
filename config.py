@@ -55,8 +55,8 @@ TRASH_DIR = BASE_DIR / "_Trash_30Days"
 TRASH_RETENTION_DAYS = 30
 
 # App version & auto-update sources
-APP_VERSION_NAME = "1.8.0"
-APP_VERSION_CODE = 50
+APP_VERSION_NAME = "1.8.0.74"
+APP_VERSION_CODE = 74
 MIN_COMPATIBLE_VERSION_CODE = 50
 REINSTALL_NOTICE = (
     "เวอร์ชันนี้เปลี่ยนมาใช้ลายเซ็นดิจิทัล (Keystore) มาตรฐานใหม่ร่วมกันทั้งมือถือและ Windows — "
@@ -68,6 +68,8 @@ REINSTALL_NOTICE = (
 )
 UPDATE_GITHUB_RELEASES_URL = "https://api.github.com/repos/kaew957/PhotoOrganizerAI/releases/latest"
 UPDATE_GITHUB_MANIFEST_URL = "https://raw.githubusercontent.com/kaew957/PhotoOrganizerAI/main/update.json"
+UPDATE_GITHUB_SOURCE_ZIP_URL = "https://github.com/kaew957/PhotoOrganizerAI/archive/refs/heads/main.zip"
+UPDATE_GITHUB_API_ZIPBALL_URL = "https://api.github.com/repos/kaew957/PhotoOrganizerAI/zipball/main"
 UPDATE_REPO_URL = "https://github.com/kaew957/PhotoOrganizerAI/releases"
 
 # Supported image extensions (lowercase, case-insensitive matching across all scanners)

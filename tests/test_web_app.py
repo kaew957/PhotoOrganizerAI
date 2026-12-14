@@ -1470,6 +1470,115 @@ class TestMobileWebApp(unittest.TestCase):
         self.assertIn("left.className = 'guide-card-head-text';", html)
         self.assertIn("actions.className = 'guide-card-actions';", html)
 
+    def test_platform_aware_updater_windows_source_and_bat_crlf(self) -> None:
+        import io
+        import zipfile
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        # 1. Verify /api/update/status returns platform detection & Windows source update metadata
+        status = self._get_json("/api/update/status")
+        self.assertIn("host_platform", status)
+        self.assertIn("arch_bits", status)
+        self.assertIn("edition_label", status)
+        self.assertIn("project_dir", status)
+        self.assertIn("can_update_source", status)
+        self.assertIn("source_zip_url", status)
+        self.assertIn("github.com/kaew957/PhotoOrganizerAI/archive/refs/heads/main.zip", status["source_zip_url"])
+        self.assertIn("build_commands", status)
+        self.assertEqual(status["build_commands"]["win64_bat"], "build_win64.bat")
+        self.assertEqual(status["build_commands"]["win32_bat"], "build_win32.bat")
+        self.assertTrue(status["build_steps"])
+
+        # 2. Verify rendered web UI includes OS platform detection & separate Android vs Windows/PC update flows
+        html = self._get("/").decode("utf-8")
+        self.assertIn("function detectClientPlatform()", html)
+        self.assertIn("function isAndroidUpdatePlatform()", html)
+        self.assertIn("function isWindowsOrPcUpdatePlatform()", html)
+        self.assertIn("function triggerWindowsSourceUpdate(", html)
+        self.assertIn('id="updAlertWindowsBox"', html)
+        self.assertIn('id="updAlertWindowsResult"', html)
+        self.assertIn("/api/update/source", html)
+        self.assertIn("build_win64.bat", html)
+        self.assertIn("build_win32.bat", html)
+        self.assertIn("ไม่ต้องใช้ git.exe", html)
+
+        # 3. Verify direct GitHub main ZIP source updater (no git.exe required) + safety protections + CRLF enforcement
+        mock_target = self.tmp / "mock_win_project"
+        mock_target.mkdir(parents=True, exist_ok=True)
+        (mock_target / "web_app.py").write_text("# old web_app\n", encoding="utf-8")
+        (mock_target / "config.py").write_text('APP_VERSION_NAME = "1.8.0.70"\n', encoding="utf-8")
+        (mock_target / "cache.db").write_bytes(b"KEEP_USER_CACHE_DB")
+        (mock_target / "models").mkdir(exist_ok=True)
+        (mock_target / "models" / "face_landmarker.task").write_bytes(b"KEEP_MODEL")
+        (mock_target / "android-app" / "keystore").mkdir(parents=True, exist_ok=True)
+        (mock_target / "android-app" / "keystore" / "photoorganizer_dev.jks").write_bytes(b"KEEP_KEYSTORE")
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("PhotoOrganizerAI-main/web_app.py", "# updated from main\n")
+            zf.writestr("PhotoOrganizerAI-main/config.py", 'APP_VERSION_NAME = "1.8.0.74"\nAPP_VERSION_CODE = 74\n')
+            # Deliberately put LF-only .bat inside ZIP to verify automatic CRLF normalization
+            zf.writestr("PhotoOrganizerAI-main/build_win64.bat", "@echo off\nfor /f %%A in ('echo ok') do echo %%A\n")
+            # Protected/unsafe entries that MUST be skipped
+            zf.writestr("PhotoOrganizerAI-main/cache.db", b"OVERWRITTEN_BAD")
+            zf.writestr("PhotoOrganizerAI-main/models/face_landmarker.task", b"OVERWRITTEN_BAD")
+            zf.writestr("PhotoOrganizerAI-main/android-app/keystore/photoorganizer_dev.jks", b"OVERWRITTEN_BAD")
+            zf.writestr("PhotoOrganizerAI-main/../escaped.txt", b"EVIL")
+        zip_bytes = buf.getvalue()
+
+        class ZipHandler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/zip")
+                self.send_header("Content-Length", str(len(zip_bytes)))
+                self.end_headers()
+                self.wfile.write(zip_bytes)
+
+            def log_message(self, fmt: str, *args: object) -> None:
+                return
+
+        zip_srv = ThreadingHTTPServer(("127.0.0.1", 0), ZipHandler)
+        zip_port = zip_srv.server_address[1]
+        t = threading.Thread(target=zip_srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            res = self.state.update_windows_source(
+                source_zip_url=f"http://127.0.0.1:{zip_port}/main.zip",
+                target_dir=mock_target,
+            )
+        finally:
+            zip_srv.shutdown()
+            zip_srv.server_close()
+
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["updated_files"], 3)
+        self.assertEqual(res["new_version"], "1.8.0.74")
+        self.assertEqual((mock_target / "web_app.py").read_text(encoding="utf-8"), "# updated from main\n")
+        # Extracted .bat must have strictly CRLF line endings
+        bat_raw = (mock_target / "build_win64.bat").read_bytes()
+        self.assertIn(b"\r\n", bat_raw)
+        self.assertEqual(bat_raw.count(b"\n"), bat_raw.count(b"\r\n"))
+        # Protected user/runtime files & path traversal must stay untouched
+        self.assertEqual((mock_target / "cache.db").read_bytes(), b"KEEP_USER_CACHE_DB")
+        self.assertEqual((mock_target / "models" / "face_landmarker.task").read_bytes(), b"KEEP_MODEL")
+        self.assertEqual(
+            (mock_target / "android-app" / "keystore" / "photoorganizer_dev.jks").read_bytes(),
+            b"KEEP_KEYSTORE",
+        )
+        self.assertFalse((mock_target.parent / "escaped.txt").exists())
+
+        # 4. Verify all .bat files in repo use CRLF and .gitattributes enforces *.bat text eol=crlf
+        gitattrs = (PROJECT_ROOT / ".gitattributes").read_text(encoding="utf-8")
+        self.assertIn("*.bat text eol=crlf", gitattrs)
+        bat_files = [p for p in PROJECT_ROOT.rglob("*.bat") if ".git" not in p.parts]
+        self.assertGreaterEqual(len(bat_files), 3)
+        for bf in bat_files:
+            raw = bf.read_bytes()
+            crlf = raw.count(b"\r\n")
+            lf_only = raw.count(b"\n") - crlf
+            self.assertGreater(crlf, 0, f"{bf} should contain CRLF line endings")
+            self.assertEqual(lf_only, 0, f"{bf} has {lf_only} bare LF line endings")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

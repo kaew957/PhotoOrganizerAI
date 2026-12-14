@@ -18,6 +18,7 @@ import re
 import secrets
 import shutil
 import socket
+import ssl
 import struct
 import subprocess
 import sys
@@ -27,6 +28,7 @@ import urllib.parse
 import urllib.request
 import webbrowser
 import xml.etree.ElementTree as ET
+import zipfile
 from collections import OrderedDict
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -75,9 +77,13 @@ def _parse_semver(version: str) -> tuple[int, ...]:
 def _is_newer_version(
     latest_name: str,
     latest_code: int,
-    cur_name: str = config.APP_VERSION_NAME,
-    cur_code: int = config.APP_VERSION_CODE,
+    cur_name: Optional[str] = None,
+    cur_code: Optional[int] = None,
 ) -> bool:
+    if cur_name is None:
+        cur_name = config.APP_VERSION_NAME
+    if cur_code is None:
+        cur_code = config.APP_VERSION_CODE
     lv = _parse_semver(latest_name)
     cv = _parse_semver(cur_name)
     max_len = max(len(lv), len(cv))
@@ -105,6 +111,190 @@ def _needs_reinstall_for_update(
     return False
 
 
+def _build_ssl_context() -> ssl.SSLContext:
+    ca_file = os.environ.get("SSL_CERT_FILE") or "/data/user/0/com.agy/files/usr/etc/tls/cert.pem"
+    if ca_file and os.path.isfile(ca_file):
+        return ssl.create_default_context(cafile=ca_file)
+    return ssl.create_default_context()
+
+
+def _detect_host_platform() -> str:
+    if os.name == "nt":
+        return "windows"
+    if sys.platform == "darwin":
+        return "macos"
+    if "ANDROID_ROOT" in os.environ or "ANDROID_DATA" in os.environ:
+        return "android"
+    return "linux"
+
+
+def _resolve_source_project_dir() -> Optional[Path]:
+    """Locate writable PhotoOrganizerAI source directory (works from source or adjacent dist\\ folder)."""
+    candidates: list[Path] = []
+    if not getattr(sys, "frozen", False):
+        candidates.append(Path(__file__).resolve().parent)
+    candidates.append(config.BASE_DIR)
+    try:
+        candidates.append(config.BASE_DIR.parent)
+        candidates.append(config.BASE_DIR.parent.parent)
+    except Exception:
+        pass
+    seen: set[str] = set()
+    for cand in candidates:
+        try:
+            rp = cand.resolve()
+            key = os.path.normcase(str(rp))
+            if key in seen:
+                continue
+            seen.add(key)
+            if (rp / "web_app.py").is_file() and (rp / "config.py").is_file():
+                return rp
+        except Exception:
+            continue
+    return None
+
+
+def _windows_build_instructions() -> dict[str, Any]:
+    recommended_bat = "build_win32.bat" if config.IS_32BIT else "build_win64.bat"
+    recommended_ps1 = (
+        "powershell -ExecutionPolicy Bypass -File build_windows_32bit_exe.ps1"
+        if config.IS_32BIT
+        else "powershell -ExecutionPolicy Bypass -File build_windows_exe.ps1"
+    )
+    return {
+        "recommended_build_cmd": recommended_bat,
+        "build_commands": {
+            "win64_bat": "build_win64.bat",
+            "win32_bat": "build_win32.bat",
+            "win64_ps1": "powershell -ExecutionPolicy Bypass -File build_windows_exe.ps1",
+            "win32_ps1": "powershell -ExecutionPolicy Bypass -File build_windows_32bit_exe.ps1",
+            "restart_bat": "Start_PhotoOrganizerAI_Windows.bat",
+        },
+        "build_steps": [
+            "1. ปิดหน้าต่างโปรแกรม PhotoOrganizerAI เดิมก่อน (ถ้าเปิดอยู่)",
+            f"2. ดับเบิลคลิก {recommended_bat} (64-bit Full AI ใช้ build_win64.bat / 32-bit Lite ใช้ build_win32.bat)",
+            f"3. หรือรันใน PowerShell: {recommended_ps1}",
+            "4. ไฟล์ .exe ใหม่จะถูกสร้างที่ dist\\PhotoOrganizerAI\\PhotoOrganizerAI.exe (หรือรันเว็บแอปทันทีด้วย Start_PhotoOrganizerAI_Windows.bat)",
+        ],
+    }
+
+
+_SOURCE_UPDATE_PROTECTED_TOP = {
+    ".git",
+    "venv",
+    ".venv",
+    "env",
+    "dist",
+    "build",
+    "__pycache__",
+    "_trash_30days",
+    "models",
+    "rclone",
+    "cache.db",
+    "cache.db-wal",
+    "cache.db-shm",
+    ".poai_write_probe",
+}
+
+_SOURCE_UPDATE_PROTECTED_PREFIXES = (
+    "android-app/keystore/",
+    "android-app/dist/",
+    "android-app/native-libs/",
+)
+
+
+def _apply_source_zip_update(zip_bytes: bytes, target_dir: Path) -> dict[str, Any]:
+    """Safely extract GitHub main ZIP archive over target_dir without requiring git.exe."""
+    target_root = target_dir.resolve()
+    target_root_norm = os.path.normcase(str(target_root))
+    updated_files: list[str] = []
+    skipped_files: list[str] = []
+    errors: list[str] = []
+
+    with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+        infos = [info for info in zf.infolist() if not info.is_dir()]
+        if not infos:
+            raise ValueError("ZIP archive is empty")
+
+        # Determine common single top-level directory prefix (e.g. PhotoOrganizerAI-main/)
+        top_names = {
+            info.filename.replace("\\", "/").split("/", 1)[0]
+            for info in infos
+            if "/" in info.filename.replace("\\", "/")
+        }
+        strip_prefix = (next(iter(top_names)) + "/") if len(top_names) == 1 else ""
+
+        for info in infos:
+            raw_name = info.filename.replace("\\", "/")
+            if strip_prefix and raw_name.startswith(strip_prefix):
+                rel_posix = raw_name[len(strip_prefix):]
+            else:
+                rel_posix = raw_name
+            rel_posix = rel_posix.lstrip("/")
+            if not rel_posix:
+                continue
+
+            parts = [p for p in rel_posix.split("/") if p]
+            if not parts or any(p in ("..", ".") for p in parts) or ":" in parts[0]:
+                skipped_files.append(rel_posix)
+                continue
+
+            rel_lower = rel_posix.lower()
+            top_lower = parts[0].lower()
+            if (
+                top_lower in _SOURCE_UPDATE_PROTECTED_TOP
+                or any(rel_lower.startswith(pref) for pref in _SOURCE_UPDATE_PROTECTED_PREFIXES)
+                or rel_lower.endswith((".apk", ".jks", ".keystore", ".db", ".db-wal", ".db-shm"))
+            ):
+                skipped_files.append(rel_posix)
+                continue
+
+            dest_path = (target_root / Path(*parts)).resolve()
+            dest_norm = os.path.normcase(str(dest_path))
+            if dest_norm != target_root_norm and not dest_norm.startswith(target_root_norm + os.sep):
+                skipped_files.append(rel_posix)
+                continue
+
+            try:
+                data = zf.read(info)
+                # Ensure Windows batch scripts always have CRLF line endings
+                if dest_path.suffix.lower() in (".bat", ".cmd"):
+                    data = data.replace(b"\r\n", b"\n").replace(b"\r", b"\n").replace(b"\n", b"\r\n")
+                dest_path.parent.mkdir(parents=True, exist_ok=True)
+                dest_path.write_bytes(data)
+                updated_files.append(rel_posix)
+            except Exception as exc:
+                errors.append(f"{rel_posix}: {exc}")
+
+    # Detect newly extracted version from config.py or update.json
+    new_version = config.APP_VERSION_NAME
+    try:
+        cfg_file = target_root / "config.py"
+        if cfg_file.is_file():
+            m_ver = re.search(r'APP_VERSION_NAME\s*=\s*["\']([^"\']+)["\']', cfg_file.read_text(encoding="utf-8", errors="replace"))
+            if m_ver:
+                new_version = m_ver.group(1).strip().lstrip("vV")
+    except Exception:
+        pass
+    try:
+        upd_file = target_root / "update.json"
+        if upd_file.is_file():
+            upd_doc = json.loads(upd_file.read_text(encoding="utf-8", errors="replace"))
+            u_ver = str(upd_doc.get("versionName") or "").strip().lstrip("vV")
+            if u_ver and _is_newer_version(u_ver, int(upd_doc.get("versionCode") or 0), new_version, 0):
+                new_version = u_ver
+    except Exception:
+        pass
+
+    return {
+        "updated_count": len(updated_files),
+        "skipped_count": len(skipped_files),
+        "updated_sample": updated_files[:20],
+        "errors": errors[:15],
+        "new_version": new_version,
+    }
+
+
 def _fetch_json_url(url: str, auth_token: str = "", timeout: float = 5.0) -> Optional[dict[str, Any]]:
     headers = {
         "User-Agent": f"PhotoOrganizerAI/{config.APP_VERSION_NAME}",
@@ -113,7 +303,7 @@ def _fetch_json_url(url: str, auth_token: str = "", timeout: float = 5.0) -> Opt
     if auth_token:
         headers["Authorization"] = f"Bearer {auth_token}"
     req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with urllib.request.urlopen(req, context=_build_ssl_context(), timeout=timeout) as resp:
         raw = resp.read().decode("utf-8", errors="replace")
     parsed = json.loads(raw)
     return parsed if isinstance(parsed, dict) else None
@@ -555,6 +745,7 @@ class MobileAppState:
         self.update_latest: Optional[dict[str, Any]] = None
         self.update_last_message: str = f"พร้อมตรวจสอบอัปเดตอัตโนมัติ (เวอร์ชันปัจจุบัน v{config.APP_VERSION_NAME})"
         self.update_last_checked: float = 0.0
+        self.last_source_update: Optional[dict[str, Any]] = None
         self._geo_cache: Optional[dict[str, Any]] = None
 
     def register_browsed_dir(self, dir_path: Path | str) -> None:
@@ -681,8 +872,12 @@ class MobileAppState:
         return res
 
     def get_update_status(self) -> dict[str, Any]:
+        host_plat = _detect_host_platform()
+        src_dir = _resolve_source_project_dir()
+        win_build = _windows_build_instructions()
         with self.lock:
             latest = dict(self.update_latest) if self.update_latest else None
+            last_src_upd = dict(self.last_source_update) if self.last_source_update else None
             needs_reinstall = False
             if latest:
                 needs_reinstall = _needs_reinstall_for_update(
@@ -697,6 +892,19 @@ class MobileAppState:
                 "current_version_name": config.APP_VERSION_NAME,
                 "can_install_packages": False,
                 "is_desktop": self.is_desktop,
+                "host_platform": host_plat,
+                "is_windows": host_plat == "windows",
+                "is_android_host": host_plat == "android",
+                "is_frozen": bool(getattr(sys, "frozen", False)),
+                "arch_bits": config.ARCH_BITS,
+                "edition_label": config.RUNTIME_EDITION_LABEL,
+                "project_dir": str(src_dir or config.BASE_DIR),
+                "can_update_source": src_dir is not None,
+                "source_zip_url": config.UPDATE_GITHUB_SOURCE_ZIP_URL,
+                "recommended_build_cmd": win_build["recommended_build_cmd"],
+                "build_commands": win_build["build_commands"],
+                "build_steps": win_build["build_steps"],
+                "last_source_update": last_src_upd,
                 "source_url": self.update_source_url,
                 "has_token": bool(self.update_auth_token),
                 "auto_check": self.update_auto_check,
@@ -758,20 +966,24 @@ class MobileAppState:
                     vname = str(data.get("tag_name") or data.get("name") or "").lstrip("vV").strip()
                     rel_url = str(data.get("html_url") or config.UPDATE_REPO_URL)
                     dl_url = rel_url
+                    apk_url = ""
                     assets = data.get("assets") or []
                     if isinstance(assets, list):
                         for a in assets:
                             if not isinstance(a, dict):
                                 continue
                             aname = str(a.get("name", "")).lower()
-                            if aname.endswith((".exe", ".zip")) and "win" in aname:
-                                dl_url = str(a.get("browser_download_url") or dl_url)
-                                break
+                            aurl = str(a.get("browser_download_url") or "")
+                            if aname.endswith(".apk") and aurl and not apk_url:
+                                apk_url = aurl
+                            if aname.endswith((".exe", ".zip")) and "win" in aname and aurl:
+                                dl_url = aurl
                     candidates.append({
                         "version_name": vname,
                         "version_code": 0,
                         "notes": str(data.get("body") or data.get("name") or "").strip()[:500],
                         "download_url": dl_url,
+                        "apk_download_url": apk_url or rel_url,
                         "release_url": rel_url,
                         "published_at": str(data.get("published_at") or ""),
                     })
@@ -782,6 +994,11 @@ class MobileAppState:
                     dl_raw = str(data.get("downloadUrl") or config.UPDATE_REPO_URL)
                     if not dl_raw.startswith(("http://", "https://")):
                         dl_raw = config.UPDATE_REPO_URL
+                    apk_raw = str(data.get("apkDownloadUrl") or dl_raw)
+                    if not apk_raw.startswith(("http://", "https://")):
+                        apk_raw = config.UPDATE_REPO_URL
+                    # On desktop/Windows, never treat an Android .apk link as the desktop download_url
+                    desktop_dl = config.UPDATE_REPO_URL if (self.is_desktop and dl_raw.lower().endswith(".apk")) else dl_raw
                     req_reinstall = bool(data.get("requires_reinstall", data.get("requiresReinstall", False)))
                     min_compat = int(data.get("min_compatible_version_code", data.get("minCompatibleVersionCode", 0)) or 0)
                     reinstall_notice = str(data.get("reinstall_notice", data.get("reinstallNotice", "")) or "").strip()
@@ -789,7 +1006,8 @@ class MobileAppState:
                         "version_name": vname,
                         "version_code": vcode,
                         "notes": str(data.get("notes") or "").strip()[:500],
-                        "download_url": dl_raw,
+                        "download_url": desktop_dl,
+                        "apk_download_url": apk_raw,
                         "release_url": config.UPDATE_REPO_URL,
                         "published_at": str(data.get("publishedAt") or ""),
                         "requires_reinstall": req_reinstall,
@@ -863,18 +1081,123 @@ class MobileAppState:
             "reinstall_notice": str(best.get("reinstall_notice", "")),
             "current_version_name": config.APP_VERSION_NAME,
             "current_version_code": config.APP_VERSION_CODE,
+            "host_platform": _detect_host_platform(),
+            "is_windows": _detect_host_platform() == "windows",
+            "is_desktop": self.is_desktop,
             "latest": best,
             "message": msg,
         }
 
-    def trigger_update_action(self) -> dict[str, Any]:
+    def update_windows_source(
+        self,
+        source_zip_url: str = "",
+        target_dir: Optional[Path] = None,
+    ) -> dict[str, Any]:
+        """Download latest GitHub main branch ZIP and overwrite project source without git.exe."""
+        resolved_target = target_dir.resolve() if target_dir is not None else _resolve_source_project_dir()
+        win_build = _windows_build_instructions()
+        if resolved_target is None or not resolved_target.is_dir():
+            msg = (
+                "ไม่พบโฟลเดอร์ซอร์สโค้ด (web_app.py / config.py) สำหรับเขียนทับ — "
+                "หากรันจากไฟล์ .exe เดี่ยว กรุณาแตกไฟล์ซอร์สโค้ดจาก GitHub main แล้วรัน build_win64.bat หรือ build_win32.bat"
+            )
+            with self.lock:
+                self.update_last_message = msg
+            return {
+                "ok": False,
+                "message": msg,
+                "source_zip_url": config.UPDATE_GITHUB_SOURCE_ZIP_URL,
+                **win_build,
+            }
+
+        with self.lock:
+            token = self.update_auth_token
+
+        zip_url = (source_zip_url or "").strip()
+        if not zip_url:
+            zip_url = config.UPDATE_GITHUB_API_ZIPBALL_URL if token else config.UPDATE_GITHUB_SOURCE_ZIP_URL
+
+        headers = {
+            "User-Agent": f"PhotoOrganizerAI/{config.APP_VERSION_NAME}",
+            "Accept": "application/vnd.github+json, application/zip, */*",
+        }
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+
+        try:
+            req = urllib.request.Request(zip_url, headers=headers)
+            with urllib.request.urlopen(req, context=_build_ssl_context(), timeout=60.0) as resp:
+                zip_bytes = resp.read()
+        except Exception as exc:
+            msg = f"ดาวน์โหลดซอร์สโค้ดล่าสุดจาก GitHub main ไม่สำเร็จ: {exc}"
+            with self.lock:
+                self.update_last_message = msg
+            return {
+                "ok": False,
+                "message": msg,
+                "source_zip_url": zip_url,
+                "project_dir": str(resolved_target),
+                **win_build,
+            }
+
+        try:
+            apply_res = _apply_source_zip_update(zip_bytes, resolved_target)
+        except Exception as exc:
+            msg = f"แตกไฟล์อัปเดตซอร์สโค้ดไม่สำเร็จ: {exc}"
+            with self.lock:
+                self.update_last_message = msg
+            return {
+                "ok": False,
+                "message": msg,
+                "source_zip_url": zip_url,
+                "project_dir": str(resolved_target),
+                **win_build,
+            }
+
+        new_ver = str(apply_res.get("new_version") or config.APP_VERSION_NAME)
+        updated_count = int(apply_res.get("updated_count") or 0)
+        skipped_count = int(apply_res.get("skipped_count") or 0)
+        errs = list(apply_res.get("errors") or [])
+        rec_bat = win_build["recommended_build_cmd"]
+        msg = (
+            f"✅ อัปเดตซอร์สโค้ดจาก GitHub (main) สำเร็จ {updated_count} ไฟล์ → v{new_ver} "
+            f"(ไม่ต้องใช้ git.exe) — รัน {rec_bat} เพื่อบิลด์ไฟล์ .exe ใหม่ หรือรีสตาร์ทเว็บแอป"
+        )
+        if errs:
+            msg += f" (ข้ามไฟล์ที่ถูกล็อก {len(errs)} ไฟล์)"
+
+        result = {
+            "ok": True,
+            "mode": "windows_source_update",
+            "updated_files": updated_count,
+            "skipped_files": skipped_count,
+            "errors": errs,
+            "previous_version": config.APP_VERSION_NAME,
+            "new_version": new_ver,
+            "project_dir": str(resolved_target),
+            "source_zip_url": zip_url,
+            "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "message": msg,
+            **win_build,
+        }
+        with self.lock:
+            self.last_source_update = dict(result)
+            self.update_last_message = msg
+        return result
+
+    def trigger_update_action(self, mode: str = "") -> dict[str, Any]:
+        if mode == "source":
+            return self.update_windows_source()
         with self.lock:
             latest = dict(self.update_latest) if self.update_latest else None
-        url = (
-            str(latest.get("download_url") or latest.get("release_url") or config.UPDATE_REPO_URL)
-            if latest
-            else config.UPDATE_REPO_URL
-        )
+        if latest:
+            raw_url = str(latest.get("download_url") or latest.get("release_url") or config.UPDATE_REPO_URL)
+            if self.is_desktop and raw_url.lower().endswith(".apk"):
+                url = str(latest.get("release_url") or config.UPDATE_REPO_URL)
+            else:
+                url = raw_url
+        else:
+            url = config.UPDATE_REPO_URL
         try:
             webbrowser.open(url)
             return {
@@ -3098,7 +3421,7 @@ MOBILE_HTML = r"""<!doctype html>
       <div class="brand-text">
         <div class="brand-title" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
           <span>PhotoOrganizerAI</span>
-          <span id="appVersionBadge" style="font-size:0.68rem;font-weight:700;padding:2px 7px;border-radius:999px;background:rgba(59,130,246,0.18);border:1px solid rgba(96,165,250,0.45);color:#93c5fd;letter-spacing:0.01em;">v__APP_VERSION__</span>
+          <span id="appVersionBadge" onclick="openInstallModal('update')" title="คลิกเพื่อดูสถานะเวอร์ชัน / อัปเดตแอป" style="cursor:pointer;font-size:0.68rem;font-weight:700;padding:2px 7px;border-radius:999px;background:rgba(59,130,246,0.18);border:1px solid rgba(96,165,250,0.45);color:#93c5fd;letter-spacing:0.01em;">v__APP_VERSION__</span>
         </div>
         <div class="brand-sub" id="engineSub">Loading...</div>
       </div>
@@ -3789,6 +4112,18 @@ MOBILE_HTML = r"""<!doctype html>
         <div id="updAlertReinstallNotice" style="font-size:0.74rem;color:#fde68a;line-height:1.45;white-space:pre-line;background:rgba(0,0,0,0.22);border-radius:8px;padding:8px;"></div>
         <button class="btn btn-amber" id="btnUpdAlertAppInfo" style="display:none;width:100%;margin-top:10px;padding:9px 12px;font-size:0.8rem;" onclick="openAndroidAppInfo()">⚙ เปิด App Info เพื่อถอนการติดตั้งตัวเก่า</button>
       </div>
+      <div id="updAlertWindowsBox" style="display:none;margin-top:12px;background:rgba(59,130,246,0.12);border:1px solid rgba(96,165,250,0.45);border-radius:12px;padding:12px;">
+        <div style="font-weight:800;font-size:0.84rem;color:#93c5fd;margin-bottom:6px;">🖥 โหมดอัปเดตฝั่ง Windows / PC (ไม่ต้องดาวน์โหลด .apk และไม่ต้องใช้ git.exe)</div>
+        <div style="font-size:0.77rem;color:#dbeafe;line-height:1.55;">
+          กดปุ่มด้านล่างเพื่อดึงซอร์สโค้ดล่าสุดจาก <strong>GitHub (branch main)</strong> มาเขียนทับไฟล์โปรเจกต์โดยตรง จากนั้นสามารถรันสคริปต์เพื่อบิลด์ไฟล์ <code>.exe</code> ใหม่ได้ทันที:
+        </div>
+        <div style="margin-top:8px;background:rgba(0,0,0,0.28);border-radius:8px;padding:8px 10px;font-family:monospace;font-size:0.74rem;color:#a7f3d0;line-height:1.55;">
+          • Windows 64-bit Full AI: <strong>build_win64.bat</strong><br>
+          • Windows 32-bit Lite: <strong>build_win32.bat</strong><br>
+          • รีสตาร์ทเว็บแอป: <strong>Start_PhotoOrganizerAI_Windows.bat</strong>
+        </div>
+        <div id="updAlertWindowsResult" style="display:none;margin-top:10px;font-size:0.76rem;line-height:1.5;border-radius:8px;padding:9px 10px;background:rgba(16,185,129,0.14);border:1px solid rgba(52,211,153,0.45);color:#d1fae5;white-space:pre-line;"></div>
+      </div>
       <div style="font-size:0.76rem;color:var(--muted);margin-top:10px;line-height:1.45;" data-i18n="upd_recommend">
         Updating is recommended to receive the latest bug fixes and features.
       </div>
@@ -3796,7 +4131,7 @@ MOBILE_HTML = r"""<!doctype html>
     <div class="modal-foot" style="justify-content:space-between;">
       <button class="btn btn-soft" onclick="closeUpdateAlertModal()" data-i18n="upd_later">Later</button>
       <div style="display:flex;gap:8px;">
-        <button class="btn btn-soft" onclick="closeUpdateAlertModal();openInstallModal();" data-i18n="upd_settings">⚙ Settings</button>
+        <button class="btn btn-soft" onclick="closeUpdateAlertModal();openInstallModal('update');" data-i18n="upd_settings">⚙ Settings</button>
         <button class="btn btn-green" id="btnUpdAlertNow" onclick="onUpdateAlertPrimaryClick()" data-i18n="upd_now_btn">⬇ Update Now</button>
       </div>
     </div>
@@ -5099,8 +5434,13 @@ function dismissGeoLang() {
   if (gb) gb.style.display = 'none';
 }
 
-async function openInstallModal() {
+async function openInstallModal(preferredTab) {
   await loadUpdateStatus();
+  if (preferredTab) {
+    installPlatform = preferredTab;
+  } else if (isAndroidUpdatePlatform() || isWindowsOrPcUpdatePlatform()) {
+    installPlatform = 'update';
+  }
   renderInstallPlatformCard();
   document.getElementById('installModal').classList.add('open');
 }
@@ -5169,11 +5509,42 @@ function openAndroidAppInfo() {
   }
 }
 
+function detectClientPlatform() {
+  if (window.AndroidBridge && window.AndroidBridge.isAndroidApp) return 'android';
+  const ua = navigator.userAgent || '';
+  if (/Android/i.test(ua)) return 'android';
+  if (/iPhone|iPad|iPod/i.test(ua)) return 'ios';
+  if (/Windows/i.test(ua)) return 'windows';
+  if (/Macintosh|Mac OS X/i.test(ua)) return 'macos';
+  if (updateState && updateState.host_platform === 'windows') return 'windows';
+  if (updateState && updateState.host_platform === 'macos') return 'macos';
+  if (isDesktopHost) return 'pc';
+  return 'pc';
+}
+
+function isAndroidUpdatePlatform() {
+  return detectClientPlatform() === 'android';
+}
+
+function isWindowsOrPcUpdatePlatform() {
+  const p = detectClientPlatform();
+  return p === 'windows' || p === 'macos' || p === 'pc';
+}
+
+function escapeUpdateHtml(str) {
+  return String(str == null ? '' : str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
 function updateBannerFromResult(r) {
   const b = document.getElementById('appUpdateBanner');
   if (!b) return;
   if (r && r.ok && r.has_update && r.latest) {
-    const needReinstall = isReinstallRequired(r.latest, r.current_version_code);
+    const isAndroidClient = isAndroidUpdatePlatform();
+    const needReinstall = isAndroidClient && isReinstallRequired(r.latest, r.current_version_code);
     const txt = document.getElementById('appUpdateBannerText');
     const btnAppInfo = document.getElementById('btnBannerAppInfo');
     const btnNow = document.getElementById('btnBannerUpdateNow');
@@ -5186,6 +5557,15 @@ function updateBannerFromResult(r) {
       }
       if (btnAppInfo) btnAppInfo.style.display = (window.AndroidBridge && window.AndroidBridge.openAppInfoSettings) ? 'inline-flex' : 'none';
       if (btnNow) btnNow.textContent = '⬇ ดูขั้นตอน / โหลด APK';
+    } else if (!isAndroidClient) {
+      b.style.background = 'linear-gradient(135deg,rgba(59,130,246,0.22),rgba(16,185,129,0.18))';
+      b.style.borderColor = 'rgba(96,165,250,0.6)';
+      if (txt) {
+        txt.style.color = '#dbeafe';
+        txt.textContent = `🖥 พบเวอร์ชันใหม่ v${r.latest.version_name} สำหรับ Windows / PC (ปัจจุบัน v${r.current_version_name})`;
+      }
+      if (btnAppInfo) btnAppInfo.style.display = 'none';
+      if (btnNow) btnNow.textContent = '🔄 อัปเดตซอร์สโค้ด (PC)';
     } else {
       b.style.background = 'linear-gradient(135deg,rgba(34,197,94,0.18),rgba(59,130,246,0.18))';
       b.style.borderColor = 'rgba(34,197,94,0.5)';
@@ -5205,6 +5585,14 @@ function updateBannerFromResult(r) {
 function onBannerUpdateClick() {
   const latest = updateState && updateState.latest;
   const curCode = updateState && updateState.current_version_code;
+  if (!isAndroidUpdatePlatform()) {
+    if (latest) {
+      showUpdateAlertModal(latest, updateState.current_version_name, curCode, true);
+    } else {
+      openInstallModal('update');
+    }
+    return;
+  }
   if (latest && isReinstallRequired(latest, curCode)) {
     showUpdateAlertModal(latest, updateState.current_version_name, curCode, true);
   } else {
@@ -5213,6 +5601,10 @@ function onBannerUpdateClick() {
 }
 
 function onUpdateAlertPrimaryClick() {
+  if (!isAndroidUpdatePlatform()) {
+    triggerWindowsSourceUpdate(true);
+    return;
+  }
   const latest = updateState && updateState.latest;
   const curCode = updateState && updateState.current_version_code;
   if (latest && isReinstallRequired(latest, curCode)) {
@@ -5228,24 +5620,37 @@ function showUpdateAlertModal(latest, curVer, curCode, forceShow) {
   const shownKey = 'photoai_upd_alert_' + latest.version_name;
   if (!forceShow && sessionStorage.getItem(shownKey) === '1') return;
   sessionStorage.setItem(shownKey, '1');
+  const isAndroidClient = isAndroidUpdatePlatform();
   const curEl = document.getElementById('updAlertCurVer');
   const newEl = document.getElementById('updAlertNewVer');
   const notesEl = document.getElementById('updAlertNotes');
   const reinstallBox = document.getElementById('updAlertReinstallBox');
   const reinstallNoticeEl = document.getElementById('updAlertReinstallNotice');
+  const winBox = document.getElementById('updAlertWindowsBox');
+  const winResEl = document.getElementById('updAlertWindowsResult');
   const btnAppInfo = document.getElementById('btnUpdAlertAppInfo');
   const btnNow = document.getElementById('btnUpdAlertNow');
   if (curEl) curEl.textContent = 'v' + (curVer || '__APP_VERSION__');
   if (newEl) newEl.textContent = 'v' + latest.version_name;
   if (notesEl) notesEl.textContent = latest.notes || 'มีเวอร์ชันใหม่พร้อมให้ดาวน์โหลดบน GitHub แล้ว';
-  const needReinstall = isReinstallRequired(latest, curCode);
+  const needReinstall = isAndroidClient && isReinstallRequired(latest, curCode);
   if (reinstallBox) reinstallBox.style.display = needReinstall ? 'block' : 'none';
   if (reinstallNoticeEl && needReinstall) reinstallNoticeEl.textContent = getReinstallNoticeText(latest);
+  if (winBox) winBox.style.display = isAndroidClient ? 'none' : 'block';
+  if (winResEl) {
+    winResEl.style.display = 'none';
+    winResEl.textContent = '';
+  }
   if (btnAppInfo) {
     btnAppInfo.style.display = (needReinstall && window.AndroidBridge && window.AndroidBridge.openAppInfoSettings) ? 'block' : 'none';
   }
   if (btnNow) {
-    btnNow.textContent = needReinstall ? '⬇ ดาวน์โหลดไฟล์ APK ก่อน' : '⬇ Update Now';
+    btnNow.disabled = false;
+    if (!isAndroidClient) {
+      btnNow.textContent = '🔄 อัปเดตซอร์สโค้ด (Windows)';
+    } else {
+      btnNow.textContent = needReinstall ? '⬇ ดาวน์โหลดไฟล์ APK ก่อน' : '⬇ Update Now';
+    }
   }
   const m = document.getElementById('updateAlertModal');
   if (m) m.classList.add('open');
@@ -5268,9 +5673,10 @@ async function autoCheckUpdatesOnLaunch() {
       updateState.current_version_code = r.current_version_code;
       updateState.current_version_name = r.current_version_name;
       updateBannerFromResult(r);
-      const needReinstall = isReinstallRequired(r.latest, r.current_version_code);
+      const isAndroidClient = isAndroidUpdatePlatform();
+      const needReinstall = isAndroidClient && isReinstallRequired(r.latest, r.current_version_code);
       showUpdateAlertModal(r.latest, r.current_version_name, r.current_version_code, false);
-      if (!needReinstall && updateState.auto_download && updateState.can_install_packages) {
+      if (isAndroidClient && !needReinstall && updateState.auto_download && updateState.can_install_packages) {
         toast('พบเวอร์ชันใหม่ กำลังดาวน์โหลดอัปเดตอัตโนมัติ...');
         await triggerApkUpdate();
       }
@@ -5281,12 +5687,16 @@ async function autoCheckUpdatesOnLaunch() {
 }
 
 async function saveUpdateSettings() {
+  const srcEl = document.getElementById('updSourceUrl');
+  const autoChkEl = document.getElementById('updAutoCheck');
+  const autoDlEl = document.getElementById('updAutoDownload');
+  const tokEl = document.getElementById('updTokenInput');
   const payload = {
-    source_url: document.getElementById('updSourceUrl').value.trim(),
-    auto_check: document.getElementById('updAutoCheck').checked,
-    auto_download: document.getElementById('updAutoDownload').checked,
+    source_url: srcEl ? srcEl.value.trim() : '',
+    auto_check: autoChkEl ? autoChkEl.checked : true,
+    auto_download: autoDlEl ? autoDlEl.checked : false,
   };
-  const tok = document.getElementById('updTokenInput').value.trim();
+  const tok = tokEl ? tokEl.value.trim() : '';
   if (tok) payload.auth_token = tok;
   const r = await api('/api/update/settings', {
     method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload)
@@ -5308,7 +5718,7 @@ async function checkUpdateNow() {
   if (r.ok && r.has_update && r.latest) {
     if (updateState) updateState.latest = r.latest;
     updateBannerFromResult(r);
-    if (isReinstallRequired(r.latest, r.current_version_code)) {
+    if (isAndroidUpdatePlatform() && isReinstallRequired(r.latest, r.current_version_code)) {
       showUpdateAlertModal(r.latest, r.current_version_name, r.current_version_code, true);
     }
   } else if (r.ok && !r.has_update) {
@@ -5318,10 +5728,75 @@ async function checkUpdateNow() {
   renderInstallPlatformCard();
 }
 
+async function triggerWindowsSourceUpdate(inAlertModal) {
+  const btnModal = document.getElementById('btnUpdAlertNow');
+  const btnCard = document.getElementById('btnWinSourceUpdate');
+  const resModal = document.getElementById('updAlertWindowsResult');
+  const resCard = document.getElementById('winSourceUpdateResult');
+  if (btnModal && inAlertModal) {
+    btnModal.disabled = true;
+    btnModal.textContent = '⏳ กำลังดึงโค้ดจาก GitHub main...';
+  }
+  if (btnCard) {
+    btnCard.disabled = true;
+    btnCard.textContent = '⏳ กำลังดาวน์โหลดและเขียนทับซอร์สโค้ดจาก GitHub main...';
+  }
+  if (resCard) {
+    resCard.style.display = 'block';
+    resCard.innerHTML = '⏳ กำลังดาวน์โหลดซอร์สโค้ดล่าสุดจาก <strong>GitHub (main)</strong> โดยตรง (ไม่ต้องใช้ git.exe)...';
+  }
+  toast('กำลังดึงซอร์สโค้ดล่าสุดจาก GitHub main (ไม่ต้องใช้ git.exe)...');
+  try {
+    const r = await api('/api/update/source', {
+      method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({})
+    });
+    if (updateState && r.ok) {
+      updateState.last_source_update = r;
+      updateState.last_message = r.message || updateState.last_message;
+    }
+    if (resModal && inAlertModal) {
+      resModal.style.display = 'block';
+      if (r.ok) {
+        const stepsTxt = (r.build_steps || []).join('\n');
+        resModal.style.background = 'rgba(16,185,129,0.14)';
+        resModal.style.borderColor = 'rgba(52,211,153,0.45)';
+        resModal.style.color = '#d1fae5';
+        resModal.textContent = `${r.message}\n\nโฟลเดอร์โปรเจกต์: ${r.project_dir || ''}\n${stepsTxt}`;
+      } else {
+        resModal.style.background = 'rgba(239,68,68,0.16)';
+        resModal.style.borderColor = 'rgba(248,113,113,0.5)';
+        resModal.style.color = '#fecaca';
+        resModal.textContent = `❌ ${r.message || 'อัปเดตซอร์สโค้ดไม่สำเร็จ'}`;
+      }
+    }
+    toast(r.message || (r.ok ? 'อัปเดตซอร์สโค้ดสำเร็จแล้ว!' : 'อัปเดตซอร์สโค้ดไม่สำเร็จ'));
+    await loadUpdateStatus();
+    renderInstallPlatformCard();
+  } catch (e) {
+    const errMsg = 'เกิดข้อผิดพลาดระหว่างอัปเดตซอร์สโค้ด: ' + (e && e.message ? e.message : e);
+    if (resModal && inAlertModal) {
+      resModal.style.display = 'block';
+      resModal.textContent = '❌ ' + errMsg;
+    }
+    toast(errMsg);
+  } finally {
+    if (btnModal && inAlertModal) {
+      btnModal.disabled = false;
+      btnModal.textContent = '🔄 อัปเดตซอร์สโค้ดอีกครั้ง';
+    }
+    if (btnCard) {
+      btnCard.disabled = false;
+    }
+  }
+}
+
 async function triggerApkUpdate() {
-  toast(isDesktopHost ? 'กำลังเปิดหน้าดาวน์โหลดเวอร์ชันใหม่...' : 'กำลังดาวน์โหลดไฟล์ APK อัปเดต...');
+  if (!isAndroidUpdatePlatform()) {
+    return triggerWindowsSourceUpdate(false);
+  }
+  toast('กำลังดาวน์โหลดไฟล์ APK อัปเดต...');
   const r = await api('/api/update/install', {
-    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({})
+    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({platform: 'android'})
   });
   if (r.need_install_permission) {
     toast(r.message);
@@ -5365,11 +5840,112 @@ function renderInstallPlatformCard() {
   const card = document.getElementById('instPlatformCard');
 
   if (installPlatform === 'update') {
-    const u = updateState || {current_version_name: '1.5.0', current_version_code: 6, can_install_packages: true, source_url: 'https://api.github.com/repos/kaew957/PhotoOrganizerAI/releases/latest', auto_check: true, auto_download: false, last_message: ''};
+    const u = updateState || {
+      current_version_name: '__APP_VERSION__',
+      current_version_code: 74,
+      can_install_packages: false,
+      source_url: 'https://api.github.com/repos/kaew957/PhotoOrganizerAI/releases/latest',
+      auto_check: true,
+      auto_download: false,
+      last_message: '',
+    };
+    const isAndroidClient = isAndroidUpdatePlatform();
+    const hasUpd = !!(u.latest && u.latest.has_update);
+
+    if (!isAndroidClient) {
+      const clientPlat = detectClientPlatform();
+      const platLabel = clientPlat === 'windows' ? 'Windows' : (clientPlat === 'macos' ? 'macOS' : 'PC / Desktop');
+      const editionTxt = escapeUpdateHtml(u.edition_label || `${platLabel} Edition`);
+      const projDirTxt = escapeUpdateHtml(u.project_dir || 'PhotoOrganizerAI');
+      const latestVerTxt = (u.latest && u.latest.version_name) ? ('v' + escapeUpdateHtml(u.latest.version_name)) : 'ยังไม่ได้ตรวจสอบ';
+      const statusPill = hasUpd
+        ? `<span style="font-size:0.74rem;font-weight:800;padding:4px 9px;border-radius:999px;background:rgba(34,197,94,0.18);border:1px solid rgba(34,197,94,0.5);color:#86efac;">🎉 มีเวอร์ชันใหม่ ${latestVerTxt}</span>`
+        : `<span style="font-size:0.74rem;font-weight:700;padding:4px 9px;border-radius:999px;background:rgba(59,130,246,0.18);border:1px solid rgba(96,165,250,0.45);color:#93c5fd;">🖥 ${platLabel} • v${escapeUpdateHtml(u.current_version_name)}</span>`;
+      const buildCmds = u.build_commands || {
+        win64_bat: 'build_win64.bat',
+        win32_bat: 'build_win32.bat',
+        win64_ps1: 'powershell -ExecutionPolicy Bypass -File build_windows_exe.ps1',
+        win32_ps1: 'powershell -ExecutionPolicy Bypass -File build_windows_32bit_exe.ps1',
+        restart_bat: 'Start_PhotoOrganizerAI_Windows.bat',
+      };
+      const recBat = escapeUpdateHtml(u.recommended_build_cmd || buildCmds.win64_bat || 'build_win64.bat');
+      const lastSrc = u.last_source_update;
+      const lastSrcHtml = lastSrc ? `
+        <div id="winSourceUpdateResult" style="margin-top:10px;background:rgba(16,185,129,0.13);border:1px solid rgba(52,211,153,0.48);border-radius:12px;padding:11px;font-size:0.78rem;color:#d1fae5;line-height:1.55;">
+          <div style="font-weight:800;color:#6ee7b7;margin-bottom:4px;">✅ อัปเดตซอร์สโค้ดล่าสุดเรียบร้อยแล้ว (${lastSrc.updated_files || 0} ไฟล์ → v${escapeUpdateHtml(lastSrc.new_version || '')})</div>
+          <div style="font-size:0.74rem;color:#a7f3d0;">อัปเดตเมื่อ: ${escapeUpdateHtml(lastSrc.updated_at || '')} • โฟลเดอร์: <code>${escapeUpdateHtml(lastSrc.project_dir || projDirTxt)}</code></div>
+          ${(lastSrc.errors && lastSrc.errors.length) ? `<div style="margin-top:5px;color:#fde68a;font-size:0.73rem;">⚠️ ไฟล์ที่ถูกใช้งานอยู่จึงข้าม (${lastSrc.errors.length}): ${escapeUpdateHtml(lastSrc.errors.slice(0, 3).join(', '))}</div>` : ''}
+        </div>` : `<div id="winSourceUpdateResult" style="display:none;margin-top:10px;background:rgba(59,130,246,0.12);border:1px solid rgba(96,165,250,0.45);border-radius:12px;padding:10px;font-size:0.78rem;color:#dbeafe;line-height:1.5;"></div>`;
+
+      card.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+          <div style="font-weight:800;font-size:0.95rem;">🖥 อัปเดตระบบฝั่ง Windows / PC</div>
+          ${statusPill}
+        </div>
+        <div style="background:rgba(15,23,42,0.55);border:1px solid var(--border);border-radius:12px;padding:11px 12px;margin-bottom:12px;font-size:0.79rem;line-height:1.6;">
+          <div><strong>ระบบที่ตรวจพบ:</strong> ${platLabel} (${editionTxt})</div>
+          <div><strong>เวอร์ชันปัจจุบันฝั่ง Windows:</strong> <span style="color:#93c5fd;font-weight:800;">v${escapeUpdateHtml(u.current_version_name)}</span> (Build ${Number(u.current_version_code || 0)}) ${u.is_frozen ? '• โหมด .exe' : '• โหมด Python Source'}</div>
+          <div><strong>เวอร์ชันล่าสุดบน GitHub:</strong> <span style="color:${hasUpd ? '#4ade80' : '#cbd5e1'};font-weight:700;">${latestVerTxt}</span></div>
+          <div style="font-size:0.73rem;color:var(--muted);word-break:break-all;"><strong>โฟลเดอร์โปรเจกต์:</strong> ${projDirTxt}</div>
+          <div style="margin-top:6px;font-size:0.74rem;color:#93c5fd;">ℹ️ โหมด Windows / PC จะไม่ดาวน์โหลดไฟล์ <code>.apk</code> แต่จะดึงซอร์สโค้ดล่าสุดจาก <strong>GitHub main</strong> มาเขียนทับโดยตรง (ไม่ต้องติดตั้ง <code>git.exe</code>)</div>
+        </div>
+        <div class="task-item">
+          <div class="task-info">
+            <div class="task-name">เช็กอัปเดตอัตโนมัติเมื่อเปิดแอป</div>
+            <div class="task-desc">ตรวจสอบเวอร์ชันล่าสุดจาก GitHub และแจ้งเตือนทันทีเมื่อมีเวอร์ชันใหม่</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="updAutoCheck" ${u.auto_check ? 'checked' : ''} onchange="saveUpdateSettings()"><span class="slider-sw"></span></label>
+        </div>
+        <div class="field">
+          <label>แหล่งเช็กอัปเดต (GitHub Releases API)</label>
+          <input type="text" id="updSourceUrl" value="${escapeUpdateHtml(u.source_url || '')}">
+        </div>
+        <div class="field">
+          <label>GitHub Token (ใส่เฉพาะกรณี repo เป็น Private ${u.has_token ? '• บันทึกไว้แล้ว' : ''})</label>
+          <input type="text" id="updTokenInput" placeholder="${u.has_token ? '•••••••• (บันทึกไว้แล้ว)' : 'ไม่บังคับ (สำหรับ Private Repo)'}">
+        </div>
+        <div class="btn-row" style="margin-top:10px;">
+          <button class="btn btn-soft" style="padding:10px;font-size:0.8rem;" onclick="saveUpdateSettings()">💾 บันทึกการตั้งค่า</button>
+          <button class="btn btn-primary" style="padding:10px;font-size:0.8rem;" onclick="checkUpdateNow()">🔄 เช็กอัปเดตตอนนี้</button>
+        </div>
+        <div id="updResultTxt" style="margin-top:10px;font-size:0.8rem;color:#93c5fd;line-height:1.45;">${escapeUpdateHtml(u.last_message || 'กด "เช็กอัปเดตตอนนี้" เพื่อตรวจสอบเวอร์ชันล่าสุด')}</div>
+        <button class="btn btn-green" id="btnWinSourceUpdate" style="width:100%;margin-top:11px;padding:11px 14px;font-size:0.84rem;" onclick="triggerWindowsSourceUpdate(false)">
+          ⬇️ อัปเดตซอร์สโค้ด Windows จาก GitHub (main) โดยตรง (ไม่ต้องใช้ git.exe)
+        </button>
+        ${lastSrcHtml}
+        <div style="margin-top:12px;background:rgba(30,41,59,0.55);border:1px solid var(--border);border-radius:12px;padding:11px 12px;">
+          <div style="font-weight:700;font-size:0.83rem;color:#f8fafc;margin-bottom:6px;">🛠 ขั้นตอนและคำสั่งบิลด์ไฟล์ .exe ใหม่หลังอัปเดตโค้ด</div>
+          <ol style="padding-left:18px;margin:0 0 8px 0;font-size:0.76rem;color:#cbd5e1;line-height:1.55;">
+            <li>ปิดหน้าต่าง PhotoOrganizerAI เดิมก่อน (ถ้าเปิดอยู่)</li>
+            <li>ดับเบิลคลิกไฟล์ <strong>${recBat}</strong> ในโฟลเดอร์โปรเจกต์เพื่อบิลด์ไฟล์ <code>.exe</code> ใหม่</li>
+            <li>หรือรันคำสั่งด้านล่างผ่าน Command Prompt / PowerShell จากโฟลเดอร์โปรเจกต์</li>
+          </ol>
+          <div style="display:flex;flex-direction:column;gap:6px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;background:#0b1220;padding:7px 10px;border-radius:8px;">
+              <code style="font-size:0.74rem;color:#86efac;overflow-x:auto;">${escapeUpdateHtml(buildCmds.win64_bat)}</code>
+              <button class="btn btn-soft" style="padding:4px 9px;font-size:0.72rem;width:auto;flex:0 0 auto;" onclick="copyText('${escapeUpdateHtml(buildCmds.win64_bat)}')">📋 64-bit</button>
+            </div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;background:#0b1220;padding:7px 10px;border-radius:8px;">
+              <code style="font-size:0.74rem;color:#93c5fd;overflow-x:auto;">${escapeUpdateHtml(buildCmds.win32_bat)}</code>
+              <button class="btn btn-soft" style="padding:4px 9px;font-size:0.72rem;width:auto;flex:0 0 auto;" onclick="copyText('${escapeUpdateHtml(buildCmds.win32_bat)}')">📋 32-bit</button>
+            </div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;background:#0b1220;padding:7px 10px;border-radius:8px;">
+              <code style="font-size:0.72rem;color:#fde68a;overflow-x:auto;">${escapeUpdateHtml(buildCmds.win64_ps1)}</code>
+              <button class="btn btn-soft" style="padding:4px 9px;font-size:0.72rem;width:auto;flex:0 0 auto;" onclick="copyText('${escapeUpdateHtml(buildCmds.win64_ps1)}')">📋 PS1</button>
+            </div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;background:#0b1220;padding:7px 10px;border-radius:8px;">
+              <code style="font-size:0.74rem;color:#cbd5e1;overflow-x:auto;">${escapeUpdateHtml(buildCmds.restart_bat)}</code>
+              <button class="btn btn-soft" style="padding:4px 9px;font-size:0.72rem;width:auto;flex:0 0 auto;" onclick="copyText('${escapeUpdateHtml(buildCmds.restart_bat)}')">📋 Run</button>
+            </div>
+          </div>
+        </div>
+      `;
+      return;
+    }
+
     const permBadge = u.can_install_packages
       ? '<span style="color:#4ade80;font-weight:700;">✅ ได้รับสิทธิ์ติดตั้งอัปเดตแล้ว</span>'
       : '<button class="btn btn-amber" style="padding:7px 11px;font-size:0.76rem;" onclick="requestInstallAppPerm()">🔐 อนุญาตสิทธิ์ติดตั้งอัปเดต</button>';
-    const hasUpd = u.latest && u.latest.has_update;
     const needReinstall = hasUpd && isReinstallRequired(u.latest, u.current_version_code);
     const hasAppInfoShortcut = !!(window.AndroidBridge && window.AndroidBridge.openAppInfoSettings);
     const reinstallWarnHtml = needReinstall ? `
@@ -5390,7 +5966,7 @@ function renderInstallPlatformCard() {
       : '';
     card.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-        <div style="font-weight:700;font-size:0.95rem;">🔄 อัปเดตแอป (v${u.current_version_name})</div>
+        <div style="font-weight:700;font-size:0.95rem;">🤖 อัปเดตแอป Android (.apk) • v${escapeUpdateHtml(u.current_version_name)}</div>
         ${permBadge}
       </div>
       <div class="task-item">
@@ -5409,7 +5985,7 @@ function renderInstallPlatformCard() {
       </div>
       <div class="field">
         <label>แหล่งเช็กอัปเดต (GitHub Releases หรือ URL โน้ตบุ้คบ้าน /api/update-manifest)</label>
-        <input type="text" id="updSourceUrl" value="${(u.source_url || '').replace(/"/g, '&quot;')}">
+        <input type="text" id="updSourceUrl" value="${escapeUpdateHtml(u.source_url || '')}">
       </div>
       <div class="field">
         <label>GitHub Token (ใส่เฉพาะกรณี repo เป็น Private ${u.has_token ? '• บันทึกไว้แล้ว' : ''})</label>
@@ -5419,7 +5995,7 @@ function renderInstallPlatformCard() {
         <button class="btn btn-soft" style="padding:10px;font-size:0.8rem;" onclick="saveUpdateSettings()">💾 บันทึกการตั้งค่า</button>
         <button class="btn btn-primary" style="padding:10px;font-size:0.8rem;" onclick="checkUpdateNow()">🔄 เช็กอัปเดตตอนนี้</button>
       </div>
-      <div id="updResultTxt" style="margin-top:10px;font-size:0.8rem;color:#93c5fd;line-height:1.45;">${u.last_message || 'กด "เช็กอัปเดตตอนนี้" เพื่อตรวจสอบเวอร์ชันล่าสุด'}</div>
+      <div id="updResultTxt" style="margin-top:10px;font-size:0.8rem;color:#93c5fd;line-height:1.45;">${escapeUpdateHtml(u.last_message || 'กด "เช็กอัปเดตตอนนี้" เพื่อตรวจสอบเวอร์ชันล่าสุด')}</div>
       ${reinstallWarnHtml}
       ${updActionBtn}
     `;
@@ -5445,8 +6021,11 @@ function renderInstallPlatformCard() {
   } else {
     title = t.win_title;
     steps = t.win_steps;
-    const cmd = 'git clone https://github.com/kaew957/PhotoOrganizerAI.git && cd PhotoOrganizerAI && Start_PhotoOrganizerAI_Windows.bat';
-    extra = `<pre style="background:#0b1220;padding:10px;border-radius:10px;font-size:0.75rem;overflow-x:auto;color:#93c5fd;margin-top:10px;white-space:pre-wrap;">${cmd}</pre><button class="btn btn-soft" style="margin-top:6px;width:100%;" onclick="copyText('${cmd}')">📋 ${t.copy_cmd}</button>`;
+    const cmd = 'build_win64.bat';
+    extra = `
+      <button class="btn btn-green" style="width:100%;margin-top:10px;" onclick="selectInstallPlatform('update')">🔄 อัปเดตซอร์สโค้ด Windows จาก GitHub main โดยตรง (ไม่ต้องใช้ git.exe)</button>
+      <pre style="background:#0b1220;padding:10px;border-radius:10px;font-size:0.75rem;overflow-x:auto;color:#93c5fd;margin-top:10px;white-space:pre-wrap;">build_win64.bat   (Windows 64-bit Full AI)\nbuild_win32.bat   (Windows 32-bit Lite)\nStart_PhotoOrganizerAI_Windows.bat</pre>
+      <button class="btn btn-soft" style="margin-top:6px;width:100%;" onclick="copyText('${cmd}')">📋 ${t.copy_cmd} (build_win64.bat)</button>`;
   }
 
   const listHtml = steps.map((s, i) => `<li style="margin-bottom:8px;line-height:1.5;font-size:0.84rem;color:#e2e8f0;">${s}</li>`).join('');
@@ -8537,7 +9116,18 @@ def make_handler(state: MobileAppState):
                 self._send_json(res, status=200)
                 return
             if path == "/api/update/install":
-                res = state.trigger_update_action()
+                req_mode = str(body.get("mode", "") or "").strip().lower()
+                res = state.trigger_update_action(mode=req_mode)
+                self._send_json(res, status=200 if res.get("ok") else 400)
+                return
+            if path == "/api/update/source":
+                client_ip = (self.client_address[0] if self.client_address else "")
+                if client_ip not in ("127.0.0.1", "::1", "localhost"):
+                    self._send_json({"ok": False, "message": "Windows/PC source update is allowed from local machine only"}, status=403)
+                    return
+                res = state.update_windows_source(
+                    source_zip_url=str(body.get("source_zip_url", "") or ""),
+                )
                 self._send_json(res, status=200 if res.get("ok") else 400)
                 return
             if path == "/api/app/shutdown":

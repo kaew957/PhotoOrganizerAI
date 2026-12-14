@@ -1,7 +1,7 @@
 @echo off
 setlocal enabledelayedexpansion
 echo ============================================================
-echo  PhotoOrganizerAI — Build Windows 32-bit Lite Mode Edition
+echo  PhotoOrganizerAI - Build Windows 32-bit Lite Mode Edition
 echo ============================================================
 
 set PY32=python
