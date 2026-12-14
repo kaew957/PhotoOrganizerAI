@@ -1,14 +1,14 @@
 {
-  "versionCode": 69,
-  "versionName": "1.8.0.69",
-  "apkFileName": "PhotoOrganizerAI-v1.8.0.69.apk",
-  "downloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.8.0.69/PhotoOrganizerAI-v1.8.0.69.apk",
-  "apkDownloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.8.0.69/PhotoOrganizerAI-v1.8.0.69.apk",
-  "sha256": "3b68a997ab3d896510be0ef578ce1f5c1835991f39fca93dcef6ec94303abd34",
-  "sizeBytes": 53875771,
-  "publishedAt": "2026-12-14T10:53:35Z",
+  "versionCode": 71,
+  "versionName": "1.8.0.71",
+  "apkFileName": "PhotoOrganizerAI-v1.8.0.71.apk",
+  "downloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.8.0.71/PhotoOrganizerAI-v1.8.0.71.apk",
+  "apkDownloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.8.0.71/PhotoOrganizerAI-v1.8.0.71.apk",
+  "sha256": "08e61960f4d29981440b2151449fee2cd7d45de424f1af69fdf463b82fb05571",
+  "sizeBytes": 54006843,
+  "publishedAt": "2026-12-14T11:38:41Z",
   "requires_reinstall": true,
   "min_compatible_version_code": 50,
   "reinstall_notice": "เวอร์ชันนี้เปลี่ยนมาใช้ลายเซ็นดิจิทัล (Keystore) มาตรฐานใหม่ร่วมกันทั้งมือถือและ Windows — กรุณาดาวน์โหลดไฟล์ APK ก่อน แล้วถอนการติดตั้งแอปเวอร์ชันเก่าออก 1 ครั้ง จากนั้นเปิดไฟล์ที่ดาวน์โหลดไว้เพื่อติดตั้งใหม่ (หลังจากนี้จะอัปเดตทับได้ทันที)\nThis release migrates to a unified signing keystore across Android and Windows. Please download the APK first, uninstall the previous version once, then open the downloaded APK to install (future updates will install seamlessly in-place).",
-  "notes": "PhotoOrganizerAI v1.8.0.69 — Hotfix: Unlock Smooth Vertical Scrolling on Android WebView & Desktop (Fixes v1.8.0.67 scroll-chaining trap on html/body + explicit WebView vertical scrollbar & bottom safe-area clearance) with 4-Level Accessibility Font Zoom (A- / 100%-150% / A+)"
+  "notes": "PhotoOrganizerAI v1.8.0.71 — Floating Auto-Collapse AI Guide Search Panel (compact header, bottom-right 🔍 ค้นหา AI pill button, 4s idle & scroll auto-collapse, tap-to-jump highlight) + Cross-Language Search across all 8 languages & Thai-English Synonym Dictionary (ลบรูปถาวร/กู้คืน/เบลอ/ซ้ำ/คลาวด์)"
 }
