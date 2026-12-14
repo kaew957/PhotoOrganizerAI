@@ -1,14 +1,14 @@
 {
-  "versionCode": 63,
-  "versionName": "1.8.0.63",
-  "apkFileName": "PhotoOrganizerAI-v1.8.0.63.apk",
-  "downloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.8.0.63/PhotoOrganizerAI-v1.8.0.63.apk",
-  "apkDownloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.8.0.63/PhotoOrganizerAI-v1.8.0.63.apk",
-  "sha256": "8b2e4c04a787b15231ecc044da169d4bb56dcb3ea09b234b4fe7f042f0e625ac",
-  "sizeBytes": 53867579,
-  "publishedAt": "2026-12-14T09:24:48Z",
+  "versionCode": 65,
+  "versionName": "1.8.0.65",
+  "apkFileName": "PhotoOrganizerAI-v1.8.0.65.apk",
+  "downloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.8.0.65/PhotoOrganizerAI-v1.8.0.65.apk",
+  "apkDownloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.8.0.65/PhotoOrganizerAI-v1.8.0.65.apk",
+  "sha256": "3eb9ae1b50cc96b98b4bda760e174cb473b50d831a7baa2b15b529d27491791c",
+  "sizeBytes": 53871675,
+  "publishedAt": "2026-12-14T10:16:22Z",
   "requires_reinstall": true,
   "min_compatible_version_code": 50,
   "reinstall_notice": "เวอร์ชันนี้เปลี่ยนมาใช้ลายเซ็นดิจิทัล (Keystore) มาตรฐานใหม่ร่วมกันทั้งมือถือและ Windows — กรุณาดาวน์โหลดไฟล์ APK ก่อน แล้วถอนการติดตั้งแอปเวอร์ชันเก่าออก 1 ครั้ง จากนั้นเปิดไฟล์ที่ดาวน์โหลดไว้เพื่อติดตั้งใหม่ (หลังจากนี้จะอัปเดตทับได้ทันที)\nThis release migrates to a unified signing keystore across Android and Windows. Please download the APK first, uninstall the previous version once, then open the downloaded APK to install (future updates will install seamlessly in-place).",
-  "notes": "PhotoOrganizerAI v1.8.0.63 — Bundled Native rclone v1.76.1 (lib/arm64-v8a/librclone.so & lib/armeabi-v7a/librclone.so + extractNativeLibs=true) fixing Android 10-15+ W^X/SELinux error=13 Permission denied, Auto Android Browser OAuth Login, Cloud Storage Sync & 8-Language Visual Guide"
+  "notes": "PhotoOrganizerAI v1.8.0.65 — Built-in Local Java HTTP/HTTPS CONNECT Proxy (LocalProxyServer) for librclone.so fixing Go DNS lookup failure (dial tcp: lookup oauth2.googleapis.com) on Android API 29+, Auto Cleanup of Failed/Incomplete OAuth Remotes & Verified Remote Deletion from rclone.conf"
 }
