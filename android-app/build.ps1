@@ -1,4 +1,4 @@
-﻿# Build & sign PhotoOrganizerAI Android APK on Windows
+# Build & sign PhotoOrganizerAI Android APK on Windows
 # Uses the SAME unified project keystore and auto-incrementing versionCode as build_apk.sh
 $ErrorActionPreference = "Stop"
 
@@ -49,6 +49,18 @@ function Invoke-Native {
     }
     if ($code -ne 0) {
         throw "$StepName failed with exit code $code"
+    }
+}
+
+function Invoke-PythonInline {
+    param([string]$PythonPath, [string]$ScriptText, [string[]]$ScriptArgs, [string]$TempDir, [string]$StepName)
+    $tmpPy = Join-Path $TempDir ("_poai_" + ([Guid]::NewGuid().ToString("N")) + ".py")
+    [System.IO.File]::WriteAllText($tmpPy, $ScriptText, (New-Object System.Text.UTF8Encoding($false)))
+    try {
+        $allArgs = @($tmpPy) + $ScriptArgs
+        Invoke-Native -FilePath $PythonPath -Arguments $allArgs -StepName $StepName
+    } finally {
+        Remove-Item -Force $tmpPy -ErrorAction SilentlyContinue
     }
 }
 
@@ -111,7 +123,8 @@ $SdkCandidates = @(
     $env:ANDROID_SDK_ROOT,
     $env:ANDROID_HOME,
     (Join-Path $env:LOCALAPPDATA "Android\Sdk"),
-    "C:\Android\Sdk"
+    "C:\Android\Sdk",
+    "C:\Android"
 ) | Where-Object { $_ -and (Test-Path $_) }
 
 $SdkRoot = $SdkCandidates | Select-Object -First 1
@@ -254,7 +267,7 @@ print(f"{new_code}|{new_name}")
 '@
 
 $OverrideCode = if ($env:PHOTOAI_VERSION_CODE) { $env:PHOTOAI_VERSION_CODE } else { "" }
-$VersionInfo = (& $PythonExe -c $VersionScript $ProjectRoot $ManifestPath "$GitCommitCount" "$OverrideCode").Trim()
+$tmpVerPy = Join-Path $BuildDir "_compute_ver.py"; [System.IO.File]::WriteAllText($tmpVerPy, $VersionScript, (New-Object System.Text.UTF8Encoding($false))); $VersionInfo = ((& $PythonExe $tmpVerPy $ProjectRoot $ManifestPath "$GitCommitCount" "$OverrideCode") | Out-String).Trim(); Remove-Item -Force $tmpVerPy -ErrorAction SilentlyContinue
 if ($LASTEXITCODE -ne 0) { throw "Failed to compute versionCode/versionName" }
 $Parts = $VersionInfo -split '\|'
 $VersionCode = $Parts[0]
@@ -282,7 +295,7 @@ bundle_text = json.dumps(bundle, ensure_ascii=False, separators=(",", ":"))
 pathlib.Path(sys.argv[4]).write_text(bundle_text, encoding="utf-8")
 print("Wrote assets/user_guide_bundle.json:", len(bundle_text), "chars (", len(user_guide.SUPPORTED_GUIDE_LANGS), "langs )")
 '@
-Invoke-Native -FilePath $PythonExe -Arguments @("-c", $SyncHtmlScript, $ProjectRoot, (Join-Path $AssetsDir "index.html"), $VersionName, (Join-Path $AssetsDir "user_guide_bundle.json")) -StepName "Sync assets/index.html & user_guide_bundle.json"
+Invoke-PythonInline -PythonPath $PythonExe -ScriptText $SyncHtmlScript -ScriptArgs @($ProjectRoot, (Join-Path $AssetsDir "index.html"), $VersionName, (Join-Path $AssetsDir "user_guide_bundle.json")) -TempDir $BuildDir -StepName "Sync assets/index.html & user_guide_bundle.json"
 
 Write-Host "=== 1b. Ensure bundled rclone native libraries (arm64-v8a & armeabi-v7a) ===" -ForegroundColor Cyan
 $NativeLibsDir = Join-Path $ScriptDir "native-libs"
@@ -317,7 +330,7 @@ for abi, url in targets:
     out_path.write_bytes(data)
     print(f"Extracted {abi}/librclone.so ({len(data):,} bytes)")
 '@
-Invoke-Native -FilePath $PythonExe -Arguments @("-c", $FetchRcloneScript, $NativeLibsDir) -StepName "Fetch bundled librclone.so"
+Invoke-PythonInline -PythonPath $PythonExe -ScriptText $FetchRcloneScript -ScriptArgs @($NativeLibsDir) -TempDir $BuildDir -StepName "Fetch bundled librclone.so"
 
 Write-Host "=== 2. Compile Android resources with aapt2 ===" -ForegroundColor Cyan
 $ResZip = Join-Path $BuildDir "compiled_res\res.zip"
@@ -361,7 +374,7 @@ Write-Host "=== 4. Dex bytecode with d8 ===" -ForegroundColor Cyan
 $DexDir = Join-Path $BuildDir "dex"
 $ClassFiles = @(Get-ChildItem -Path $ClassesDir -Recurse -Filter "*.class" | ForEach-Object { $_.FullName })
 
-$D8Args = @("--min-api", "23", "--lib", $AndroidJar, "--output", $DexDir) + $ClassFiles
+$ClassesJar = Join-Path $BuildDir "classes.jar"; Invoke-PythonInline -PythonPath $PythonExe -ScriptText "import sys, zipfile`nfrom pathlib import Path`ncdir, out_jar = Path(sys.argv[1]), Path(sys.argv[2])`nwith zipfile.ZipFile(out_jar, 'w', zipfile.ZIP_STORED) as zf:`n    for p in sorted(cdir.rglob('*.class')):`n        zf.write(p, p.relative_to(cdir).as_posix())" -ScriptArgs @($ClassesDir, $ClassesJar) -TempDir $BuildDir -StepName "Bundle classes.jar"; $D8Args = @("--min-api", "23", "--lib", $AndroidJar, "--output", $DexDir, $ClassesJar)
 Invoke-Native -FilePath $D8Bat -Arguments $D8Args -StepName "d8"
 
 Write-Host "=== 5. Package classes.dex & native libs (librclone.so) into APK with 4-byte alignment ===" -ForegroundColor Cyan
@@ -394,7 +407,7 @@ with zipfile.ZipFile(src_apk, "r") as zin, zipfile.ZipFile(out_apk, "w", compres
         packaged.append(arc)
 print("Packaged unaligned.apk with classes.dex +", ", ".join(packaged))
 '@
-Invoke-Native -FilePath $PythonExe -Arguments @("-c", $PackageDexScript, $UnsignedApk, (Join-Path $DexDir "classes.dex"), $UnalignedApk, $NativeLibsDir) -StepName "Package classes.dex & librclone.so"
+Invoke-PythonInline -PythonPath $PythonExe -ScriptText $PackageDexScript -ScriptArgs @($UnsignedApk, (Join-Path $DexDir "classes.dex"), $UnalignedApk, $NativeLibsDir) -TempDir $BuildDir -StepName "Package classes.dex & librclone.so"
 Invoke-Native -FilePath $ZipalignExe -Arguments @("-f", "-p", "4", $UnalignedApk, $AlignedApk) -StepName "zipalign"
 
 Write-Host "=== 6. Ensure shared keystore (create ONLY if missing) & sign APK ===" -ForegroundColor Cyan
@@ -491,7 +504,7 @@ doc = {
 out_json.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 print("Wrote update.json:", doc["versionName"], "code=", doc["versionCode"], "apk=", apk_filename, "sha256=", sha[:16] + "...")
 '@
-Invoke-Native -FilePath $PythonExe -Arguments @("-c", $UpdateJsonScript, $ManifestPath, $OutApk, (Join-Path $ProjectRoot "update.json"), $ApkFileName) -StepName "Generate update.json"
+Invoke-PythonInline -PythonPath $PythonExe -ScriptText $UpdateJsonScript -ScriptArgs @($ManifestPath, $OutApk, (Join-Path $ProjectRoot "update.json"), $ApkFileName) -TempDir $BuildDir -StepName "Generate update.json"
 
 Write-Host "Build completed successfully!" -ForegroundColor Green
 Get-Item $OutApk, $CompatApk, (Join-Path $ProjectRoot "update.json"), $KeystorePath | Format-Table Name, Length, LastWriteTime

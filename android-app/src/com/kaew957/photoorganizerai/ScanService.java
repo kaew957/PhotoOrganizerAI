@@ -586,6 +586,10 @@ public class ScanService extends Service {
             sendJson(out, 200, cloudManager.getStatusJson());
             return;
         }
+        if ("/api/cloud/google-oauth".equals(path)) {
+            sendJson(out, 200, cloudManager.getGoogleOauthJson());
+            return;
+        }
         if ("/api/cloud/remotes".equals(path)) {
             sendJson(out, 200, cloudManager.getRemotesJson());
             return;
@@ -706,6 +710,11 @@ public class ScanService extends Service {
                     .put("error", detail)
                     .put("message", "ติดตั้ง rclone อัตโนมัติไม่สำเร็จ: " + detail);
             }
+            sendJson(out, r.optBoolean("ok") ? 200 : 400, r);
+            return;
+        }
+        if ("/api/cloud/google-oauth".equals(path)) {
+            JSONObject r = cloudManager.saveGoogleOauthJson(body);
             sendJson(out, r.optBoolean("ok") ? 200 : 400, r);
             return;
         }

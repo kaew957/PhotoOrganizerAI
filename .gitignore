@@ -44,7 +44,15 @@ android-app/native-libs/
 # Windows EXE build outputs & local runtime dirs
 build/
 dist/
+bin/
+rclone/
 .py38_32/
 _app_profile/
 external_imports/
 output/
+
+# Local OAuth & rclone credentials (never commit personal client_id / client_secret / tokens)
+google_oauth.json
+**/google_oauth.json
+rclone.conf
+**/rclone.conf

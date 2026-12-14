@@ -626,6 +626,236 @@ public class CloudManager {
         return new File(cfgDir, "rclone.conf");
     }
 
+    public File getGoogleOauthProfileFile() {
+        File profDir = new File(appContext.getFilesDir(), "_app_profile");
+        if (!profDir.exists()) profDir.mkdirs();
+        return new File(profDir, "google_oauth.json");
+    }
+
+    private static boolean isGoogleRcloneType(String rtype) {
+        if (rtype == null) return false;
+        String low = rtype.trim().toLowerCase(Locale.US);
+        return "drive".equals(low) || "google photos".equals(low) || "googlephotos".equals(low);
+    }
+
+    private static String maskOauthSecret(String secret) {
+        String s = secret == null ? "" : secret.trim();
+        if (s.isEmpty()) return "";
+        if (s.length() <= 8) {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < s.length(); i++) sb.append('•');
+            return sb.toString();
+        }
+        return s.substring(0, 4) + "••••" + s.substring(s.length() - 4);
+    }
+
+    private String[] loadRawGoogleOauthPair() {
+        synchronized (configLock) {
+            File f = getGoogleOauthProfileFile();
+            if (!f.isFile()) return new String[]{"", ""};
+            try {
+                JSONObject doc = new JSONObject(readFileUtf8(f));
+                return new String[]{
+                    doc.optString("client_id", "").trim(),
+                    doc.optString("client_secret", "").trim()
+                };
+            } catch (Exception ignored) {
+                return new String[]{"", ""};
+            }
+        }
+    }
+
+    public JSONObject getGoogleOauthJson() throws Exception {
+        String[] pair = loadRawGoogleOauthPair();
+        String cid = pair[0];
+        String csec = pair[1];
+        JSONObject o = new JSONObject();
+        o.put("ok", true);
+        o.put("configured", !cid.isEmpty() && !csec.isEmpty());
+        o.put("client_id", cid);
+        o.put("has_client_secret", !csec.isEmpty());
+        o.put("masked_secret", maskOauthSecret(csec));
+        o.put("profile_path", getGoogleOauthProfileFile().getAbsolutePath());
+        o.put("rclone_config_path", getRcloneConfigFile().getAbsolutePath());
+        return o;
+    }
+
+    public List<String> syncGoogleOauthToRcloneConf(String clientId, String clientSecret) {
+        String cid = clientId == null ? "" : clientId.trim();
+        String csec = clientSecret == null ? "" : clientSecret.trim();
+        List<String> updatedRemotes = new ArrayList<>();
+        synchronized (configLock) {
+            File cfgFile = getRcloneConfigFile();
+            if (!cfgFile.isFile()) return updatedRemotes;
+            try {
+                String raw = readFileUtf8(cfgFile);
+                String[] lines = raw.split("\\r?\\n", -1);
+                List<String> preamble = new ArrayList<>();
+                List<String> secNames = new ArrayList<>();
+                List<List<String>> secBlocks = new ArrayList<>();
+                String curName = null;
+                List<String> curBlock = null;
+                for (String ln : lines) {
+                    String st = ln == null ? "" : ln.trim();
+                    if (st.startsWith("[") && st.endsWith("]") && st.length() > 2) {
+                        if (curName != null) {
+                            secNames.add(curName);
+                            secBlocks.add(curBlock);
+                        }
+                        curName = st.substring(1, st.length() - 1).trim();
+                        curBlock = new ArrayList<>();
+                        curBlock.add(ln);
+                    } else if (curName == null) {
+                        preamble.add(ln);
+                    } else {
+                        curBlock.add(ln);
+                    }
+                }
+                if (curName != null) {
+                    secNames.add(curName);
+                    secBlocks.add(curBlock);
+                }
+
+                List<String> outLines = new ArrayList<>(preamble);
+                for (int idx = 0; idx < secNames.size(); idx++) {
+                    String sName = secNames.get(idx);
+                    List<String> block = secBlocks.get(idx);
+                    String secType = "";
+                    for (int j = 1; j < block.size(); j++) {
+                        String st = block.get(j) == null ? "" : block.get(j).trim();
+                        if (st.isEmpty() || st.startsWith("#") || st.startsWith(";")) continue;
+                        int eq = st.indexOf('=');
+                        if (eq > 0 && "type".equalsIgnoreCase(st.substring(0, eq).trim())) {
+                            secType = st.substring(eq + 1).trim().toLowerCase(Locale.US);
+                            break;
+                        }
+                    }
+                    if (!isGoogleRcloneType(secType)) {
+                        outLines.addAll(block);
+                        continue;
+                    }
+
+                    List<String> newSec = new ArrayList<>();
+                    newSec.add(block.get(0));
+                    boolean seenCid = false;
+                    boolean seenCsec = false;
+                    int typeIdx = -1;
+                    for (int j = 1; j < block.size(); j++) {
+                        String sln = block.get(j);
+                        String st = sln == null ? "" : sln.trim();
+                        if (!st.isEmpty() && !st.startsWith("#") && !st.startsWith(";")) {
+                            int eq = st.indexOf('=');
+                            if (eq > 0) {
+                                String kl = st.substring(0, eq).trim().toLowerCase(Locale.US);
+                                if ("type".equals(kl) && typeIdx < 0) {
+                                    newSec.add(sln);
+                                    typeIdx = newSec.size() - 1;
+                                    continue;
+                                }
+                                if ("client_id".equals(kl)) {
+                                    if (!seenCid) {
+                                        newSec.add(cid.isEmpty() ? "client_id = " : ("client_id = " + cid));
+                                        seenCid = true;
+                                    }
+                                    continue;
+                                }
+                                if ("client_secret".equals(kl)) {
+                                    if (!seenCsec) {
+                                        newSec.add(csec.isEmpty() ? "client_secret = " : ("client_secret = " + csec));
+                                        seenCsec = true;
+                                    }
+                                    continue;
+                                }
+                            }
+                        }
+                        newSec.add(sln);
+                    }
+                    int insPos = typeIdx >= 1 ? (typeIdx + 1) : 1;
+                    if (!seenCsec) {
+                        newSec.add(insPos, csec.isEmpty() ? "client_secret = " : ("client_secret = " + csec));
+                    }
+                    if (!seenCid) {
+                        newSec.add(insPos, cid.isEmpty() ? "client_id = " : ("client_id = " + cid));
+                    }
+                    outLines.addAll(newSec);
+                    updatedRemotes.add(sName);
+                }
+
+                if (!updatedRemotes.isEmpty()) {
+                    StringBuilder sb = new StringBuilder();
+                    for (int i = 0; i < outLines.size(); i++) {
+                        if (i > 0) sb.append('\n');
+                        sb.append(outLines.get(i));
+                    }
+                    String updated = sb.toString();
+                    if (!updated.endsWith("\n")) updated += "\n";
+                    File tmpFile = new File(cfgFile.getParentFile(), cfgFile.getName() + ".tmp");
+                    writeFileUtf8(tmpFile, updated);
+                    if (!tmpFile.renameTo(cfgFile)) {
+                        writeFileUtf8(cfgFile, updated);
+                        tmpFile.delete();
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
+        return updatedRemotes;
+    }
+
+    public JSONObject saveGoogleOauthJson(JSONObject body) throws Exception {
+        boolean clear = body != null && body.optBoolean("clear", false);
+        String[] existing = loadRawGoogleOauthPair();
+        String existingMasked = maskOauthSecret(existing[1]);
+        String cid;
+        String csec;
+        if (clear) {
+            cid = "";
+            csec = "";
+        } else {
+            cid = body != null ? body.optString("client_id", "").trim() : "";
+            String rawSec = body != null ? body.optString("client_secret", "").trim() : "";
+            if (rawSec.isEmpty() || (!existingMasked.isEmpty() && existingMasked.equals(rawSec))) {
+                csec = !cid.isEmpty() ? existing[1] : "";
+            } else {
+                csec = rawSec;
+            }
+            if (!cid.isEmpty() && csec.isEmpty()) {
+                return new JSONObject().put("ok", false)
+                    .put("message", "กรุณากรอก Google Client Secret คู่กับ Google Client ID ด้วย");
+            }
+            if (!csec.isEmpty() && cid.isEmpty()) {
+                return new JSONObject().put("ok", false)
+                    .put("message", "กรุณากรอก Google Client ID คู่กับ Google Client Secret ด้วย");
+            }
+        }
+
+        synchronized (configLock) {
+            File f = getGoogleOauthProfileFile();
+            JSONObject doc = new JSONObject();
+            doc.put("client_id", cid);
+            doc.put("client_secret", csec);
+            doc.put("updated_at", System.currentTimeMillis() / 1000.0);
+            File tmp = new File(f.getParentFile(), f.getName() + ".tmp");
+            writeFileUtf8(tmp, doc.toString(2) + "\n");
+            if (!tmp.renameTo(f)) {
+                writeFileUtf8(f, doc.toString(2) + "\n");
+                tmp.delete();
+            }
+        }
+
+        List<String> updated = syncGoogleOauthToRcloneConf(cid, csec);
+        JSONObject resp = getGoogleOauthJson();
+        JSONArray updArr = new JSONArray();
+        for (String r : updated) updArr.put(r);
+        resp.put("updated_remotes", updArr);
+        if (clear || (cid.isEmpty() && csec.isEmpty())) {
+            resp.put("message", "ล้างค่า Custom Google OAuth ในเครื่องและอัปเดต rclone.conf เรียบร้อยแล้ว");
+        } else {
+            String note = updated.isEmpty() ? "" : (" (อัปเดต " + updated.size() + " บัญชีใน rclone.conf)");
+            resp.put("message", "✅ บันทึก Custom Google OAuth ลง _app_profile เรียบร้อยแล้ว" + note);
+        }
+        return resp;
+    }
+
     public String getDownloadUrl() {
         try {
             String[] abis = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) ? Build.SUPPORTED_ABIS : new String[]{Build.CPU_ABI};
@@ -1259,6 +1489,7 @@ public class CloudManager {
         resp.put("remotes", remotes);
         resp.put("active_servers", activeList);
         resp.put("oauth_job", getOauthJobSnapshot());
+        resp.put("google_oauth", getGoogleOauthJson());
         resp.put("local_proxy_port", localProxy.getPort());
         return resp;
     }
@@ -1497,13 +1728,16 @@ public class CloudManager {
     }
 
     public JSONObject connectRemoteJson(JSONObject body) throws Exception {
-        final String prov = body.optString("provider", "").trim().toLowerCase(Locale.US);
+        final String provRaw = body.optString("provider", "").trim().toLowerCase(Locale.US);
+        final boolean useRcloneFlag = body.optBoolean("use_rclone", false);
+        final boolean explicitGphotosRclone = "google photos".equals(provRaw) || ("googlephotos".equals(provRaw) && useRcloneFlag);
+        final String prov = "google photos".equals(provRaw) ? "googlephotos" : provRaw;
         final JSONObject provMeta = findProviderMeta(prov);
         if (provMeta == null) {
             return new JSONObject().put("ok", false)
                 .put("message", "ไม่รองรับผู้ให้บริการคลาวด์ '" + prov + "' (รองรับ: drive, googlephotos, onedrive, iclouddrive, dropbox, pcloud, box)");
         }
-        if ("picker_takeout".equals(provMeta.optString("auth_mode")) || !provMeta.optBoolean("supports_rclone_connect", true)) {
+        if (!explicitGphotosRclone && ("picker_takeout".equals(provMeta.optString("auth_mode")) || !provMeta.optBoolean("supports_rclone_connect", true))) {
             JSONObject r = new JSONObject();
             r.put("ok", false);
             r.put("mode", "picker_takeout");
@@ -1514,6 +1748,7 @@ public class CloudManager {
             r.put("message", "Google Photos ใช้โหมด Picker / Takeout (Google ยกเลิก Library API แบบอ่านทั้งคลังอัตโนมัติ) — กรุณาเลือกรูปผ่าน Google Photos Web / Picker หรือสแกนโฟลเดอร์ Google Takeout ในแท็บ Connect");
             return r;
         }
+        final String rcloneType = explicitGphotosRclone ? "google photos" : prov;
 
         final File rcloneBin = findRcloneBinary();
         if (rcloneBin == null) {
@@ -1530,8 +1765,37 @@ public class CloudManager {
             return new JSONObject().put("ok", false).put("message", exc.getMessage());
         }
 
-        JSONObject creds = body.optJSONObject("credentials");
-        if (creds == null) creds = body;
+        JSONObject rawCreds = body.optJSONObject("credentials");
+        if (rawCreds == null) rawCreds = body;
+        JSONObject creds = new JSONObject(rawCreds.toString());
+
+        String effGoogleCid = "";
+        String effGoogleCsec = "";
+        if (isGoogleRcloneType(rcloneType)) {
+            String reqCid = creds.optString("client_id", "").trim();
+            String reqCsec = creds.optString("client_secret", "").trim();
+            String[] savedPair = loadRawGoogleOauthPair();
+            if (!reqCid.isEmpty() && (!reqCsec.isEmpty() || !savedPair[1].isEmpty())) {
+                JSONObject saveReq = new JSONObject();
+                saveReq.put("client_id", reqCid);
+                saveReq.put("client_secret", !reqCsec.isEmpty() ? reqCsec : savedPair[1]);
+                saveReq.put("clear", false);
+                JSONObject savedRes = saveGoogleOauthJson(saveReq);
+                if (savedRes.optBoolean("ok")) {
+                    savedPair = loadRawGoogleOauthPair();
+                }
+            }
+            effGoogleCid = !reqCid.isEmpty() ? reqCid : savedPair[0];
+            effGoogleCsec = !reqCsec.isEmpty() ? reqCsec : savedPair[1];
+            if (!effGoogleCid.isEmpty()) creds.put("client_id", effGoogleCid);
+            if (!effGoogleCsec.isEmpty()) creds.put("client_secret", effGoogleCsec);
+            if (!effGoogleCid.isEmpty() && !effGoogleCsec.isEmpty()) {
+                syncGoogleOauthToRcloneConf(effGoogleCid, effGoogleCsec);
+            }
+        }
+        final String finalGoogleCid = effGoogleCid;
+        final String finalGoogleCsec = effGoogleCsec;
+
         final List<String> kvArgs = new ArrayList<>();
         boolean hasToken = false;
         boolean hasAppleId = false;
@@ -1560,16 +1824,20 @@ public class CloudManager {
                 args.add("config");
                 args.add("create");
                 args.add(safeName);
-                args.add(prov);
+                args.add(rcloneType);
                 args.addAll(kvArgs);
                 args.add("--non-interactive");
                 ExecResult res = runRclone(args, 30000L);
                 if (res.exitCode == 0 && isRemoteCompleteInConfig(safeName)) {
+                    if (isGoogleRcloneType(rcloneType) && !finalGoogleCid.isEmpty() && !finalGoogleCsec.isEmpty()) {
+                        syncGoogleOauthToRcloneConf(finalGoogleCid, finalGoogleCsec);
+                    }
                     return new JSONObject()
                         .put("ok", true)
                         .put("pending", false)
                         .put("remote", safeName)
                         .put("provider", prov)
+                        .put("used_custom_google_oauth", !finalGoogleCid.isEmpty() && !finalGoogleCsec.isEmpty())
                         .put("message", "เชื่อมต่อ " + provMeta.optString("name", prov) + " (" + safeName + ") สำเร็จแล้ว");
                 }
                 cleanupIncompleteRemote(safeName);
@@ -1609,7 +1877,7 @@ public class CloudManager {
                     args.add("config");
                     args.add("create");
                     args.add(safeName);
-                    args.add(prov);
+                    args.add(rcloneType);
                     args.addAll(kvArgs);
                     ProcessBuilder pb = buildRcloneProcess(rcloneBin, args);
                     pb.redirectErrorStream(true);
@@ -1643,6 +1911,9 @@ public class CloudManager {
                     int rc = done ? proc.exitValue() : -1;
                     if (!done) proc.destroy();
                     boolean configComplete = (rc == 0) && isRemoteCompleteInConfig(safeName);
+                    if (configComplete && isGoogleRcloneType(rcloneType) && !finalGoogleCid.isEmpty() && !finalGoogleCsec.isEmpty()) {
+                        syncGoogleOauthToRcloneConf(finalGoogleCid, finalGoogleCsec);
+                    }
                     if (!configComplete) {
                         // Remove incomplete/empty remote section immediately so no broken entry remains in rclone.conf
                         cleanupIncompleteRemote(safeName);

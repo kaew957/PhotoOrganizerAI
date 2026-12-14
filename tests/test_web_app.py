@@ -1570,7 +1570,10 @@ class TestMobileWebApp(unittest.TestCase):
         # 4. Verify all .bat files in repo use CRLF and .gitattributes enforces *.bat text eol=crlf
         gitattrs = (PROJECT_ROOT / ".gitattributes").read_text(encoding="utf-8")
         self.assertIn("*.bat text eol=crlf", gitattrs)
-        bat_files = [p for p in PROJECT_ROOT.rglob("*.bat") if ".git" not in p.parts]
+        bat_files = [
+            p for p in PROJECT_ROOT.rglob("*.bat")
+            if not any(part in (".git", "venv", ".venv", "dist", "build") for part in p.parts)
+        ]
         self.assertGreaterEqual(len(bat_files), 3)
         for bf in bat_files:
             raw = bf.read_bytes()
@@ -1578,6 +1581,129 @@ class TestMobileWebApp(unittest.TestCase):
             lf_only = raw.count(b"\n") - crlf
             self.assertGreater(crlf, 0, f"{bf} should contain CRLF line endings")
             self.assertEqual(lf_only, 0, f"{bf} has {lf_only} bare LF line endings")
+
+    def test_custom_google_oauth_profile_persistence_and_rclone_conf_injection(self) -> None:
+        """Verify Custom Google OAuth UI, _app_profile/google_oauth.json persistence, rclone.conf sync, and auto-injection."""
+        from unittest.mock import MagicMock, patch
+        import core.cloud_manager as cloud_mod
+
+        html = self._get("/").decode("utf-8")
+        self.assertIn('id="googleOauthConfigBox"', html)
+        self.assertIn('id="googleClientIdInput"', html)
+        self.assertIn('id="googleClientSecretInput"', html)
+        self.assertIn('id="btnSaveGoogleOauth"', html)
+        self.assertIn('id="btnClearGoogleOauth"', html)
+        self.assertIn('id="gphotosChannelRclone"', html)
+        self.assertIn("/api/cloud/google-oauth", html)
+
+        sandbox_base = self.tmp / "oauth_sandbox_app"
+        sandbox_base.mkdir(parents=True, exist_ok=True)
+        fake_rclone_conf = sandbox_base / "rclone.conf"
+        fake_rclone_conf.write_text(
+            "[google_drive]\n"
+            "type = drive\n"
+            "client_id = \n"
+            "client_secret = \n"
+            "token = {\"access_token\":\"tok1\"}\n\n"
+            "[my_gphotos]\n"
+            "type = google photos\n\n"
+            "[my_onedrive]\n"
+            "type = onedrive\n"
+            "token = {\"access_token\":\"od1\"}\n",
+            encoding="utf-8",
+        )
+
+        dummy_cid = "111222333444-dummytestoauthid.apps.googleusercontent.com"
+        dummy_csec = "GOCSPX-DummyUnitTestSecret9876"
+        rclone_calls: list[list[str]] = []
+
+        def fake_run_rclone(args: list[str], timeout: float = 20.0):
+            rclone_calls.append(list(args))
+            cp = MagicMock()
+            cp.returncode = 0
+            cp.stderr = ""
+            cp.stdout = "ok\n"
+            return cp
+
+        with patch.dict("os.environ", {"RCLONE_CONFIG": str(fake_rclone_conf)}, clear=False), \
+             patch.object(cloud_mod.config, "BASE_DIR", sandbox_base), \
+             patch.object(cloud_mod, "get_app_private_dir", return_value=sandbox_base), \
+             patch.object(cloud_mod, "find_rclone_binary", return_value="/usr/bin/rclone"), \
+             patch.object(self.state.cloud_manager, "_run_rclone", side_effect=fake_run_rclone):
+
+            # 1. Initially unconfigured
+            init_st = self._get_json("/api/cloud/google-oauth")
+            self.assertTrue(init_st["ok"])
+            self.assertFalse(init_st["configured"])
+
+            # 2. Save custom Google OAuth -> persists in _app_profile/google_oauth.json & updates rclone.conf
+            saved = self._post_json("/api/cloud/google-oauth", {
+                "client_id": dummy_cid,
+                "client_secret": dummy_csec,
+            })
+            self.assertTrue(saved["ok"])
+            self.assertTrue(saved["configured"])
+            self.assertEqual(saved["client_id"], dummy_cid)
+            self.assertTrue(saved["has_client_secret"])
+            self.assertNotIn(dummy_csec, json.dumps(saved))
+            self.assertEqual(set(saved["updated_remotes"]), {"google_drive", "my_gphotos"})
+
+            prof_json = sandbox_base / "_app_profile" / "google_oauth.json"
+            self.assertTrue(prof_json.is_file())
+            raw_prof = json.loads(prof_json.read_text(encoding="utf-8"))
+            self.assertEqual(raw_prof["client_id"], dummy_cid)
+            self.assertEqual(raw_prof["client_secret"], dummy_csec)
+
+            updated_conf = fake_rclone_conf.read_text(encoding="utf-8")
+            self.assertEqual(updated_conf.count(f"client_id = {dummy_cid}"), 2)
+            self.assertEqual(updated_conf.count(f"client_secret = {dummy_csec}"), 2)
+            # Non-Google section must not gain Google client_id
+            onedrive_part = updated_conf.split("[my_onedrive]", 1)[1]
+            self.assertNotIn(dummy_cid, onedrive_part)
+
+            # 3. Updating client_id with empty client_secret preserves existing secret
+            dummy_cid_2 = "999888777666-updatedtestoauth.apps.googleusercontent.com"
+            saved2 = self._post_json("/api/cloud/google-oauth", {
+                "client_id": dummy_cid_2,
+                "client_secret": "",
+            })
+            self.assertTrue(saved2["ok"])
+            raw_prof2 = json.loads(prof_json.read_text(encoding="utf-8"))
+            self.assertEqual(raw_prof2["client_id"], dummy_cid_2)
+            self.assertEqual(raw_prof2["client_secret"], dummy_csec)
+
+            # 4. Connecting Google Drive & Google Photos (use_rclone=True) auto-injects saved client_id & client_secret
+            rclone_calls.clear()
+            conn_gd = self._post_json("/api/cloud/remotes/connect", {
+                "name": "gdrive_auto",
+                "provider": "drive",
+                "credentials": {"token": '{"access_token":"xyz"}'},
+                "use_oauth": False,
+            })
+            self.assertTrue(conn_gd["ok"])
+            self.assertTrue(conn_gd["used_custom_google_oauth"])
+            gd_cmd = next(c for c in rclone_calls if c[:4] == ["config", "create", "gdrive_auto", "drive"])
+            self.assertIn(f"client_id={dummy_cid_2}", gd_cmd)
+            self.assertIn(f"client_secret={dummy_csec}", gd_cmd)
+
+            rclone_calls.clear()
+            conn_gp = self._post_json("/api/cloud/remotes/connect", {
+                "name": "gphotos_auto",
+                "provider": "googlephotos",
+                "credentials": {"token": '{"access_token":"gp_xyz"}'},
+                "use_oauth": False,
+                "use_rclone": True,
+            })
+            self.assertTrue(conn_gp["ok"])
+            self.assertTrue(conn_gp["used_custom_google_oauth"])
+            gp_cmd = next(c for c in rclone_calls if c[:4] == ["config", "create", "gphotos_auto", "google photos"])
+            self.assertIn(f"client_id={dummy_cid_2}", gp_cmd)
+            self.assertIn(f"client_secret={dummy_csec}", gp_cmd)
+
+            # 5. Clear config resets both _app_profile/google_oauth.json and rclone.conf
+            cleared = self._post_json("/api/cloud/google-oauth", {"clear": True})
+            self.assertTrue(cleared["ok"])
+            self.assertFalse(cleared["configured"])
 
 
 if __name__ == "__main__":

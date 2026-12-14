@@ -1,14 +1,14 @@
 {
-  "versionCode": 74,
-  "versionName": "1.8.0.74",
-  "apkFileName": "PhotoOrganizerAI-v1.8.0.74.apk",
-  "downloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.8.0.74/PhotoOrganizerAI-v1.8.0.74.apk",
-  "apkDownloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.8.0.74/PhotoOrganizerAI-v1.8.0.74.apk",
-  "sha256": "327daeba6484a4e60850174e5e5c3a1cafd4b8a419876c14b9356351e9300e20",
-  "sizeBytes": 54010939,
-  "publishedAt": "2026-12-14T13:23:15Z",
+  "versionCode": 75,
+  "versionName": "1.8.0.75",
+  "apkFileName": "PhotoOrganizerAI-v1.8.0.75.apk",
+  "downloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.8.0.75/PhotoOrganizerAI-v1.8.0.75.apk",
+  "apkDownloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.8.0.75/PhotoOrganizerAI-v1.8.0.75.apk",
+  "sha256": "54d7334d23dee71dc8762651b7c8bb5c5694de4b9928c32df9636613d07590cc",
+  "sizeBytes": 55456827,
+  "publishedAt": "2026-12-14T15:24:41Z",
   "requires_reinstall": true,
   "min_compatible_version_code": 50,
   "reinstall_notice": "เวอร์ชันนี้เปลี่ยนมาใช้ลายเซ็นดิจิทัล (Keystore) มาตรฐานใหม่ร่วมกันทั้งมือถือและ Windows — กรุณาดาวน์โหลดไฟล์ APK ก่อน แล้วถอนการติดตั้งแอปเวอร์ชันเก่าออก 1 ครั้ง จากนั้นเปิดไฟล์ที่ดาวน์โหลดไว้เพื่อติดตั้งใหม่ (หลังจากนี้จะอัปเดตทับได้ทันที)\nThis release migrates to a unified signing keystore across Android and Windows. Please download the APK first, uninstall the previous version once, then open the downloaded APK to install (future updates will install seamlessly in-place).",
-  "notes": "PhotoOrganizerAI v1.8.0.74 — Platform-Aware App Update (Android .apk vs Windows/PC direct GitHub main source updater without git.exe + .exe rebuild commands), Windows CRLF line endings for all .bat scripts + .gitattributes (*.bat text eol=crlf)"
+  "notes": "PhotoOrganizerAI v1.8.0.75 — Custom Google OAuth Client ID & Client Secret in Connect tab (saved locally in _app_profile/google_oauth.json and auto-injected into rclone.conf for Google Drive & Google Photos to fix Error 403 rate_limit_exceeded)"
 }

@@ -27,6 +27,9 @@ import config
 
 CLOUD_MANIFEST_NAME = ".cloud_origin.json"
 CLOUD_TRASH_PREFIX = "_PhotoOrganizerAI_Trash"
+GOOGLE_OAUTH_PROFILE_DIR = "_app_profile"
+GOOGLE_OAUTH_FILENAME = "google_oauth.json"
+GOOGLE_RCLONE_TYPES = frozenset({"drive", "google photos", "googlephotos"})
 RCLONE_ANDROID_ARM64_URL = "https://downloads.rclone.org/rclone-current-linux-arm64.zip"
 _NOEXEC_ANDROID_PREFIXES = (
     "/storage/emulated/",
@@ -365,11 +368,21 @@ def find_rclone_binary() -> Optional[str]:
     except Exception:
         pass
 
-    if os.name == "nt":
+    if os.name == "nt" and not is_android_environment():
+        candidates.append(Path(config.BASE_DIR) / "rclone" / "rclone.exe")
+        candidates.append(Path(config.BASE_DIR) / "dist" / "PhotoOrganizerAI" / "bin" / "rclone.exe")
         local_app = os.environ.get("LOCALAPPDATA")
         if local_app:
             candidates.append(Path(local_app) / "PhotoOrganizerAI" / "bin" / "rclone.exe")
             candidates.append(Path(local_app) / "Microsoft" / "WinGet" / "Links" / "rclone.exe")
+            winget_pkgs = Path(local_app) / "Microsoft" / "WinGet" / "Packages"
+            if winget_pkgs.is_dir():
+                try:
+                    for pkg_dir in sorted(winget_pkgs.glob("Rclone.Rclone*"), reverse=True):
+                        for found_exe in sorted(pkg_dir.rglob("rclone.exe"), reverse=True):
+                            candidates.append(found_exe)
+                except OSError:
+                    pass
         candidates.append(Path("C:/Program Files/rclone/rclone.exe"))
         candidates.append(Path("C:/rclone/rclone.exe"))
     else:
@@ -527,6 +540,130 @@ def _download_rclone_portable() -> tuple[bool, str, str]:
     return True, str(dest_bin), f"ดาวน์โหลดและติดตั้ง rclone สำเร็จที่ {dest_bin}"
 
 
+def mask_oauth_secret(secret: str) -> str:
+    """Return a safe masked preview of an OAuth client secret (never exposing full secret in UI status)."""
+    s = (secret or "").strip()
+    if not s:
+        return ""
+    if len(s) <= 8:
+        return "•" * len(s)
+    return f"{s[:4]}••••{s[-4:]}"
+
+
+def update_rclone_conf_google_oauth(conf_path: Path | str, client_id: str, client_secret: str) -> list[str]:
+    """Update client_id and client_secret in all Google Drive / Google Photos sections of rclone.conf.
+
+    Preserves all existing remotes, tokens, comments, and key ordering. Returns updated remote names.
+    """
+    cfg_file = Path(conf_path)
+    if not cfg_file.is_file():
+        return []
+
+    cid = (client_id or "").strip()
+    csec = (client_secret or "").strip()
+
+    try:
+        raw_text = cfg_file.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+
+    line_ending = "\r\n" if "\r\n" in raw_text else ("\n" if os.name != "nt" else "\r\n")
+    lines = raw_text.splitlines()
+
+    # Parse blocks: preamble (before first [section]) + list of (section_name, section_lines)
+    preamble: list[str] = []
+    sections: list[tuple[str, list[str]]] = []
+    cur_name: Optional[str] = None
+    cur_lines: list[str] = []
+
+    for ln in lines:
+        stripped = ln.strip()
+        if stripped.startswith("[") and stripped.endswith("]") and len(stripped) > 2:
+            if cur_name is not None:
+                sections.append((cur_name, cur_lines))
+            cur_name = stripped[1:-1].strip()
+            cur_lines = [ln]
+        else:
+            if cur_name is None:
+                preamble.append(ln)
+            else:
+                cur_lines.append(ln)
+    if cur_name is not None:
+        sections.append((cur_name, cur_lines))
+
+    updated_remotes: list[str] = []
+    out_lines: list[str] = list(preamble)
+
+    for sec_name, sec_lines in sections:
+        sec_type = ""
+        for sln in sec_lines[1:]:
+            st = sln.strip()
+            if not st or st.startswith(("#", ";")) or "=" not in st:
+                continue
+            k, v = st.split("=", 1)
+            if k.strip().lower() == "type":
+                sec_type = v.strip().lower()
+                break
+
+        if sec_type not in GOOGLE_RCLONE_TYPES:
+            out_lines.extend(sec_lines)
+            continue
+
+        # Rewrite or insert client_id and client_secret inside this Google section
+        new_sec: list[str] = [sec_lines[0]]
+        seen_cid = False
+        seen_csec = False
+        type_idx = -1
+
+        for sln in sec_lines[1:]:
+            st = sln.strip()
+            if st and not st.startswith(("#", ";")) and "=" in st:
+                k, _v = st.split("=", 1)
+                kl = k.strip().lower()
+                if kl == "type" and type_idx < 0:
+                    new_sec.append(sln)
+                    type_idx = len(new_sec) - 1
+                    continue
+                if kl == "client_id":
+                    if not seen_cid:
+                        new_sec.append(f"client_id = {cid}" if cid else "client_id = ")
+                        seen_cid = True
+                    continue
+                if kl == "client_secret":
+                    if not seen_csec:
+                        new_sec.append(f"client_secret = {csec}" if csec else "client_secret = ")
+                        seen_csec = True
+                    continue
+            new_sec.append(sln)
+
+        insert_pos = (type_idx + 1) if type_idx >= 1 else 1
+        if not seen_csec:
+            new_sec.insert(insert_pos, f"client_secret = {csec}" if csec else "client_secret = ")
+        if not seen_cid:
+            new_sec.insert(insert_pos, f"client_id = {cid}" if cid else "client_id = ")
+
+        # Keep clean trailing blank line between sections if original had one
+        out_lines.extend(new_sec)
+        updated_remotes.append(sec_name)
+
+    if updated_remotes:
+        new_text = line_ending.join(out_lines)
+        if not new_text.endswith(("\n", "\r\n")):
+            new_text += line_ending
+        try:
+            cfg_file.parent.mkdir(parents=True, exist_ok=True)
+            tmp_file = cfg_file.with_name(f".{cfg_file.name}.tmp")
+            tmp_file.write_text(new_text, encoding="utf-8")
+            os.replace(tmp_file, cfg_file)
+        except OSError:
+            try:
+                cfg_file.write_text(new_text, encoding="utf-8")
+            except OSError:
+                return []
+
+    return updated_remotes
+
+
 class CloudStorageManager:
     """Manages rclone binary, cloud remotes, local WebDAV bridges, and cloud file trash/delete."""
 
@@ -574,6 +711,208 @@ class CloudStorageManager:
             except Exception:
                 pass
         return env
+
+    def _get_google_oauth_profile_paths(self) -> list[Path]:
+        """Return primary and optional sibling Desktop `_app_profile/google_oauth.json` paths."""
+        primary = Path(get_app_private_dir()) / GOOGLE_OAUTH_PROFILE_DIR / GOOGLE_OAUTH_FILENAME
+        paths: list[Path] = [primary]
+        if not is_android_environment():
+            try:
+                base = Path(config.BASE_DIR).resolve()
+                cand_base = base / GOOGLE_OAUTH_PROFILE_DIR / GOOGLE_OAUTH_FILENAME
+                if cand_base not in paths:
+                    paths.append(cand_base)
+                dist_dir = base / "dist" / "PhotoOrganizerAI"
+                if dist_dir.is_dir():
+                    cand_dist = dist_dir / GOOGLE_OAUTH_PROFILE_DIR / GOOGLE_OAUTH_FILENAME
+                    if cand_dist not in paths:
+                        paths.append(cand_dist)
+                if (
+                    base.name.lower() == "photoorganizerai"
+                    and base.parent.name.lower() == "dist"
+                    and (base.parent.parent / "web_app.py").is_file()
+                ):
+                    cand_src = base.parent.parent / GOOGLE_OAUTH_PROFILE_DIR / GOOGLE_OAUTH_FILENAME
+                    if cand_src not in paths:
+                        paths.append(cand_src)
+            except Exception:
+                pass
+        return paths
+
+    def get_rclone_config_path(self) -> Path:
+        """Resolve the active `rclone.conf` file path used by rclone on this platform."""
+        env = self._build_rclone_env()
+        explicit_cfg = (env.get("RCLONE_CONFIG") or "").strip()
+        if explicit_cfg:
+            return Path(explicit_cfg)
+
+        if find_rclone_binary():
+            try:
+                proc = self._run_rclone(["config", "file"], timeout=5.0)
+                if proc.returncode == 0 and proc.stdout:
+                    non_empty = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+                    if non_empty:
+                        cand = Path(non_empty[-1])
+                        if cand.suffix.lower() == ".conf" or cand.name.lower() == "rclone.conf":
+                            return cand
+            except Exception:
+                pass
+
+        if is_android_environment():
+            return Path(get_app_private_dir()) / "rclone" / "rclone.conf"
+        if os.name == "nt":
+            appdata = os.environ.get("APPDATA")
+            base = Path(appdata) if appdata else (Path.home() / "AppData" / "Roaming")
+            return base / "rclone" / "rclone.conf"
+        xdg = os.environ.get("XDG_CONFIG_HOME")
+        cfg_root = Path(xdg) if xdg else (Path.home() / ".config")
+        return cfg_root / "rclone" / "rclone.conf"
+
+    def load_google_oauth_config(self) -> dict[str, Any]:
+        """Load saved Custom Google OAuth Client ID & Secret from local `_app_profile/google_oauth.json`."""
+        profile_paths = self._get_google_oauth_profile_paths()
+        primary_path = profile_paths[0]
+        client_id = ""
+        client_secret = ""
+        updated_at = 0.0
+
+        for p in profile_paths:
+            if not p.is_file():
+                continue
+            try:
+                doc = json.loads(p.read_text(encoding="utf-8"))
+                if not isinstance(doc, dict):
+                    continue
+                cid = str(doc.get("client_id") or "").strip()
+                csec = str(doc.get("client_secret") or "").strip()
+                if cid or csec:
+                    client_id = cid
+                    client_secret = csec
+                    updated_at = float(doc.get("updated_at") or 0.0)
+                    break
+            except Exception:
+                continue
+
+        rclone_cfg = self.get_rclone_config_path()
+        return {
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "configured": bool(client_id and client_secret),
+            "has_client_secret": bool(client_secret),
+            "masked_secret": mask_oauth_secret(client_secret),
+            "updated_at": updated_at,
+            "profile_path": str(primary_path),
+            "rclone_config_path": str(rclone_cfg),
+        }
+
+    def get_google_oauth_public_status(self) -> dict[str, Any]:
+        """Return UI-safe Custom Google OAuth status (masks raw client_secret)."""
+        cfg = self.load_google_oauth_config()
+        return {
+            "ok": True,
+            "configured": cfg["configured"],
+            "client_id": cfg["client_id"],
+            "has_client_secret": cfg["has_client_secret"],
+            "masked_secret": cfg["masked_secret"],
+            "updated_at": cfg["updated_at"],
+            "profile_path": cfg["profile_path"],
+            "rclone_config_path": cfg["rclone_config_path"],
+        }
+
+    def sync_google_oauth_to_rclone_conf(
+        self,
+        client_id: Optional[str] = None,
+        client_secret: Optional[str] = None,
+        config_path: Optional[Path] = None,
+    ) -> dict[str, Any]:
+        """Inject saved Custom Google OAuth client_id & client_secret into all Google sections of rclone.conf."""
+        if client_id is None or client_secret is None:
+            loaded = self.load_google_oauth_config()
+            if client_id is None:
+                client_id = loaded["client_id"]
+            if client_secret is None:
+                client_secret = loaded["client_secret"]
+
+        target_cfg = Path(config_path) if config_path is not None else self.get_rclone_config_path()
+        with self._lock:
+            updated = update_rclone_conf_google_oauth(target_cfg, client_id or "", client_secret or "")
+            # Also sync any local `_app_profile/rclone.conf` files if present
+            for prof_json in self._get_google_oauth_profile_paths():
+                local_rc = prof_json.parent / "rclone.conf"
+                if local_rc.is_file() and os.path.normcase(str(local_rc)) != os.path.normcase(str(target_cfg)):
+                    update_rclone_conf_google_oauth(local_rc, client_id or "", client_secret or "")
+        return {
+            "rclone_config_path": str(target_cfg),
+            "updated_remotes": updated,
+        }
+
+    def save_google_oauth_config(
+        self,
+        client_id: str = "",
+        client_secret: str = "",
+        clear: bool = False,
+    ) -> dict[str, Any]:
+        """Persist Custom Google OAuth credentials to local `_app_profile` and sync `rclone.conf`."""
+        existing = self.load_google_oauth_config()
+        if clear:
+            cid = ""
+            csec = ""
+        else:
+            cid = (client_id or "").strip()
+            raw_sec = (client_secret or "").strip()
+            # Preserve existing secret if user leaves password field blank or leaves masked preview untouched
+            if not raw_sec or (existing["masked_secret"] and raw_sec == existing["masked_secret"]):
+                csec = existing["client_secret"] if cid else ""
+            else:
+                csec = raw_sec
+
+            if cid and not csec:
+                return {
+                    "ok": False,
+                    "message": "กรุณากรอก Google Client Secret คู่กับ Google Client ID ด้วย",
+                }
+            if csec and not cid:
+                return {
+                    "ok": False,
+                    "message": "กรุณากรอก Google Client ID คู่กับ Google Client Secret ด้วย",
+                }
+
+        now_ts = time.time()
+        payload = {
+            "client_id": cid,
+            "client_secret": csec,
+            "updated_at": now_ts,
+        }
+        profile_paths = self._get_google_oauth_profile_paths()
+        primary_path = profile_paths[0]
+
+        with self._lock:
+            for idx, p in enumerate(profile_paths):
+                # Always write primary `_app_profile/google_oauth.json`; also sync sibling `_app_profile` if present
+                if idx > 0 and not p.parent.exists() and not p.parent.parent.is_dir():
+                    continue
+                try:
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    tmp_p = p.with_name(f".{p.name}.tmp")
+                    tmp_p.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                    os.replace(tmp_p, p)
+                except OSError as exc:
+                    if idx == 0:
+                        return {
+                            "ok": False,
+                            "message": f"บันทึกไฟล์ตั้งค่า Google OAuth ที่ {p} ไม่สำเร็จ: {exc}",
+                        }
+
+        sync_res = self.sync_google_oauth_to_rclone_conf(cid, csec)
+        updated_remotes = sync_res["updated_remotes"]
+        status = self.get_google_oauth_public_status()
+        status["updated_remotes"] = updated_remotes
+        if clear or (not cid and not csec):
+            status["message"] = "ล้างค่า Custom Google OAuth ในเครื่องและอัปเดต rclone.conf เรียบร้อยแล้ว"
+        else:
+            rem_note = f" (อัปเดต {len(updated_remotes)} บัญชีใน rclone.conf: {', '.join(updated_remotes)})" if updated_remotes else ""
+            status["message"] = f"✅ บันทึก Custom Google OAuth ลง _app_profile เรียบร้อยแล้ว{rem_note}"
+        return status
 
     def _run_rclone(self, args: list[str], timeout: float = 20.0) -> subprocess.CompletedProcess[str]:
         rclone_bin = find_rclone_binary()
@@ -781,6 +1120,7 @@ class CloudStorageManager:
             "remotes": remotes,
             "active_servers": active_servers,
             "oauth_job": oauth_job,
+            "google_oauth": self.get_google_oauth_public_status(),
         }
 
     def connect_remote(
@@ -789,9 +1129,12 @@ class CloudStorageManager:
         provider: str,
         credentials: Optional[dict[str, Any]] = None,
         use_oauth: bool = True,
+        use_rclone: bool = False,
     ) -> dict[str, Any]:
         """Create/connect a new rclone remote via credentials/token or browser OAuth."""
-        prov = (provider or "").strip().lower()
+        prov_raw = (provider or "").strip().lower()
+        explicit_gphotos_rclone = (prov_raw == "google photos") or (prov_raw == "googlephotos" and bool(use_rclone))
+        prov = "googlephotos" if prov_raw == "google photos" else prov_raw
         if prov not in CLOUD_PROVIDER_MAP:
             return {
                 "ok": False,
@@ -799,7 +1142,9 @@ class CloudStorageManager:
             }
 
         prov_meta = CLOUD_PROVIDER_MAP[prov]
-        if prov_meta.get("auth_mode") == "picker_takeout" or not prov_meta.get("supports_rclone_connect", True):
+        if not explicit_gphotos_rclone and (
+            prov_meta.get("auth_mode") == "picker_takeout" or not prov_meta.get("supports_rclone_connect", True)
+        ):
             return {
                 "ok": False,
                 "mode": "picker_takeout",
@@ -813,6 +1158,8 @@ class CloudStorageManager:
                 ),
             }
 
+        rclone_type = "google photos" if explicit_gphotos_rclone else prov
+
         rclone_bin = find_rclone_binary()
         if not rclone_bin:
             return {"ok": False, "message": "ยังไม่ได้ติดตั้ง rclone กรุณากดปุ่มติดตั้ง rclone อัตโนมัติก่อน"}
@@ -822,7 +1169,30 @@ class CloudStorageManager:
         except ValueError as exc:
             return {"ok": False, "message": str(exc)}
 
-        creds = credentials or {}
+        creds = dict(credentials or {})
+        eff_google_cid = ""
+        eff_google_csec = ""
+        if rclone_type in GOOGLE_RCLONE_TYPES:
+            req_cid = str(creds.get("client_id") or "").strip()
+            req_csec = str(creds.get("client_secret") or "").strip()
+            saved_oauth = self.load_google_oauth_config()
+            if req_cid and (req_csec or saved_oauth["client_secret"]):
+                save_res = self.save_google_oauth_config(
+                    client_id=req_cid,
+                    client_secret=req_csec or saved_oauth["client_secret"],
+                    clear=False,
+                )
+                if save_res.get("ok"):
+                    saved_oauth = self.load_google_oauth_config()
+            eff_google_cid = req_cid or saved_oauth["client_id"]
+            eff_google_csec = req_csec or saved_oauth["client_secret"]
+            if eff_google_cid:
+                creds["client_id"] = eff_google_cid
+            if eff_google_csec:
+                creds["client_secret"] = eff_google_csec
+            if eff_google_cid and eff_google_csec:
+                self.sync_google_oauth_to_rclone_conf(eff_google_cid, eff_google_csec)
+
         kv_args: list[str] = []
         # Map known safe credential keys (values passed directly as argv, never shell-interpolated)
         allowed_keys = {
@@ -850,13 +1220,16 @@ class CloudStorageManager:
             if prov == "iclouddrive" and not any(a.startswith("apple_id=") for a in kv_args):
                 return {"ok": False, "message": "กรุณาระบุ Apple ID และรหัสผ่านสำหรับ iCloud Drive"}
             try:
-                proc = self._run_rclone(["config", "create", safe_name, prov, *kv_args, "--non-interactive"], timeout=30.0)
+                proc = self._run_rclone(["config", "create", safe_name, rclone_type, *kv_args, "--non-interactive"], timeout=30.0)
                 if proc.returncode == 0:
+                    if rclone_type in GOOGLE_RCLONE_TYPES and eff_google_cid and eff_google_csec:
+                        self.sync_google_oauth_to_rclone_conf(eff_google_cid, eff_google_csec)
                     return {
                         "ok": True,
                         "pending": False,
                         "remote": safe_name,
                         "provider": prov,
+                        "used_custom_google_oauth": bool(eff_google_cid and eff_google_csec),
                         "message": f"เชื่อมต่อ {prov_meta['name']} ({safe_name}) สำเร็จแล้ว",
                     }
                 err_txt = (proc.stderr or proc.stdout or "").strip()
@@ -874,6 +1247,7 @@ class CloudStorageManager:
                 "remote": safe_name,
                 "provider": prov,
                 "auth_url": "",
+                "used_custom_google_oauth": bool(eff_google_cid and eff_google_csec),
                 "message": f"กำลังเปิดหน้าล็อกอิน OAuth ของ {prov_meta['name']}...",
                 "updated_at": time.time(),
             }
@@ -883,7 +1257,7 @@ class CloudStorageManager:
         def _oauth_worker() -> None:
             creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
             try:
-                cmd = [rclone_bin, "config", "create", safe_name, prov, *kv_args]
+                cmd = [rclone_bin, "config", "create", safe_name, rclone_type, *kv_args]
                 proc = subprocess.Popen(
                     cmd,
                     stdout=subprocess.PIPE,
@@ -911,6 +1285,8 @@ class CloudStorageManager:
                             self._oauth_job["updated_at"] = time.time()
                         auth_url_ready.set()
                 rc = proc.wait(timeout=180)
+                if rclone_type in GOOGLE_RCLONE_TYPES and eff_google_cid and eff_google_csec:
+                    self.sync_google_oauth_to_rclone_conf(eff_google_cid, eff_google_csec)
                 with self._lock:
                     if rc == 0:
                         self._oauth_job.update({
@@ -944,6 +1320,7 @@ class CloudStorageManager:
             "pending": job_snap["status"] == "pending",
             "remote": safe_name,
             "provider": prov,
+            "used_custom_google_oauth": bool(eff_google_cid and eff_google_csec),
             "auth_url": job_snap.get("auth_url", ""),
             "message": job_snap.get("message", f"กำลังเริ่มเชื่อมต่อ {prov_meta['name']}..."),
         }

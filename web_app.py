@@ -186,10 +186,14 @@ _SOURCE_UPDATE_PROTECTED_TOP = {
     "env",
     "dist",
     "build",
+    "bin",
     "__pycache__",
     "_trash_30days",
+    "_app_profile",
     "models",
     "rclone",
+    "rclone.conf",
+    "google_oauth.json",
     "cache.db",
     "cache.db-wal",
     "cache.db-shm",
@@ -1589,6 +1593,16 @@ class MobileAppState:
     def get_cloud_status(self) -> dict[str, Any]:
         return self.cloud_manager.get_status()
 
+    def get_google_oauth_config(self) -> dict[str, Any]:
+        return self.cloud_manager.get_google_oauth_public_status()
+
+    def save_google_oauth_config(self, body: dict[str, Any]) -> dict[str, Any]:
+        return self.cloud_manager.save_google_oauth_config(
+            client_id=str(body.get("client_id", "") or ""),
+            client_secret=str(body.get("client_secret", "") or ""),
+            clear=bool(body.get("clear", False)),
+        )
+
     def get_cloud_remotes(self) -> dict[str, Any]:
         st = self.cloud_manager.get_status()
         return {
@@ -1600,6 +1614,7 @@ class MobileAppState:
             "remotes": st["remotes"],
             "active_servers": st["active_servers"],
             "oauth_job": st["oauth_job"],
+            "google_oauth": st.get("google_oauth", {}),
         }
 
     def install_rclone(self) -> dict[str, Any]:
@@ -1611,6 +1626,7 @@ class MobileAppState:
             provider=str(body.get("provider", "") or ""),
             credentials=body.get("credentials") if isinstance(body.get("credentials"), dict) else body,
             use_oauth=bool(body.get("use_oauth", True)),
+            use_rclone=bool(body.get("use_rclone", False)),
         )
 
     def delete_cloud_remote(self, body: dict[str, Any]) -> dict[str, Any]:
@@ -3816,6 +3832,34 @@ MOBILE_HTML = r"""<!doctype html>
           </div>
         </div>
 
+        <div id="googleOauthConfigBox" style="margin-top:10px;background:rgba(16,185,129,0.08);border:1px solid rgba(52,211,153,0.38);border-radius:12px;padding:10px 12px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
+            <strong style="font-size:0.81rem;color:#d1fae5;">🔑 Custom Google OAuth (แก้ Error 403 rate_limit_exceeded ของ rclone)</strong>
+            <span id="googleOauthStatusBadge" style="display:inline-block;padding:2px 8px;border-radius:999px;font-size:0.7rem;font-weight:700;background:rgba(245,158,11,0.18);color:#fde68a;border:1px solid rgba(245,158,11,0.45);">ยังไม่ได้ตั้งค่าส่วนตัว</span>
+          </div>
+          <div style="font-size:0.72rem;color:#cbd5e1;line-height:1.45;margin-bottom:8px;">
+            บันทึกเก็บไว้เฉพาะในเครื่อง (<code>_app_profile/google_oauth.json</code>) และใส่ลงใน <code>rclone.conf</code> อัตโนมัติทุกครั้งที่สร้างหรือเชื่อมต่อ Google Drive / Google Photos เพื่อหลีกเลี่ยงโควตาเต็มของ rclone ส่วนกลาง
+          </div>
+          <div class="btn-row" style="margin-top:0;">
+            <div class="field" style="margin-top:0;">
+              <label for="googleClientIdInput">Google Client ID</label>
+              <input type="text" id="googleClientIdInput" autocomplete="off" spellcheck="false" placeholder="เช่น 1234567890-xxxx.apps.googleusercontent.com">
+            </div>
+            <div class="field" style="margin-top:0;">
+              <label for="googleClientSecretInput">Google Client Secret</label>
+              <div style="display:flex;gap:6px;align-items:center;">
+                <input type="password" id="googleClientSecretInput" autocomplete="new-password" spellcheck="false" placeholder="เช่น GOCSPX-xxxxxxxxxxxx" style="flex:1;min-width:0;">
+                <button type="button" class="btn btn-soft" id="btnToggleGoogleSecret" style="padding:8px 10px;font-size:0.74rem;white-space:nowrap;" onclick="toggleGoogleSecretVis()" title="แสดง/ซ่อน Client Secret">👁</button>
+              </div>
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px;">
+            <button type="button" class="btn btn-green" id="btnSaveGoogleOauth" style="padding:7px 12px;font-size:0.75rem;" onclick="saveGoogleOauthConfig(false)">💾 บันทึกค่า Google OAuth &amp; อัปเดต rclone.conf</button>
+            <button type="button" class="btn btn-soft" id="btnClearGoogleOauth" style="padding:7px 10px;font-size:0.74rem;" onclick="saveGoogleOauthConfig(true)">🗑 ล้างค่า</button>
+          </div>
+          <div id="googleOauthSavedHint" style="font-size:0.71rem;color:#94a3b8;margin-top:6px;line-height:1.4;word-break:break-word;"></div>
+        </div>
+
         <div id="cloudGooglePhotosPanel" style="display:none;margin-top:10px;">
           <div style="background:rgba(59,130,246,0.12);border:1px solid rgba(59,130,246,0.4);border-radius:12px;padding:10px 12px;margin-bottom:10px;">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
@@ -3860,6 +3904,17 @@ MOBILE_HTML = r"""<!doctype html>
               <button id="btnScanTakeoutFolder" type="button" class="btn btn-green" style="padding:9px 12px;font-size:0.76rem;white-space:nowrap;" onclick="scanGoogleTakeoutFolder()">🔍 สแกนโฟลเดอร์ Takeout (Image-Only)</button>
             </div>
             <div id="gphotosTakeoutStatus" style="display:none;margin-top:7px;font-size:0.73rem;color:#86efac;line-height:1.4;"></div>
+          </div>
+
+          <div id="gphotosChannelRclone" style="background:#0b1220;border:1px solid var(--border);border-radius:12px;padding:11px 12px;margin-top:10px;">
+            <div style="font-size:0.82rem;font-weight:700;color:#f8fafc;margin-bottom:4px;">☁️ ช่องทางที่ 3 (ขั้นสูง): เชื่อมต่อ Google Photos ผ่าน rclone (Custom Google OAuth)</div>
+            <div style="font-size:0.73rem;color:var(--muted);line-height:1.45;margin-bottom:8px;">
+              เชื่อมต่อ remote ชนิด <code>google photos</code> ใน <code>rclone.conf</code> โดยใช้ Google Client ID และ Client Secret ส่วนตัวที่บันทึกไว้ด้านบนโดยอัตโนมัติ
+            </div>
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+              <input type="text" id="googlePhotosRemoteName" value="google_photos" placeholder="ชื่อบัญชี เช่น google_photos" style="flex:1;min-width:160px;">
+              <button id="btnConnectGooglePhotosRclone" type="button" class="btn btn-primary" style="padding:9px 12px;font-size:0.76rem;white-space:nowrap;" onclick="connectGooglePhotosRclone()">☁️ เชื่อมต่อ Google Photos (rclone OAuth)</button>
+            </div>
           </div>
         </div>
 
@@ -6486,6 +6541,7 @@ function _escHtml(s) {
 function onCloudProviderChange() {
   const prov = document.getElementById('cloudProviderSelect').value;
   const isGooglePhotos = (prov === 'googlephotos');
+  const isGoogleProvider = (prov === 'drive' || prov === 'googlephotos');
   const defaults = {
     drive: 'google_drive',
     googlephotos: 'google_photos',
@@ -6499,6 +6555,8 @@ function onCloudProviderChange() {
   if (nameEl) nameEl.value = defaults[prov] || prov;
   const nameWrap = document.getElementById('cloudRemoteNameWrap');
   if (nameWrap) nameWrap.style.display = isGooglePhotos ? 'none' : 'block';
+  const goauthBox = document.getElementById('googleOauthConfigBox');
+  if (goauthBox) goauthBox.style.display = isGoogleProvider ? 'block' : 'none';
   const gphotosPanel = document.getElementById('cloudGooglePhotosPanel');
   if (gphotosPanel) gphotosPanel.style.display = isGooglePhotos ? 'block' : 'none';
   const icloudBox = document.getElementById('cloudIcloudFields');
@@ -6509,8 +6567,130 @@ function onCloudProviderChange() {
   if (btnConn) btnConn.style.display = isGooglePhotos ? 'none' : 'block';
   const rcloneNotes = document.getElementById('cloudRcloneNotes');
   if (rcloneNotes) rcloneNotes.style.display = isGooglePhotos ? 'none' : 'block';
-  const oauthBanner = document.getElementById('cloudOauthBanner');
-  if (oauthBanner && isGooglePhotos) oauthBanner.style.display = 'none';
+}
+
+function toggleGoogleSecretVis() {
+  const inp = document.getElementById('googleClientSecretInput');
+  if (!inp) return;
+  inp.type = (inp.type === 'password') ? 'text' : 'password';
+}
+
+function applyGoogleOauthStatusToUi(goauth) {
+  if (!goauth || typeof goauth !== 'object') return;
+  const badge = document.getElementById('googleOauthStatusBadge');
+  const cidInput = document.getElementById('googleClientIdInput');
+  const csecInput = document.getElementById('googleClientSecretInput');
+  const hint = document.getElementById('googleOauthSavedHint');
+  const configured = !!goauth.configured;
+
+  if (badge) {
+    if (configured) {
+      badge.textContent = '✅ ตั้งค่า OAuth ส่วนตัวแล้ว';
+      badge.style.background = 'rgba(34,197,94,0.2)';
+      badge.style.color = '#86efac';
+      badge.style.borderColor = 'rgba(74,222,128,0.45)';
+    } else {
+      badge.textContent = '⚠️ ใช้ค่าส่วนกลาง rclone';
+      badge.style.background = 'rgba(245,158,11,0.18)';
+      badge.style.color = '#fde68a';
+      badge.style.borderColor = 'rgba(245,158,11,0.45)';
+    }
+  }
+  if (cidInput && document.activeElement !== cidInput) {
+    cidInput.value = goauth.client_id || '';
+  }
+  if (csecInput && document.activeElement !== csecInput) {
+    if (goauth.has_client_secret) {
+      csecInput.value = '';
+      csecInput.placeholder = `บันทึกไว้แล้ว (${goauth.masked_secret || '••••••••'}) — เว้นว่างเพื่อใช้ค่าเดิม หรือพิมพ์ใหม่`;
+    } else {
+      csecInput.placeholder = 'เช่น GOCSPX-xxxxxxxxxxxx';
+    }
+  }
+  if (hint) {
+    if (configured) {
+      hint.style.color = '#86efac';
+      hint.textContent = `ใช้งาน Client ID ส่วนตัวแล้ว (${goauth.masked_secret || 'Secret บันทึกแล้ว'}) • โปรไฟล์: ${goauth.profile_path || '_app_profile/google_oauth.json'} • rclone.conf: ${goauth.rclone_config_path || ''}`;
+    } else {
+      hint.style.color = '#94a3b8';
+      hint.textContent = 'หากพบ Error 403: rate_limit_exceeded ตอนล็อกอิน Google Drive ให้ใส่ Google Client ID และ Client Secret ของคุณแล้วกดบันทึก';
+    }
+  }
+}
+
+async function saveGoogleOauthConfig(clearFlag) {
+  const cidEl = document.getElementById('googleClientIdInput');
+  const csecEl = document.getElementById('googleClientSecretInput');
+  const btn = document.getElementById(clearFlag ? 'btnClearGoogleOauth' : 'btnSaveGoogleOauth');
+  if (clearFlag && !confirm('ต้องการล้างค่า Custom Google OAuth Client ID / Secret ที่บันทึกไว้ในเครื่องใช่หรือไม่?')) {
+    return;
+  }
+  const client_id = clearFlag ? '' : (cidEl ? cidEl.value.trim() : '');
+  const client_secret = clearFlag ? '' : (csecEl ? csecEl.value.trim() : '');
+  const prevTxt = btn ? btn.textContent : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = clearFlag ? '⏳ กำลังล้างค่า...' : '⏳ กำลังบันทึก...';
+  }
+  try {
+    const r = await api('/api/cloud/google-oauth', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({client_id, client_secret, clear: !!clearFlag}),
+    });
+    if (r && r.ok) {
+      if (clearFlag) {
+        if (cidEl) cidEl.value = '';
+        if (csecEl) csecEl.value = '';
+      } else if (csecEl) {
+        csecEl.value = '';
+      }
+      applyGoogleOauthStatusToUi(r);
+      toast(r.message || 'บันทึกค่า Custom Google OAuth สำเร็จ');
+    } else {
+      toast((r && r.message) || 'บันทึกค่า Google OAuth ไม่สำเร็จ');
+    }
+  } catch (err) {
+    toast('บันทึกค่า Google OAuth ไม่สำเร็จ: ' + ((err && err.message) ? err.message : String(err)));
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = prevTxt;
+    }
+  }
+}
+
+async function connectGooglePhotosRclone() {
+  const nameEl = document.getElementById('googlePhotosRemoteName');
+  const name = (nameEl && nameEl.value.trim()) ? nameEl.value.trim() : 'google_photos';
+  const cid = document.getElementById('googleClientIdInput') ? document.getElementById('googleClientIdInput').value.trim() : '';
+  const csec = document.getElementById('googleClientSecretInput') ? document.getElementById('googleClientSecretInput').value.trim() : '';
+  const credentials = {};
+  if (cid) credentials.client_id = cid;
+  if (csec) credentials.client_secret = csec;
+  const btn = document.getElementById('btnConnectGooglePhotosRclone');
+  const prevTxt = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ กำลังเปิด OAuth...'; }
+  try {
+    const r = await api('/api/cloud/remotes/connect', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({name, provider: 'googlephotos', credentials, use_oauth: true, use_rclone: true}),
+    });
+    toast(r.message || (r.ok ? 'เริ่มเชื่อมต่อ Google Photos (rclone) แล้ว' : 'เชื่อมต่อไม่สำเร็จ'));
+    if (r.auth_url) {
+      try {
+        if (window.AndroidBridge && typeof window.AndroidBridge.openExternalUrl === 'function') {
+          window.AndroidBridge.openExternalUrl(r.auth_url);
+        } else {
+          window.open(r.auth_url, '_blank', 'noopener');
+        }
+      } catch (e) {}
+    }
+    await loadCloudStatus();
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = prevTxt; }
+  }
 }
 
 function pickGooglePhotosFiles() {
@@ -6674,12 +6854,17 @@ async function loadCloudStatus() {
       btnInst.style.display = 'inline-flex';
     }
 
+    if (st.google_oauth) {
+      applyGoogleOauthStatusToUi(st.google_oauth);
+    }
+
     const oauthJob = st.oauth_job || {};
     const oauthBanner = document.getElementById('cloudOauthBanner');
     const oauthMsg = document.getElementById('cloudOauthMsg');
     const oauthLink = document.getElementById('cloudOauthLink');
     const curProv = document.getElementById('cloudProviderSelect') ? document.getElementById('cloudProviderSelect').value : '';
-    if (curProv !== 'googlephotos' && (oauthJob.status === 'pending' || oauthJob.status === 'success' || oauthJob.status === 'failed')) {
+    const showOauthForCurProv = (curProv !== 'googlephotos') || (oauthJob.provider === 'googlephotos');
+    if (showOauthForCurProv && (oauthJob.status === 'pending' || oauthJob.status === 'success' || oauthJob.status === 'failed')) {
       oauthBanner.style.display = 'block';
       oauthMsg.textContent = oauthJob.message || '';
       if (oauthJob.auth_url && oauthJob.status === 'pending') {
@@ -6771,10 +6956,16 @@ async function connectCloudRemote() {
   const appleId = (document.getElementById('cloudAppleId') ? document.getElementById('cloudAppleId').value.trim() : '');
   const applePass = (document.getElementById('cloudApplePass') ? document.getElementById('cloudApplePass').value : '');
   const tokenJson = (document.getElementById('cloudTokenJson') ? document.getElementById('cloudTokenJson').value.trim() : '');
+  const gClientId = (document.getElementById('googleClientIdInput') ? document.getElementById('googleClientIdInput').value.trim() : '');
+  const gClientSec = (document.getElementById('googleClientSecretInput') ? document.getElementById('googleClientSecretInput').value.trim() : '');
   const credentials = {};
   if (appleId) credentials.apple_id = appleId;
   if (applePass) credentials.password = applePass;
   if (tokenJson) credentials.token = tokenJson;
+  if (provider === 'drive') {
+    if (gClientId) credentials.client_id = gClientId;
+    if (gClientSec) credentials.client_secret = gClientSec;
+  }
 
   const btn = document.getElementById('btnConnectCloud');
   btn.disabled = true;
@@ -8867,6 +9058,9 @@ def make_handler(state: MobileAppState):
             if path == "/api/cloud/status":
                 self._send_json(state.get_cloud_status())
                 return
+            if path == "/api/cloud/google-oauth":
+                self._send_json(state.get_google_oauth_config())
+                return
             if path == "/api/cloud/remotes":
                 self._send_json(state.get_cloud_remotes())
                 return
@@ -8929,6 +9123,10 @@ def make_handler(state: MobileAppState):
                     detail = str(res.get("error") or "ไม่ทราบสาเหตุ")
                     res["error"] = detail
                     res["message"] = f"ติดตั้ง rclone อัตโนมัติไม่สำเร็จ: {detail}"
+                self._send_json(res, status=200 if res.get("ok") else 400)
+                return
+            if path == "/api/cloud/google-oauth":
+                res = state.save_google_oauth_config(body)
                 self._send_json(res, status=200 if res.get("ok") else 400)
                 return
             if path == "/api/cloud/remotes/connect":
