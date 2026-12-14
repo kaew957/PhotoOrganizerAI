@@ -128,6 +128,66 @@ public class MainActivity extends Activity {
                 }
             });
         }
+
+        @JavascriptInterface
+        public void openAppInfoSettings() {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    openOwnAppInfoSettings();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void showReinstallDialog(final String versionName, final String savedPath, final String notice) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    if (isFinishing()) return;
+                    String verLabel = (versionName != null && !versionName.trim().isEmpty()) ? ("v" + versionName.trim()) : "เวอร์ชันใหม่";
+                    String apkLocation = (savedPath != null && !savedPath.trim().isEmpty())
+                        ? savedPath.trim()
+                        : "/storage/emulated/0/Download/PhotoOrganizerAI-update.apk";
+                    String extraNotice = (notice != null && !notice.trim().isEmpty())
+                        ? ("\n\n" + notice.trim())
+                        : "";
+                    String msg = "ดาวน์โหลดไฟล์ APK (" + verLabel + ") เรียบร้อยแล้ว\n"
+                        + "ตำแหน่งไฟล์: " + apkLocation + "\n\n"
+                        + "ขั้นตอนการอัปเดต (เฉพาะครั้งนี้ครั้งเดียว):\n"
+                        + "1. กดปุ่ม \"เปิด App Info\" ด้านล่าง แล้วกด ถอนการติดตั้ง (Uninstall) แอปเวอร์ชันเก่า 1 ครั้ง\n"
+                        + "2. เปิดแอปไฟล์ (My Files / Files) ไปที่โฟลเดอร์ Download แล้วแตะไฟล์ APK ที่ดาวน์โหลดไว้เพื่อติดตั้งใหม่\n"
+                        + "3. หลังจากนี้จะสามารถกดอัปเดตทับได้ทันทีโดยไม่ต้องลบแอปอีก"
+                        + extraNotice;
+                    new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("⚠️ ต้องถอนการติดตั้งเวอร์ชันเก่า 1 ครั้ง")
+                        .setMessage(msg)
+                        .setPositiveButton("⚙ เปิด App Info เพื่อถอนการติดตั้ง", new DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(DialogInterface dialog, int which) {
+                                openOwnAppInfoSettings();
+                            }
+                        })
+                        .setNegativeButton("ไว้ทีหลัง", null)
+                        .show();
+                }
+            });
+        }
+    }
+
+    private void openOwnAppInfoSettings() {
+        try {
+            Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+            intent.setData(Uri.parse("package:" + getPackageName()));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+        } catch (Exception ignored) {
+            try {
+                Intent fallback = new Intent(Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS);
+                fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(fallback);
+            } catch (Exception ignored2) {}
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")

@@ -425,6 +425,77 @@ class TestMobileWebApp(unittest.TestCase):
         self.assertIn("shouldOverrideUrlLoading", main_java)
         self.assertIn('lower.startsWith("shortcuts://")', main_java)
 
+    def test_legacy_keystore_reinstall_warning_and_android_shortcut(self) -> None:
+        # 1. Verify update.json contains migration fields with Thai + English reinstall_notice
+        manifest_path = PROJECT_ROOT / "update.json"
+        self.assertTrue(manifest_path.is_file())
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertTrue(manifest.get("requires_reinstall"))
+        min_compat = int(manifest.get("min_compatible_version_code") or 0)
+        self.assertGreaterEqual(min_compat, 47)
+        notice = str(manifest.get("reinstall_notice") or "")
+        self.assertIn("ถอนการติดตั้ง", notice)
+        self.assertIn("uninstall", notice.lower())
+
+        # 2. Verify /api/update-manifest serves the migration fields
+        served = self._get_json("/api/update-manifest")
+        self.assertTrue(served.get("requires_reinstall"))
+        self.assertEqual(served.get("min_compatible_version_code"), min_compat)
+        self.assertIn("ถอนการติดตั้ง", served.get("reinstall_notice", ""))
+
+        # 3. Verify compatibility helper: legacy (< min_compat) needs reinstall; migrated (>= min_compat) does NOT
+        self.assertTrue(web_app._needs_reinstall_for_update(25, True, min_compat, 48))
+        self.assertFalse(web_app._needs_reinstall_for_update(min_compat, True, min_compat, 48))
+        self.assertFalse(web_app._needs_reinstall_for_update(min_compat + 5, True, min_compat, min_compat + 10))
+        self.assertTrue(web_app._needs_reinstall_for_update(25, True, 0, 47))
+        self.assertFalse(web_app._needs_reinstall_for_update(47, False, 0, 48))
+
+        # 4. Verify check_for_updates() against local /api/update-manifest for legacy vs migrated versionCode
+        orig_code = config.APP_VERSION_CODE
+        orig_name = config.APP_VERSION_NAME
+        try:
+            config.APP_VERSION_CODE = 25
+            config.APP_VERSION_NAME = "1.8.0"
+            r_legacy = self.state.check_for_updates(self.base_url + "/api/update-manifest")
+            self.assertTrue(r_legacy["ok"])
+            self.assertTrue(r_legacy["has_update"])
+            self.assertTrue(r_legacy["needs_reinstall"])
+            self.assertTrue(r_legacy["latest"]["needs_reinstall"])
+            self.assertEqual(r_legacy["min_compatible_version_code"], min_compat)
+
+            config.APP_VERSION_CODE = min_compat
+            config.APP_VERSION_NAME = "1.8.0"
+            r_migrated = self.state.check_for_updates(self.base_url + "/api/update-manifest")
+            self.assertTrue(r_migrated["ok"])
+            self.assertFalse(r_migrated["needs_reinstall"])
+            self.assertFalse(r_migrated["latest"]["needs_reinstall"])
+        finally:
+            config.APP_VERSION_CODE = orig_code
+            config.APP_VERSION_NAME = orig_name
+
+        # 5. Verify Web UI includes reinstall warning box, conditional logic, and App Info shortcut
+        html = self._get("/").decode("utf-8")
+        self.assertIn("updAlertReinstallBox", html)
+        self.assertIn("isReinstallRequired", html)
+        self.assertIn("openAndroidAppInfo", html)
+        self.assertIn("openAppInfoSettings", html)
+        self.assertIn("showReinstallDialog", html)
+
+        # 6. Verify Android Java sources implement App Info shortcut & native reinstall dialog
+        main_java = (PROJECT_ROOT / "android-app" / "src" / "com" / "kaew957" / "photoorganizerai" / "MainActivity.java").read_text(encoding="utf-8")
+        upd_java = (PROJECT_ROOT / "android-app" / "src" / "com" / "kaew957" / "photoorganizerai" / "UpdateManager.java").read_text(encoding="utf-8")
+        self.assertIn("Settings.ACTION_APPLICATION_DETAILS_SETTINGS", main_java)
+        self.assertIn("openAppInfoSettings", main_java)
+        self.assertIn("showReinstallDialog", main_java)
+        self.assertIn("min_compatible_version_code", upd_java)
+        self.assertIn("requires_reinstall", upd_java)
+        self.assertIn("copyToPublicDownloads", upd_java)
+
+        # 7. Verify README.md documents the one-time legacy uninstall instruction
+        readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("ถอนการติดตั้ง", readme)
+        self.assertIn("photoorganizer_dev.jks", readme)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

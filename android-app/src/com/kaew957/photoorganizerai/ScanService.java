@@ -584,6 +584,9 @@ public class ScanService extends Service {
             m.put("versionCode", updateManager.getCurrentVersionCode());
             m.put("versionName", updateManager.getCurrentVersionName());
             m.put("downloadUrl", "/api/download-apk");
+            m.put("requires_reinstall", true);
+            m.put("min_compatible_version_code", UpdateManager.MIN_COMPATIBLE_VERSION_CODE);
+            m.put("reinstall_notice", UpdateManager.DEFAULT_REINSTALL_NOTICE);
             m.put("notes", "PhotoOrganizerAI v" + updateManager.getCurrentVersionName());
             sendJson(out, 200, m);
             return;

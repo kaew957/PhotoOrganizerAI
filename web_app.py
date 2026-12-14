@@ -79,6 +79,23 @@ def _is_newer_version(
     return int(latest_code or 0) > int(cur_code or 0)
 
 
+def _needs_reinstall_for_update(
+    cur_code: int,
+    requires_reinstall: bool,
+    min_compatible_code: int,
+    remote_code: int = 0,
+) -> bool:
+    """Return True if the installed versionCode uses a legacy signing key and must uninstall once."""
+    cur = int(cur_code or 0)
+    min_compat = int(min_compatible_code or 0)
+    rem = int(remote_code or 0)
+    if min_compat > 0:
+        return cur > 0 and cur < min_compat
+    if requires_reinstall:
+        return rem <= 0 or (cur > 0 and cur < rem)
+    return False
+
+
 def _fetch_json_url(url: str, auth_token: str = "", timeout: float = 5.0) -> Optional[dict[str, Any]]:
     headers = {
         "User-Agent": f"PhotoOrganizerAI/{config.APP_VERSION_NAME}",
@@ -645,6 +662,16 @@ class MobileAppState:
 
     def get_update_status(self) -> dict[str, Any]:
         with self.lock:
+            latest = dict(self.update_latest) if self.update_latest else None
+            needs_reinstall = False
+            if latest:
+                needs_reinstall = _needs_reinstall_for_update(
+                    config.APP_VERSION_CODE,
+                    bool(latest.get("requires_reinstall", False)),
+                    int(latest.get("min_compatible_version_code", 0) or 0),
+                    int(latest.get("version_code", 0) or 0),
+                )
+                latest["needs_reinstall"] = needs_reinstall
             return {
                 "current_version_code": config.APP_VERSION_CODE,
                 "current_version_name": config.APP_VERSION_NAME,
@@ -654,14 +681,18 @@ class MobileAppState:
                 "has_token": bool(self.update_auth_token),
                 "auto_check": self.update_auto_check,
                 "auto_download": self.update_auto_download,
-                "latest": dict(self.update_latest) if self.update_latest else None,
+                "latest": latest,
                 "has_update": bool(
-                    self.update_latest
+                    latest
                     and _is_newer_version(
-                        str(self.update_latest.get("version_name", "")),
-                        int(self.update_latest.get("version_code", 0) or 0),
+                        str(latest.get("version_name", "")),
+                        int(latest.get("version_code", 0) or 0),
                     )
                 ),
+                "needs_reinstall": needs_reinstall,
+                "requires_reinstall": bool(latest.get("requires_reinstall", False)) if latest else False,
+                "min_compatible_version_code": int(latest.get("min_compatible_version_code", 0) or 0) if latest else 0,
+                "reinstall_notice": str(latest.get("reinstall_notice", "")) if latest else "",
                 "last_message": self.update_last_message,
             }
 
@@ -731,6 +762,9 @@ class MobileAppState:
                     dl_raw = str(data.get("downloadUrl") or config.UPDATE_REPO_URL)
                     if not dl_raw.startswith(("http://", "https://")):
                         dl_raw = config.UPDATE_REPO_URL
+                    req_reinstall = bool(data.get("requires_reinstall", data.get("requiresReinstall", False)))
+                    min_compat = int(data.get("min_compatible_version_code", data.get("minCompatibleVersionCode", 0)) or 0)
+                    reinstall_notice = str(data.get("reinstall_notice", data.get("reinstallNotice", "")) or "").strip()
                     candidates.append({
                         "version_name": vname,
                         "version_code": vcode,
@@ -738,6 +772,9 @@ class MobileAppState:
                         "download_url": dl_raw,
                         "release_url": config.UPDATE_REPO_URL,
                         "published_at": str(data.get("publishedAt") or ""),
+                        "requires_reinstall": req_reinstall,
+                        "min_compatible_version_code": min_compat,
+                        "reinstall_notice": reinstall_notice,
                     })
             except Exception as exc:
                 last_err = str(exc)
@@ -756,14 +793,39 @@ class MobileAppState:
             }
 
         # Pick the highest version across all reachable sources
-        best = candidates[0]
+        best = dict(candidates[0])
         for c in candidates[1:]:
             if _is_newer_version(c["version_name"], c["version_code"], best["version_name"], best["version_code"]):
-                best = c
+                best = dict(c)
+
+        # Preserve keystore migration metadata from update.json even if GitHub Release tag matched
+        for c in candidates:
+            if not best.get("min_compatible_version_code") and c.get("min_compatible_version_code"):
+                best["min_compatible_version_code"] = int(c["min_compatible_version_code"])
+            if not best.get("requires_reinstall") and c.get("requires_reinstall"):
+                best["requires_reinstall"] = bool(c["requires_reinstall"])
+            if not best.get("reinstall_notice") and c.get("reinstall_notice"):
+                best["reinstall_notice"] = str(c["reinstall_notice"])
+
+        best.setdefault("requires_reinstall", False)
+        best.setdefault("min_compatible_version_code", 0)
+        best.setdefault("reinstall_notice", "")
 
         has_upd = _is_newer_version(best["version_name"], best["version_code"])
+        needs_reinstall = _needs_reinstall_for_update(
+            config.APP_VERSION_CODE,
+            bool(best.get("requires_reinstall", False)),
+            int(best.get("min_compatible_version_code", 0) or 0),
+            int(best.get("version_code", 0) or 0),
+        )
+        best["has_update"] = has_upd
+        best["needs_reinstall"] = needs_reinstall
+
         if has_upd:
-            msg = f"🎉 พบเวอร์ชันใหม่ v{best['version_name']} (ปัจจุบัน v{config.APP_VERSION_NAME})"
+            if needs_reinstall:
+                msg = f"⚠️ พบเวอร์ชันใหม่ v{best['version_name']} (ปัจจุบัน v{config.APP_VERSION_NAME}) — ต้องถอนการติดตั้งตัวเก่า 1 ครั้งก่อนติดตั้งใหม่"
+            else:
+                msg = f"🎉 พบเวอร์ชันใหม่ v{best['version_name']} (ปัจจุบัน v{config.APP_VERSION_NAME})"
         else:
             msg = f"✅ เป็นเวอร์ชันล่าสุดแล้ว (v{config.APP_VERSION_NAME})"
 
@@ -775,6 +837,10 @@ class MobileAppState:
         return {
             "ok": True,
             "has_update": has_upd,
+            "needs_reinstall": needs_reinstall,
+            "requires_reinstall": bool(best.get("requires_reinstall", False)),
+            "min_compatible_version_code": int(best.get("min_compatible_version_code", 0) or 0),
+            "reinstall_notice": str(best.get("reinstall_notice", "")),
             "current_version_name": config.APP_VERSION_NAME,
             "current_version_code": config.APP_VERSION_CODE,
             "latest": best,
@@ -2211,9 +2277,12 @@ MOBILE_HTML = r"""<!doctype html>
     <div class="prog-track" style="margin:0;height:8px;"><div class="prog-fill" id="bulkProgressFill" style="background:linear-gradient(90deg,#f59e0b,#ef4444);"></div></div>
   </div>
   <div id="appUpdateBanner" style="display:none;background:linear-gradient(135deg,rgba(34,197,94,0.18),rgba(59,130,246,0.18));border:1px solid rgba(34,197,94,0.5);border-radius:14px;padding:10px 12px;margin-bottom:12px;">
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
       <div style="font-size:0.82rem;font-weight:700;color:#bbf7d0;" id="appUpdateBannerText">🎉 New version available!</div>
-      <button class="btn btn-green" style="padding:7px 12px;font-size:0.76rem;flex:0 0 auto;" onclick="triggerApkUpdate()" data-i18n="upd_now_btn">⬇ Update Now</button>
+      <div style="display:flex;gap:6px;flex:0 0 auto;">
+        <button class="btn btn-amber" id="btnBannerAppInfo" style="display:none;padding:7px 10px;font-size:0.75rem;" onclick="openAndroidAppInfo()">⚙ App Info</button>
+        <button class="btn btn-green" id="btnBannerUpdateNow" style="padding:7px 12px;font-size:0.76rem;flex:0 0 auto;" onclick="onBannerUpdateClick()" data-i18n="upd_now_btn">⬇ Update Now</button>
+      </div>
     </div>
   </div>
   <!-- VIEW 1: SCAN -->
@@ -2643,7 +2712,17 @@ MOBILE_HTML = r"""<!doctype html>
         <span style="font-size:1.1rem;color:#22c55e;">→</span>
         <span style="font-size:0.95rem;color:#22c55e;font-weight:800;" id="updAlertNewVer">v__APP_VERSION__</span>
       </div>
-      <div style="font-size:0.82rem;color:var(--text-soft);line-height:1.55;background:var(--input-bg);border:1px solid var(--border);border-radius:12px;padding:12px;white-space:pre-line;max-height:200px;overflow:auto;" id="updAlertNotes"></div>
+      <div style="font-size:0.82rem;color:var(--text-soft);line-height:1.55;background:var(--input-bg);border:1px solid var(--border);border-radius:12px;padding:12px;white-space:pre-line;max-height:160px;overflow:auto;" id="updAlertNotes"></div>
+      <div id="updAlertReinstallBox" style="display:none;margin-top:12px;background:rgba(245,158,11,0.14);border:1px solid rgba(245,158,11,0.55);border-radius:12px;padding:12px;">
+        <div style="font-weight:800;font-size:0.84rem;color:#fcd34d;margin-bottom:6px;">⚠️ สำคัญ: ต้องถอนการติดตั้งเวอร์ชันเก่าออก 1 ครั้งก่อนติดตั้งใหม่</div>
+        <div style="font-size:0.78rem;color:#fef3c7;line-height:1.5;margin-bottom:8px;">
+          1. กด <strong>ดาวน์โหลดไฟล์ APK ก่อน</strong> (ไฟล์จะถูกเก็บไว้ในโฟลเดอร์ Download)<br>
+          2. กดถอนการติดตั้งแอปเวอร์ชันเก่าออก <strong>1 ครั้ง</strong> เพื่อป้องกันข้อความ "แพ็กเกจขัดแย้งกับแพ็กเกจที่มีอยู่"<br>
+          3. เปิดไฟล์ APK ที่ดาวน์โหลดไว้เพื่อติดตั้งใหม่ (หลังจากนี้จะอัปเดตทับได้ทันที)
+        </div>
+        <div id="updAlertReinstallNotice" style="font-size:0.74rem;color:#fde68a;line-height:1.45;white-space:pre-line;background:rgba(0,0,0,0.22);border-radius:8px;padding:8px;"></div>
+        <button class="btn btn-amber" id="btnUpdAlertAppInfo" style="display:none;width:100%;margin-top:10px;padding:9px 12px;font-size:0.8rem;" onclick="openAndroidAppInfo()">⚙ เปิด App Info เพื่อถอนการติดตั้งตัวเก่า</button>
+      </div>
       <div style="font-size:0.76rem;color:var(--muted);margin-top:10px;line-height:1.45;" data-i18n="upd_recommend">
         Updating is recommended to receive the latest bug fixes and features.
       </div>
@@ -2652,7 +2731,7 @@ MOBILE_HTML = r"""<!doctype html>
       <button class="btn btn-soft" onclick="closeUpdateAlertModal()" data-i18n="upd_later">Later</button>
       <div style="display:flex;gap:8px;">
         <button class="btn btn-soft" onclick="closeUpdateAlertModal();openInstallModal();" data-i18n="upd_settings">⚙ Settings</button>
-        <button class="btn btn-green" onclick="closeUpdateAlertModal();triggerApkUpdate();" data-i18n="upd_now_btn">⬇ Update Now</button>
+        <button class="btn btn-green" id="btnUpdAlertNow" onclick="onUpdateAlertPrimaryClick()" data-i18n="upd_now_btn">⬇ Update Now</button>
       </div>
     </div>
   </div>
@@ -3855,17 +3934,113 @@ async function loadUpdateStatus() {
   } catch (e) {}
 }
 
-function showUpdateAlertModal(latest, curVer) {
+function isReinstallRequired(latest, curCode) {
+  if (!latest) return false;
+  const minCompat = Number(latest.min_compatible_version_code || latest.minCompatibleVersionCode || 0);
+  const reqFlag = !!(latest.requires_reinstall || latest.requiresReinstall);
+  const code = Number(curCode != null ? curCode : (updateState && updateState.current_version_code) || 0);
+  if (minCompat > 0) {
+    return code > 0 && code < minCompat;
+  }
+  if (reqFlag) {
+    const remCode = Number(latest.version_code || latest.versionCode || 0);
+    return remCode <= 0 || (code > 0 && code < remCode);
+  }
+  return false;
+}
+
+function getReinstallNoticeText(latest) {
+  return (latest && (latest.reinstall_notice || latest.reinstallNotice)) ||
+    'เวอร์ชันนี้เปลี่ยนลายเซ็นดิจิทัลมาตรฐานใหม่ — กรุณาดาวน์โหลดไฟล์ APK ก่อน แล้วถอนการติดตั้งแอปเวอร์ชันเก่าออก 1 ครั้ง จากนั้นเปิดไฟล์ที่ดาวน์โหลดไว้เพื่อติดตั้งใหม่ (หลังจากนี้จะอัปเดตทับได้ทันที)\nThis release migrates to a unified signing keystore. Please download the APK first, uninstall the previous version once, then install the downloaded APK.';
+}
+
+function openAndroidAppInfo() {
+  if (window.AndroidBridge && window.AndroidBridge.openAppInfoSettings) {
+    window.AndroidBridge.openAppInfoSettings();
+    toast('เปิดหน้า App Info แล้ว — กด "ถอนการติดตั้ง" 1 ครั้ง แล้วเปิดไฟล์ APK ในโฟลเดอร์ Download เพื่อติดตั้งใหม่ครับ');
+  } else {
+    toast('บน Android ให้ไปที่ การตั้งค่า > แอป > PhotoOrganizerAI > ถอนการติดตั้ง (1 ครั้ง)');
+  }
+}
+
+function updateBannerFromResult(r) {
+  const b = document.getElementById('appUpdateBanner');
+  if (!b) return;
+  if (r && r.ok && r.has_update && r.latest) {
+    const needReinstall = isReinstallRequired(r.latest, r.current_version_code);
+    const txt = document.getElementById('appUpdateBannerText');
+    const btnAppInfo = document.getElementById('btnBannerAppInfo');
+    const btnNow = document.getElementById('btnBannerUpdateNow');
+    if (needReinstall) {
+      b.style.background = 'linear-gradient(135deg,rgba(245,158,11,0.22),rgba(239,68,68,0.18))';
+      b.style.borderColor = 'rgba(245,158,11,0.65)';
+      if (txt) {
+        txt.style.color = '#fde68a';
+        txt.textContent = `⚠️ เวอร์ชันใหม่ v${r.latest.version_name}: ดาวน์โหลด APK ก่อน แล้วถอนการติดตั้งตัวเก่า 1 ครั้ง`;
+      }
+      if (btnAppInfo) btnAppInfo.style.display = (window.AndroidBridge && window.AndroidBridge.openAppInfoSettings) ? 'inline-flex' : 'none';
+      if (btnNow) btnNow.textContent = '⬇ ดูขั้นตอน / โหลด APK';
+    } else {
+      b.style.background = 'linear-gradient(135deg,rgba(34,197,94,0.18),rgba(59,130,246,0.18))';
+      b.style.borderColor = 'rgba(34,197,94,0.5)';
+      if (txt) {
+        txt.style.color = '#bbf7d0';
+        txt.textContent = `🎉 พบเวอร์ชันใหม่ v${r.latest.version_name} (ปัจจุบัน v${r.current_version_name})`;
+      }
+      if (btnAppInfo) btnAppInfo.style.display = 'none';
+      if (btnNow) btnNow.textContent = '⬇ Update Now';
+    }
+    b.style.display = 'block';
+  } else if (r && r.ok && !r.has_update) {
+    b.style.display = 'none';
+  }
+}
+
+function onBannerUpdateClick() {
+  const latest = updateState && updateState.latest;
+  const curCode = updateState && updateState.current_version_code;
+  if (latest && isReinstallRequired(latest, curCode)) {
+    showUpdateAlertModal(latest, updateState.current_version_name, curCode, true);
+  } else {
+    triggerApkUpdate();
+  }
+}
+
+function onUpdateAlertPrimaryClick() {
+  const latest = updateState && updateState.latest;
+  const curCode = updateState && updateState.current_version_code;
+  if (latest && isReinstallRequired(latest, curCode)) {
+    triggerApkUpdate();
+  } else {
+    closeUpdateAlertModal();
+    triggerApkUpdate();
+  }
+}
+
+function showUpdateAlertModal(latest, curVer, curCode, forceShow) {
   if (!latest || !latest.version_name) return;
   const shownKey = 'photoai_upd_alert_' + latest.version_name;
-  if (sessionStorage.getItem(shownKey) === '1') return;
+  if (!forceShow && sessionStorage.getItem(shownKey) === '1') return;
   sessionStorage.setItem(shownKey, '1');
   const curEl = document.getElementById('updAlertCurVer');
   const newEl = document.getElementById('updAlertNewVer');
   const notesEl = document.getElementById('updAlertNotes');
+  const reinstallBox = document.getElementById('updAlertReinstallBox');
+  const reinstallNoticeEl = document.getElementById('updAlertReinstallNotice');
+  const btnAppInfo = document.getElementById('btnUpdAlertAppInfo');
+  const btnNow = document.getElementById('btnUpdAlertNow');
   if (curEl) curEl.textContent = 'v' + (curVer || '__APP_VERSION__');
   if (newEl) newEl.textContent = 'v' + latest.version_name;
   if (notesEl) notesEl.textContent = latest.notes || 'มีเวอร์ชันใหม่พร้อมให้ดาวน์โหลดบน GitHub แล้ว';
+  const needReinstall = isReinstallRequired(latest, curCode);
+  if (reinstallBox) reinstallBox.style.display = needReinstall ? 'block' : 'none';
+  if (reinstallNoticeEl && needReinstall) reinstallNoticeEl.textContent = getReinstallNoticeText(latest);
+  if (btnAppInfo) {
+    btnAppInfo.style.display = (needReinstall && window.AndroidBridge && window.AndroidBridge.openAppInfoSettings) ? 'block' : 'none';
+  }
+  if (btnNow) {
+    btnNow.textContent = needReinstall ? '⬇ ดาวน์โหลดไฟล์ APK ก่อน' : '⬇ Update Now';
+  }
   const m = document.getElementById('updateAlertModal');
   if (m) m.classList.add('open');
 }
@@ -3884,17 +4059,17 @@ async function autoCheckUpdatesOnLaunch() {
     });
     if (r.ok && r.has_update && r.latest) {
       updateState.latest = r.latest;
-      const b = document.getElementById('appUpdateBanner');
-      document.getElementById('appUpdateBannerText').textContent =
-        `🎉 พบเวอร์ชันใหม่ v${r.latest.version_name} (ปัจจุบัน v${r.current_version_name})`;
-      b.style.display = 'block';
-      showUpdateAlertModal(r.latest, r.current_version_name);
-      if (updateState.auto_download && updateState.can_install_packages) {
+      updateState.current_version_code = r.current_version_code;
+      updateState.current_version_name = r.current_version_name;
+      updateBannerFromResult(r);
+      const needReinstall = isReinstallRequired(r.latest, r.current_version_code);
+      showUpdateAlertModal(r.latest, r.current_version_name, r.current_version_code, false);
+      if (!needReinstall && updateState.auto_download && updateState.can_install_packages) {
         toast('พบเวอร์ชันใหม่ กำลังดาวน์โหลดอัปเดตอัตโนมัติ...');
         await triggerApkUpdate();
       }
     } else if (r.ok && !r.has_update) {
-      document.getElementById('appUpdateBanner').style.display = 'none';
+      updateBannerFromResult(r);
     }
   } catch (e) {}
 }
@@ -3925,10 +4100,13 @@ async function checkUpdateNow() {
   });
   await loadUpdateStatus();
   if (r.ok && r.has_update && r.latest) {
-    document.getElementById('appUpdateBannerText').textContent = `🎉 พบเวอร์ชันใหม่ v${r.latest.version_name} (ปัจจุบัน v${r.current_version_name})`;
-    document.getElementById('appUpdateBanner').style.display = 'block';
+    if (updateState) updateState.latest = r.latest;
+    updateBannerFromResult(r);
+    if (isReinstallRequired(r.latest, r.current_version_code)) {
+      showUpdateAlertModal(r.latest, r.current_version_name, r.current_version_code, true);
+    }
   } else if (r.ok && !r.has_update) {
-    document.getElementById('appUpdateBanner').style.display = 'none';
+    updateBannerFromResult(r);
   }
   toast(r.message || (r.ok ? 'เช็กอัปเดตแล้ว' : 'เช็กไม่สำเร็จ'));
   renderInstallPlatformCard();
@@ -3944,7 +4122,19 @@ async function triggerApkUpdate() {
     requestInstallAppPerm();
     return;
   }
-  toast(r.message || (r.ok ? 'กำลังเปิดหน้าติดตั้งอัปเดต...' : 'อัปเดตไม่สำเร็จ'));
+  if (r.requires_reinstall) {
+    toast(r.message || 'ดาวน์โหลด APK เรียบร้อยแล้ว กรุณาถอนการติดตั้งตัวเก่า 1 ครั้งแล้วเปิดไฟล์ที่ดาวน์โหลดไว้เพื่อติดตั้งใหม่');
+    if (window.AndroidBridge && window.AndroidBridge.showReinstallDialog) {
+      const latest = (updateState && updateState.latest) || {};
+      window.AndroidBridge.showReinstallDialog(
+        latest.version_name || '',
+        r.saved_path || '/storage/emulated/0/Download/PhotoOrganizerAI-update.apk',
+        r.reinstall_notice || getReinstallNoticeText(latest)
+      );
+    }
+  } else {
+    toast(r.message || (r.ok ? 'กำลังเปิดหน้าติดตั้งอัปเดต...' : 'อัปเดตไม่สำเร็จ'));
+  }
   await loadUpdateStatus();
   renderInstallPlatformCard();
 }
@@ -3972,6 +4162,24 @@ function renderInstallPlatformCard() {
       ? '<span style="color:#4ade80;font-weight:700;">✅ ได้รับสิทธิ์ติดตั้งอัปเดตแล้ว</span>'
       : '<button class="btn btn-amber" style="padding:7px 11px;font-size:0.76rem;" onclick="requestInstallAppPerm()">🔐 อนุญาตสิทธิ์ติดตั้งอัปเดต</button>';
     const hasUpd = u.latest && u.latest.has_update;
+    const needReinstall = hasUpd && isReinstallRequired(u.latest, u.current_version_code);
+    const hasAppInfoShortcut = !!(window.AndroidBridge && window.AndroidBridge.openAppInfoSettings);
+    const reinstallWarnHtml = needReinstall ? `
+      <div style="margin-top:10px;background:rgba(245,158,11,0.14);border:1px solid rgba(245,158,11,0.55);border-radius:12px;padding:11px;">
+        <div style="font-weight:800;font-size:0.82rem;color:#fcd34d;margin-bottom:5px;">⚠️ เวอร์ชันเก่าต้องถอนการติดตั้ง 1 ครั้งก่อนติดตั้งใหม่</div>
+        <div style="font-size:0.76rem;color:#fef3c7;line-height:1.5;margin-bottom:6px;">
+          1. ดาวน์โหลดไฟล์ APK ก่อน (เก็บไว้ในโฟลเดอร์ Download)<br>
+          2. ถอนการติดตั้งแอปเวอร์ชันเก่าออก 1 ครั้ง<br>
+          3. เปิดไฟล์ APK ที่ดาวน์โหลดไว้เพื่อติดตั้งใหม่ (หลังจากนี้จะอัปเดตทับได้ทันที)
+        </div>
+        <div style="font-size:0.72rem;color:#fde68a;white-space:pre-line;line-height:1.4;">${getReinstallNoticeText(u.latest).replace(/</g, '&lt;')}</div>
+        ${hasAppInfoShortcut ? `<button class="btn btn-amber" style="width:100%;margin-top:8px;padding:9px;font-size:0.78rem;" onclick="openAndroidAppInfo()">⚙ 2. เปิด App Info เพื่อถอนการติดตั้งตัวเก่า</button>` : ''}
+      </div>` : '';
+    const updActionBtn = hasUpd
+      ? (needReinstall
+        ? `<button class="btn btn-green" style="width:100%;margin-top:10px;" onclick="triggerApkUpdate()">⬇ 1. ดาวน์โหลดไฟล์ APK v${u.latest.version_name} ก่อน</button>`
+        : `<button class="btn btn-green" style="width:100%;margin-top:10px;" onclick="triggerApkUpdate()">⬇ ดาวน์โหลด &amp; อัปเดตเป็น v${u.latest.version_name} ทันที</button>`)
+      : '';
     card.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
         <div style="font-weight:700;font-size:0.95rem;">🔄 อัปเดตแอป (v${u.current_version_name})</div>
@@ -4004,7 +4212,8 @@ function renderInstallPlatformCard() {
         <button class="btn btn-primary" style="padding:10px;font-size:0.8rem;" onclick="checkUpdateNow()">🔄 เช็กอัปเดตตอนนี้</button>
       </div>
       <div id="updResultTxt" style="margin-top:10px;font-size:0.8rem;color:#93c5fd;line-height:1.45;">${u.last_message || 'กด "เช็กอัปเดตตอนนี้" เพื่อตรวจสอบเวอร์ชันล่าสุด'}</div>
-      ${hasUpd ? `<button class="btn btn-green" style="width:100%;margin-top:10px;" onclick="triggerApkUpdate()">⬇ ดาวน์โหลด &amp; อัปเดตเป็น v${u.latest.version_name} ทันที</button>` : ''}
+      ${reinstallWarnHtml}
+      ${updActionBtn}
     `;
     return;
   }
@@ -5852,6 +6061,9 @@ def make_handler(state: MobileAppState):
                         "versionCode": config.APP_VERSION_CODE,
                         "versionName": config.APP_VERSION_NAME,
                         "downloadUrl": config.UPDATE_REPO_URL,
+                        "requires_reinstall": True,
+                        "min_compatible_version_code": config.MIN_COMPATIBLE_VERSION_CODE,
+                        "reinstall_notice": config.REINSTALL_NOTICE,
                         "notes": f"PhotoOrganizerAI v{config.APP_VERSION_NAME}",
                     })
                 return

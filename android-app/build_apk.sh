@@ -242,11 +242,28 @@ vname = re.search(r'versionName="([^"]+)"', manifest_xml).group(1)
 sha = hashlib.sha256(apk_path.read_bytes()).hexdigest()
 
 prev_notes = ""
+prev_min_compat = 47
+prev_requires_reinstall = True
+default_reinstall_notice = (
+    "เวอร์ชันนี้เปลี่ยนมาใช้ลายเซ็นดิจิทัล (Keystore) มาตรฐานใหม่ร่วมกันทั้งมือถือและ Windows — "
+    "กรุณาดาวน์โหลดไฟล์ APK ก่อน แล้วถอนการติดตั้งแอปเวอร์ชันเก่าออก 1 ครั้ง "
+    "จากนั้นเปิดไฟล์ที่ดาวน์โหลดไว้เพื่อติดตั้งใหม่ (หลังจากนี้จะอัปเดตทับได้ทันที)\n"
+    "This release migrates to a unified signing keystore across Android and Windows. "
+    "Please download the APK first, uninstall the previous version once, then open the downloaded APK "
+    "to install (future updates will install seamlessly in-place)."
+)
+prev_reinstall_notice = ""
 if out_json.exists():
     try:
         prev = json.loads(out_json.read_text(encoding="utf-8"))
         if str(prev.get("versionName", "")) == vname and prev.get("notes"):
             prev_notes = str(prev["notes"])
+        if int(prev.get("min_compatible_version_code") or 0) > 0:
+            prev_min_compat = int(prev["min_compatible_version_code"])
+        if "requires_reinstall" in prev:
+            prev_requires_reinstall = bool(prev["requires_reinstall"])
+        if prev.get("reinstall_notice"):
+            prev_reinstall_notice = str(prev["reinstall_notice"])
     except Exception:
         pass
 
@@ -258,6 +275,9 @@ doc = {
     "sha256": sha,
     "sizeBytes": apk_path.stat().st_size,
     "publishedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    "requires_reinstall": prev_requires_reinstall,
+    "min_compatible_version_code": prev_min_compat,
+    "reinstall_notice": prev_reinstall_notice or default_reinstall_notice,
     "notes": prev_notes or f"PhotoOrganizerAI v{vname} (Universal Android 6.0-15+, Windows 32/64-bit, Full 8-Language UI & Auto-Updater)",
 }
 out_json.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

@@ -1,19 +1,25 @@
 package com.kaew957.photoorganizerai;
 
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Environment;
+import android.provider.MediaStore;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -37,6 +43,25 @@ public class UpdateManager {
 
     public static final String DEFAULT_SOURCE_URL =
         "https://api.github.com/repos/kaew957/PhotoOrganizerAI/releases/latest";
+
+    public static final int MIN_COMPATIBLE_VERSION_CODE = 47;
+    public static final String DEFAULT_REINSTALL_NOTICE =
+        "เวอร์ชันนี้เปลี่ยนมาใช้ลายเซ็นดิจิทัล (Keystore) มาตรฐานใหม่ร่วมกันทั้งมือถือและ Windows — "
+        + "กรุณาดาวน์โหลดไฟล์ APK ก่อน แล้วถอนการติดตั้งแอปเวอร์ชันเก่าออก 1 ครั้ง "
+        + "จากนั้นเปิดไฟล์ที่ดาวน์โหลดไว้เพื่อติดตั้งใหม่ (หลังจากนี้จะอัปเดตทับได้ทันที)\n"
+        + "This release migrates to a unified signing keystore across Android and Windows. "
+        + "Please download the APK first, uninstall the previous version once, then open the downloaded APK "
+        + "to install (future updates will install seamlessly in-place).";
+
+    public static boolean isReinstallRequired(int currentCode, int remoteCode, boolean requiresReinstall, int minCompatibleCode) {
+        if (minCompatibleCode > 0) {
+            return currentCode > 0 && currentCode < minCompatibleCode;
+        }
+        if (requiresReinstall) {
+            return remoteCode <= 0 || (currentCode > 0 && currentCode < remoteCode);
+        }
+        return false;
+    }
 
     private final Context context;
     private final SharedPreferences prefs;
@@ -90,6 +115,16 @@ public class UpdateManager {
         o.put("download_pct", downloadPct);
         o.put("last_message", lastMessage);
         o.put("latest", latestRemote != null ? latestRemote : JSONObject.NULL);
+        boolean needsReinstall = false;
+        if (latestRemote != null) {
+            needsReinstall = isReinstallRequired(
+                getCurrentVersionCode(),
+                latestRemote.optInt("version_code", 0),
+                latestRemote.optBoolean("requires_reinstall", false),
+                latestRemote.optInt("min_compatible_version_code", 0)
+            );
+        }
+        o.put("needs_reinstall", needsReinstall);
         return o;
     }
 
@@ -151,6 +186,9 @@ public class UpdateManager {
             String downloadUrl = "";
             String sha256 = "";
             String notes = "";
+            boolean requiresReinstall = false;
+            int minCompatibleVersionCode = 0;
+            String reinstallNotice = "";
 
             if (doc.has("versionCode") || doc.has("version_code")) {
                 // Direct PhotoOrganizerAI update-manifest JSON
@@ -164,6 +202,9 @@ public class UpdateManager {
                 }
                 sha256 = doc.optString("sha256", "");
                 notes = doc.optString("notes", doc.optString("releaseNotes", ""));
+                requiresReinstall = doc.optBoolean("requires_reinstall", doc.optBoolean("requiresReinstall", false));
+                minCompatibleVersionCode = doc.optInt("min_compatible_version_code", doc.optInt("minCompatibleVersionCode", 0));
+                reinstallNotice = doc.optString("reinstall_notice", doc.optString("reinstallNotice", ""));
             } else if (doc.has("tag_name")) {
                 // GitHub Releases API JSON (compare strictly by semantic version!)
                 remoteName = doc.optString("tag_name", "").replaceFirst("^v", "");
@@ -202,6 +243,16 @@ public class UpdateManager {
                 hasUpdate = hasExplicitVersionCode && (remoteCode > curCode);
             }
 
+            boolean needsReinstall = hasUpdate && isReinstallRequired(
+                curCode,
+                remoteCode,
+                requiresReinstall,
+                minCompatibleVersionCode
+            );
+            if (needsReinstall && reinstallNotice.trim().isEmpty()) {
+                reinstallNotice = DEFAULT_REINSTALL_NOTICE;
+            }
+
             JSONObject info = new JSONObject();
             info.put("version_code", remoteCode);
             info.put("version_name", remoteName);
@@ -209,14 +260,26 @@ public class UpdateManager {
             info.put("sha256", sha256);
             info.put("notes", notes);
             info.put("has_update", hasUpdate);
+            info.put("requires_reinstall", requiresReinstall);
+            info.put("min_compatible_version_code", minCompatibleVersionCode);
+            info.put("reinstall_notice", reinstallNotice);
+            info.put("needs_reinstall", needsReinstall);
             latestRemote = info;
 
-            lastMessage = hasUpdate
-                ? "พบเวอร์ชันใหม่ v" + remoteName + " (ปัจจุบัน v" + curName + ")"
-                : "แอปเป็นเวอร์ชันล่าสุดแล้ว (v" + curName + ")";
+            if (hasUpdate) {
+                lastMessage = needsReinstall
+                    ? "⚠️ พบเวอร์ชันใหม่ v" + remoteName + " (ปัจจุบัน v" + curName + ") — กรุณาดาวน์โหลด APK แล้วถอนการติดตั้งตัวเก่า 1 ครั้งก่อนติดตั้งใหม่"
+                    : "พบเวอร์ชันใหม่ v" + remoteName + " (ปัจจุบัน v" + curName + ")";
+            } else {
+                lastMessage = "แอปเป็นเวอร์ชันล่าสุดแล้ว (v" + curName + ")";
+            }
 
             resp.put("ok", true);
             resp.put("has_update", hasUpdate);
+            resp.put("needs_reinstall", needsReinstall);
+            resp.put("requires_reinstall", requiresReinstall);
+            resp.put("min_compatible_version_code", minCompatibleVersionCode);
+            resp.put("reinstall_notice", reinstallNotice);
             resp.put("current_version_code", curCode);
             resp.put("current_version_name", curName);
             resp.put("latest", info);
@@ -246,7 +309,13 @@ public class UpdateManager {
             resp.put("message", "ไม่พบลิงก์ดาวน์โหลด APK กรุณากดเช็กอัปเดตก่อน");
             return resp;
         }
-        if (!canInstallPackages()) {
+        boolean needsReinstall = latestRemote != null && isReinstallRequired(
+            getCurrentVersionCode(),
+            latestRemote.optInt("version_code", 0),
+            latestRemote.optBoolean("requires_reinstall", false),
+            latestRemote.optInt("min_compatible_version_code", 0)
+        );
+        if (!needsReinstall && !canInstallPackages()) {
             resp.put("ok", false);
             resp.put("need_install_permission", true);
             resp.put("message", "กรุณาอนุญาตสิทธิ์ 'ติดตั้งแอปที่ไม่รู้จัก' ให้ PhotoOrganizerAI ก่อนครับ");
@@ -334,12 +403,33 @@ public class UpdateManager {
             }
 
             downloadPct = 100;
+            if (needsReinstall) {
+                // Copy APK into public Download/ folder so it survives uninstalling the legacy-signed app
+                String savedPath = copyToPublicDownloads(outFile, "PhotoOrganizerAI-update.apk");
+                String notice = (latestRemote != null && !latestRemote.optString("reinstall_notice", "").trim().isEmpty())
+                    ? latestRemote.optString("reinstall_notice", "")
+                    : DEFAULT_REINSTALL_NOTICE;
+                downloadState = "ready_reinstall";
+                lastMessage = "ดาวน์โหลด APK เรียบร้อยแล้วที่ " + savedPath
+                    + " — กรุณากดเปิด App Info เพื่อถอนการติดตั้งตัวเก่า 1 ครั้ง แล้วเปิดไฟล์นี้เพื่อติดตั้งใหม่";
+                resp.put("ok", true);
+                resp.put("requires_reinstall", true);
+                resp.put("needs_reinstall", true);
+                resp.put("saved_path", savedPath);
+                resp.put("reinstall_notice", notice);
+                resp.put("sha256", actualSha);
+                resp.put("message", lastMessage);
+                return resp;
+            }
+
             downloadState = "ready";
             lastMessage = "ดาวน์โหลดเรียบร้อย กำลังเปิดหน้าติดตั้งอัปเดต...";
 
             launchApkInstaller();
 
             resp.put("ok", true);
+            resp.put("requires_reinstall", false);
+            resp.put("needs_reinstall", false);
             resp.put("sha256", actualSha);
             resp.put("message", lastMessage);
             return resp;
@@ -352,6 +442,47 @@ public class UpdateManager {
             resp.put("message", lastMessage);
             return resp;
         }
+    }
+
+    private String copyToPublicDownloads(File srcApk, String fileName) {
+        // Prefer direct write to public Download folder when accessible
+        try {
+            File pubDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+            if (pubDir != null && (pubDir.exists() || pubDir.mkdirs())) {
+                File dest = new File(pubDir, fileName);
+                try (FileInputStream in = new FileInputStream(srcApk);
+                     FileOutputStream out = new FileOutputStream(dest)) {
+                    byte[] buf = new byte[32768];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                }
+                return dest.getAbsolutePath();
+            }
+        } catch (Exception ignored) {}
+
+        // Fallback to MediaStore.Downloads on Android 10+ (API 29+)
+        if (Build.VERSION.SDK_INT >= 29) {
+            try {
+                ContentResolver resolver = context.getContentResolver();
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
+                values.put(MediaStore.Downloads.MIME_TYPE, "application/vnd.android.package-archive");
+                values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                if (uri != null) {
+                    try (FileInputStream in = new FileInputStream(srcApk);
+                         OutputStream out = resolver.openOutputStream(uri)) {
+                        if (out != null) {
+                            byte[] buf = new byte[32768];
+                            int n;
+                            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                        }
+                    }
+                    return "Download/" + fileName;
+                }
+            } catch (Exception ignored) {}
+        }
+        return srcApk.getAbsolutePath();
     }
 
     public void launchApkInstaller() {
