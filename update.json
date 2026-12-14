@@ -1,14 +1,14 @@
 {
-  "versionCode": 57,
-  "versionName": "1.8.0.57",
-  "apkFileName": "PhotoOrganizerAI-v1.8.0.57.apk",
-  "downloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.8.0.57/PhotoOrganizerAI-v1.8.0.57.apk",
-  "apkDownloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.8.0.57/PhotoOrganizerAI-v1.8.0.57.apk",
-  "sha256": "814d797cfed8ce04f52847ac49e3fa3a7cf3b5f1a62d16a0d6315802134bade3",
+  "versionCode": 59,
+  "versionName": "1.8.0.59",
+  "apkFileName": "PhotoOrganizerAI-v1.8.0.59.apk",
+  "downloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.8.0.59/PhotoOrganizerAI-v1.8.0.59.apk",
+  "apkDownloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.8.0.59/PhotoOrganizerAI-v1.8.0.59.apk",
+  "sha256": "8fcb47230078972a552fb1d225d0e957f5246efe61dcb9e405a24986c5c92a81",
   "sizeBytes": 172894,
-  "publishedAt": "2026-12-14T08:27:53Z",
+  "publishedAt": "2026-12-14T08:57:08Z",
   "requires_reinstall": true,
   "min_compatible_version_code": 50,
   "reinstall_notice": "เวอร์ชันนี้เปลี่ยนมาใช้ลายเซ็นดิจิทัล (Keystore) มาตรฐานใหม่ร่วมกันทั้งมือถือและ Windows — กรุณาดาวน์โหลดไฟล์ APK ก่อน แล้วถอนการติดตั้งแอปเวอร์ชันเก่าออก 1 ครั้ง จากนั้นเปิดไฟล์ที่ดาวน์โหลดไว้เพื่อติดตั้งใหม่ (หลังจากนี้จะอัปเดตทับได้ทันที)\nThis release migrates to a unified signing keystore across Android and Windows. Please download the APK first, uninstall the previous version once, then open the downloaded APK to install (future updates will install seamlessly in-place).",
-  "notes": "PhotoOrganizerAI v1.8.0.57 — Interactive 8-Language Visual User Guide with SVG Diagrams, PDF Export & AI Help Search, Google Photos Picker/Takeout Workflow, Cloud Storage (rclone), Recursive Image-Only Filter & Auto-Updater"
+  "notes": "PhotoOrganizerAI v1.8.0.59 — Direct Android ARM64 rclone Auto-Installer into App Private Sandbox (No Termux/pkg Required), Detailed UI Error Diagnostics, Interactive 8-Language Visual User Guide, Google Photos Picker/Takeout & Auto-Updater"
 }
