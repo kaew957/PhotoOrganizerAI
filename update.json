@@ -1,14 +1,14 @@
 {
-  "versionCode": 65,
-  "versionName": "1.8.0.65",
-  "apkFileName": "PhotoOrganizerAI-v1.8.0.65.apk",
-  "downloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.8.0.65/PhotoOrganizerAI-v1.8.0.65.apk",
-  "apkDownloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.8.0.65/PhotoOrganizerAI-v1.8.0.65.apk",
-  "sha256": "3eb9ae1b50cc96b98b4bda760e174cb473b50d831a7baa2b15b529d27491791c",
-  "sizeBytes": 53871675,
-  "publishedAt": "2026-12-14T10:16:22Z",
+  "versionCode": 67,
+  "versionName": "1.8.0.67",
+  "apkFileName": "PhotoOrganizerAI-v1.8.0.67.apk",
+  "downloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.8.0.67/PhotoOrganizerAI-v1.8.0.67.apk",
+  "apkDownloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.8.0.67/PhotoOrganizerAI-v1.8.0.67.apk",
+  "sha256": "f3ccf41e4e7bfda20f2cf28d16c9c362fc245804dc9696e0f574e3d92fecd12b",
+  "sizeBytes": 53875771,
+  "publishedAt": "2026-12-14T10:27:09Z",
   "requires_reinstall": true,
   "min_compatible_version_code": 50,
   "reinstall_notice": "เวอร์ชันนี้เปลี่ยนมาใช้ลายเซ็นดิจิทัล (Keystore) มาตรฐานใหม่ร่วมกันทั้งมือถือและ Windows — กรุณาดาวน์โหลดไฟล์ APK ก่อน แล้วถอนการติดตั้งแอปเวอร์ชันเก่าออก 1 ครั้ง จากนั้นเปิดไฟล์ที่ดาวน์โหลดไว้เพื่อติดตั้งใหม่ (หลังจากนี้จะอัปเดตทับได้ทันที)\nThis release migrates to a unified signing keystore across Android and Windows. Please download the APK first, uninstall the previous version once, then open the downloaded APK to install (future updates will install seamlessly in-place).",
-  "notes": "PhotoOrganizerAI v1.8.0.65 — Built-in Local Java HTTP/HTTPS CONNECT Proxy (LocalProxyServer) for librclone.so fixing Go DNS lookup failure (dial tcp: lookup oauth2.googleapis.com) on Android API 29+, Auto Cleanup of Failed/Incomplete OAuth Remotes & Verified Remote Deletion from rclone.conf"
+  "notes": "PhotoOrganizerAI v1.8.0.67 — Accessibility Font Size Zoom (A- / 100% / 115% / 130% / 150% / A+ with Tap-to-Reset & localStorage Persistence), Full 8-Language i18n, Proportional rem CSS Scaling across App & Visual Guide Modal, Anti-Overflow Wrapping on Portrait Mobile, plus Built-in LocalProxyServer for librclone.so"
 }
