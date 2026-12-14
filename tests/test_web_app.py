@@ -473,15 +473,21 @@ class TestMobileWebApp(unittest.TestCase):
             config.APP_VERSION_CODE = orig_code
             config.APP_VERSION_NAME = orig_name
 
-        # 5. Verify Web UI includes reinstall warning box, conditional logic, and App Info shortcut
+        # 5. Verify Web UI includes first-screen version badge, reinstall warning box, conditional logic, and App Info shortcut
         html = self._get("/").decode("utf-8")
+        self.assertIn('id="appVersionBadge"', html)
         self.assertIn("updAlertReinstallBox", html)
         self.assertIn("isReinstallRequired", html)
         self.assertIn("openAndroidAppInfo", html)
         self.assertIn("openAppInfoSettings", html)
         self.assertIn("showReinstallDialog", html)
 
-        # 6. Verify Android Java sources implement App Info shortcut & native reinstall dialog
+        # 5b. Verify /api/download-apk includes version in Content-Disposition filename when APK exists
+        with urllib.request.urlopen(self.base_url + "/api/download-apk", timeout=5) as dl_resp:
+            cd = dl_resp.headers.get("Content-Disposition", "")
+            self.assertRegex(cd, r'filename="PhotoOrganizerAI-v[0-9.]+\.apk"')
+
+        # 6. Verify Android Java sources implement App Info shortcut, versioned APK naming & native reinstall dialog
         main_java = (PROJECT_ROOT / "android-app" / "src" / "com" / "kaew957" / "photoorganizerai" / "MainActivity.java").read_text(encoding="utf-8")
         upd_java = (PROJECT_ROOT / "android-app" / "src" / "com" / "kaew957" / "photoorganizerai" / "UpdateManager.java").read_text(encoding="utf-8")
         self.assertIn("Settings.ACTION_APPLICATION_DETAILS_SETTINGS", main_java)
@@ -490,6 +496,7 @@ class TestMobileWebApp(unittest.TestCase):
         self.assertIn("min_compatible_version_code", upd_java)
         self.assertIn("requires_reinstall", upd_java)
         self.assertIn("copyToPublicDownloads", upd_java)
+        self.assertIn("buildVersionedApkName", upd_java)
 
         # 7. Verify README.md documents the one-time legacy uninstall instruction
         readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")

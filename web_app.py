@@ -2234,7 +2234,10 @@ MOBILE_HTML = r"""<!doctype html>
     <div class="brand">
       <div class="brand-icon">📸</div>
       <div class="brand-text">
-        <div class="brand-title">PhotoOrganizerAI</div>
+        <div class="brand-title" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <span>PhotoOrganizerAI</span>
+          <span id="appVersionBadge" style="font-size:0.68rem;font-weight:700;padding:2px 7px;border-radius:999px;background:rgba(59,130,246,0.18);border:1px solid rgba(96,165,250,0.45);color:#93c5fd;letter-spacing:0.01em;">v__APP_VERSION__</span>
+        </div>
         <div class="brand-sub" id="engineSub">Loading...</div>
       </div>
     </div>
@@ -2646,7 +2649,7 @@ MOBILE_HTML = r"""<!doctype html>
     <div class="brand-icon">📸</div>
     <div class="brand-text">
       <div class="brand-title">PhotoOrganizerAI</div>
-      <div class="brand-sub">__APP_EDITION__ • v__APP_VERSION__</div>
+      <div class="brand-sub" id="sidebarVersionSub">__APP_EDITION__ • v__APP_VERSION__</div>
     </div>
   </div>
   <button class="nav-btn active" data-view="scan" onclick="switchView('scan')"><span class="ico">✨</span><span data-i18n="nav_scan">Scan</span></button>
@@ -3085,6 +3088,7 @@ async function init() {
   loadExternalDrives();
   await checkFolderResume();
   pollStatus();
+  loadUpdateStatus();
   setInterval(pollStatus, 2500);
   connectSyncEvents();
   setTimeout(autoCheckUpdatesOnLaunch, 2200);
@@ -3927,9 +3931,22 @@ function selectInstallPlatform(plat) {
 async function loadUpdateStatus() {
   try {
     updateState = await api('/api/update/status');
-    const fv = document.getElementById('instFooterVer');
-    if (fv && updateState.current_version_name) {
-      fv.textContent = `v${updateState.current_version_name} (build ${updateState.current_version_code}) • Universal`;
+    if (updateState && updateState.current_version_name) {
+      const verStr = 'v' + updateState.current_version_name;
+      const buildStr = updateState.current_version_code ? `build ${updateState.current_version_code}` : '';
+      const badge = document.getElementById('appVersionBadge');
+      if (badge) {
+        badge.textContent = verStr;
+        if (buildStr) badge.title = `${verStr} (${buildStr})`;
+      }
+      const sb = document.getElementById('sidebarVersionSub');
+      if (sb) {
+        sb.textContent = sb.textContent.replace(/v[0-9][0-9A-Za-z._-]*/, verStr);
+      }
+      const fv = document.getElementById('instFooterVer');
+      if (fv) {
+        fv.textContent = `${verStr}${buildStr ? ' (' + buildStr + ')' : ''} • Universal`;
+      }
     }
   } catch (e) {}
 }
@@ -4126,9 +4143,11 @@ async function triggerApkUpdate() {
     toast(r.message || 'ดาวน์โหลด APK เรียบร้อยแล้ว กรุณาถอนการติดตั้งตัวเก่า 1 ครั้งแล้วเปิดไฟล์ที่ดาวน์โหลดไว้เพื่อติดตั้งใหม่');
     if (window.AndroidBridge && window.AndroidBridge.showReinstallDialog) {
       const latest = (updateState && updateState.latest) || {};
+      const verName = (latest.version_name || '').replace(/^[vV]/, '');
+      const fallbackName = latest.apk_filename || (verName ? `PhotoOrganizerAI-v${verName}.apk` : 'PhotoOrganizerAI-update.apk');
       window.AndroidBridge.showReinstallDialog(
         latest.version_name || '',
-        r.saved_path || '/storage/emulated/0/Download/PhotoOrganizerAI-update.apk',
+        r.saved_path || `/storage/emulated/0/Download/${fallbackName}`,
         r.reinstall_notice || getReinstallNoticeText(latest)
       );
     }
@@ -6032,18 +6051,50 @@ def make_handler(state: MobileAppState):
                         self.wfile.write(chunk)
                 return
             if path == "/api/download-apk":
-                apk_candidates = [
-                    config.BASE_DIR / "android-app" / "dist" / "PhotoOrganizerAI.apk",
-                    Path("/storage/emulated/0/Download/PhotoOrganizerAI.apk"),
-                ]
+                manifest_apk_name = ""
+                manifest_ver = config.APP_VERSION_NAME
+                for mf_c in (config.BASE_DIR / "update.json", config.RESOURCE_DIR / "update.json"):
+                    if mf_c.is_file():
+                        try:
+                            mf_doc = json.loads(mf_c.read_text(encoding="utf-8"))
+                            manifest_apk_name = str(mf_doc.get("apkFileName") or "").strip()
+                            if mf_doc.get("versionName"):
+                                manifest_ver = str(mf_doc["versionName"]).lstrip("vV").strip()
+                            break
+                        except Exception:
+                            pass
+                dist_dir = config.BASE_DIR / "android-app" / "dist"
+                dl_dir = Path("/storage/emulated/0/Download")
+                apk_candidates: list[Path] = []
+                if manifest_apk_name:
+                    apk_candidates.extend([dist_dir / manifest_apk_name, dl_dir / manifest_apk_name])
+                for scan_dir in (dist_dir, dl_dir):
+                    if scan_dir.is_dir():
+                        versioned = sorted(
+                            scan_dir.glob("PhotoOrganizerAI-v*.apk"),
+                            key=lambda p: p.stat().st_mtime,
+                            reverse=True,
+                        )
+                        apk_candidates.extend(versioned)
+                apk_candidates.extend([
+                    dist_dir / "PhotoOrganizerAI.apk",
+                    dl_dir / "PhotoOrganizerAI.apk",
+                ])
                 apk_file = next((c for c in apk_candidates if c.is_file()), None)
                 if apk_file is None:
                     self._send_json({"error": "APK not built yet"}, status=HTTPStatus.NOT_FOUND)
                     return
+                if apk_file.name.startswith("PhotoOrganizerAI-v") and apk_file.name.endswith(".apk"):
+                    download_name = apk_file.name
+                elif manifest_apk_name and manifest_apk_name.endswith(".apk"):
+                    download_name = manifest_apk_name
+                else:
+                    clean_ver = re.sub(r"[^0-9A-Za-z._-]", "", manifest_ver or config.APP_VERSION_NAME)
+                    download_name = f"PhotoOrganizerAI-v{clean_ver}.apk" if clean_ver else "PhotoOrganizerAI.apk"
                 data = apk_file.read_bytes()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/vnd.android.package-archive")
-                self.send_header("Content-Disposition", 'attachment; filename="PhotoOrganizerAI.apk"')
+                self.send_header("Content-Disposition", f'attachment; filename="{download_name}"')
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
@@ -6060,6 +6111,7 @@ def make_handler(state: MobileAppState):
                     self._send_json({
                         "versionCode": config.APP_VERSION_CODE,
                         "versionName": config.APP_VERSION_NAME,
+                        "apkFileName": f"PhotoOrganizerAI-v{config.APP_VERSION_NAME}.apk",
                         "downloadUrl": config.UPDATE_REPO_URL,
                         "requires_reinstall": True,
                         "min_compatible_version_code": config.MIN_COMPATIBLE_VERSION_CODE,

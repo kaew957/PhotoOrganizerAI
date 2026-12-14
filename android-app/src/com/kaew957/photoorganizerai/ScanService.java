@@ -536,10 +536,11 @@ public class ScanService extends Service {
                 sendJson(out, 404, new JSONObject().put("error", "apk not found"));
                 return;
             }
+            String verApkName = UpdateManager.buildVersionedApkName(updateManager.getCurrentVersionName());
             String headers =
                 "HTTP/1.1 200 OK\r\n" +
                 "Content-Type: application/vnd.android.package-archive\r\n" +
-                "Content-Disposition: attachment; filename=\"PhotoOrganizerAI.apk\"\r\n" +
+                "Content-Disposition: attachment; filename=\"" + verApkName + "\"\r\n" +
                 "Content-Length: " + apk.length() + "\r\n" +
                 "Connection: close\r\n\r\n";
             out.write(headers.getBytes(StandardCharsets.US_ASCII));
@@ -581,8 +582,10 @@ public class ScanService extends Service {
         }
         if ("/api/update-manifest".equals(path)) {
             JSONObject m = new JSONObject();
+            String curVer = updateManager.getCurrentVersionName();
             m.put("versionCode", updateManager.getCurrentVersionCode());
-            m.put("versionName", updateManager.getCurrentVersionName());
+            m.put("versionName", curVer);
+            m.put("apkFileName", UpdateManager.buildVersionedApkName(curVer));
             m.put("downloadUrl", "/api/download-apk");
             m.put("requires_reinstall", true);
             m.put("min_compatible_version_code", UpdateManager.MIN_COMPATIBLE_VERSION_CODE);

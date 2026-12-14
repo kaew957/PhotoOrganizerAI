@@ -53,6 +53,13 @@ public class UpdateManager {
         + "Please download the APK first, uninstall the previous version once, then open the downloaded APK "
         + "to install (future updates will install seamlessly in-place).";
 
+    public static String buildVersionedApkName(String versionName) {
+        String clean = (versionName != null)
+            ? versionName.trim().replaceFirst("^[vV]", "").replaceAll("[^0-9A-Za-z._-]", "")
+            : "";
+        return clean.isEmpty() ? "PhotoOrganizerAI-update.apk" : ("PhotoOrganizerAI-v" + clean + ".apk");
+    }
+
     public static boolean isReinstallRequired(int currentCode, int remoteCode, boolean requiresReinstall, int minCompatibleCode) {
         if (minCompatibleCode > 0) {
             return currentCode > 0 && currentCode < minCompatibleCode;
@@ -256,6 +263,9 @@ public class UpdateManager {
             JSONObject info = new JSONObject();
             info.put("version_code", remoteCode);
             info.put("version_name", remoteName);
+            String apkFileName = doc.optString("apkFileName", doc.optString("apk_filename", "")).trim();
+            if (apkFileName.isEmpty()) apkFileName = buildVersionedApkName(remoteName);
+            info.put("apk_filename", apkFileName);
             info.put("download_url", downloadUrl);
             info.put("sha256", sha256);
             info.put("notes", notes);
@@ -404,8 +414,11 @@ public class UpdateManager {
 
             downloadPct = 100;
             if (needsReinstall) {
-                // Copy APK into public Download/ folder so it survives uninstalling the legacy-signed app
-                String savedPath = copyToPublicDownloads(outFile, "PhotoOrganizerAI-update.apk");
+                // Copy APK into public Download/ folder with versioned filename so it survives uninstalling the legacy-signed app
+                String verFileName = (latestRemote != null && !latestRemote.optString("apk_filename", "").trim().isEmpty())
+                    ? latestRemote.optString("apk_filename", "").trim()
+                    : buildVersionedApkName(latestRemote != null ? latestRemote.optString("version_name", "") : "");
+                String savedPath = copyToPublicDownloads(outFile, verFileName);
                 String notice = (latestRemote != null && !latestRemote.optString("reinstall_notice", "").trim().isEmpty())
                     ? latestRemote.optString("reinstall_notice", "")
                     : DEFAULT_REINSTALL_NOTICE;
@@ -415,6 +428,7 @@ public class UpdateManager {
                 resp.put("ok", true);
                 resp.put("requires_reinstall", true);
                 resp.put("needs_reinstall", true);
+                resp.put("apk_filename", verFileName);
                 resp.put("saved_path", savedPath);
                 resp.put("reinstall_notice", notice);
                 resp.put("sha256", actualSha);

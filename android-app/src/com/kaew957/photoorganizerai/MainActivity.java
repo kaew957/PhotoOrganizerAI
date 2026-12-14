@@ -146,9 +146,10 @@ public class MainActivity extends Activity {
                 public void run() {
                     if (isFinishing()) return;
                     String verLabel = (versionName != null && !versionName.trim().isEmpty()) ? ("v" + versionName.trim()) : "เวอร์ชันใหม่";
+                    String defaultApkName = UpdateManager.buildVersionedApkName(versionName);
                     String apkLocation = (savedPath != null && !savedPath.trim().isEmpty())
                         ? savedPath.trim()
-                        : "/storage/emulated/0/Download/PhotoOrganizerAI-update.apk";
+                        : ("/storage/emulated/0/Download/" + defaultApkName);
                     String extraNotice = (notice != null && !notice.trim().isEmpty())
                         ? ("\n\n" + notice.trim())
                         : "";

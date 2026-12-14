@@ -36,7 +36,7 @@ Both Android/Linux/Termux and Windows build scripts sign the APK using the same 
   .\android-app\build.ps1
   ```
 
-The signed APK is output to `android-app/dist/PhotoOrganizerAI.apk` (and copied to `/storage/emulated/0/Download/PhotoOrganizerAI.apk` on Android), and verified automatically with `apksigner verify`.
+The signed APK is output with its version in the filename at `android-app/dist/PhotoOrganizerAI-v<versionName>.apk` (and copied to `/storage/emulated/0/Download/PhotoOrganizerAI-v<versionName>.apk` on Android), and verified automatically with `apksigner verify`.
 
 ---
 

@@ -259,17 +259,20 @@ if ($LASTEXITCODE -ne 0) { throw "Failed to compute versionCode/versionName" }
 $Parts = $VersionInfo -split '\|'
 $VersionCode = $Parts[0]
 $VersionName = $Parts[1]
-Write-Host "Resolved versionCode=$VersionCode (git commits=$GitCommitCount), versionName=$VersionName" -ForegroundColor Green
+$ApkFileName = "PhotoOrganizerAI-v$VersionName.apk"
+Write-Host "Resolved versionCode=$VersionCode (git commits=$GitCommitCount), versionName=$VersionName, apk=$ApkFileName" -ForegroundColor Green
 
 Write-Host "=== 1. Sync latest mobile HTML into assets/index.html ===" -ForegroundColor Cyan
 $SyncHtmlScript = @'
 import sys, pathlib
 sys.path.insert(0, sys.argv[1])
 import web_app
-pathlib.Path(sys.argv[2]).write_text(web_app.MOBILE_HTML, encoding="utf-8")
-print("Wrote assets/index.html:", len(web_app.MOBILE_HTML), "chars")
+import config
+html = web_app.MOBILE_HTML.replace(f"v{config.APP_VERSION_NAME}", f"v{sys.argv[3]}")
+pathlib.Path(sys.argv[2]).write_text(html, encoding="utf-8")
+print("Wrote assets/index.html:", len(html), "chars (baked v" + sys.argv[3] + ")")
 '@
-Invoke-Native -FilePath $PythonExe -Arguments @("-c", $SyncHtmlScript, $ProjectRoot, (Join-Path $AssetsDir "index.html")) -StepName "Sync assets/index.html"
+Invoke-Native -FilePath $PythonExe -Arguments @("-c", $SyncHtmlScript, $ProjectRoot, (Join-Path $AssetsDir "index.html"), $VersionName) -StepName "Sync assets/index.html"
 
 Write-Host "=== 2. Compile Android resources with aapt2 ===" -ForegroundColor Cyan
 $ResZip = Join-Path $BuildDir "compiled_res\res.zip"
@@ -352,7 +355,8 @@ if (-not (Test-Path $KeystorePath)) {
     Write-Host "Using existing shared keystore: $KeystorePath (not regenerating)" -ForegroundColor Green
 }
 
-$OutApk = Join-Path $DistDir "PhotoOrganizerAI.apk"
+$OutApk = Join-Path $DistDir $ApkFileName
+$CompatApk = Join-Path $DistDir "PhotoOrganizerAI.apk"
 Invoke-Native -FilePath $ApksignerBat -Arguments @(
     "sign",
     "--ks", $KeystorePath,
@@ -369,6 +373,7 @@ Invoke-Native -FilePath $ApksignerBat -Arguments @(
 
 Write-Host "=== 7. Verify signed APK ===" -ForegroundColor Cyan
 Invoke-Native -FilePath $ApksignerBat -Arguments @("verify", "--verbose", "--print-certs", $OutApk) -StepName "apksigner verify"
+Copy-Item -Force $OutApk $CompatApk
 
 Write-Host "=== 8. Generate update.json manifest with SHA-256 ===" -ForegroundColor Cyan
 $UpdateJsonScript = @'
@@ -378,6 +383,7 @@ from pathlib import Path
 manifest_xml = Path(sys.argv[1]).read_text(encoding="utf-8")
 apk_path = Path(sys.argv[2])
 out_json = Path(sys.argv[3])
+apk_filename = sys.argv[4]
 
 vcode = int(re.search(r'versionCode="(\d+)"', manifest_xml).group(1))
 vname = re.search(r'versionName="([^"]+)"', manifest_xml).group(1)
@@ -412,6 +418,7 @@ if out_json.exists():
 doc = {
     "versionCode": vcode,
     "versionName": vname,
+    "apkFileName": apk_filename,
     "downloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases",
     "apkDownloadUrl": "/api/download-apk",
     "sha256": sha,
@@ -423,9 +430,9 @@ doc = {
     "notes": prev_notes or f"PhotoOrganizerAI v{vname} (Universal Android 6.0-15+, Windows 32/64-bit, Full 8-Language UI & Auto-Updater)",
 }
 out_json.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-print("Wrote update.json:", doc["versionName"], "code=", doc["versionCode"], "sha256=", sha[:16] + "...")
+print("Wrote update.json:", doc["versionName"], "code=", doc["versionCode"], "apk=", apk_filename, "sha256=", sha[:16] + "...")
 '@
-Invoke-Native -FilePath $PythonExe -Arguments @("-c", $UpdateJsonScript, $ManifestPath, $OutApk, (Join-Path $ProjectRoot "update.json")) -StepName "Generate update.json"
+Invoke-Native -FilePath $PythonExe -Arguments @("-c", $UpdateJsonScript, $ManifestPath, $OutApk, (Join-Path $ProjectRoot "update.json"), $ApkFileName) -StepName "Generate update.json"
 
 Write-Host "Build completed successfully!" -ForegroundColor Green
-Get-Item $OutApk, (Join-Path $ProjectRoot "update.json"), $KeystorePath | Format-Table Name, Length, LastWriteTime
+Get-Item $OutApk, $CompatApk, (Join-Path $ProjectRoot "update.json"), $KeystorePath | Format-Table Name, Length, LastWriteTime

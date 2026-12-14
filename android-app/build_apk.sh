@@ -54,7 +54,7 @@ else
   BUILD_DIR="${TMPDIR:-/tmp}/photoai-apk-build"
 fi
 DIST_DIR="$SCRIPT_DIR/dist"
-DOWNLOAD_APK="/storage/emulated/0/Download/PhotoOrganizerAI.apk"
+DOWNLOAD_DIR="/storage/emulated/0/Download"
 
 rm -rf "$BUILD_DIR"
 mkdir -p "$BUILD_DIR/compiled_res" "$BUILD_DIR/gen" "$BUILD_DIR/classes" "$BUILD_DIR/dex" "$SCRIPT_DIR/assets" "$DIST_DIR" "$KEYSTORE_DIR"
@@ -129,15 +129,21 @@ EOF
 
 VERSION_CODE="${VERSION_INFO%%|*}"
 VERSION_NAME="${VERSION_INFO#*|}"
-echo "Resolved versionCode=$VERSION_CODE (git commits=$GIT_COMMIT_COUNT), versionName=$VERSION_NAME"
+APK_FILENAME="PhotoOrganizerAI-v${VERSION_NAME}.apk"
+VERSIONED_DIST_APK="$DIST_DIR/$APK_FILENAME"
+COMPAT_DIST_APK="$DIST_DIR/PhotoOrganizerAI.apk"
+DOWNLOAD_APK="$DOWNLOAD_DIR/$APK_FILENAME"
+echo "Resolved versionCode=$VERSION_CODE (git commits=$GIT_COMMIT_COUNT), versionName=$VERSION_NAME, apk=$APK_FILENAME"
 
 echo "=== 1. Sync latest mobile HTML into assets/index.html ==="
-python3 - "$PROJECT_ROOT" "$SCRIPT_DIR/assets/index.html" << 'EOF'
+python3 - "$PROJECT_ROOT" "$SCRIPT_DIR/assets/index.html" "$VERSION_NAME" << 'EOF'
 import sys, pathlib
 sys.path.insert(0, sys.argv[1])
 import web_app
-pathlib.Path(sys.argv[2]).write_text(web_app.MOBILE_HTML, encoding="utf-8")
-print("Wrote assets/index.html:", len(web_app.MOBILE_HTML), "chars")
+import config
+html = web_app.MOBILE_HTML.replace(f"v{config.APP_VERSION_NAME}", f"v{sys.argv[3]}")
+pathlib.Path(sys.argv[2]).write_text(html, encoding="utf-8")
+print("Wrote assets/index.html:", len(html), "chars (baked v" + sys.argv[3] + ")")
 EOF
 
 echo "=== 2. Compile Android resources with aapt2 ==="
@@ -217,25 +223,28 @@ apksigner sign \
   --v1-signing-enabled true \
   --v2-signing-enabled true \
   --v3-signing-enabled true \
-  --out "$DIST_DIR/PhotoOrganizerAI.apk" \
+  --out "$VERSIONED_DIST_APK" \
   "$BUILD_DIR/aligned.apk"
 
 echo "=== 7. Verify signed APK ==="
-apksigner verify --verbose --print-certs "$DIST_DIR/PhotoOrganizerAI.apk"
+apksigner verify --verbose --print-certs "$VERSIONED_DIST_APK"
 
-if [ -d "$(dirname "$DOWNLOAD_APK")" ] && [ -w "$(dirname "$DOWNLOAD_APK")" ]; then
-  cp "$DIST_DIR/PhotoOrganizerAI.apk" "$DOWNLOAD_APK"
-  echo "Copied APK to $DOWNLOAD_APK"
+# Keep compatibility copy in dist/ and copy versioned APK to Android Download/
+cp "$VERSIONED_DIST_APK" "$COMPAT_DIST_APK"
+if [ -d "$DOWNLOAD_DIR" ] && [ -w "$DOWNLOAD_DIR" ]; then
+  cp "$VERSIONED_DIST_APK" "$DOWNLOAD_APK"
+  echo "Copied versioned APK to $DOWNLOAD_APK"
 fi
 
 echo "=== 8. Generate update.json manifest with SHA-256 ==="
-python3 - "$MANIFEST_PATH" "$DIST_DIR/PhotoOrganizerAI.apk" "$PROJECT_ROOT/update.json" << 'EOF'
+python3 - "$MANIFEST_PATH" "$VERSIONED_DIST_APK" "$PROJECT_ROOT/update.json" "$APK_FILENAME" << 'EOF'
 import hashlib, json, re, sys, datetime
 from pathlib import Path
 
 manifest_xml = Path(sys.argv[1]).read_text(encoding="utf-8")
 apk_path = Path(sys.argv[2])
 out_json = Path(sys.argv[3])
+apk_filename = sys.argv[4]
 
 vcode = int(re.search(r'versionCode="(\d+)"', manifest_xml).group(1))
 vname = re.search(r'versionName="([^"]+)"', manifest_xml).group(1)
@@ -270,6 +279,7 @@ if out_json.exists():
 doc = {
     "versionCode": vcode,
     "versionName": vname,
+    "apkFileName": apk_filename,
     "downloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases",
     "apkDownloadUrl": "/api/download-apk",
     "sha256": sha,
@@ -281,10 +291,10 @@ doc = {
     "notes": prev_notes or f"PhotoOrganizerAI v{vname} (Universal Android 6.0-15+, Windows 32/64-bit, Full 8-Language UI & Auto-Updater)",
 }
 out_json.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-print("Wrote update.json:", doc["versionName"], "code=", doc["versionCode"], "sha256=", sha[:16] + "...")
+print("Wrote update.json:", doc["versionName"], "code=", doc["versionCode"], "apk=", apk_filename, "sha256=", sha[:16] + "...")
 EOF
 
-ls -lh "$DIST_DIR/PhotoOrganizerAI.apk" "$PROJECT_ROOT/update.json" "$KEYSTORE"
+ls -lh "$VERSIONED_DIST_APK" "$COMPAT_DIST_APK" "$PROJECT_ROOT/update.json" "$KEYSTORE"
 if [ -f "$DOWNLOAD_APK" ]; then
   ls -lh "$DOWNLOAD_APK"
 fi
