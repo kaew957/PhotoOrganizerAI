@@ -17,10 +17,14 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.Inet4Address;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.URI;
 import java.net.URL;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -38,6 +42,9 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -108,8 +115,451 @@ public class CloudManager {
         String stderr;
     }
 
+    /**
+     * Lightweight local HTTP/HTTPS CONNECT proxy bound to 127.0.0.1:<ephemeral-port>.
+     * Routes Go-based librclone.so outbound traffic through Android's Java network stack
+     * (InetAddress.getAllByName / java.net.Socket), bypassing Go's pure-Go /etc/resolv.conf
+     * DNS lookup failure on Android API 29+.
+     */
+    static final class LocalProxyServer {
+        private static final int CONNECT_TIMEOUT_MS = 15000;
+        private static final int HEADER_SO_TIMEOUT_MS = 30000;
+        private static final int MAX_HEADER_BYTES = 65536;
+
+        private final Object stateLock = new Object();
+        private ServerSocket serverSocket;
+        private int port = -1;
+        private volatile boolean running = false;
+        private Thread acceptThread;
+        private ExecutorService workers;
+
+        public int start() throws IOException {
+            synchronized (stateLock) {
+                if (running && serverSocket != null && !serverSocket.isClosed() && port > 0) {
+                    return port;
+                }
+                stopInternal();
+                ServerSocket ss = new ServerSocket();
+                ss.setReuseAddress(true);
+                ss.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 64);
+                this.serverSocket = ss;
+                this.port = ss.getLocalPort();
+                this.running = true;
+                this.workers = Executors.newCachedThreadPool(new ThreadFactory() {
+                    private int seq = 1;
+                    @Override
+                    public synchronized Thread newThread(Runnable r) {
+                        Thread t = new Thread(r, "RcloneProxyWorker-" + (seq++));
+                        t.setDaemon(true);
+                        return t;
+                    }
+                });
+                final ServerSocket bound = ss;
+                Thread t = new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        acceptLoop(bound);
+                    }
+                }, "RcloneLocalProxy-" + this.port);
+                t.setDaemon(true);
+                this.acceptThread = t;
+                t.start();
+                return this.port;
+            }
+        }
+
+        public int getPort() {
+            synchronized (stateLock) {
+                return (running && serverSocket != null && !serverSocket.isClosed()) ? port : -1;
+            }
+        }
+
+        public void stop() {
+            synchronized (stateLock) {
+                stopInternal();
+            }
+        }
+
+        private void stopInternal() {
+            running = false;
+            port = -1;
+            if (serverSocket != null) {
+                try { serverSocket.close(); } catch (IOException ignored) {}
+                serverSocket = null;
+            }
+            if (workers != null) {
+                try { workers.shutdownNow(); } catch (Exception ignored) {}
+                workers = null;
+            }
+            acceptThread = null;
+        }
+
+        private void acceptLoop(ServerSocket ss) {
+            while (running && !ss.isClosed()) {
+                try {
+                    final Socket client = ss.accept();
+                    ExecutorService pool = workers;
+                    if (pool != null && !pool.isShutdown()) {
+                        pool.execute(new Runnable() {
+                            @Override
+                            public void run() {
+                                handleClient(client);
+                            }
+                        });
+                    } else {
+                        closeQuietly(client);
+                    }
+                } catch (IOException e) {
+                    if (!running || ss.isClosed()) break;
+                }
+            }
+        }
+
+        private void handleClient(Socket client) {
+            Socket remote = null;
+            try {
+                client.setTcpNoDelay(true);
+                client.setSoTimeout(HEADER_SO_TIMEOUT_MS);
+                BufferedInputStream clientIn = new BufferedInputStream(client.getInputStream(), 16384);
+                OutputStream clientOut = client.getOutputStream();
+
+                byte[] headerBytes = readHeaderBlock(clientIn);
+                if (headerBytes == null || headerBytes.length == 0) {
+                    return;
+                }
+                String headerText = new String(headerBytes, StandardCharsets.ISO_8859_1);
+                String[] lines = headerText.split("\\r?\\n");
+                if (lines.length == 0 || lines[0].trim().isEmpty()) {
+                    sendError(clientOut, 400, "Bad Request");
+                    return;
+                }
+
+                String[] reqParts = lines[0].trim().split("\\s+");
+                if (reqParts.length < 2) {
+                    sendError(clientOut, 400, "Bad Request");
+                    return;
+                }
+                String method = reqParts[0].trim();
+                String target = reqParts[1].trim();
+                String httpVersion = (reqParts.length >= 3 && reqParts[2].startsWith("HTTP/")) ? reqParts[2].trim() : "HTTP/1.1";
+
+                if ("CONNECT".equalsIgnoreCase(method)) {
+                    HostPort hp = parseHostPort(target, 443);
+                    if (hp == null) {
+                        sendError(clientOut, 400, "Bad Request");
+                        return;
+                    }
+                    try {
+                        remote = connectViaAndroidDns(hp.host, hp.port);
+                    } catch (IOException e) {
+                        sendError(clientOut, 502, "Bad Gateway");
+                        return;
+                    }
+                    clientOut.write("HTTP/1.1 200 Connection Established\r\n\r\n".getBytes(StandardCharsets.ISO_8859_1));
+                    clientOut.flush();
+                    client.setSoTimeout(0);
+                    remote.setSoTimeout(0);
+                    relayBidirectional(client, clientIn, clientOut, remote);
+                } else {
+                    String hostHeader = "";
+                    for (int i = 1; i < lines.length; i++) {
+                        int colon = lines[i].indexOf(':');
+                        if (colon > 0 && "host".equalsIgnoreCase(lines[i].substring(0, colon).trim())) {
+                            hostHeader = lines[i].substring(colon + 1).trim();
+                            break;
+                        }
+                    }
+
+                    HostPort hp = null;
+                    String forwardPath = target;
+                    if (target.startsWith("http://") || target.startsWith("https://")) {
+                        try {
+                            URI uri = URI.create(target);
+                            String h = uri.getHost();
+                            int p = uri.getPort();
+                            int defPort = target.startsWith("https://") ? 443 : 80;
+                            if (h != null && !h.isEmpty()) {
+                                hp = new HostPort(h, p > 0 ? p : defPort);
+                            } else if (uri.getRawAuthority() != null) {
+                                hp = parseHostPort(uri.getRawAuthority(), defPort);
+                            }
+                            String rawPath = uri.getRawPath();
+                            if (rawPath == null || rawPath.isEmpty()) rawPath = "/";
+                            String rawQuery = uri.getRawQuery();
+                            forwardPath = (rawQuery != null && !rawQuery.isEmpty()) ? (rawPath + "?" + rawQuery) : rawPath;
+                        } catch (Exception ignored) {}
+                    }
+                    if (hp == null && !hostHeader.isEmpty()) {
+                        hp = parseHostPort(hostHeader, 80);
+                    }
+                    if (hp == null) {
+                        sendError(clientOut, 400, "Bad Request");
+                        return;
+                    }
+                    if (!forwardPath.startsWith("/")) {
+                        forwardPath = "/" + forwardPath;
+                    }
+
+                    try {
+                        remote = connectViaAndroidDns(hp.host, hp.port);
+                    } catch (IOException e) {
+                        sendError(clientOut, 502, "Bad Gateway");
+                        return;
+                    }
+
+                    StringBuilder reqOut = new StringBuilder();
+                    reqOut.append(method).append(' ').append(forwardPath).append(' ').append(httpVersion).append("\r\n");
+                    boolean hasHost = false;
+                    for (int i = 1; i < lines.length; i++) {
+                        String line = lines[i];
+                        if (line.isEmpty()) continue;
+                        int colon = line.indexOf(':');
+                        if (colon <= 0) continue;
+                        String k = line.substring(0, colon).trim();
+                        if ("proxy-connection".equalsIgnoreCase(k)
+                                || "proxy-authorization".equalsIgnoreCase(k)
+                                || "connection".equalsIgnoreCase(k)
+                                || "keep-alive".equalsIgnoreCase(k)) {
+                            continue;
+                        }
+                        if ("host".equalsIgnoreCase(k)) hasHost = true;
+                        reqOut.append(line).append("\r\n");
+                    }
+                    if (!hasHost) {
+                        String hostFmt = hp.host.contains(":") ? ("[" + hp.host + "]") : hp.host;
+                        reqOut.append("Host: ").append(hostFmt);
+                        if (hp.port != 80) reqOut.append(':').append(hp.port);
+                        reqOut.append("\r\n");
+                    }
+                    reqOut.append("Connection: close\r\n\r\n");
+
+                    client.setSoTimeout(0);
+                    remote.setSoTimeout(0);
+                    OutputStream remoteOut = remote.getOutputStream();
+                    remoteOut.write(reqOut.toString().getBytes(StandardCharsets.ISO_8859_1));
+                    remoteOut.flush();
+
+                    relayHttpForward(client, clientIn, clientOut, remote);
+                }
+            } catch (Exception ignored) {
+            } finally {
+                closeQuietly(remote);
+                closeQuietly(client);
+            }
+        }
+
+        private void relayBidirectional(final Socket client, final InputStream clientIn, final OutputStream clientOut, final Socket remote) {
+            final InputStream remoteIn;
+            final OutputStream remoteOut;
+            try {
+                remoteIn = remote.getInputStream();
+                remoteOut = remote.getOutputStream();
+            } catch (IOException e) {
+                return;
+            }
+            final CountDownLatch done = new CountDownLatch(1);
+            Runnable c2r = new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        copyStream(clientIn, remoteOut);
+                        try { remote.shutdownOutput(); } catch (IOException ignored) {}
+                    } catch (IOException ignored) {
+                        closeQuietly(remote);
+                    } finally {
+                        done.countDown();
+                    }
+                }
+            };
+            ExecutorService pool = workers;
+            if (pool != null && !pool.isShutdown()) {
+                pool.execute(c2r);
+            } else {
+                Thread t = new Thread(c2r, "RcloneProxyPump");
+                t.setDaemon(true);
+                t.start();
+            }
+            try {
+                copyStream(remoteIn, clientOut);
+                try { client.shutdownOutput(); } catch (IOException ignored) {}
+            } catch (IOException ignored) {
+                closeQuietly(client);
+            }
+            try {
+                done.await(5L, TimeUnit.SECONDS);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+        }
+
+        private void relayHttpForward(final Socket client, final InputStream clientIn, final OutputStream clientOut, final Socket remote) {
+            final InputStream remoteIn;
+            final OutputStream remoteOut;
+            try {
+                remoteIn = remote.getInputStream();
+                remoteOut = remote.getOutputStream();
+            } catch (IOException e) {
+                return;
+            }
+            Runnable c2r = new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        copyStream(clientIn, remoteOut);
+                    } catch (IOException ignored) {}
+                }
+            };
+            ExecutorService pool = workers;
+            if (pool != null && !pool.isShutdown()) {
+                pool.execute(c2r);
+            } else {
+                Thread t = new Thread(c2r, "RcloneProxyHttpBody");
+                t.setDaemon(true);
+                t.start();
+            }
+            try {
+                copyStream(remoteIn, clientOut);
+            } catch (IOException ignored) {
+            } finally {
+                closeQuietly(remote);
+                closeQuietly(client);
+            }
+        }
+
+        private static byte[] readHeaderBlock(InputStream in) throws IOException {
+            ByteArrayOutputStream baos = new ByteArrayOutputStream(512);
+            int state = 0; // matches \r\n\r\n
+            int lfCount = 0; // fallback for bare \n\n
+            int b;
+            while ((b = in.read()) != -1) {
+                baos.write(b);
+                if (baos.size() > MAX_HEADER_BYTES) {
+                    throw new IOException("HTTP proxy header too large");
+                }
+                if (state == 0 && b == '\r') state = 1;
+                else if (state == 1 && b == '\n') state = 2;
+                else if (state == 2 && b == '\r') state = 3;
+                else if (state == 3 && b == '\n') return baos.toByteArray();
+                else state = (b == '\r') ? 1 : 0;
+
+                if (b == '\n') {
+                    lfCount++;
+                    if (lfCount >= 2 && state == 0) {
+                        return baos.toByteArray();
+                    }
+                } else if (b != '\r') {
+                    lfCount = 0;
+                }
+            }
+            return baos.size() > 0 ? baos.toByteArray() : null;
+        }
+
+        private static void copyStream(InputStream in, OutputStream out) throws IOException {
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                out.write(buf, 0, n);
+                out.flush();
+            }
+        }
+
+        private static void sendError(OutputStream out, int code, String reason) {
+            try {
+                String msg = "HTTP/1.1 " + code + " " + reason + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                out.write(msg.getBytes(StandardCharsets.ISO_8859_1));
+                out.flush();
+            } catch (IOException ignored) {}
+        }
+
+        private static Socket connectViaAndroidDns(String host, int port) throws IOException {
+            InetAddress[] addrs;
+            try {
+                addrs = InetAddress.getAllByName(host);
+            } catch (Exception e) {
+                addrs = new InetAddress[]{ InetAddress.getByName(host) };
+            }
+            if (addrs == null || addrs.length == 0) {
+                throw new IOException("DNS lookup failed for " + host);
+            }
+            List<InetAddress> ordered = new ArrayList<>(addrs.length);
+            for (InetAddress a : addrs) {
+                if (a instanceof Inet4Address) ordered.add(a);
+            }
+            for (InetAddress a : addrs) {
+                if (!(a instanceof Inet4Address)) ordered.add(a);
+            }
+            IOException lastErr = null;
+            int timeoutMs = ordered.size() > 1 ? 8000 : CONNECT_TIMEOUT_MS;
+            for (InetAddress addr : ordered) {
+                Socket s = new Socket();
+                try {
+                    s.setTcpNoDelay(true);
+                    s.connect(new InetSocketAddress(addr, port), timeoutMs);
+                    return s;
+                } catch (IOException ioe) {
+                    closeQuietly(s);
+                    lastErr = ioe;
+                }
+            }
+            throw (lastErr != null) ? lastErr : new IOException("Unable to connect to " + host + ":" + port);
+        }
+
+        private static class HostPort {
+            final String host;
+            final int port;
+            HostPort(String host, int port) {
+                this.host = host;
+                this.port = port;
+            }
+        }
+
+        private static HostPort parseHostPort(String authority, int defaultPort) {
+            if (authority == null) return null;
+            String s = authority.trim();
+            if (s.isEmpty()) return null;
+            int at = s.lastIndexOf('@');
+            if (at >= 0) s = s.substring(at + 1);
+            String host;
+            int port = defaultPort;
+            if (s.startsWith("[")) {
+                int end = s.indexOf(']');
+                if (end <= 1) return null;
+                host = s.substring(1, end);
+                if (end + 1 < s.length() && s.charAt(end + 1) == ':') {
+                    try {
+                        port = Integer.parseInt(s.substring(end + 2));
+                    } catch (NumberFormatException e) {
+                        return null;
+                    }
+                }
+            } else {
+                int colon = s.lastIndexOf(':');
+                if (colon > 0 && s.indexOf(':') == colon) {
+                    host = s.substring(0, colon);
+                    try {
+                        port = Integer.parseInt(s.substring(colon + 1));
+                    } catch (NumberFormatException e) {
+                        return null;
+                    }
+                } else {
+                    host = s;
+                }
+            }
+            if (host.isEmpty() || port <= 0 || port > 65535) return null;
+            return new HostPort(host, port);
+        }
+
+        private static void closeQuietly(Socket s) {
+            if (s != null) {
+                try { s.close(); } catch (IOException ignored) {}
+            }
+        }
+    }
+
     private final Context appContext;
     private final Object lock = new Object();
+    private final Object configLock = new Object();
+    private final LocalProxyServer localProxy = new LocalProxyServer();
     private final Map<String, WebDavServerEntry> activeServers = new LinkedHashMap<>();
     private final Map<String, JSONObject> originCache = new HashMap<>();
 
@@ -254,6 +704,18 @@ public class CloudManager {
         return null;
     }
 
+    private int ensureLocalProxyStarted() {
+        try {
+            return localProxy.start();
+        } catch (IOException ignored) {
+            return localProxy.getPort();
+        }
+    }
+
+    public int getLocalProxyPort() {
+        return localProxy.getPort();
+    }
+
     private ProcessBuilder buildRcloneProcess(File rcloneBin, List<String> args) {
         List<String> cmd = new ArrayList<>();
         cmd.add(rcloneBin.getAbsolutePath());
@@ -272,6 +734,38 @@ public class CloudManager {
         env.put("XDG_CONFIG_HOME", xdgCfg.getAbsolutePath());
         env.put("XDG_CACHE_HOME", xdgCache.getAbsolutePath());
         env.put("TMPDIR", appContext.getCacheDir().getAbsolutePath());
+
+        // Route all rclone outbound HTTP/HTTPS connections through our local Java CONNECT proxy
+        // so DNS resolution uses Android's Java network stack (fixes Go /etc/resolv.conf failure on API 29+).
+        int proxyPort = ensureLocalProxyStarted();
+        if (proxyPort > 0) {
+            String proxyUrl = "http://127.0.0.1:" + proxyPort;
+            env.put("HTTP_PROXY", proxyUrl);
+            env.put("HTTPS_PROXY", proxyUrl);
+            env.put("http_proxy", proxyUrl);
+            env.put("https_proxy", proxyUrl);
+            env.put("NO_PROXY", "127.0.0.1,localhost");
+            env.put("no_proxy", "127.0.0.1,localhost");
+        }
+
+        // Ensure Go's crypto/x509 can locate Android system CA certificates (including Android 14+ Conscrypt APEX).
+        if (!env.containsKey("SSL_CERT_DIR") || env.get("SSL_CERT_DIR") == null || env.get("SSL_CERT_DIR").trim().isEmpty()) {
+            StringBuilder certDirs = new StringBuilder();
+            String[] candidates = new String[]{
+                "/apex/com.android.conscrypt/cacerts",
+                "/system/etc/security/cacerts"
+            };
+            for (String dir : candidates) {
+                File f = new File(dir);
+                if (f.isDirectory() && f.canRead()) {
+                    if (certDirs.length() > 0) certDirs.append(File.pathSeparator);
+                    certDirs.append(dir);
+                }
+            }
+            if (certDirs.length() > 0) {
+                env.put("SSL_CERT_DIR", certDirs.toString());
+            }
+        }
 
         String binDirPath = getRcloneBinDir().getAbsolutePath();
         String curPath = env.get("PATH");
@@ -447,6 +941,208 @@ public class CloudManager {
         return o;
     }
 
+    private Map<String, Map<String, String>> parseRcloneConfigSections() {
+        Map<String, Map<String, String>> sections = new LinkedHashMap<>();
+        synchronized (configLock) {
+            File cfgFile = getRcloneConfigFile();
+            if (!cfgFile.isFile()) return sections;
+            try {
+                String content = readFileUtf8(cfgFile);
+                String[] lines = content.split("\\r?\\n");
+                String curSection = null;
+                Map<String, String> curProps = null;
+                for (String rawLine : lines) {
+                    String trimmed = rawLine == null ? "" : rawLine.trim();
+                    if (trimmed.isEmpty() || trimmed.startsWith("#") || trimmed.startsWith(";")) {
+                        continue;
+                    }
+                    if (trimmed.startsWith("[") && trimmed.endsWith("]") && trimmed.length() > 2) {
+                        curSection = trimmed.substring(1, trimmed.length() - 1).trim();
+                        if (!curSection.isEmpty()) {
+                            curProps = sections.get(curSection);
+                            if (curProps == null) {
+                                curProps = new LinkedHashMap<>();
+                                sections.put(curSection, curProps);
+                            }
+                        } else {
+                            curSection = null;
+                            curProps = null;
+                        }
+                        continue;
+                    }
+                    if (curProps != null) {
+                        int eq = trimmed.indexOf('=');
+                        if (eq > 0) {
+                            String k = trimmed.substring(0, eq).trim().toLowerCase(Locale.US);
+                            String v = trimmed.substring(eq + 1).trim();
+                            if (!k.isEmpty()) {
+                                curProps.put(k, v);
+                            }
+                        }
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
+        return sections;
+    }
+
+    private static boolean hasNonEmptyProp(Map<String, String> props, String key) {
+        if (props == null || key == null) return false;
+        String val = props.get(key);
+        if (val == null) return false;
+        val = val.trim();
+        return !val.isEmpty() && !"{}".equals(val) && !"null".equalsIgnoreCase(val);
+    }
+
+    private static boolean hasValidToken(Map<String, String> props) {
+        if (props == null) return false;
+        String tok = props.get("token");
+        if (tok == null) return false;
+        tok = tok.trim();
+        if (tok.isEmpty() || "{}".equals(tok) || "null".equalsIgnoreCase(tok)) return false;
+        if (tok.startsWith("{")) {
+            try {
+                JSONObject obj = new JSONObject(tok);
+                return !obj.optString("access_token", "").trim().isEmpty()
+                    || !obj.optString("refresh_token", "").trim().isEmpty()
+                    || !obj.optString("token", "").trim().isEmpty()
+                    || !obj.optString("oauth_token", "").trim().isEmpty();
+            } catch (Exception e) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isRemoteConfigComplete(String remoteType, Map<String, String> props) {
+        if (props == null || props.isEmpty()) return false;
+        String type = props.get("type");
+        if (type == null || type.trim().isEmpty()) {
+            type = remoteType == null ? "" : remoteType.trim();
+        }
+        type = type.trim().toLowerCase(Locale.US);
+        if (type.isEmpty() || "unknown".equals(type)) return false;
+
+        if (hasValidToken(props)) {
+            return true;
+        }
+        if ("iclouddrive".equals(type)) {
+            return hasNonEmptyProp(props, "apple_id")
+                && (hasNonEmptyProp(props, "password")
+                    || hasNonEmptyProp(props, "cookies")
+                    || hasNonEmptyProp(props, "trust_token"));
+        }
+        if ("drive".equals(type)) {
+            return hasNonEmptyProp(props, "service_account_file")
+                || hasNonEmptyProp(props, "service_account_credentials");
+        }
+        if ("onedrive".equals(type) || "dropbox".equals(type) || "pcloud".equals(type)
+                || "box".equals(type) || "googlephotos".equals(type)) {
+            return false;
+        }
+        if ("http".equals(type)) {
+            return hasNonEmptyProp(props, "url");
+        }
+        if (hasNonEmptyProp(props, "url")
+                && (hasNonEmptyProp(props, "user") || hasNonEmptyProp(props, "bearer_token") || hasNonEmptyProp(props, "pass"))) {
+            return true;
+        }
+        if (hasNonEmptyProp(props, "host")
+                && (hasNonEmptyProp(props, "user") || hasNonEmptyProp(props, "key_file") || hasNonEmptyProp(props, "pass"))) {
+            return true;
+        }
+        if (hasNonEmptyProp(props, "access_key_id") && hasNonEmptyProp(props, "secret_access_key")) {
+            return true;
+        }
+        if (hasNonEmptyProp(props, "account") && hasNonEmptyProp(props, "key")) {
+            return true;
+        }
+        return false;
+    }
+
+    private boolean isRemoteCompleteInConfig(String remoteName) {
+        if (remoteName == null || remoteName.trim().isEmpty()) return false;
+        Map<String, Map<String, String>> sections = parseRcloneConfigSections();
+        Map<String, String> props = sections.get(remoteName.trim());
+        return isRemoteConfigComplete(props != null ? props.get("type") : "", props);
+    }
+
+    private boolean removeRemoteSectionFromConfig(String remoteName) {
+        if (remoteName == null || remoteName.trim().isEmpty()) return false;
+        String target = remoteName.trim();
+        synchronized (configLock) {
+            File cfgFile = getRcloneConfigFile();
+            if (!cfgFile.isFile()) return false;
+            try {
+                String content = readFileUtf8(cfgFile);
+                String[] lines = content.split("\\r?\\n", -1);
+                List<String> kept = new ArrayList<>(lines.length);
+                boolean skipping = false;
+                boolean removed = false;
+                for (String rawLine : lines) {
+                    String trimmed = rawLine == null ? "" : rawLine.trim();
+                    if (trimmed.startsWith("[") && trimmed.endsWith("]") && trimmed.length() > 2) {
+                        String secName = trimmed.substring(1, trimmed.length() - 1).trim();
+                        if (target.equals(secName)) {
+                            skipping = true;
+                            removed = true;
+                            continue;
+                        } else {
+                            skipping = false;
+                        }
+                    }
+                    if (!skipping) {
+                        kept.add(rawLine);
+                    }
+                }
+                if (!removed) return false;
+
+                // Clean up leading/trailing/double blank lines left behind after section removal
+                StringBuilder sb = new StringBuilder();
+                boolean prevBlank = true;
+                for (String line : kept) {
+                    boolean blank = (line == null || line.trim().isEmpty());
+                    if (blank) {
+                        if (!prevBlank) {
+                            sb.append('\n');
+                            prevBlank = true;
+                        }
+                    } else {
+                        sb.append(line).append('\n');
+                        prevBlank = false;
+                    }
+                }
+                String updated = sb.toString().trim();
+                if (!updated.isEmpty()) updated += "\n";
+
+                File tmpFile = new File(cfgFile.getParentFile(), cfgFile.getName() + ".tmp");
+                writeFileUtf8(tmpFile, updated);
+                if (!tmpFile.renameTo(cfgFile)) {
+                    writeFileUtf8(cfgFile, updated);
+                    tmpFile.delete();
+                }
+                return true;
+            } catch (Exception ignored) {
+                return false;
+            }
+        }
+    }
+
+    private void cleanupIncompleteRemote(String remoteName) {
+        if (remoteName == null || remoteName.trim().isEmpty()) return;
+        String target = remoteName.trim();
+        try {
+            if (findRcloneBinary() != null) {
+                runRclone(Arrays.asList("config", "delete", target), 8000L);
+            }
+        } catch (Exception ignored) {}
+        removeRemoteSectionFromConfig(target);
+    }
+
+    public JSONArray listRemotes() throws Exception {
+        return listRemotesArray();
+    }
+
     public JSONArray listRemotesArray() throws Exception {
         JSONArray out = new JSONArray();
         if (findRcloneBinary() == null) return out;
@@ -466,11 +1162,17 @@ public class CloudManager {
             return out;
         }
 
+        Map<String, Map<String, String>> configSections = parseRcloneConfigSections();
         Map<String, WebDavServerEntry> snap;
+        String activePendingRemote = "";
         synchronized (lock) {
             snap = new HashMap<>(activeServers);
+            if ("pending".equals(oauthStatus) && oauthRemote != null) {
+                activePendingRemote = oauthRemote;
+            }
         }
 
+        List<String> staleIncomplete = new ArrayList<>();
         for (String raw : lines) {
             String line = raw == null ? "" : raw.trim();
             int colon = line.indexOf(':');
@@ -479,6 +1181,14 @@ public class CloudManager {
             String rest = line.substring(colon + 1).trim();
             String rtype = rest.isEmpty() ? "unknown" : rest.split("\\s+")[0].toLowerCase(Locale.US);
             if (rname.isEmpty()) continue;
+
+            Map<String, String> props = configSections.get(rname);
+            if (!isRemoteConfigComplete(rtype, props)) {
+                if (!rname.equals(activePendingRemote)) {
+                    staleIncomplete.add(rname);
+                }
+                continue;
+            }
 
             JSONObject pmeta = findProviderMeta(rtype);
             WebDavServerEntry srv = snap.get(rname);
@@ -494,6 +1204,11 @@ public class CloudManager {
             item.put("webdav_port", alive ? srv.port : 0);
             item.put("local_sync_dir", alive ? srv.localSyncDir : "");
             out.put(item);
+        }
+
+        // Clean up any orphaned incomplete sections left in rclone.conf when no OAuth is pending for them
+        for (String stale : staleIncomplete) {
+            removeRemoteSectionFromConfig(stale);
         }
         return out;
     }
@@ -544,6 +1259,7 @@ public class CloudManager {
         resp.put("remotes", remotes);
         resp.put("active_servers", activeList);
         resp.put("oauth_job", getOauthJobSnapshot());
+        resp.put("local_proxy_port", localProxy.getPort());
         return resp;
     }
 
@@ -848,7 +1564,7 @@ public class CloudManager {
                 args.addAll(kvArgs);
                 args.add("--non-interactive");
                 ExecResult res = runRclone(args, 30000L);
-                if (res.exitCode == 0) {
+                if (res.exitCode == 0 && isRemoteCompleteInConfig(safeName)) {
                     return new JSONObject()
                         .put("ok", true)
                         .put("pending", false)
@@ -856,11 +1572,18 @@ public class CloudManager {
                         .put("provider", prov)
                         .put("message", "เชื่อมต่อ " + provMeta.optString("name", prov) + " (" + safeName + ") สำเร็จแล้ว");
                 }
+                cleanupIncompleteRemote(safeName);
                 String err = (res.stderr != null && !res.stderr.trim().isEmpty()) ? res.stderr.trim() : (res.stdout == null ? "" : res.stdout.trim());
                 if (err.length() > 260) err = err.substring(0, 260);
+                if (err.isEmpty() && res.exitCode == 0) {
+                    err = "ข้อมูลการเชื่อมต่อหรือ Token ไม่สมบูรณ์";
+                }
                 return new JSONObject().put("ok", false)
                     .put("message", "เชื่อมต่อ " + provMeta.optString("name", prov) + " ไม่สำเร็จ: " + (err.isEmpty() ? ("rclone exit " + res.exitCode) : err));
             } catch (Exception exc) {
+                if (!isRemoteCompleteInConfig(safeName)) {
+                    cleanupIncompleteRemote(safeName);
+                }
                 return new JSONObject().put("ok", false)
                     .put("message", "เชื่อมต่อ " + provMeta.optString("name", prov) + " ไม่สำเร็จ: " + exc.getClass().getSimpleName() + ": " + exc.getMessage());
             }
@@ -919,8 +1642,13 @@ public class CloudManager {
                     boolean done = waitForProcess(proc, 180000L);
                     int rc = done ? proc.exitValue() : -1;
                     if (!done) proc.destroy();
+                    boolean configComplete = (rc == 0) && isRemoteCompleteInConfig(safeName);
+                    if (!configComplete) {
+                        // Remove incomplete/empty remote section immediately so no broken entry remains in rclone.conf
+                        cleanupIncompleteRemote(safeName);
+                    }
                     synchronized (lock) {
-                        if (rc == 0) {
+                        if (configComplete) {
                             oauthStatus = "success";
                             oauthMessage = "เชื่อมต่อ " + provName + " (" + safeName + ") สำเร็จแล้ว!";
                             oauthUpdatedAt = System.currentTimeMillis();
@@ -934,11 +1662,18 @@ public class CloudManager {
                             String tailStr = tail.toString();
                             if (tailStr.length() > 240) tailStr = tailStr.substring(0, 240);
                             oauthStatus = "failed";
-                            oauthMessage = "เชื่อมต่อ OAuth ไม่สำเร็จ: " + (!tailStr.isEmpty() ? tailStr : ("exit code " + rc));
+                            if (rc == 0) {
+                                oauthMessage = "เชื่อมต่อ OAuth ไม่สำเร็จ: ไม่ได้รับ Token จาก " + provName + (!tailStr.isEmpty() ? (" (" + tailStr + ")") : "");
+                            } else {
+                                oauthMessage = "เชื่อมต่อ OAuth ไม่สำเร็จ: " + (!tailStr.isEmpty() ? tailStr : ("exit code " + rc));
+                            }
                             oauthUpdatedAt = System.currentTimeMillis();
                         }
                     }
                 } catch (Exception exc) {
+                    if (!isRemoteCompleteInConfig(safeName)) {
+                        cleanupIncompleteRemote(safeName);
+                    }
                     synchronized (lock) {
                         oauthStatus = "failed";
                         oauthMessage = "เกิดข้อผิดพลาดระหว่าง OAuth: " + exc.getClass().getSimpleName() + ": " + exc.getMessage();
@@ -968,22 +1703,34 @@ public class CloudManager {
     public JSONObject deleteRemoteJson(JSONObject body) throws Exception {
         String safeName;
         try {
-            safeName = validateRemoteName(body.optString("name", ""));
+            String rawName = body.optString("name", "").trim();
+            if (rawName.isEmpty()) rawName = body.optString("remote", "").trim();
+            safeName = validateRemoteName(rawName);
         } catch (IllegalArgumentException exc) {
             return new JSONObject().put("ok", false).put("message", exc.getMessage());
         }
         stopWebdavServer(safeName);
+        String rcloneErr = "";
+        boolean rcloneOk = false;
         try {
-            ExecResult res = runRclone(Arrays.asList("config", "delete", safeName), 15000L);
-            if (res.exitCode == 0) {
-                return new JSONObject().put("ok", true).put("message", "ลบบัญชีคลาวด์ " + safeName + " แล้ว");
+            if (findRcloneBinary() != null) {
+                ExecResult res = runRclone(Arrays.asList("config", "delete", safeName), 15000L);
+                rcloneOk = (res.exitCode == 0);
+                if (!rcloneOk) {
+                    rcloneErr = (res.stderr != null && !res.stderr.trim().isEmpty()) ? res.stderr.trim() : (res.stdout == null ? "" : res.stdout.trim());
+                }
             }
-            String err = (res.stderr != null && !res.stderr.trim().isEmpty()) ? res.stderr.trim() : (res.stdout == null ? "" : res.stdout.trim());
-            if (err.length() > 200) err = err.substring(0, 200);
-            return new JSONObject().put("ok", false).put("message", "ลบบัญชี " + safeName + " ไม่สำเร็จ: " + err);
         } catch (Exception exc) {
-            return new JSONObject().put("ok", false).put("message", "ลบบัญชี " + safeName + " ไม่สำเร็จ: " + exc.getMessage());
+            rcloneErr = exc.getMessage() != null ? exc.getMessage() : exc.toString();
         }
+        // Always ensure the [safeName] section is stripped directly from rclone.conf as well
+        removeRemoteSectionFromConfig(safeName);
+        boolean stillExists = parseRcloneConfigSections().containsKey(safeName);
+        if (!stillExists) {
+            return new JSONObject().put("ok", true).put("message", "ลบบัญชีคลาวด์ " + safeName + " แล้ว");
+        }
+        if (rcloneErr.length() > 200) rcloneErr = rcloneErr.substring(0, 200);
+        return new JSONObject().put("ok", false).put("message", "ลบบัญชี " + safeName + " ไม่สำเร็จ: " + (rcloneErr.isEmpty() ? "ไม่สามารถลบออกจาก rclone.conf ได้" : rcloneErr));
     }
 
     private static int allocateFreeLocalPort() throws IOException {
@@ -1116,6 +1863,9 @@ public class CloudManager {
     public void close() {
         try {
             stopWebdavServer("");
+        } catch (Exception ignored) {}
+        try {
+            localProxy.stop();
         } catch (Exception ignored) {}
     }
 
