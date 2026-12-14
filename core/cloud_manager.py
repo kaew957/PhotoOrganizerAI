@@ -1,4 +1,4 @@
-"""Cloud Storage integration powered by rclone (Google Drive, OneDrive, iCloud Drive, Dropbox, pCloud, Box)."""
+"""Cloud Storage integration powered by rclone (Google Drive, OneDrive, iCloud Drive, Dropbox, pCloud, Box) plus Google Photos Picker / Takeout workflow."""
 
 from __future__ import annotations
 
@@ -27,6 +27,9 @@ CLOUD_TRASH_PREFIX = "_PhotoOrganizerAI_Trash"
 _REMOTE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$")
 _URL_RE = re.compile(r"https?://[^\s\"'<>]+")
 
+GOOGLE_PHOTOS_PICKER_URL = "https://photos.google.com/"
+GOOGLE_PHOTOS_TAKEOUT_URL = "https://takeout.google.com/"
+
 CLOUD_PROVIDERS: list[dict[str, Any]] = [
     {
         "id": "drive",
@@ -34,7 +37,23 @@ CLOUD_PROVIDERS: list[dict[str, Any]] = [
         "icon": "🟢",
         "auth_mode": "oauth",
         "default_remote": "google_drive",
+        "supports_rclone_connect": True,
+        "supports_remote_delete": True,
         "hint": "เชื่อมต่อผ่าน Google OAuth (เบราว์เซอร์)",
+    },
+    {
+        "id": "googlephotos",
+        "name": "Google Photos",
+        "icon": "🖼️",
+        "auth_mode": "picker_takeout",
+        "badge": "โหมด Picker / Takeout",
+        "default_remote": "google_photos",
+        "supports_rclone_connect": False,
+        "supports_remote_delete": False,
+        "picker_url": GOOGLE_PHOTOS_PICKER_URL,
+        "takeout_url": GOOGLE_PHOTOS_TAKEOUT_URL,
+        "hint": "โหมด Picker / Takeout (Google ยกเลิก Library API แบบอ่านทั้งคลังอัตโนมัติ)",
+        "delete_policy_note": "Google ไม่อนุญาตให้แอปภายนอกสั่งลบไฟล์ใน Google Photos โดยตรง ต้องกดลบในแอป Google Photos เอง",
     },
     {
         "id": "onedrive",
@@ -42,6 +61,8 @@ CLOUD_PROVIDERS: list[dict[str, Any]] = [
         "icon": "🔵",
         "auth_mode": "oauth",
         "default_remote": "onedrive",
+        "supports_rclone_connect": True,
+        "supports_remote_delete": True,
         "hint": "เชื่อมต่อผ่าน Microsoft OAuth (เบราว์เซอร์)",
     },
     {
@@ -50,6 +71,8 @@ CLOUD_PROVIDERS: list[dict[str, Any]] = [
         "icon": "🍎",
         "auth_mode": "credentials",
         "default_remote": "icloud_drive",
+        "supports_rclone_connect": True,
+        "supports_remote_delete": True,
         "hint": "ใช้ Apple ID + รหัสผ่าน (รองรับ 2FA / App-Specific Password)",
     },
     {
@@ -58,6 +81,8 @@ CLOUD_PROVIDERS: list[dict[str, Any]] = [
         "icon": "📦",
         "auth_mode": "oauth",
         "default_remote": "dropbox",
+        "supports_rclone_connect": True,
+        "supports_remote_delete": True,
         "hint": "เชื่อมต่อผ่าน Dropbox OAuth (เบราว์เซอร์)",
     },
     {
@@ -66,6 +91,8 @@ CLOUD_PROVIDERS: list[dict[str, Any]] = [
         "icon": "☁️",
         "auth_mode": "oauth",
         "default_remote": "pcloud",
+        "supports_rclone_connect": True,
+        "supports_remote_delete": True,
         "hint": "เชื่อมต่อผ่าน pCloud OAuth (เบราว์เซอร์)",
     },
     {
@@ -74,6 +101,8 @@ CLOUD_PROVIDERS: list[dict[str, Any]] = [
         "icon": "📁",
         "auth_mode": "oauth",
         "default_remote": "box",
+        "supports_rclone_connect": True,
+        "supports_remote_delete": True,
         "hint": "เชื่อมต่อผ่าน Box OAuth (เบราว์เซอร์)",
     },
 ]
@@ -451,18 +480,34 @@ class CloudStorageManager:
         use_oauth: bool = True,
     ) -> dict[str, Any]:
         """Create/connect a new rclone remote via credentials/token or browser OAuth."""
-        rclone_bin = find_rclone_binary()
-        if not rclone_bin:
-            return {"ok": False, "message": "ยังไม่ได้ติดตั้ง rclone กรุณากดปุ่มติดตั้ง rclone อัตโนมัติก่อน"}
-
         prov = (provider or "").strip().lower()
         if prov not in CLOUD_PROVIDER_MAP:
             return {
                 "ok": False,
                 "message": f"ไม่รองรับผู้ให้บริการคลาวด์ '{prov}' (รองรับ: {', '.join(CLOUD_PROVIDER_MAP.keys())})",
             }
+
+        prov_meta = CLOUD_PROVIDER_MAP[prov]
+        if prov_meta.get("auth_mode") == "picker_takeout" or not prov_meta.get("supports_rclone_connect", True):
+            return {
+                "ok": False,
+                "mode": "picker_takeout",
+                "provider": prov,
+                "picker_url": prov_meta.get("picker_url", GOOGLE_PHOTOS_PICKER_URL),
+                "takeout_url": prov_meta.get("takeout_url", GOOGLE_PHOTOS_TAKEOUT_URL),
+                "supports_remote_delete": False,
+                "message": (
+                    "Google Photos ใช้โหมด Picker / Takeout (Google ยกเลิก Library API แบบอ่านทั้งคลังอัตโนมัติ) "
+                    "— กรุณาเลือกรูปผ่าน Google Photos Web / Picker หรือสแกนโฟลเดอร์ Google Takeout ในแท็บ Connect"
+                ),
+            }
+
+        rclone_bin = find_rclone_binary()
+        if not rclone_bin:
+            return {"ok": False, "message": "ยังไม่ได้ติดตั้ง rclone กรุณากดปุ่มติดตั้ง rclone อัตโนมัติก่อน"}
+
         try:
-            safe_name = validate_remote_name(name or CLOUD_PROVIDER_MAP[prov]["default_remote"])
+            safe_name = validate_remote_name(name or prov_meta["default_remote"])
         except ValueError as exc:
             return {"ok": False, "message": str(exc)}
 
@@ -488,7 +533,6 @@ class CloudStorageManager:
             if key_clean in allowed_keys and val_clean:
                 kv_args.append(f"{key_clean}={val_clean}")
 
-        prov_meta = CLOUD_PROVIDER_MAP[prov]
         needs_creds_only = (prov_meta["auth_mode"] == "credentials") or (not use_oauth) or ("token" in {k.lower() for k, v in creds.items() if str(v or "").strip()})
 
         if needs_creds_only:

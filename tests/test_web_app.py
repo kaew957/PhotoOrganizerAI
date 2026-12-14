@@ -680,12 +680,12 @@ class TestMobileWebApp(unittest.TestCase):
         from core.cache_manager import normalize_path_key
         from core.models import PhotoRecord
 
-        # 1. Verify Connect tab HTML contains Cloud Storage card, rclone controls, and scan button
+        # 1. Verify Connect tab HTML contains Cloud Storage card, rclone controls, Google Photos option, and scan button
         html = self._get("/").decode("utf-8")
-        self.assertIn("☁️ เชื่อมต่อ Cloud Storage (Google Drive, OneDrive, iCloud, Dropbox, pCloud)", html)
+        self.assertIn("☁️ เชื่อมต่อ Cloud Storage (Google Drive, Google Photos, OneDrive, iCloud, Dropbox, pCloud)", html)
         self.assertIn("btnInstallRclone", html)
         self.assertIn("สแกนทุกโฟลเดอร์รูปภาพบนคลาวด์นี้", html)
-        for prov_id in ("drive", "onedrive", "iclouddrive", "dropbox", "pcloud", "box"):
+        for prov_id in ("drive", "googlephotos", "onedrive", "iclouddrive", "dropbox", "pcloud", "box"):
             self.assertIn(f'value="{prov_id}"', html)
 
         # 2. Verify /api/cloud/status when rclone is NOT installed
@@ -694,7 +694,12 @@ class TestMobileWebApp(unittest.TestCase):
             self.assertTrue(st_missing["ok"])
             self.assertFalse(st_missing["installed"])
             self.assertEqual(st_missing["remotes"], [])
-            self.assertEqual(len(st_missing["providers"]), 6)
+            self.assertEqual(len(st_missing["providers"]), 7)
+            gp_meta = next((p for p in st_missing["providers"] if p["id"] == "googlephotos"), None)
+            self.assertIsNotNone(gp_meta)
+            self.assertEqual(gp_meta["auth_mode"], "picker_takeout")
+            self.assertFalse(gp_meta["supports_rclone_connect"])
+            self.assertFalse(gp_meta["supports_remote_delete"])
 
         # 3. Verify /api/cloud/install-rclone endpoint (mocked auto-install)
         with patch.object(cloud_mod, "find_rclone_binary", side_effect=[None, "/usr/bin/rclone", "/usr/bin/rclone"]), \
@@ -872,6 +877,97 @@ class TestMobileWebApp(unittest.TestCase):
             cdav.server_close()
             if cloud_sync_dir and cloud_sync_dir.exists():
                 shutil.rmtree(cloud_sync_dir, ignore_errors=True)
+
+    def test_connect_tab_google_photos_picker_and_takeout_workflow(self) -> None:
+        """Verify Google Photos Picker/Takeout UI in Connect tab, API guard, and recursive Takeout folder inspection."""
+        import urllib.error
+        import urllib.request
+
+        # 1. Verify Connect tab HTML shows Google Photos option, mode badge, both channels, and delete warning
+        html = self._get("/").decode("utf-8")
+        self.assertIn('<option value="googlephotos">🖼️ Google Photos (โหมด Picker / Takeout)</option>', html)
+        self.assertIn('id="cloudGooglePhotosPanel"', html)
+        self.assertIn('id="gphotosModeBadge"', html)
+        self.assertIn("โหมด Picker / Takeout", html)
+        self.assertIn("Google ยกเลิก Library API แบบอ่านทั้งคลังอัตโนมัติ", html)
+
+        # Channel 1: Quick Picker + direct upload + clear no-direct-delete warning
+        self.assertIn('id="gphotosChannelPicker"', html)
+        self.assertIn('id="btnOpenGooglePhotosWeb"', html)
+        self.assertIn('href="https://photos.google.com/"', html)
+        self.assertIn('id="btnGooglePhotosPickFiles"', html)
+        self.assertIn('id="googlePhotosFileInput"', html)
+        self.assertIn('id="gphotosDeleteWarning"', html)
+        self.assertIn("Google ไม่อนุญาตให้แอปภายนอกสั่งลบไฟล์ใน Google Photos โดยตรง", html)
+        self.assertIn("ต้องกดลบในแอป Google Photos เอง", html)
+
+        # Channel 2: Google Takeout link + local/USB folder picker + Recursive Image-Only scan
+        self.assertIn('id="gphotosChannelTakeout"', html)
+        self.assertIn('id="btnOpenGoogleTakeout"', html)
+        self.assertIn('href="https://takeout.google.com"', html)
+        self.assertIn('id="btnPickTakeoutFolder"', html)
+        self.assertIn('id="googleTakeoutDirInput"', html)
+        self.assertIn('id="btnScanTakeoutFolder"', html)
+        self.assertIn("Recursive Image-Only", html)
+        self.assertIn("ข้ามวิดีโอทุกสกุล", html)
+
+        # 2. Verify /api/cloud/remotes/connect cleanly redirects Google Photos to Picker / Takeout mode
+        req_gp = urllib.request.Request(
+            self.base_url + "/api/cloud/remotes/connect",
+            data=json.dumps({"name": "google_photos", "provider": "googlephotos"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with self.assertRaises(urllib.error.HTTPError) as ctx_gp:
+            urllib.request.urlopen(req_gp, timeout=5)
+        self.assertEqual(ctx_gp.exception.code, 400)
+        gp_err_payload = json.loads(ctx_gp.exception.read().decode("utf-8"))
+        ctx_gp.exception.close()
+        self.assertFalse(gp_err_payload["ok"])
+        self.assertEqual(gp_err_payload["mode"], "picker_takeout")
+        self.assertEqual(gp_err_payload["takeout_url"], "https://takeout.google.com/")
+        self.assertFalse(gp_err_payload["supports_remote_delete"])
+
+        # 3. Verify /api/cloud/google-photos/takeout-inspect recursively counts images and skips all videos & .json metadata
+        takeout_root = self.tmp / "Takeout_USB"
+        album_2025 = takeout_root / "Google Photos" / "Photos from 2025"
+        album_trip = takeout_root / "Google Photos" / "Japan Trip"
+        album_2025.mkdir(parents=True, exist_ok=True)
+        album_trip.mkdir(parents=True, exist_ok=True)
+        sample_jpg = (self.input_dir / "sharp_1.jpg").read_bytes()
+        (album_2025 / "IMG_001.jpg").write_bytes(sample_jpg)
+        (album_2025 / "IMG_001.jpg.json").write_text('{"title":"IMG_001.jpg"}', encoding="utf-8")
+        (album_2025 / "VID_001.mp4").write_bytes(b"fake-mp4-video")
+        (album_trip / "DSC_002.png").write_bytes(sample_jpg)
+        (album_trip / "CLIP_002.MOV").write_bytes(b"fake-mov-video")
+        (album_trip / "metadata.json").write_text('{"album":"Japan Trip"}', encoding="utf-8")
+
+        insp = self._post_json("/api/cloud/google-photos/takeout-inspect", {"path": str(takeout_root)})
+        self.assertTrue(insp["ok"])
+        self.assertEqual(insp["mode"], "recursive_image_only")
+        self.assertEqual(insp["image_count"], 2)
+        self.assertEqual(insp["skipped_videos"], 2)
+        self.assertEqual(insp["skipped_metadata"], 2)
+        self.assertEqual(Path(insp["folder_path"]).resolve(), takeout_root.resolve())
+
+        # Video-only Takeout folder should return 400 with skipped_videos count
+        vid_only_dir = self.tmp / "Takeout_Videos_Only"
+        vid_only_dir.mkdir(parents=True, exist_ok=True)
+        (vid_only_dir / "only_clip.mkv").write_bytes(b"fake-mkv")
+        req_vo = urllib.request.Request(
+            self.base_url + "/api/cloud/google-photos/takeout-inspect",
+            data=json.dumps({"path": str(vid_only_dir)}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with self.assertRaises(urllib.error.HTTPError) as ctx_vo:
+            urllib.request.urlopen(req_vo, timeout=5)
+        self.assertEqual(ctx_vo.exception.code, 400)
+        vo_payload = json.loads(ctx_vo.exception.read().decode("utf-8"))
+        ctx_vo.exception.close()
+        self.assertFalse(vo_payload["ok"])
+        self.assertEqual(vo_payload["image_count"], 0)
+        self.assertEqual(vo_payload["skipped_videos"], 1)
 
 
 if __name__ == "__main__":

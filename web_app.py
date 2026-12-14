@@ -1365,6 +1365,84 @@ class MobileAppState:
             ),
         }
 
+    def inspect_google_takeout_folder(self, folder_path: str) -> dict[str, Any]:
+        """Recursively inspect a downloaded Google Takeout folder in Image-Only mode (skipping all videos)."""
+        raw = (folder_path or "").strip()
+        if not raw:
+            return {"ok": False, "message": "กรุณาเลือกโฟลเดอร์ Google Takeout ในเครื่องหรือ USB/SSD ก่อน"}
+        try:
+            root = Path(raw).expanduser().resolve()
+        except Exception:
+            return {"ok": False, "message": "พาธโฟลเดอร์ Google Takeout ไม่ถูกต้อง"}
+        if not root.exists() or not root.is_dir():
+            return {"ok": False, "message": f"ไม่พบโฟลเดอร์: {raw}"}
+
+        image_count = 0
+        skipped_videos = 0
+        skipped_metadata = 0
+        subfolder_count = 0
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            cur = Path(dirpath)
+            safe_dirs: list[str] = []
+            for dname in dirnames:
+                sub = cur / dname
+                try:
+                    if sub.is_symlink():
+                        continue
+                    sub.resolve().relative_to(root)
+                except (OSError, ValueError):
+                    continue
+                safe_dirs.append(dname)
+            dirnames[:] = safe_dirs
+            subfolder_count += len(safe_dirs)
+
+            for fname in filenames:
+                fpath = cur / fname
+                try:
+                    if fpath.is_symlink() or not fpath.is_file():
+                        continue
+                    fpath.resolve().relative_to(root)
+                except (OSError, ValueError):
+                    continue
+                if is_excluded_video_file(fpath):
+                    skipped_videos += 1
+                elif is_supported_image_file(fpath):
+                    image_count += 1
+                elif fpath.suffix.lower() == ".json":
+                    skipped_metadata += 1
+
+        if image_count == 0:
+            extra = f" (ข้ามวิดีโอ {skipped_videos} ไฟล์)" if skipped_videos else ""
+            return {
+                "ok": False,
+                "folder_path": str(root),
+                "image_count": 0,
+                "skipped_videos": skipped_videos,
+                "skipped_metadata": skipped_metadata,
+                "subfolder_count": subfolder_count,
+                "mode": "recursive_image_only",
+                "message": (
+                    f"ไม่พบไฟล์รูปภาพในโฟลเดอร์ Takeout นี้{extra} "
+                    "— กรุณาตรวจสอบว่าแตกไฟล์ ZIP จาก Google Takeout แล้ว"
+                ),
+            }
+
+        parts = [f"พบ {image_count:,} รูปภาพในโฟลเดอร์ Takeout"]
+        if skipped_videos:
+            parts.append(f"ข้ามวิดีโอ {skipped_videos:,} ไฟล์")
+        if skipped_metadata:
+            parts.append(f"ข้ามเมตาดาต้า .json {skipped_metadata:,} ไฟล์")
+        return {
+            "ok": True,
+            "folder_path": str(root),
+            "image_count": image_count,
+            "skipped_videos": skipped_videos,
+            "skipped_metadata": skipped_metadata,
+            "subfolder_count": subfolder_count,
+            "mode": "recursive_image_only",
+            "message": " • ".join(parts) + " (โหมด Recursive Image-Only)",
+        }
+
     def get_status_payload(self) -> dict[str, Any]:
         with self.lock:
             trash_sum = self.trash_manager.get_trash_summary()
@@ -2946,14 +3024,14 @@ MOBILE_HTML = r"""<!doctype html>
 
     <div class="card" id="cloudStorageCard">
       <div class="card-title">
-        <span>☁️ เชื่อมต่อ Cloud Storage (Google Drive, OneDrive, iCloud, Dropbox, pCloud)</span>
+        <span>☁️ เชื่อมต่อ Cloud Storage (Google Drive, Google Photos, OneDrive, iCloud, Dropbox, pCloud)</span>
         <button class="btn btn-soft" style="padding:5px 10px;font-size:0.74rem;" onclick="loadCloudStatus()">🔄 รีเฟรช</button>
       </div>
       <div id="rcloneStatusBox" style="background:#0b1220;border:1px solid var(--border);border-radius:12px;padding:10px 12px;margin-bottom:10px;">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
           <div>
             <div id="rcloneStatusBadge" style="font-size:0.82rem;font-weight:700;color:#93c5fd;">กำลังตรวจสอบ rclone...</div>
-            <div id="rcloneStatusSub" style="font-size:0.72rem;color:var(--muted);margin-top:2px;">รองรับ Google Drive, OneDrive, iCloud Drive, Dropbox, pCloud และ Box</div>
+            <div id="rcloneStatusSub" style="font-size:0.72rem;color:var(--muted);margin-top:2px;">รองรับ Google Drive, Google Photos (โหมด Picker / Takeout), OneDrive, iCloud Drive, Dropbox, pCloud และ Box</div>
           </div>
           <button class="btn btn-amber" id="btnInstallRclone" style="display:none;padding:8px 12px;font-size:0.76rem;" onclick="installRcloneAuto()">⬇️ ติดตั้ง rclone อัตโนมัติ (Windows / Termux)</button>
         </div>
@@ -2973,6 +3051,7 @@ MOBILE_HTML = r"""<!doctype html>
             <label>ผู้ให้บริการคลาวด์</label>
             <select id="cloudProviderSelect" onchange="onCloudProviderChange()" style="width:100%;padding:9px 10px;border-radius:10px;background:#0f172a;color:#f8fafc;border:1px solid var(--border);font-size:0.82rem;">
               <option value="drive">🟢 Google Drive (OAuth)</option>
+              <option value="googlephotos">🖼️ Google Photos (โหมด Picker / Takeout)</option>
               <option value="onedrive">🔵 OneDrive (OAuth)</option>
               <option value="iclouddrive">🍎 iCloud Drive (Apple ID / Credentials)</option>
               <option value="dropbox">📦 Dropbox (OAuth)</option>
@@ -2980,9 +3059,56 @@ MOBILE_HTML = r"""<!doctype html>
               <option value="box">📁 Box (OAuth)</option>
             </select>
           </div>
-          <div class="field" style="margin-top:0;">
+          <div class="field" id="cloudRemoteNameWrap" style="margin-top:0;">
             <label>ชื่อบัญชี (Remote Name)</label>
             <input type="text" id="cloudRemoteName" value="google_drive" placeholder="เช่น my_gdrive">
+          </div>
+        </div>
+
+        <div id="cloudGooglePhotosPanel" style="display:none;margin-top:10px;">
+          <div style="background:rgba(59,130,246,0.12);border:1px solid rgba(59,130,246,0.4);border-radius:12px;padding:10px 12px;margin-bottom:10px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
+              <strong style="font-size:0.83rem;color:#e0f2fe;">🖼️ Google Photos</strong>
+              <span id="gphotosModeBadge" style="display:inline-block;padding:2px 8px;border-radius:999px;font-size:0.7rem;font-weight:700;background:rgba(251,191,36,0.2);color:#fde68a;border:1px solid rgba(251,191,36,0.45);">โหมด Picker / Takeout</span>
+            </div>
+            <div style="font-size:0.74rem;color:#cbd5e1;line-height:1.45;">
+              เนื่องจาก <strong>Google ยกเลิก Library API แบบอ่านทั้งคลังอัตโนมัติ</strong> แอปจึงรองรับการดึงรูปจาก Google Photos มาสแกนผ่าน 2 ช่องทางด้านล่าง (ไม่ต้องติดตั้ง rclone)
+            </div>
+          </div>
+
+          <div id="gphotosChannelPicker" style="background:#0b1220;border:1px solid var(--border);border-radius:12px;padding:11px 12px;margin-bottom:10px;">
+            <div style="font-size:0.82rem;font-weight:700;color:#f8fafc;margin-bottom:4px;">⚡ ช่องทางที่ 1 (เลือกรูปด่วน): Google Photos Web / Picker</div>
+            <div style="font-size:0.74rem;color:var(--muted);line-height:1.45;margin-bottom:9px;">
+              เปิดหน้า Google Photos Web / Picker เพื่อเลือกรูปที่ต้องการตรวจสอบ หรือแชร์/ดาวน์โหลดรูปจาก Google Photos เข้ามาสแกนในแอปทันที (กรองเฉพาะรูปภาพ ข้ามวิดีโออัตโนมัติ)
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <a id="btnOpenGooglePhotosWeb" class="btn btn-primary" style="flex:1;min-width:190px;text-decoration:none;padding:9px 11px;font-size:0.76rem;text-align:center;" href="https://photos.google.com/" target="_blank" rel="noopener">🌐 เปิด Google Photos Web / Picker</a>
+              <button id="btnGooglePhotosPickFiles" type="button" class="btn btn-green" style="flex:1;min-width:190px;padding:9px 11px;font-size:0.76rem;" onclick="pickGooglePhotosFiles()">📥 นำเข้ารูปที่เลือก/ดาวน์โหลดมาสแกนทันที</button>
+            </div>
+            <input type="file" id="googlePhotosFileInput" accept="image/*" multiple style="display:none;" onchange="uploadGooglePhotosFiles(this)">
+            <div id="gphotosUploadProgressWrap" style="display:none;margin-top:9px;">
+              <div class="prog-track"><div class="prog-fill" id="gphotosUploadProgFill"></div></div>
+              <div class="status-txt" id="gphotosUploadStatusTxt">กำลังนำเข้ารูปจาก Google Photos...</div>
+            </div>
+            <div id="gphotosDeleteWarning" style="margin-top:9px;background:rgba(245,158,11,0.13);border:1px solid rgba(245,158,11,0.45);border-radius:10px;padding:8px 10px;font-size:0.73rem;color:#fde68a;line-height:1.45;">
+              ⚠️ <strong>คำเตือนสำคัญ:</strong> Google ไม่อนุญาตให้แอปภายนอกสั่งลบไฟล์ใน Google Photos โดยตรง การลบในแอปจะลบเฉพาะไฟล์ที่นำเข้ามาในเครื่องเท่านั้น — หลังคัดแยกเสร็จกรุณากดลบในแอป Google Photos เอง
+            </div>
+          </div>
+
+          <div id="gphotosChannelTakeout" style="background:#0b1220;border:1px solid var(--border);border-radius:12px;padding:11px 12px;">
+            <div style="font-size:0.82rem;font-weight:700;color:#f8fafc;margin-bottom:4px;">📦 ช่องทางที่ 2 (สแกนทั้งคลังผ่าน Google Takeout)</div>
+            <div style="font-size:0.74rem;color:var(--muted);line-height:1.45;margin-bottom:9px;">
+              ส่งออกคลังรูปภาพทั้งหมดจาก Google Takeout ลงในเครื่องหรือ USB/SSD แล้วแตกไฟล์ ZIP จากนั้นเลือกโฟลเดอร์ Takeout ด้านล่าง เพื่อสแกนรูปภาพทั้งหมดแบบ <strong>Recursive Image-Only</strong> (ค้นหาทุกโฟลเดอร์ย่อยและข้ามวิดีโอทุกสกุล)
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+              <a id="btnOpenGoogleTakeout" class="btn btn-amber" style="flex:1;min-width:190px;text-decoration:none;padding:9px 11px;font-size:0.76rem;text-align:center;" href="https://takeout.google.com" target="_blank" rel="noopener">📦 เปิดหน้า Google Takeout</a>
+              <button id="btnPickTakeoutFolder" type="button" class="btn btn-soft" style="flex:1;min-width:190px;padding:9px 11px;font-size:0.76rem;" onclick="pickGoogleTakeoutFolder()">📂 เลือกโฟลเดอร์ Takeout (ในเครื่อง / USB / SSD)</button>
+            </div>
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+              <input type="text" id="googleTakeoutDirInput" placeholder="พาธโฟลเดอร์ Takeout เช่น D:\Takeout\Google Photos หรือ /storage/emulated/0/Download/Takeout" style="flex:1;min-width:180px;">
+              <button id="btnScanTakeoutFolder" type="button" class="btn btn-green" style="padding:9px 12px;font-size:0.76rem;white-space:nowrap;" onclick="scanGoogleTakeoutFolder()">🔍 สแกนโฟลเดอร์ Takeout (Image-Only)</button>
+            </div>
+            <div id="gphotosTakeoutStatus" style="display:none;margin-top:7px;font-size:0.73rem;color:#86efac;line-height:1.4;"></div>
           </div>
         </div>
 
@@ -3013,7 +3139,7 @@ MOBILE_HTML = r"""<!doctype html>
         </div>
 
         <button class="btn btn-primary" style="width:100%;margin-top:10px;" id="btnConnectCloud" onclick="connectCloudRemote()">☁️ เชื่อมต่อบัญชีคลาวด์นี้</button>
-        <div style="font-size:0.72rem;color:var(--muted);margin-top:7px;line-height:1.45;">
+        <div id="cloudRcloneNotes" style="font-size:0.72rem;color:var(--muted);margin-top:7px;line-height:1.45;">
           • ค้นหาทุกรูปภาพในทุกโฟลเดอร์ย่อยอัตโนมัติ (JPG, PNG, WebP, GIF, HEIC, AVIF, JXL, RAW/CR2/CR3/NEF/ARW/DNG ฯลฯ) และข้ามไฟล์วิดีโอทุกสกุล<br>
           • เมื่อกด <strong>ย้ายลงถังขยะ / ลบถาวร</strong> ในหน้า Gallery ระบบจะซิงก์ย้ายหรือลบไฟล์จริงบนคลาวด์ให้ด้วยทันที
         </div>
@@ -3636,6 +3762,8 @@ async function pickFolderNativeDirect() {
       if (fieldId === 'inputDir') {
         clearActiveFolderChips();
         await checkFolderResume();
+      } else if (fieldId === 'googleTakeoutDirInput') {
+        await inspectGoogleTakeoutFolder(r.path);
       }
       toast('เลือกโฟลเดอร์: ' + r.path);
     }
@@ -5156,8 +5284,10 @@ function _escHtml(s) {
 
 function onCloudProviderChange() {
   const prov = document.getElementById('cloudProviderSelect').value;
+  const isGooglePhotos = (prov === 'googlephotos');
   const defaults = {
     drive: 'google_drive',
+    googlephotos: 'google_photos',
     onedrive: 'onedrive',
     iclouddrive: 'icloud_drive',
     dropbox: 'dropbox',
@@ -5166,8 +5296,156 @@ function onCloudProviderChange() {
   };
   const nameEl = document.getElementById('cloudRemoteName');
   if (nameEl) nameEl.value = defaults[prov] || prov;
+  const nameWrap = document.getElementById('cloudRemoteNameWrap');
+  if (nameWrap) nameWrap.style.display = isGooglePhotos ? 'none' : 'block';
+  const gphotosPanel = document.getElementById('cloudGooglePhotosPanel');
+  if (gphotosPanel) gphotosPanel.style.display = isGooglePhotos ? 'block' : 'none';
   const icloudBox = document.getElementById('cloudIcloudFields');
-  if (icloudBox) icloudBox.style.display = (prov === 'iclouddrive') ? 'block' : 'none';
+  if (icloudBox) icloudBox.style.display = (!isGooglePhotos && prov === 'iclouddrive') ? 'block' : 'none';
+  const manualCreds = document.getElementById('cloudManualCreds');
+  if (manualCreds) manualCreds.style.display = isGooglePhotos ? 'none' : 'block';
+  const btnConn = document.getElementById('btnConnectCloud');
+  if (btnConn) btnConn.style.display = isGooglePhotos ? 'none' : 'block';
+  const rcloneNotes = document.getElementById('cloudRcloneNotes');
+  if (rcloneNotes) rcloneNotes.style.display = isGooglePhotos ? 'none' : 'block';
+  const oauthBanner = document.getElementById('cloudOauthBanner');
+  if (oauthBanner && isGooglePhotos) oauthBanner.style.display = 'none';
+}
+
+function pickGooglePhotosFiles() {
+  const inp = document.getElementById('googlePhotosFileInput');
+  if (inp) inp.click();
+}
+
+async function uploadGooglePhotosFiles(inputEl) {
+  const rawList = inputEl && inputEl.files ? Array.from(inputEl.files) : Array.from(inputEl || []);
+  if (inputEl && 'value' in inputEl) {
+    try { inputEl.value = ''; } catch (e) {}
+  }
+  const _IMG_EXT_RE = /\.(jpe?g|jfif|png|webp|gif|bmp|tiff?|heic|heif|avif|jxl|raw|cr2|cr3|nef|arw|dng|orf|rw2|raf|srw)$/i;
+  const _VID_EXT_RE = /\.(mp4|mov|avi|mkv|wmv|flv|webm|m4v|3gp|3g2|mpe?g|ts|mts|m2ts|vob|ogv|rm|rmvb|asf)$/i;
+  let skippedVideos = 0;
+  const files = rawList.filter(f => {
+    const fn = f.name || '';
+    const tp = (f.type || '').toLowerCase();
+    if (tp.startsWith('video/') || _VID_EXT_RE.test(fn)) { skippedVideos++; return false; }
+    return tp.startsWith('image/') || _IMG_EXT_RE.test(fn);
+  });
+  if (!files.length) {
+    toast(skippedVideos > 0 ? `ข้ามวิดีโอ ${skippedVideos} ไฟล์ — ไม่พบไฟล์รูปภาพที่รองรับ` : 'ไม่พบไฟล์รูปภาพที่เลือก');
+    return;
+  }
+  const now = new Date();
+  const pad2 = n => String(n).padStart(2, '0');
+  const batchFolder = `Picker_${pad2(now.getHours())}${pad2(now.getMinutes())}${pad2(now.getSeconds())}`;
+  const wrap = document.getElementById('gphotosUploadProgressWrap');
+  const fill = document.getElementById('gphotosUploadProgFill');
+  const txt = document.getElementById('gphotosUploadStatusTxt');
+  if (wrap) wrap.style.display = 'block';
+  let ok = 0;
+  let failed = 0;
+  let folderPath = '';
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    const fname = f.name || `gphoto_${i + 1}.jpg`;
+    if (txt) txt.textContent = `กำลังนำเข้ารูปจาก Google Photos (${i + 1}/${files.length}): ${fname}`;
+    if (fill) fill.style.width = Math.round(((i + 1) / files.length) * 100) + '%';
+    try {
+      const headers = {'Content-Type': 'application/octet-stream'};
+      if (savedPin) headers['X-App-Pin'] = savedPin;
+      const url = withPin('/api/external/upload?device=' + encodeURIComponent('GooglePhotos')
+        + '&folder=' + encodeURIComponent(batchFolder)
+        + '&filename=' + encodeURIComponent(fname));
+      const res = await fetch(url, {method: 'POST', headers, body: f});
+      if (res.status === 401) {
+        document.getElementById('pinModal').classList.add('open');
+        if (txt) txt.textContent = 'ต้องใส่รหัส PIN 6 หลักก่อนนำเข้ารูป';
+        toast('กรุณาใส่รหัส PIN 6 หลักใหม่');
+        return;
+      }
+      const jr = await res.json();
+      if (jr && jr.ok) {
+        ok++;
+        folderPath = jr.folder_path || folderPath;
+      } else {
+        failed++;
+      }
+    } catch (e) {
+      failed++;
+    }
+  }
+  if (txt) {
+    txt.textContent = `นำเข้ารูปจาก Google Photos เสร็จสิ้น ${ok}/${files.length} รูป`
+      + (skippedVideos ? ` (ข้ามวิดีโอ ${skippedVideos} ไฟล์)` : '')
+      + (failed ? ` (ล้มเหลว ${failed})` : '');
+  }
+  if (ok > 0 && folderPath) {
+    document.getElementById('inputDir').value = folderPath;
+    loadExternalDrives();
+    switchView('scan');
+    checkFolderResume();
+    toast(`นำเข้ารูปจาก Google Photos แล้ว ${ok} รูป — กด "เริ่มสแกน" ได้ทันที (หมายเหตุ: หากต้องการลบบน Google Photos ต้องกดลบในแอป Google Photos เอง)`);
+  } else {
+    toast('นำเข้ารูปไม่สำเร็จ กรุณาลองใหม่อีกครั้ง');
+  }
+}
+
+function pickGoogleTakeoutFolder() {
+  const cur = (document.getElementById('googleTakeoutDirInput') ? document.getElementById('googleTakeoutDirInput').value.trim() : '');
+  openBrowser(cur || (isDesktopHost ? '__ROOT__' : '/storage/emulated/0'), 'googleTakeoutDirInput');
+}
+
+async function inspectGoogleTakeoutFolder(dirPath) {
+  const p = (dirPath || '').trim();
+  const statusEl = document.getElementById('gphotosTakeoutStatus');
+  if (!p) return null;
+  try {
+    const r = await api('/api/cloud/google-photos/takeout-inspect', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({path: p}),
+    });
+    if (statusEl) {
+      statusEl.style.display = 'block';
+      statusEl.style.color = r.ok ? '#86efac' : '#fbbf24';
+      statusEl.textContent = r.message || '';
+    }
+    return r;
+  } catch (e) {
+    if (statusEl) {
+      statusEl.style.display = 'block';
+      statusEl.style.color = '#fca5a5';
+      statusEl.textContent = 'ไม่สามารถตรวจสอบโฟลเดอร์ Takeout ได้';
+    }
+    return null;
+  }
+}
+
+async function scanGoogleTakeoutFolder() {
+  const inp = document.getElementById('googleTakeoutDirInput');
+  const dirPath = inp ? inp.value.trim() : '';
+  if (!dirPath) {
+    pickGoogleTakeoutFolder();
+    toast('กรุณาเลือกโฟลเดอร์ Google Takeout ในเครื่องหรือ USB/SSD');
+    return;
+  }
+  const btn = document.getElementById('btnScanTakeoutFolder');
+  const prevTxt = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ กำลังตรวจสอบ Takeout...'; }
+  try {
+    const r = await inspectGoogleTakeoutFolder(dirPath);
+    if (r && r.ok && r.folder_path) {
+      document.getElementById('inputDir').value = r.folder_path;
+      clearActiveFolderChips();
+      switchView('scan');
+      checkFolderResume();
+      toast(r.message || 'พร้อมสแกนโฟลเดอร์ Google Takeout แบบ Recursive Image-Only แล้ว');
+    } else if (r && r.message) {
+      toast(r.message);
+    }
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = prevTxt; }
+  }
 }
 
 async function loadCloudStatus() {
@@ -5192,7 +5470,8 @@ async function loadCloudStatus() {
     const oauthBanner = document.getElementById('cloudOauthBanner');
     const oauthMsg = document.getElementById('cloudOauthMsg');
     const oauthLink = document.getElementById('cloudOauthLink');
-    if (oauthJob.status === 'pending' || oauthJob.status === 'success' || oauthJob.status === 'failed') {
+    const curProv = document.getElementById('cloudProviderSelect') ? document.getElementById('cloudProviderSelect').value : '';
+    if (curProv !== 'googlephotos' && (oauthJob.status === 'pending' || oauthJob.status === 'success' || oauthJob.status === 'failed')) {
       oauthBanner.style.display = 'block';
       oauthMsg.textContent = oauthJob.message || '';
       if (oauthJob.auth_url && oauthJob.status === 'pending') {
@@ -5257,6 +5536,10 @@ async function installRcloneAuto() {
 
 async function connectCloudRemote() {
   const provider = document.getElementById('cloudProviderSelect').value;
+  if (provider === 'googlephotos') {
+    toast('Google Photos ใช้โหมด Picker / Takeout — กรุณาใช้ปุ่มช่องทางที่ 1 หรือช่องทางที่ 2 ด้านบน');
+    return;
+  }
   const name = document.getElementById('cloudRemoteName').value.trim();
   const appleId = (document.getElementById('cloudAppleId') ? document.getElementById('cloudAppleId').value.trim() : '');
   const applePass = (document.getElementById('cloudApplePass') ? document.getElementById('cloudApplePass').value : '');
@@ -6344,6 +6627,8 @@ function pickBrowserFolder() {
   if (fieldId === 'inputDir') {
     clearActiveFolderChips();
     checkFolderResume();
+  } else if (fieldId === 'googleTakeoutDirInput') {
+    inspectGoogleTakeoutFolder(browserCurPath);
   }
   toast('เลือกโฟลเดอร์แล้ว');
 }
@@ -6810,6 +7095,10 @@ def make_handler(state: MobileAppState):
             if path == "/api/cloud/stop-server":
                 res = state.stop_cloud_server(body)
                 self._send_json(res, status=200)
+                return
+            if path == "/api/cloud/google-photos/takeout-inspect":
+                res = state.inspect_google_takeout_folder(str(body.get("path", "") or ""))
+                self._send_json(res, status=200 if res.get("ok") else 400)
                 return
 
             if path == "/api/external/lan-toggle":
