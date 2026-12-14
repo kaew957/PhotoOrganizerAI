@@ -2210,7 +2210,7 @@ MOBILE_HTML = r"""<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="google" content="notranslate">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#0f172a">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -2284,9 +2284,16 @@ MOBILE_HTML = r"""<!doctype html>
   html, body {
     margin: 0; padding: 0; background: var(--bg); background-image: var(--bg-grad); background-attachment: fixed; color: var(--text);
     font-family: "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, "Noto Sans Thai", Roboto, sans-serif;
-    min-height: 100vh; min-height: 100dvh; overscroll-behavior-y: contain;
-    transition: background-color 0.2s ease, color 0.2s ease;
     overflow-x: hidden;
+    overflow-y: auto !important;
+    height: auto !important;
+    min-height: 100vh;
+    min-height: 100dvh;
+    position: static !important;
+    touch-action: pan-y pinch-zoom;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-y: auto;
+    transition: background-color 0.2s ease, color 0.2s ease;
   }
   ::-webkit-scrollbar { width: 8px; height: 8px; }
   ::-webkit-scrollbar-track { background: transparent; }
@@ -2354,8 +2361,13 @@ MOBILE_HTML = r"""<!doctype html>
   }
   body.theme-light .pill-badge { color: #2563eb; background: rgba(59,130,246,0.12); }
 
+  main, .app-shell, .container, .main-content, .tab-content, .tab-panel, .view {
+    overflow-y: visible !important;
+    height: auto !important;
+  }
   main {
-    padding: 16px 14px calc(5.8rem + var(--safe-bottom));
+    padding: 16px 14px calc(96px + env(safe-area-inset-bottom, 0px));
+    padding-bottom: calc(max(96px, 6.2rem) + env(safe-area-inset-bottom, 0px));
     max-width: 740px; margin: 0 auto;
   }
   .view { display: none; animation: fadeIn 0.18s ease-out; }
@@ -2375,7 +2387,7 @@ MOBILE_HTML = r"""<!doctype html>
     word-break: break-word; overflow-wrap: break-word;
   }
 
-  .chips { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 6px; scrollbar-width: none; }
+  .chips { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 6px; scrollbar-width: none; touch-action: pan-x pan-y; }
   .chips::-webkit-scrollbar { display: none; }
   .chip {
     flex: 0 0 auto; border: 1px solid var(--border); background: var(--surface2);
@@ -2629,7 +2641,7 @@ MOBILE_HTML = r"""<!doctype html>
     padding: 13px 18px; display: flex; align-items: center; justify-content: space-between;
     border-bottom: 1px solid var(--border); background: var(--surface-solid);
   }
-  .modal-body { flex: 1; overflow: auto; display: grid; place-items: center; padding: 14px; }
+  .modal-body { flex: 1; overflow: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y pinch-zoom; display: grid; place-items: center; padding: 14px; }
   .modal-body img { max-width: 100%; max-height: 78vh; max-height: 78dvh; border-radius: 12px; object-fit: contain; box-shadow: 0 18px 50px rgba(0,0,0,0.55); }
   .modal-foot {
     padding: 12px 18px calc(14px + var(--safe-bottom)); background: var(--surface-solid);
@@ -2796,7 +2808,8 @@ MOBILE_HTML = r"""<!doctype html>
   }
   .guide-suggest-chip:hover { border-color: #60a5fa; color: #93c5fd; background: rgba(59,130,246,0.14); }
   .guide-body {
-    flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 14px;
+    flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y pinch-zoom;
+    padding: 16px; display: flex; flex-direction: column; gap: 14px;
     word-break: break-word; overflow-wrap: break-word;
   }
   .guide-ai-box {

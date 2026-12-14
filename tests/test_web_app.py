@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import sys
 import tempfile
@@ -1311,6 +1312,41 @@ class TestMobileWebApp(unittest.TestCase):
             self.assertIn(sample_label, html)
         self.assertEqual(html.count("font_lvl_150:"), 8)
         self.assertEqual(html.count("font_reset_title:"), 8)
+
+    def test_vertical_scroll_not_locked_on_body_and_main_containers(self) -> None:
+        html = self._get("/").decode("utf-8")
+        style_match = re.search(r"<style>(.*?)</style>", html, flags=re.S | re.I)
+        self.assertIsNotNone(style_match)
+        css = style_match.group(1)
+
+        # 1. html, body must explicitly allow smooth vertical scrolling on Android WebView & Desktop
+        hb_match = re.search(r"html,\s*body\s*\{([^}]*)\}", css, flags=re.S)
+        self.assertIsNotNone(hb_match, "Expected html, body CSS block")
+        hb_rules = hb_match.group(1)
+        self.assertIn("overflow-x: hidden", hb_rules)
+        self.assertIn("overflow-y: auto !important", hb_rules)
+        self.assertIn("height: auto !important", hb_rules)
+        self.assertIn("min-height: 100vh", hb_rules)
+        self.assertIn("position: static !important", hb_rules)
+        self.assertIn("touch-action: pan-y pinch-zoom", hb_rules)
+        self.assertIn("-webkit-overflow-scrolling: touch", hb_rules)
+        self.assertNotIn("overflow-y: hidden", hb_rules)
+        self.assertNotIn("overscroll-behavior-y: contain", hb_rules)
+
+        # 2. Main/wrapper containers must never lock vertical scrolling and must clear the bottom nav bar
+        self.assertIn("overflow-y: visible !important", css)
+        self.assertIn("calc(96px + env(safe-area-inset-bottom, 0px))", css)
+        for sel_pattern in (
+            r"(?:^|[\s,}])body\s*\{[^}]*overflow(?:-y)?\s*:\s*hidden",
+            r"(?:^|[\s,}])main\s*\{[^}]*overflow(?:-y)?\s*:\s*hidden",
+            r"\.(?:app-shell|container|main-content|tab-content|tab-panel|view)\s*\{[^}]*overflow(?:-y)?\s*:\s*hidden",
+        ):
+            self.assertIsNone(re.search(sel_pattern, css, flags=re.S | re.I), f"Scroll lock found for {sel_pattern}")
+
+        # 3. Android WebView must enable vertical scroll bar and not block vertical touch scrolling
+        main_act = (PROJECT_ROOT / "android-app" / "src" / "com" / "kaew957" / "photoorganizerai" / "MainActivity.java").read_text(encoding="utf-8")
+        self.assertIn("webView.setVerticalScrollBarEnabled(true);", main_act)
+        self.assertNotIn("setOnTouchListener", main_act)
 
 
 if __name__ == "__main__":
