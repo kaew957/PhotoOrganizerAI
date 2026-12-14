@@ -390,7 +390,7 @@ vname = re.search(r'versionName="([^"]+)"', manifest_xml).group(1)
 sha = hashlib.sha256(apk_path.read_bytes()).hexdigest()
 
 prev_notes = ""
-prev_min_compat = 47
+prev_min_compat = 50
 prev_requires_reinstall = True
 default_reinstall_notice = (
     "เวอร์ชันนี้เปลี่ยนมาใช้ลายเซ็นดิจิทัล (Keystore) มาตรฐานใหม่ร่วมกันทั้งมือถือและ Windows — "

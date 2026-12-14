@@ -56,8 +56,8 @@ TRASH_RETENTION_DAYS = 30
 
 # App version & auto-update sources
 APP_VERSION_NAME = "1.8.0"
-APP_VERSION_CODE = 47
-MIN_COMPATIBLE_VERSION_CODE = 47
+APP_VERSION_CODE = 50
+MIN_COMPATIBLE_VERSION_CODE = 50
 REINSTALL_NOTICE = (
     "เวอร์ชันนี้เปลี่ยนมาใช้ลายเซ็นดิจิทัล (Keystore) มาตรฐานใหม่ร่วมกันทั้งมือถือและ Windows — "
     "กรุณาดาวน์โหลดไฟล์ APK ก่อน แล้วถอนการติดตั้งแอปเวอร์ชันเก่าออก 1 ครั้ง "

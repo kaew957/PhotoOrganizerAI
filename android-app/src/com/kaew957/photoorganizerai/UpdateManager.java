@@ -44,7 +44,7 @@ public class UpdateManager {
     public static final String DEFAULT_SOURCE_URL =
         "https://api.github.com/repos/kaew957/PhotoOrganizerAI/releases/latest";
 
-    public static final int MIN_COMPATIBLE_VERSION_CODE = 47;
+    public static final int MIN_COMPATIBLE_VERSION_CODE = 50;
     public static final String DEFAULT_REINSTALL_NOTICE =
         "เวอร์ชันนี้เปลี่ยนมาใช้ลายเซ็นดิจิทัล (Keystore) มาตรฐานใหม่ร่วมกันทั้งมือถือและ Windows — "
         + "กรุณาดาวน์โหลดไฟล์ APK ก่อน แล้วถอนการติดตั้งแอปเวอร์ชันเก่าออก 1 ครั้ง "

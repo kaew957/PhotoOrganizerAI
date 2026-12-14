@@ -8,7 +8,7 @@
   "sizeBytes": 160606,
   "publishedAt": "2026-12-14T06:51:50Z",
   "requires_reinstall": true,
-  "min_compatible_version_code": 47,
+  "min_compatible_version_code": 50,
   "reinstall_notice": "เวอร์ชันนี้เปลี่ยนมาใช้ลายเซ็นดิจิทัล (Keystore) มาตรฐานใหม่ร่วมกันทั้งมือถือและ Windows — กรุณาดาวน์โหลดไฟล์ APK ก่อน แล้วถอนการติดตั้งแอปเวอร์ชันเก่าออก 1 ครั้ง จากนั้นเปิดไฟล์ที่ดาวน์โหลดไว้เพื่อติดตั้งใหม่ (หลังจากนี้จะอัปเดตทับได้ทันที)\nThis release migrates to a unified signing keystore across Android and Windows. Please download the APK first, uninstall the previous version once, then open the downloaded APK to install (future updates will install seamlessly in-place).",
   "notes": "PhotoOrganizerAI v1.8.0.50 (Universal Android 6.0-15+, Windows 32/64-bit, Full 8-Language UI & Auto-Updater)"
 }

@@ -432,7 +432,7 @@ class TestMobileWebApp(unittest.TestCase):
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         self.assertTrue(manifest.get("requires_reinstall"))
         min_compat = int(manifest.get("min_compatible_version_code") or 0)
-        self.assertGreaterEqual(min_compat, 47)
+        self.assertEqual(min_compat, 50)
         notice = str(manifest.get("reinstall_notice") or "")
         self.assertIn("ถอนการติดตั้ง", notice)
         self.assertIn("uninstall", notice.lower())
@@ -440,15 +440,16 @@ class TestMobileWebApp(unittest.TestCase):
         # 2. Verify /api/update-manifest serves the migration fields
         served = self._get_json("/api/update-manifest")
         self.assertTrue(served.get("requires_reinstall"))
-        self.assertEqual(served.get("min_compatible_version_code"), min_compat)
+        self.assertEqual(served.get("min_compatible_version_code"), 50)
         self.assertIn("ถอนการติดตั้ง", served.get("reinstall_notice", ""))
 
-        # 3. Verify compatibility helper: legacy (< min_compat) needs reinstall; migrated (>= min_compat) does NOT
-        self.assertTrue(web_app._needs_reinstall_for_update(25, True, min_compat, 48))
-        self.assertFalse(web_app._needs_reinstall_for_update(min_compat, True, min_compat, 48))
+        # 3. Verify compatibility helper: legacy (< 50) needs reinstall; migrated (>= 50) does NOT
+        self.assertTrue(web_app._needs_reinstall_for_update(25, True, min_compat, 51))
+        self.assertTrue(web_app._needs_reinstall_for_update(49, True, min_compat, 51))
+        self.assertFalse(web_app._needs_reinstall_for_update(50, True, min_compat, 51))
         self.assertFalse(web_app._needs_reinstall_for_update(min_compat + 5, True, min_compat, min_compat + 10))
-        self.assertTrue(web_app._needs_reinstall_for_update(25, True, 0, 47))
-        self.assertFalse(web_app._needs_reinstall_for_update(47, False, 0, 48))
+        self.assertTrue(web_app._needs_reinstall_for_update(25, True, 0, 50))
+        self.assertFalse(web_app._needs_reinstall_for_update(50, False, 0, 51))
 
         # 4. Verify check_for_updates() against local /api/update-manifest for legacy vs migrated versionCode
         orig_code = config.APP_VERSION_CODE
