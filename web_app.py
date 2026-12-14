@@ -47,6 +47,11 @@ from core.pipeline import PhotoPipeline
 from core.scanner import is_excluded_video_file, is_supported_image_file, is_video_mime
 from core.set_grouper import SigLIPSetGrouper
 from core.trash_manager import TrashManager, estimate_records_total_bytes, format_bytes
+from core.user_guide import (
+    get_guide_content,
+    get_guide_topbar_labels,
+    search_guide,
+)
 
 AUTO_CHECK_CATEGORIES = {
     config.FOLDER_BLURRY_OR_CLOSED_EYES,
@@ -1443,6 +1448,21 @@ class MobileAppState:
             "message": " • ".join(parts) + " (โหมด Recursive Image-Only)",
         }
 
+    # ------------------------------------------------------------------
+    # Interactive Multilingual Visual User Guide & AI Help Search
+    # ------------------------------------------------------------------
+
+    def get_user_guide(self, lang: str = "th") -> dict[str, Any]:
+        return get_guide_content(lang=lang)
+
+    def search_user_guide(
+        self,
+        query: str,
+        lang: str = "th",
+        use_ai_api: bool = True,
+    ) -> dict[str, Any]:
+        return search_guide(query=query, lang=lang, use_ai_api=use_ai_api)
+
     def get_status_payload(self) -> dict[str, Any]:
         with self.lock:
             trash_sum = self.trash_manager.get_trash_summary()
@@ -2666,6 +2686,177 @@ MOBILE_HTML = r"""<!doctype html>
     .history-grid .empty { grid-column: 1 / -1; }
     .toast { left: calc(50% + var(--sidebar-w) / 2); }
   }
+
+  /* ==================== INTERACTIVE VISUAL USER GUIDE & PRINT PDF ==================== */
+  #guideModal { padding: 0; align-items: stretch; justify-content: flex-end; }
+  .guide-shell {
+    display: flex; flex-direction: column; width: 100%; height: 100%;
+    background: var(--bg); overflow: hidden;
+  }
+  @media (min-width: 760px) {
+    #guideModal { padding: 18px; align-items: center; justify-content: center; }
+    .guide-shell {
+      width: min(980px, 95vw); height: min(90vh, 840px);
+      border-radius: 20px; border: 1px solid var(--border-strong);
+      box-shadow: 0 28px 72px rgba(0,0,0,0.65);
+    }
+  }
+  .guide-head {
+    padding: 13px 16px; display: flex; align-items: center; justify-content: space-between;
+    gap: 10px; flex-wrap: wrap;
+    border-bottom: 1px solid var(--border); background: var(--surface-solid);
+  }
+  .guide-head-actions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  .guide-search-bar {
+    padding: 12px 16px; background: var(--surface); border-bottom: 1px solid var(--border);
+  }
+  .guide-search-row { display: flex; gap: 8px; align-items: center; }
+  .guide-search-row input { flex: 1; }
+  .guide-suggest-chips {
+    display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px;
+  }
+  .guide-suggest-chip {
+    border: 1px solid var(--border); background: var(--surface2); color: var(--text-soft);
+    border-radius: 999px; padding: 4px 10px; font-size: 0.72rem; font-weight: 600;
+    cursor: pointer; transition: all 0.15s ease;
+  }
+  .guide-suggest-chip:hover { border-color: #60a5fa; color: #93c5fd; background: rgba(59,130,246,0.14); }
+  .guide-body {
+    flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 14px;
+  }
+  .guide-ai-box {
+    display: none; border-radius: 14px; padding: 13px 15px;
+    background: linear-gradient(135deg, rgba(59,130,246,0.16), rgba(99,102,241,0.14));
+    border: 1px solid rgba(96,165,250,0.45);
+  }
+  .guide-ai-box.show { display: block; }
+  .guide-ai-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+    margin-bottom: 7px;
+  }
+  .guide-ai-badge {
+    font-size: 0.68rem; font-weight: 700; padding: 2px 8px; border-radius: 999px;
+    background: rgba(34,197,94,0.18); color: #86efac; border: 1px solid rgba(34,197,94,0.42);
+  }
+  .guide-ai-answer { font-size: 0.84rem; line-height: 1.6; color: var(--text); white-space: pre-line; }
+  .guide-ai-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+  .guide-toc {
+    display: flex; gap: 7px; flex-wrap: wrap; align-items: center;
+  }
+  .guide-toc-btn {
+    border: 1px solid var(--border); background: var(--surface2); color: var(--text-soft);
+    border-radius: 10px; padding: 6px 11px; font-size: 0.74rem; font-weight: 700; cursor: pointer;
+  }
+  .guide-toc-btn:hover { border-color: #60a5fa; color: var(--text); }
+  .guide-section {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
+    padding: 15px 16px; display: flex; flex-direction: column; gap: 11px;
+  }
+  .guide-section.matched {
+    border-color: rgba(59,130,246,0.65); box-shadow: 0 0 0 1px rgba(59,130,246,0.28);
+  }
+  .guide-sec-head {
+    display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  }
+  .guide-sec-badge {
+    display: inline-block; font-size: 0.7rem; font-weight: 800; padding: 2px 9px; border-radius: 999px;
+    background: rgba(59,130,246,0.18); color: #93c5fd; border: 1px solid rgba(96,165,250,0.4);
+    margin-bottom: 5px;
+  }
+  .guide-sec-title { font-size: 0.98rem; font-weight: 800; color: var(--text); line-height: 1.35; }
+  .guide-sec-summary { font-size: 0.79rem; color: var(--muted); margin-top: 3px; line-height: 1.5; }
+  .guide-diagram {
+    border-radius: 13px; overflow: hidden; background: #0f172a; border: 1px solid var(--border);
+    padding: 6px;
+  }
+  .guide-diagram svg { width: 100%; height: auto; display: block; }
+  .guide-steps {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px;
+  }
+  .guide-step-card {
+    background: var(--surface2); border: 1px solid var(--border); border-radius: 12px;
+    padding: 11px 12px; display: flex; flex-direction: column; gap: 5px;
+  }
+  .guide-step-top { display: flex; align-items: center; gap: 8px; }
+  .guide-step-num {
+    width: 22px; height: 22px; border-radius: 999px; flex: 0 0 auto;
+    background: linear-gradient(135deg, #3b82f6, #6366f1); color: #fff;
+    font-size: 0.72rem; font-weight: 800; display: grid; place-items: center;
+  }
+  .guide-step-title { font-size: 0.82rem; font-weight: 700; color: var(--text); line-height: 1.3; }
+  .guide-step-desc { font-size: 0.75rem; color: var(--text-soft); line-height: 1.55; white-space: pre-line; }
+  .guide-tip {
+    background: rgba(16,185,129,0.12); border: 1px solid rgba(16,185,129,0.38);
+    border-radius: 11px; padding: 9px 12px; font-size: 0.76rem; color: #a7f3d0; line-height: 1.48;
+  }
+  body.theme-light .guide-tip { color: #065f46; background: rgba(16,185,129,0.10); }
+  body.theme-light .guide-sec-badge { color: #1d4ed8; }
+  .guide-print-footer { display: none; }
+  @keyframes guidePulseRing {
+    0% { box-shadow: 0 0 0 0 rgba(59,130,246,0.75); }
+    70% { box-shadow: 0 0 0 12px rgba(59,130,246,0); }
+    100% { box-shadow: 0 0 0 0 rgba(59,130,246,0); }
+  }
+  .guide-highlight-pulse { animation: guidePulseRing 1.1s ease 2; border-color: #60a5fa !important; }
+
+  @media print {
+    @page { size: A4 portrait; margin: 12mm; }
+    * { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+    body.printing-guide .topbar,
+    body.printing-guide main,
+    body.printing-guide .bottom-nav,
+    body.printing-guide .sticky-action,
+    body.printing-guide .toast,
+    body.printing-guide .modal:not(#guideModal) { display: none !important; }
+    body.printing-guide { background: #ffffff !important; color: #0f172a !important; }
+    body.printing-guide #guideModal {
+      display: block !important; position: static !important; inset: auto !important;
+      padding: 0 !important; background: #ffffff !important; backdrop-filter: none !important;
+    }
+    body.printing-guide .guide-shell {
+      width: 100% !important; height: auto !important; max-width: none !important;
+      border: none !important; box-shadow: none !important; border-radius: 0 !important;
+      background: #ffffff !important; overflow: visible !important;
+    }
+    body.printing-guide .guide-head {
+      background: #ffffff !important; color: #0f172a !important;
+      border-bottom: 2px solid #cbd5e1 !important; padding: 0 0 10px 0 !important;
+    }
+    body.printing-guide .guide-head-actions,
+    body.printing-guide .guide-search-bar,
+    body.printing-guide .guide-toc,
+    body.printing-guide .guide-jump-btn,
+    body.printing-guide .guide-ai-actions { display: none !important; }
+    body.printing-guide .guide-body {
+      overflow: visible !important; padding: 12px 0 0 0 !important; gap: 14px !important;
+    }
+    body.printing-guide .guide-section {
+      background: #ffffff !important; color: #0f172a !important;
+      border: 1px solid #cbd5e1 !important; break-inside: avoid; page-break-inside: avoid;
+    }
+    body.printing-guide .guide-sec-title,
+    body.printing-guide .guide-step-title { color: #0f172a !important; }
+    body.printing-guide .guide-sec-summary,
+    body.printing-guide .guide-step-desc { color: #334155 !important; }
+    body.printing-guide .guide-step-card {
+      background: #f8fafc !important; border: 1px solid #cbd5e1 !important;
+      break-inside: avoid; page-break-inside: avoid;
+    }
+    body.printing-guide .guide-diagram {
+      border: 1px solid #94a3b8 !important; break-inside: avoid; page-break-inside: avoid;
+    }
+    body.printing-guide .guide-tip {
+      background: #ecfdf5 !important; color: #065f46 !important; border-color: #6ee7b7 !important;
+    }
+    body.printing-guide .guide-ai-box.show {
+      background: #eff6ff !important; color: #0f172a !important; border-color: #93c5fd !important;
+    }
+    body.printing-guide .guide-ai-answer { color: #0f172a !important; }
+    body.printing-guide .guide-print-footer {
+      display: block !important; text-align: center; font-size: 0.74rem; color: #64748b;
+      margin-top: 12px; padding-top: 8px; border-top: 1px solid #cbd5e1;
+    }
+  }
 </style>
 </head>
 <body>
@@ -2687,6 +2878,7 @@ MOBILE_HTML = r"""<!doctype html>
   <div class="topbar-row2">
     <button class="btn btn-soft" style="padding:7px 11px;font-size:0.78rem;border-radius:10px;white-space:nowrap;" onclick="toggleTheme()" id="btnThemeToggle" title="Toggle Dark/Light Theme">☀️ Light</button>
     <button class="btn btn-soft" style="padding:7px 12px;font-size:0.76rem;border-radius:10px;white-space:nowrap;flex:1;" onclick="openInstallModal()" id="btnTopInstall">📲 Install / Update</button>
+    <button class="btn btn-soft" style="padding:7px 11px;font-size:0.76rem;border-radius:10px;white-space:nowrap;flex:0 0 auto;border-color:rgba(96,165,250,0.42);" onclick="toggleUserGuide()" id="btnTopGuide" title="Interactive Visual User Guide">📖 คู่มือ / Guide</button>
     <select id="langSelect" onchange="setLanguage(this.value)" style="width:auto;background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:7px 10px;font-size:0.76rem;font-weight:600;outline:none;flex:0 0 auto;">
       <option value="en">🇺🇸 English</option>
       <option value="th">🇹🇭 ภาษาไทย</option>
@@ -3229,6 +3421,56 @@ MOBILE_HTML = r"""<!doctype html>
     <div data-i18n="kbd_hint">⌨️ Viewer keys: ← / → Next • Space Select • Esc Close</div>
   </div>
 </nav>
+
+<!-- Interactive Multilingual Visual User Guide Modal Drawer (hidden by default) -->
+<div class="modal" id="guideModal" aria-hidden="true">
+  <div class="guide-shell">
+    <div class="guide-head">
+      <div style="min-width:0;">
+        <div style="font-weight:800;font-size:1rem;color:var(--text);" id="guideModalTitle">📖 คู่มือการใช้งาน PhotoOrganizerAI</div>
+        <div style="font-size:0.74rem;color:var(--muted);margin-top:2px;" id="guideModalSub">คู่มือแบบภาพประกอบครบทุกขั้นตอน • รองรับทุกภาษา • บันทึก PDF และค้นหาด้วย AI</div>
+      </div>
+      <div class="guide-head-actions">
+        <select id="guideLangSelect" onchange="setLanguage(this.value)" style="width:auto;background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:6px 9px;font-size:0.74rem;font-weight:600;outline:none;">
+          <option value="en">🇺🇸 English</option>
+          <option value="th">🇹🇭 ภาษาไทย</option>
+          <option value="zh">🇨🇳 中文</option>
+          <option value="ja">🇯🇵 日本語</option>
+          <option value="ko">🇰🇷 한국어</option>
+          <option value="es">🇪🇸 Español</option>
+          <option value="fr">🇫🇷 Français</option>
+          <option value="de">🇩🇪 Deutsch</option>
+        </select>
+        <button class="btn btn-amber" id="btnGuideExportPdf" style="padding:7px 11px;font-size:0.75rem;white-space:nowrap;" onclick="exportGuidePdf()">📄 บันทึกเป็น PDF / พิมพ์คู่มือ</button>
+        <button class="btn btn-soft" id="btnGuideClose" style="padding:7px 11px;font-size:0.76rem;" onclick="closeUserGuide()">✕</button>
+      </div>
+    </div>
+
+    <div class="guide-search-bar">
+      <div class="guide-search-row">
+        <input type="search" id="guideSearchInput" placeholder="ถาม AI เช่น &quot;ลบรูป iPhone&quot;, &quot;เชื่อม Google Drive&quot;, &quot;สแกนแล้วรูปหายไหม&quot;..." onkeydown="if(event.key==='Enter'){event.preventDefault();runGuideAiSearch();}" oninput="onGuideSearchInput()">
+        <button class="btn btn-primary" id="btnGuideSearch" style="width:auto;padding:9px 13px;font-size:0.78rem;white-space:nowrap;" onclick="runGuideAiSearch()">✨ ค้นหา AI</button>
+        <button class="btn btn-soft" id="btnGuideSearchClear" style="display:none;padding:9px 10px;font-size:0.76rem;" onclick="clearGuideSearch()">ล้าง</button>
+      </div>
+      <div class="guide-suggest-chips" id="guideSuggestChips"></div>
+    </div>
+
+    <div class="guide-body" id="guideBody">
+      <div class="guide-ai-box" id="guideAiAnswerBox">
+        <div class="guide-ai-head">
+          <strong style="font-size:0.84rem;color:var(--text);" id="guideAiAnswerTitle">🤖 คำตอบสรุปจากผู้ช่วย AI</strong>
+          <span class="guide-ai-badge" id="guideAiSourceBadge">Smart Intent ออฟไลน์</span>
+        </div>
+        <div class="guide-ai-answer" id="guideAiAnswerText"></div>
+        <div class="guide-ai-actions" id="guideAiActions"></div>
+      </div>
+
+      <div class="guide-toc" id="guideTocBar"></div>
+      <div id="guideSectionsWrap" style="display:flex;flex-direction:column;gap:14px;"></div>
+      <div class="guide-print-footer" id="guidePrintFooter">PhotoOrganizerAI — คู่มือการใช้งานฉบับสมบูรณ์ (พร้อมภาพประกอบ)</div>
+    </div>
+  </div>
+</div>
 
 <!-- Multilingual Multi-Platform Install Wizard Modal -->
 <div class="modal" id="installModal">
@@ -4385,6 +4627,10 @@ function setLanguage(lang, silent) {
 
   const btnInst = document.getElementById('btnTopInstall');
   if (btnInst) btnInst.textContent = t.install_btn;
+  const btnGuide = document.getElementById('btnTopGuide');
+  if (btnGuide) btnGuide.textContent = (GUIDE_TOPBAR_LABELS[lang] || GUIDE_TOPBAR_LABELS.en || '📖 Guide');
+  const sGuide = document.getElementById('guideLangSelect');
+  if (sGuide) sGuide.value = lang;
   document.getElementById('instModalTitle').textContent = t.install_title;
   document.getElementById('instLangLbl').textContent = t.lang_label;
   document.getElementById('instCloseBtn').textContent = t.close;
@@ -4424,6 +4670,7 @@ function setLanguage(lang, silent) {
   renderCatChips(window._lastGalleryCounts || {});
   renderResumeBanner();
   renderInstallPlatformCard();
+  if (typeof syncUserGuideLanguage === 'function') syncUserGuideLanguage(lang);
   if (!silent) toast('🌐 ' + lang.toUpperCase());
 }
 
@@ -6643,18 +6890,336 @@ document.addEventListener('keydown', (ev) => {
     return;
   }
   if (ev.key === 'Escape') {
-    ['browserModal', 'installModal', 'iosDeleteModal', 'updateAlertModal'].forEach(id => {
+    ['browserModal', 'installModal', 'iosDeleteModal', 'updateAlertModal', 'guideModal'].forEach(id => {
       const m = document.getElementById(id);
       if (m) m.classList.remove('open');
     });
   }
 });
 
+// ------------------------------------------------------------------
+// Interactive Multilingual Visual User Guide, PDF Export & AI Search
+// ------------------------------------------------------------------
+const GUIDE_TOPBAR_LABELS = __GUIDE_TOPBAR_LABELS_JSON__;
+const _guideCache = {};
+let _guideActiveData = null;
+let _guideDebounceTimer = null;
+
+async function fetchGuideData(lang) {
+  const code = (lang || currentLang || 'th').toLowerCase();
+  if (_guideCache[code]) return _guideCache[code];
+  const data = await api('/api/guide/content?lang=' + encodeURIComponent(code));
+  if (data && data.ok) _guideCache[code] = data;
+  return data;
+}
+
+function renderGuideSections(sections, ui, matchedIds) {
+  const wrap = document.getElementById('guideSectionsWrap');
+  const toc = document.getElementById('guideTocBar');
+  if (!wrap) return;
+  const matchedSet = new Set(matchedIds || []);
+  const tipLbl = (ui && ui.tip_label) || '💡 Tip';
+
+  if (toc) {
+    toc.innerHTML = '';
+    const lbl = document.createElement('span');
+    lbl.style.cssText = 'font-size:0.74rem;font-weight:700;color:var(--muted);margin-right:2px;';
+    lbl.textContent = ((ui && ui.toc_title) || 'Contents') + ':';
+    toc.appendChild(lbl);
+    (sections || []).forEach(sec => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'guide-toc-btn';
+      b.textContent = `${sec.icon || '📘'} ${sec.badge || ''}`;
+      b.onclick = () => {
+        const el = document.getElementById('guide-sec-' + sec.id);
+        if (el) el.scrollIntoView({behavior: 'smooth', block: 'start'});
+      };
+      toc.appendChild(b);
+    });
+  }
+
+  wrap.innerHTML = '';
+  (sections || []).forEach(sec => {
+    const card = document.createElement('article');
+    card.className = 'guide-section' + (matchedSet.has(sec.id) ? ' matched' : '');
+    card.id = 'guide-sec-' + sec.id;
+
+    const head = document.createElement('div');
+    head.className = 'guide-sec-head';
+    const left = document.createElement('div');
+    left.style.flex = '1';
+    left.innerHTML = `<span class="guide-sec-badge">${_escHtml(sec.icon || '')} ${_escHtml(sec.badge || '')}</span>`
+      + `<div class="guide-sec-title">${_escHtml(sec.title || '')}</div>`
+      + `<div class="guide-sec-summary">${_escHtml(sec.summary || '')}</div>`;
+    head.appendChild(left);
+
+    const actions = document.createElement('div');
+    actions.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;flex:0 0 auto;';
+    if (sec.target_view) {
+      const jbtn = document.createElement('button');
+      jbtn.type = 'button';
+      jbtn.className = 'btn btn-primary guide-jump-btn';
+      jbtn.style.cssText = 'width:auto;padding:7px 11px;font-size:0.74rem;white-space:nowrap;';
+      jbtn.textContent = '➜ ' + (sec.jump_label || sec.target_view);
+      jbtn.onclick = () => jumpToGuideTarget(sec.target_view, sec.target_element || '');
+      actions.appendChild(jbtn);
+    }
+    if (sec.secondary_view && sec.secondary_jump_label) {
+      const sbtn = document.createElement('button');
+      sbtn.type = 'button';
+      sbtn.className = 'btn btn-soft guide-jump-btn';
+      sbtn.style.cssText = 'width:auto;padding:7px 11px;font-size:0.74rem;white-space:nowrap;';
+      sbtn.textContent = '➜ ' + sec.secondary_jump_label;
+      sbtn.onclick = () => jumpToGuideTarget(sec.secondary_view, sec.secondary_element || '');
+      actions.appendChild(sbtn);
+    }
+    head.appendChild(actions);
+    card.appendChild(head);
+
+    if (sec.diagram_svg) {
+      const diag = document.createElement('div');
+      diag.className = 'guide-diagram';
+      diag.innerHTML = sec.diagram_svg;
+      card.appendChild(diag);
+    }
+
+    const stepsGrid = document.createElement('div');
+    stepsGrid.className = 'guide-steps';
+    (sec.steps || []).forEach(st => {
+      const sc = document.createElement('div');
+      sc.className = 'guide-step-card';
+      sc.innerHTML = `<div class="guide-step-top"><span class="guide-step-num">${_escHtml(st.num || '')}</span>`
+        + `<div class="guide-step-title">${_escHtml(st.title || '')}</div></div>`
+        + `<div class="guide-step-desc">${_escHtml(st.desc || '')}</div>`;
+      stepsGrid.appendChild(sc);
+    });
+    card.appendChild(stepsGrid);
+
+    if (sec.tip) {
+      const tip = document.createElement('div');
+      tip.className = 'guide-tip';
+      tip.innerHTML = `<strong>${_escHtml(tipLbl)}:</strong> ${_escHtml(sec.tip)}`;
+      card.appendChild(tip);
+    }
+    wrap.appendChild(card);
+  });
+}
+
+function applyGuideUiStrings(data) {
+  if (!data || !data.ui) return;
+  const ui = data.ui;
+  const setTxt = (id, val) => { const el = document.getElementById(id); if (el && val) el.textContent = val; };
+  setTxt('guideModalTitle', ui.title);
+  setTxt('guideModalSub', ui.subtitle);
+  setTxt('btnGuideExportPdf', ui.pdf_btn);
+  setTxt('btnGuideSearch', ui.search_btn);
+  setTxt('btnGuideSearchClear', ui.search_clear);
+  setTxt('guideAiAnswerTitle', ui.ai_answer_title);
+  setTxt('guidePrintFooter', ui.print_footer);
+  const inp = document.getElementById('guideSearchInput');
+  if (inp && ui.search_placeholder) inp.placeholder = ui.search_placeholder;
+  const sel = document.getElementById('guideLangSelect');
+  if (sel) sel.value = data.lang || currentLang;
+
+  const chips = document.getElementById('guideSuggestChips');
+  if (chips) {
+    chips.innerHTML = '';
+    (ui.suggested_queries || []).forEach(q => {
+      const c = document.createElement('button');
+      c.type = 'button';
+      c.className = 'guide-suggest-chip';
+      c.textContent = '🔍 ' + q;
+      c.onclick = () => {
+        if (inp) inp.value = q;
+        runGuideAiSearch();
+      };
+      chips.appendChild(c);
+    });
+  }
+}
+
+async function openUserGuide() {
+  const modal = document.getElementById('guideModal');
+  if (!modal) return;
+  modal.classList.add('open');
+  modal.setAttribute('aria-hidden', 'false');
+  try {
+    const data = await fetchGuideData(currentLang);
+    _guideActiveData = data;
+    applyGuideUiStrings(data);
+    const curQ = (document.getElementById('guideSearchInput') ? document.getElementById('guideSearchInput').value.trim() : '');
+    if (curQ) {
+      await runGuideAiSearch();
+    } else {
+      const aiBox = document.getElementById('guideAiAnswerBox');
+      if (aiBox) aiBox.classList.remove('show');
+      renderGuideSections(data.sections || [], data.ui || {}, []);
+    }
+  } catch (e) {
+    toast('ไม่สามารถโหลดคู่มือการใช้งานได้');
+  }
+}
+
+function closeUserGuide() {
+  const modal = document.getElementById('guideModal');
+  if (!modal) return;
+  modal.classList.remove('open');
+  modal.setAttribute('aria-hidden', 'true');
+}
+
+function toggleUserGuide() {
+  const modal = document.getElementById('guideModal');
+  if (modal && modal.classList.contains('open')) closeUserGuide();
+  else openUserGuide();
+}
+
+async function syncUserGuideLanguage(lang) {
+  const modal = document.getElementById('guideModal');
+  if (!modal || !modal.classList.contains('open')) return;
+  try {
+    const data = await fetchGuideData(lang);
+    _guideActiveData = data;
+    applyGuideUiStrings(data);
+    const curQ = (document.getElementById('guideSearchInput') ? document.getElementById('guideSearchInput').value.trim() : '');
+    if (curQ) await runGuideAiSearch();
+    else renderGuideSections(data.sections || [], data.ui || {}, []);
+  } catch (e) {}
+}
+
+function clientSearchGuideOffline(query, data) {
+  const q = String(query || '').trim().toLowerCase();
+  const sections = (data && data.sections) || [];
+  if (!q) return {matched: sections, ids: []};
+  const toks = q.split(/\s+/).filter(Boolean);
+  const scored = sections.map(sec => {
+    const hay = [sec.title, sec.summary, sec.tip, ...(sec.steps || []).map(s => (s.title + ' ' + s.desc))].join(' ').toLowerCase();
+    let sc = hay.includes(q) ? 10 : 0;
+    toks.forEach(t => { if (t.length >= 2 && hay.includes(t)) sc += 3; });
+    return {sec, sc};
+  }).filter(x => x.sc > 0).sort((a, b) => b.sc - a.sc);
+  return {matched: scored.map(x => x.sec), ids: scored.map(x => x.sec.id)};
+}
+
+function onGuideSearchInput() {
+  const inp = document.getElementById('guideSearchInput');
+  const clearBtn = document.getElementById('btnGuideSearchClear');
+  const q = inp ? inp.value.trim() : '';
+  if (clearBtn) clearBtn.style.display = q ? 'inline-flex' : 'none';
+  if (_guideDebounceTimer) clearTimeout(_guideDebounceTimer);
+  if (!q) {
+    clearGuideSearch();
+    return;
+  }
+  _guideDebounceTimer = setTimeout(() => { runGuideAiSearch(); }, 280);
+}
+
+function clearGuideSearch() {
+  const inp = document.getElementById('guideSearchInput');
+  if (inp) inp.value = '';
+  const clearBtn = document.getElementById('btnGuideSearchClear');
+  if (clearBtn) clearBtn.style.display = 'none';
+  const aiBox = document.getElementById('guideAiAnswerBox');
+  if (aiBox) aiBox.classList.remove('show');
+  if (_guideActiveData) {
+    renderGuideSections(_guideActiveData.sections || [], _guideActiveData.ui || {}, []);
+  }
+}
+
+async function runGuideAiSearch() {
+  const inp = document.getElementById('guideSearchInput');
+  const q = inp ? inp.value.trim() : '';
+  const clearBtn = document.getElementById('btnGuideSearchClear');
+  if (clearBtn) clearBtn.style.display = q ? 'inline-flex' : 'none';
+  if (!q) { clearGuideSearch(); return; }
+
+  const data = _guideActiveData || await fetchGuideData(currentLang);
+  const ui = (data && data.ui) || {};
+  const aiBox = document.getElementById('guideAiAnswerBox');
+  const aiTxt = document.getElementById('guideAiAnswerText');
+  const aiSrc = document.getElementById('guideAiSourceBadge');
+  const aiAct = document.getElementById('guideAiActions');
+
+  try {
+    const res = await api('/api/guide/search', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({query: q, lang: currentLang}),
+    });
+    if (aiBox) aiBox.classList.add('show');
+    if (aiTxt) aiTxt.textContent = res.answer || ui.no_results || '';
+    if (aiSrc) {
+      aiSrc.textContent = res.source === 'ai_api'
+        ? (ui.ai_source_api || 'AI API')
+        : (ui.ai_source_offline || 'Smart Intent');
+    }
+    if (aiAct) {
+      aiAct.innerHTML = '';
+      (res.quick_actions || []).forEach(act => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'btn btn-green';
+        b.style.cssText = 'width:auto;padding:7px 12px;font-size:0.75rem;';
+        b.textContent = '➜ ' + (ui.jump_prefix || '') + (act.label || act.target_view);
+        b.onclick = () => jumpToGuideTarget(act.target_view, act.target_element || '');
+        aiAct.appendChild(b);
+      });
+    }
+    const matched = (res.results && res.results.length) ? res.results : (data.sections || []);
+    const matchedIds = (res.results || []).map(r => r.id);
+    renderGuideSections(matched, ui, matchedIds);
+  } catch (e) {
+    // Graceful client-side offline fallback
+    const local = clientSearchGuideOffline(q, data);
+    if (aiBox) aiBox.classList.add('show');
+    if (aiSrc) aiSrc.textContent = ui.ai_source_offline || 'Offline Search';
+    if (aiTxt) {
+      aiTxt.textContent = local.matched.length
+        ? `${local.matched[0].title} — ${local.matched[0].summary}`
+        : (ui.no_results || 'No results');
+    }
+    renderGuideSections(local.matched.length ? local.matched : (data.sections || []), ui, local.ids);
+  }
+}
+
+function jumpToGuideTarget(viewName, elementId) {
+  closeUserGuide();
+  if (viewName) switchView(viewName);
+  if (elementId) {
+    setTimeout(() => {
+      const targetEl = document.getElementById(elementId);
+      if (targetEl) {
+        targetEl.scrollIntoView({behavior: 'smooth', block: 'center'});
+        targetEl.classList.remove('guide-highlight-pulse');
+        void targetEl.offsetWidth;
+        targetEl.classList.add('guide-highlight-pulse');
+      }
+    }, 180);
+  }
+}
+
+function exportGuidePdf() {
+  const modal = document.getElementById('guideModal');
+  if (!modal || !modal.classList.contains('open')) return;
+  document.body.classList.add('printing-guide');
+  const cleanup = () => {
+    document.body.classList.remove('printing-guide');
+    window.removeEventListener('afterprint', cleanup);
+  };
+  window.addEventListener('afterprint', cleanup);
+  setTimeout(() => {
+    try { window.print(); } catch (e) { toast('เบราว์เซอร์นี้ไม่รองรับการพิมพ์ PDF โดยตรง'); }
+    setTimeout(cleanup, 1200);
+  }, 60);
+}
+
 init();
 </script>
 </body>
 </html>
 """.replace("__CATEGORIES_JSON__", json.dumps(CATEGORY_META, ensure_ascii=False)).replace(
+    "__GUIDE_TOPBAR_LABELS_JSON__", json.dumps(get_guide_topbar_labels(), ensure_ascii=False)
+).replace(
     "__APP_VERSION__", config.APP_VERSION_NAME
 ).replace(
     "__APP_EDITION__",
@@ -7039,6 +7604,15 @@ def make_handler(state: MobileAppState):
             if path == "/api/cloud/remotes":
                 self._send_json(state.get_cloud_remotes())
                 return
+            if path == "/api/guide/content":
+                lang = unquote(qs.get("lang", ["th"])[0])
+                self._send_json(state.get_user_guide(lang=lang))
+                return
+            if path == "/api/guide/search":
+                q = unquote(qs.get("q", [""])[0])
+                lang = unquote(qs.get("lang", ["th"])[0])
+                self._send_json(state.search_user_guide(query=q, lang=lang))
+                return
             if path == "/api/external/wifi-peers":
                 self._send_json({"peers": []})
                 return
@@ -7099,6 +7673,13 @@ def make_handler(state: MobileAppState):
             if path == "/api/cloud/google-photos/takeout-inspect":
                 res = state.inspect_google_takeout_folder(str(body.get("path", "") or ""))
                 self._send_json(res, status=200 if res.get("ok") else 400)
+                return
+            if path == "/api/guide/search":
+                q = str(body.get("query", body.get("q", "")) or "")
+                lang = str(body.get("lang", "th") or "th")
+                use_ai = bool(body.get("use_ai_api", True))
+                res = state.search_user_guide(query=q, lang=lang, use_ai_api=use_ai)
+                self._send_json(res, status=200)
                 return
 
             if path == "/api/external/lan-toggle":

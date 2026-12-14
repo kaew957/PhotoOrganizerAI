@@ -969,6 +969,94 @@ class TestMobileWebApp(unittest.TestCase):
         self.assertEqual(vo_payload["image_count"], 0)
         self.assertEqual(vo_payload["skipped_videos"], 1)
 
+    def test_multilingual_visual_user_guide_pdf_and_ai_search(self) -> None:
+        """Verify topbar Guide button (hidden modal by default), 8-language visual guide, print PDF CSS, and AI search."""
+        from unittest.mock import patch
+        import core.user_guide as guide_mod
+
+        # 1. Verify Topbar Guide button next to langSelect, hidden modal by default, and @media print PDF styles
+        html = self._get("/").decode("utf-8")
+        self.assertIn('id="btnTopGuide"', html)
+        self.assertIn("📖 คู่มือ / Guide", html)
+        self.assertIn('onclick="toggleUserGuide()"', html)
+        self.assertLess(html.index('id="btnTopGuide"'), html.index('id="langSelect"'))
+        self.assertIn('<div class="modal" id="guideModal" aria-hidden="true">', html)
+        self.assertNotIn('class="modal open" id="guideModal"', html)
+        self.assertIn('id="btnGuideExportPdf"', html)
+        self.assertIn("exportGuidePdf()", html)
+        self.assertIn("@media print", html)
+        self.assertIn("body.printing-guide", html)
+        self.assertIn('id="guideSearchInput"', html)
+        self.assertIn('id="guideLangSelect"', html)
+        self.assertIn("syncUserGuideLanguage", html)
+
+        # 2. Verify GET /api/guide/content for all 8 supported languages with inline SVG diagrams
+        expected_langs = ("th", "en", "zh", "ja", "ko", "es", "fr", "de")
+        titles_by_lang: dict[str, str] = {}
+        for lang in expected_langs:
+            payload = self._get_json(f"/api/guide/content?lang={lang}")
+            self.assertTrue(payload["ok"])
+            self.assertEqual(payload["lang"], lang)
+            self.assertEqual(tuple(payload["supported_langs"]), expected_langs)
+            titles_by_lang[lang] = payload["ui"]["title"]
+            sec_ids = [s["id"] for s in payload["sections"]]
+            self.assertEqual(sec_ids, ["scan_modes", "ai_settings", "gallery_trash", "connect_cloud"])
+            for sec in payload["sections"]:
+                self.assertIn("<svg", sec["diagram_svg"])
+                self.assertIn("</svg>", sec["diagram_svg"])
+                self.assertGreaterEqual(len(sec["steps"]), 3)
+                self.assertTrue(sec["target_view"])
+                self.assertTrue(sec["tip"])
+
+        # Ensure genuine localization across key languages
+        self.assertNotEqual(titles_by_lang["th"], titles_by_lang["en"])
+        self.assertNotEqual(titles_by_lang["zh"], titles_by_lang["ja"])
+        self.assertNotEqual(titles_by_lang["ko"], titles_by_lang["de"])
+
+        # Fallback for unsupported language -> English
+        fb = self._get_json("/api/guide/content?lang=xx-unknown")
+        self.assertEqual(fb["lang"], "en")
+
+        # 3. Verify POST /api/guide/search with natural-language multilingual queries (offline smart intent)
+        with patch.dict("os.environ", {"GEMINI_API_KEY": "", "OPENAI_API_KEY": "", "PHOTOAI_GUIDE_GEMINI_API_KEY": "", "PHOTOAI_GUIDE_OPENAI_API_KEY": ""}, clear=False):
+            r_iphone = self._post_json("/api/guide/search", {"query": "ลบรูป iPhone", "lang": "th"})
+            self.assertTrue(r_iphone["ok"])
+            self.assertEqual(r_iphone["source"], "offline_semantic")
+            self.assertIn("iphone_delete", r_iphone["matched_intents"])
+            self.assertIn("PhotoAI Send", r_iphone["answer"])
+            self.assertTrue(any(a["target_view"] == "connect" for a in r_iphone["quick_actions"]))
+
+            r_gdrive = self._post_json("/api/guide/search", {"query": "เชื่อม Google Drive", "lang": "th"})
+            self.assertTrue(r_gdrive["ok"])
+            self.assertIn("cloud_connect", r_gdrive["matched_intents"])
+            self.assertIn("rclone", r_gdrive["answer"])
+            self.assertTrue(any(a["target_element"] == "cloudStorageCard" for a in r_gdrive["quick_actions"]))
+
+            r_safe = self._post_json("/api/guide/search", {"query": "สแกนแล้วรูปหายไหม", "lang": "th"})
+            self.assertTrue(r_safe["ok"])
+            self.assertIn("scan_safety", r_safe["matched_intents"])
+            self.assertIn("In-Place", r_safe["answer"])
+            self.assertTrue(any(a["target_view"] == "scan" for a in r_safe["quick_actions"]))
+
+            r_bokeh = self._post_json("/api/guide/search", {"query": "bokeh portrait blur", "lang": "en"})
+            self.assertTrue(r_bokeh["ok"])
+            self.assertIn("blur_bokeh", r_bokeh["matched_intents"])
+            self.assertIn("Bokeh", r_bokeh["answer"])
+
+            # GET /api/guide/search also works (with Japanese localization)
+            r_gp_ja = self._get_json("/api/guide/search?q=Google%20Photos%20Takeout&lang=ja")
+            self.assertTrue(r_gp_ja["ok"])
+            self.assertEqual(r_gp_ja["lang"], "ja")
+            self.assertIn("google_photos", r_gp_ja["matched_intents"])
+            self.assertIn("Takeout", r_gp_ja["answer"])
+
+        # 4. Verify optional AI API integration path returns source='ai_api' when available
+        with patch.object(guide_mod, "_try_external_ai_answer", return_value="สรุปจาก AI API: เปิดแท็บ Connect แล้วเลือก Google Drive ได้ทันที"):
+            r_ai = self._post_json("/api/guide/search", {"query": "เชื่อม Google Drive", "lang": "th"})
+            self.assertTrue(r_ai["ok"])
+            self.assertEqual(r_ai["source"], "ai_api")
+            self.assertIn("สรุปจาก AI API", r_ai["answer"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
