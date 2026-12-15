@@ -1,9 +1,8 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec for PhotoOrganizerAI Universal 32-bit (x86) Windows App.
+"""PyInstaller spec for PhotoOrganizerAI Universal 32-bit (x86) Lite Windows App.
 
-Targets BOTH 32-bit and 64-bit Windows from Windows 7 SP1 / 8 / 8.1 / 10 / 11
-through future Windows versions (via WOW64 on 64-bit systems).
-Uses fast OpenCV + NumPy + Pillow + ImageHash visual engine (no 64-bit-only PyTorch).
+Targets BOTH 32-bit and 64-bit Windows (Win7 SP1 / 8 / 8.1 / 10 / 11+).
+Compact <= 35-45 MB package using OpenCV + NumPy + Pillow + ImageHash (zero SciPy/PyTorch/Transformers).
 """
 
 from pathlib import Path
@@ -20,19 +19,21 @@ hiddenimports = [
     "core.best_picker",
     "core.blur_detector",
     "core.cache_manager",
+    "core.cloud_manager",
+    "core.file_manager",
     "core.image_loader",
     "core.models",
     "core.pipeline",
+    "core.platform_utils",
+    "core.scanner",
     "core.set_grouper",
     "core.trash_manager",
+    "core.user_guide",
     "tkinter",
     "tkinter.filedialog",
     "PIL._tkinter_finder",
     "imagehash",
     "pywt",
-    "scipy.fft",
-    "scipy.fftpack",
-    "scipy.ndimage",
 ]
 
 touch_icon = PROJECT_ROOT / "android-app" / "assets" / "apple-touch-icon.png"
@@ -73,17 +74,29 @@ a = Analysis(
         "transformers",
         "mediapipe",
         "pyiqa",
+        "scipy",
         "matplotlib",
         "customtkinter",
         "pytest",
+        "unittest",
         "IPython",
         "jupyter",
         "notebook",
         "sphinx",
+        "setuptools",
+        "pip",
+        "wheel",
+        "pkg_resources",
     ],
     noarchive=False,
-    optimize=0,
+    optimize=1,
 )
+
+# Strip oversized opencv video/ffmpeg DLLs not needed for still-photo organization
+a.binaries = [
+    b for b in a.binaries
+    if not any(skip in b[0].lower() for skip in ("opencv_videoio_ffmpeg", "opengl32sw"))
+]
 
 pyz = PYZ(a.pure)
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import math
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Optional
@@ -53,6 +54,19 @@ class MUSIQScorer:
     @property
     def is_available(self) -> bool:
         return self._ensure_loaded()
+
+    def unload(self) -> None:
+        """Release MUSIQ model from RAM/VRAM immediately after scan completes."""
+        self._metric = None
+        self._load_attempted = False
+        self._available = False
+        try:
+            import torch  # type: ignore
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
+        gc.collect()
 
     def score_image(self, image_path: Path) -> Optional[float]:
         """Return normalized MUSIQ score (0..100) or None if unavailable."""

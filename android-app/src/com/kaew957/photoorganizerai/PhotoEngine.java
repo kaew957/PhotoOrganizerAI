@@ -1530,6 +1530,26 @@ public class PhotoEngine {
                 statusMessage = "เกิดข้อผิดพลาด: " + lastError;
             }
             notifyService("เกิดข้อผิดพลาดระหว่างสแกน", 0.0, false);
+        } finally {
+            releaseScanMemory();
+        }
+    }
+
+    /** Release temporary visual embedding buffers and reclaim RAM immediately after scan completes/stops. */
+    private void releaseScanMemory() {
+        synchronized (stateLock) {
+            for (LinkedHashMap<String, PhotoItem> bucket : galleryItems.values()) {
+                if (bucket == null) continue;
+                for (PhotoItem it : bucket.values()) {
+                    if (it != null) {
+                        it.embedding = null;
+                    }
+                }
+            }
+        }
+        try {
+            System.gc();
+        } catch (Throwable ignored) {
         }
     }
 
@@ -1540,6 +1560,7 @@ public class PhotoEngine {
             statusMessage = "หยุดการสแกนแล้ว (บันทึกความคืบหน้าลงแคชเรียบร้อย)";
         }
         notifyService("หยุดการสแกนแล้ว", progress, false);
+        releaseScanMemory();
     }
 
     // ------------------------------------------------------------------

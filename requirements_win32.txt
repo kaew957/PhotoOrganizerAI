@@ -1,9 +1,7 @@
 # PhotoOrganizerAI — Windows 32-bit Lite Mode Dependencies (Win7 / Win8 / Win10 / Win11 32-bit)
-# Omits 64-bit-only heavy AI stacks (torch / transformers / pyiqa / mediapipe);
-# uses fast OpenCV Laplacian + pHash + Lite Visual Grouping automatically.
-customtkinter>=5.2.0
+# Lightweight OpenCV + NumPy + Pillow + ImageHash (zero SciPy/PyTorch/Transformers bloat).
 opencv-python>=4.5.5
 ImageHash>=4.3.1
 Pillow>=9.5.0
 numpy>=1.21.0
-scipy>=1.7.0
+certifi>=2024.2.2

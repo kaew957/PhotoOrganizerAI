@@ -297,17 +297,20 @@ print("Wrote assets/user_guide_bundle.json:", len(bundle_text), "chars (", len(u
 '@
 Invoke-PythonInline -PythonPath $PythonExe -ScriptText $SyncHtmlScript -ScriptArgs @($ProjectRoot, (Join-Path $AssetsDir "index.html"), $VersionName, (Join-Path $AssetsDir "user_guide_bundle.json")) -TempDir $BuildDir -StepName "Sync assets/index.html & user_guide_bundle.json"
 
-Write-Host "=== 1b. Ensure bundled rclone native libraries (arm64-v8a & armeabi-v7a) ===" -ForegroundColor Cyan
+Write-Host "=== 1b. Ensure bundled rclone native library (compact arm64-v8a by default; set PHOTOAI_UNIVERSAL_APK=1 for both ABIs) ===" -ForegroundColor Cyan
 $NativeLibsDir = Join-Path $ScriptDir "native-libs"
+$BundleAbis = if ($env:PHOTOAI_UNIVERSAL_APK -eq "1") { "arm64-v8a,armeabi-v7a" } else { "arm64-v8a" }
 $FetchRcloneScript = @'
 import io, os, sys, urllib.request, zipfile
 from pathlib import Path
 
 base = Path(sys.argv[1])
-targets = [
+wanted = {a.strip() for a in sys.argv[2].split(",") if a.strip()}
+all_targets = [
     ("arm64-v8a", "https://downloads.rclone.org/rclone-current-linux-arm64.zip"),
     ("armeabi-v7a", "https://downloads.rclone.org/rclone-current-linux-arm-v7.zip"),
 ]
+targets = [(abi, url) for abi, url in all_targets if abi in wanted]
 for abi, url in targets:
     out_path = base / abi / "librclone.so"
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -330,7 +333,7 @@ for abi, url in targets:
     out_path.write_bytes(data)
     print(f"Extracted {abi}/librclone.so ({len(data):,} bytes)")
 '@
-Invoke-PythonInline -PythonPath $PythonExe -ScriptText $FetchRcloneScript -ScriptArgs @($NativeLibsDir) -TempDir $BuildDir -StepName "Fetch bundled librclone.so"
+Invoke-PythonInline -PythonPath $PythonExe -ScriptText $FetchRcloneScript -ScriptArgs @($NativeLibsDir, $BundleAbis) -TempDir $BuildDir -StepName "Fetch bundled librclone.so"
 
 Write-Host "=== 2. Compile Android resources with aapt2 ===" -ForegroundColor Cyan
 $ResZip = Join-Path $BuildDir "compiled_res\res.zip"
@@ -352,6 +355,23 @@ Invoke-Native -FilePath $Aapt2Exe -Arguments @(
     $ResZip
 ) -StepName "aapt2 link"
 
+$OptimizedApk = Join-Path $BuildDir "unsigned_opt.apk"
+try {
+    Invoke-Native -FilePath $Aapt2Exe -Arguments @(
+        "optimize",
+        "--collapse-resource-names",
+        "--shorten-resource-paths",
+        "-o", $OptimizedApk,
+        $UnsignedApk
+    ) -StepName "aapt2 optimize"
+    if (Test-Path $OptimizedApk) {
+        Move-Item -Force $OptimizedApk $UnsignedApk
+        Write-Host "aapt2 resource shrinking & path shortening applied." -ForegroundColor Green
+    }
+} catch {
+    Write-Host "aapt2 optimize skipped (using standard linked resources)." -ForegroundColor Yellow
+}
+
 Write-Host "=== 3. Compile Java sources ===" -ForegroundColor Cyan
 $ClassesDir = Join-Path $BuildDir "classes"
 $SourcesFile = Join-Path $BuildDir "sources.txt"
@@ -370,12 +390,37 @@ Invoke-Native -FilePath $JavacExe -Arguments @(
     "@$SourcesFile"
 ) -StepName "javac"
 
-Write-Host "=== 4. Dex bytecode with d8 ===" -ForegroundColor Cyan
+Write-Host "=== 4. Shrink & Dex bytecode with R8 (fallback d8) ===" -ForegroundColor Cyan
 $DexDir = Join-Path $BuildDir "dex"
-$ClassFiles = @(Get-ChildItem -Path $ClassesDir -Recurse -Filter "*.class" | ForEach-Object { $_.FullName })
+$ClassesJar = Join-Path $BuildDir "classes.jar"
+Invoke-PythonInline -PythonPath $PythonExe -ScriptText "import sys, zipfile`nfrom pathlib import Path`ncdir, out_jar = Path(sys.argv[1]), Path(sys.argv[2])`nwith zipfile.ZipFile(out_jar, 'w', zipfile.ZIP_STORED) as zf:`n    for p in sorted(cdir.rglob('*.class')):`n        zf.write(p, p.relative_to(cdir).as_posix())" -ScriptArgs @($ClassesDir, $ClassesJar) -TempDir $BuildDir -StepName "Bundle classes.jar"
 
-$ClassesJar = Join-Path $BuildDir "classes.jar"; Invoke-PythonInline -PythonPath $PythonExe -ScriptText "import sys, zipfile`nfrom pathlib import Path`ncdir, out_jar = Path(sys.argv[1]), Path(sys.argv[2])`nwith zipfile.ZipFile(out_jar, 'w', zipfile.ZIP_STORED) as zf:`n    for p in sorted(cdir.rglob('*.class')):`n        zf.write(p, p.relative_to(cdir).as_posix())" -ScriptArgs @($ClassesDir, $ClassesJar) -TempDir $BuildDir -StepName "Bundle classes.jar"; $D8Args = @("--min-api", "23", "--lib", $AndroidJar, "--output", $DexDir, $ClassesJar)
-Invoke-Native -FilePath $D8Bat -Arguments $D8Args -StepName "d8"
+$D8Jar = Join-Path $BuildToolsDir "lib\d8.jar"
+$JavaExe = Join-Path $JdkBinDir "java.exe"
+$ProguardConf = Join-Path $ScriptDir "proguard-rules.pro"
+$R8Done = $false
+if ((Test-Path $D8Jar) -and (Test-Path $JavaExe) -and (Test-Path $ProguardConf)) {
+    try {
+        Invoke-Native -FilePath $JavaExe -Arguments @(
+            "-cp", $D8Jar,
+            "com.android.tools.r8.R8",
+            "--release",
+            "--min-api", "23",
+            "--lib", $AndroidJar,
+            "--pg-conf", $ProguardConf,
+            "--output", $DexDir,
+            $ClassesJar
+        ) -StepName "R8 shrink & dex"
+        $R8Done = Test-Path (Join-Path $DexDir "classes.dex")
+        if ($R8Done) { Write-Host "R8 bytecode shrinking & optimization succeeded!" -ForegroundColor Green }
+    } catch {
+        Write-Host "R8 failed ($($_.Exception.Message)); falling back to d8 --release..." -ForegroundColor Yellow
+    }
+}
+if (-not $R8Done) {
+    $D8Args = @("--release", "--min-api", "23", "--lib", $AndroidJar, "--output", $DexDir, $ClassesJar)
+    Invoke-Native -FilePath $D8Bat -Arguments $D8Args -StepName "d8"
+}
 
 Write-Host "=== 5. Package classes.dex & native libs (librclone.so) into APK with 4-byte alignment ===" -ForegroundColor Cyan
 $UnalignedApk = Join-Path $BuildDir "unaligned.apk"
@@ -385,7 +430,8 @@ import shutil, sys, zipfile
 from pathlib import Path
 
 src_apk, dex_path, out_apk, native_dir = sys.argv[1], sys.argv[2], sys.argv[3], Path(sys.argv[4])
-with zipfile.ZipFile(src_apk, "r") as zin, zipfile.ZipFile(out_apk, "w", compression=zipfile.ZIP_DEFLATED) as zout:
+abis = [a.strip() for a in sys.argv[5].split(",") if a.strip()]
+with zipfile.ZipFile(src_apk, "r") as zin, zipfile.ZipFile(out_apk, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zout:
     for info in zin.infolist():
         zout.writestr(info, zin.read(info.filename))
     with open(dex_path, "rb") as df:
@@ -394,7 +440,7 @@ with zipfile.ZipFile(src_apk, "r") as zin, zipfile.ZipFile(out_apk, "w", compres
     zi.compress_type = zipfile.ZIP_DEFLATED
     zout.writestr(zi, dex_data)
     packaged = []
-    for abi in ("arm64-v8a", "armeabi-v7a"):
+    for abi in abis:
         so_path = native_dir / abi / "librclone.so"
         if not so_path.is_file() or so_path.stat().st_size <= 0:
             raise RuntimeError(f"Missing required native library: {so_path}")
@@ -407,7 +453,7 @@ with zipfile.ZipFile(src_apk, "r") as zin, zipfile.ZipFile(out_apk, "w", compres
         packaged.append(arc)
 print("Packaged unaligned.apk with classes.dex +", ", ".join(packaged))
 '@
-Invoke-PythonInline -PythonPath $PythonExe -ScriptText $PackageDexScript -ScriptArgs @($UnsignedApk, (Join-Path $DexDir "classes.dex"), $UnalignedApk, $NativeLibsDir) -TempDir $BuildDir -StepName "Package classes.dex & librclone.so"
+Invoke-PythonInline -PythonPath $PythonExe -ScriptText $PackageDexScript -ScriptArgs @($UnsignedApk, (Join-Path $DexDir "classes.dex"), $UnalignedApk, $NativeLibsDir, $BundleAbis) -TempDir $BuildDir -StepName "Package classes.dex & librclone.so"
 Invoke-Native -FilePath $ZipalignExe -Arguments @("-f", "-p", "4", $UnalignedApk, $AlignedApk) -StepName "zipalign"
 
 Write-Host "=== 6. Ensure shared keystore (create ONLY if missing) & sign APK ===" -ForegroundColor Cyan

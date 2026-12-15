@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import threading
 import time
 from pathlib import Path
@@ -34,6 +35,8 @@ class PhotoPipeline:
         # Keep grouper & MUSIQ lazy so Task 1 / Task 2 standalone never load SigLIP or MUSIQ
         self._grouper: Optional[SigLIPSetGrouper] = grouper
         self._musiq_scorer: Optional[MUSIQScorer] = musiq_scorer
+        self._injected_grouper: bool = grouper is not None
+        self._injected_musiq: bool = musiq_scorer is not None
 
         # Thread synchronization events
         self.pause_event = threading.Event()  # Set = paused, Clear = running
@@ -83,6 +86,24 @@ class PhotoPipeline:
         """Request stop/cancel (also unblocks a paused pipeline immediately)."""
         self.stop_event.set()
         self.pause_event.clear()
+
+    def release_memory(self) -> None:
+        """Unload lazy-loaded AI models and reclaim RAM immediately after scan completes/pauses/stops."""
+        if self._grouper is not None:
+            try:
+                self._grouper.unload()
+            except Exception:
+                pass
+            if not self._injected_grouper:
+                self._grouper = None
+        if self._musiq_scorer is not None:
+            try:
+                self._musiq_scorer.unload()
+            except Exception:
+                pass
+            if not self._injected_musiq:
+                self._musiq_scorer = None
+        gc.collect()
 
     def _save_checkpoint(self, status: str) -> None:
         if self._current_input_dir is None:
@@ -519,4 +540,5 @@ class PhotoPipeline:
             self._save_checkpoint("completed")
             emit_progress(1.0, f"เสร็จสิ้น ({active_tasks.summary_label()})!")
 
+        self.release_memory()
         return result

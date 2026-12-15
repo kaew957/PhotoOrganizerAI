@@ -1,12 +1,16 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec for PhotoOrganizerAI Windows Desktop App (.exe)."""
+"""PyInstaller spec for PhotoOrganizerAI Windows 64-bit Compact High-Speed Edition (.exe).
+
+Compact <= 40-60 MB architecture:
+- Excludes heavy PyTorch / Transformers / SciPy / MediaPipe / pyiqa stacks.
+- Uses lightweight OpenCV + NumPy + Pillow + pillow-heif + ONNX Runtime (optional/on-demand).
+- AI model files (face_landmarker.task / ONNX models) are downloaded On-Demand on first use.
+"""
 
 from pathlib import Path
 from PyInstaller.utils.hooks import (
     collect_data_files,
     collect_dynamic_libs,
-    collect_submodules,
-    copy_metadata,
 )
 
 PROJECT_ROOT = Path(SPECPATH).resolve()
@@ -20,30 +24,32 @@ hiddenimports = [
     "core.best_picker",
     "core.blur_detector",
     "core.cache_manager",
+    "core.cloud_manager",
+    "core.file_manager",
     "core.image_loader",
     "core.models",
     "core.pipeline",
+    "core.platform_utils",
+    "core.scanner",
     "core.set_grouper",
     "core.trash_manager",
+    "core.user_guide",
     "tkinter",
     "tkinter.filedialog",
     "PIL._tkinter_finder",
     "imagehash",
     "pywt",
-    "sentencepiece",
-    "safetensors",
-    "tokenizers",
-    "huggingface_hub",
-    "scipy.fft",
-    "scipy.fftpack",
-    "scipy.ndimage",
 ]
 
-# Project assets & bundled offline face landmarker model
-model_file = PROJECT_ROOT / "models" / "face_landmarker.task"
-if model_file.is_file():
-    datas.append((str(model_file), "models"))
+# Optional ONNX Runtime (included automatically if installed in build environment)
+try:
+    import onnxruntime  # noqa: F401
+    hiddenimports.append("onnxruntime")
+    binaries += collect_dynamic_libs("onnxruntime")
+except Exception:
+    pass
 
+# Lightweight project assets only (AI models are downloaded On-Demand on first scan)
 touch_icon = PROJECT_ROOT / "android-app" / "assets" / "apple-touch-icon.png"
 if touch_icon.is_file():
     datas.append((str(touch_icon), "android-app/assets"))
@@ -56,54 +62,15 @@ ico_file = PROJECT_ROOT / "PhotoOrganizerAI.ico"
 if ico_file.is_file():
     datas.append((str(ico_file), "."))
 
-# Collect native libraries and data for MediaPipe, OpenCV, Certifi, Transformers
-for pkg in ("mediapipe", "certifi", "tzdata"):
+for pkg in ("certifi",):
     try:
         datas += collect_data_files(pkg)
     except Exception:
         pass
 
-for pkg in ("mediapipe", "cv2", "pillow_heif"):
+for pkg in ("cv2", "pillow_heif"):
     try:
         binaries += collect_dynamic_libs(pkg)
-    except Exception:
-        pass
-
-# Transformers lazy-loaded SigLIP & Auto classes
-for mod in (
-    "transformers.models.siglip",
-    "transformers.models.auto",
-    "mediapipe.tasks",
-    "pillow_heif",
-    "pyiqa",
-):
-    try:
-        hiddenimports += collect_submodules(mod)
-    except Exception:
-        pass
-
-# Package metadata required by transformers / huggingface_hub version checks
-for dist_name in (
-    "torch",
-    "transformers",
-    "huggingface_hub",
-    "safetensors",
-    "tokenizers",
-    "sentencepiece",
-    "tqdm",
-    "regex",
-    "packaging",
-    "filelock",
-    "numpy",
-    "pillow",
-    "scipy",
-    "mediapipe",
-    "ImageHash",
-    "PyYAML",
-    "fsspec",
-):
-    try:
-        datas += copy_metadata(dist_name)
     except Exception:
         pass
 
@@ -117,17 +84,43 @@ a = Analysis(
     hooksconfig={},
     runtime_hooks=[],
     excludes=[
+        "torch",
+        "torchvision",
+        "torchaudio",
+        "transformers",
+        "huggingface_hub",
+        "safetensors",
+        "tokenizers",
+        "sentencepiece",
+        "mediapipe",
+        "pyiqa",
+        "timm",
+        "scipy",
         "matplotlib",
+        "pandas",
+        "sklearn",
+        "sympy",
         "customtkinter",
         "pytest",
+        "unittest",
         "IPython",
         "jupyter",
         "notebook",
         "sphinx",
+        "setuptools",
+        "pip",
+        "wheel",
+        "pkg_resources",
     ],
     noarchive=False,
-    optimize=0,
+    optimize=1,
 )
+
+# Strip oversized opencv video/ffmpeg DLLs not needed for still-photo organization
+a.binaries = [
+    b for b in a.binaries
+    if not any(skip in b[0].lower() for skip in ("opencv_videoio_ffmpeg", "opengl32sw"))
+]
 
 pyz = PYZ(a.pure)
 

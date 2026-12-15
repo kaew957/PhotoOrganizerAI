@@ -128,6 +128,49 @@ def _detect_host_platform() -> str:
     return "linux"
 
 
+def _detect_windows_os_arch() -> str:
+    """Detect the true Windows OS architecture ('64bit' or '32bit') even when running a 32-bit binary under WOW64."""
+    if os.name != "nt":
+        return config.ARCH_BITS
+    for env_key in ("PROCESSOR_ARCHITEW6432", "PROCESSOR_ARCHITECTURE"):
+        val = str(os.environ.get(env_key, "") or "").strip().upper()
+        if any(tok in val for tok in ("AMD64", "ARM64", "IA64", "X64", "64")):
+            return "64bit"
+    mach = str(platform.machine() or "").strip().upper()
+    if any(tok in mach for tok in ("AMD64", "ARM64", "X86_64", "64")):
+        return "64bit"
+    return "32bit"
+
+
+def _normalize_arch_bits(raw: str) -> str:
+    val = str(raw or "").strip().lower()
+    if not val:
+        return ""
+    if val in ("64", "64bit", "x64", "amd64", "win64", "arm64", "x86_64"):
+        return "64bit"
+    if val in ("32", "32bit", "x86", "i386", "i686", "win32"):
+        return "32bit"
+    return ""
+
+
+def _detect_client_arch_from_ua(
+    user_agent: str = "",
+    explicit_arch: str = "",
+    fallback_arch: str = "",
+) -> str:
+    """Detect client Windows architecture ('64bit' or '32bit') from explicit hint or User-Agent."""
+    norm_exp = _normalize_arch_bits(explicit_arch)
+    if norm_exp:
+        return norm_exp
+    ua = str(user_agent or "").lower()
+    if ua:
+        if any(tok in ua for tok in ("win64", "x64", "wow64", "amd64", "arm64", "x86_64")):
+            return "64bit"
+        if "windows" in ua or "win32" in ua:
+            return "32bit"
+    return _normalize_arch_bits(fallback_arch) or _detect_windows_os_arch()
+
+
 def _normalize_platform_name(raw: str) -> str:
     val = str(raw or "").strip().lower()
     if not val:
@@ -191,6 +234,8 @@ def _build_platforms_from_manifest(data: dict[str, Any], release_url: str) -> di
     """Build normalized per-OS update entries from update.json (supports both new `platforms` & legacy fields)."""
     raw_plats = data.get("platforms") if isinstance(data.get("platforms"), dict) else {}
     raw_win = raw_plats.get("windows") if isinstance(raw_plats.get("windows"), dict) else {}
+    raw_win64 = raw_plats.get("win64") if isinstance(raw_plats.get("win64"), dict) else raw_win
+    raw_win32 = raw_plats.get("win32") if isinstance(raw_plats.get("win32"), dict) else {}
     raw_and = raw_plats.get("android") if isinstance(raw_plats.get("android"), dict) else {}
     raw_mac = raw_plats.get("macos") if isinstance(raw_plats.get("macos"), dict) else {}
     raw_ios = raw_plats.get("ios") if isinstance(raw_plats.get("ios"), dict) else {}
@@ -221,27 +266,50 @@ def _build_platforms_from_manifest(data: dict[str, Any], release_url: str) -> di
         "min_compatible_version_code": int(raw_and.get("min_compatible_version_code", data.get("min_compatible_version_code", 0)) or 0),
     }
 
-    # Windows entry (NEVER allow an .apk URL here)
-    win_dl_cand = _sanitize_http_url(
-        raw_win.get("downloadUrl")
-        or raw_win.get("download_url")
+    # Windows 64-bit entry (NEVER allow an .apk URL here)
+    win64_dl_cand = _sanitize_http_url(
+        raw_win64.get("downloadUrl")
+        or raw_win64.get("download_url")
+        or raw_win.get("downloadUrl")
         or data.get("windowsDownloadUrl")
         or data.get("windows_download_url")
         or (data.get("downloadUrl") if _is_windows_binary_url(str(data.get("downloadUrl") or "")) else ""),
         "",
     )
-    if _is_apk_url(win_dl_cand):
-        win_dl_cand = ""
-    win_entry: dict[str, Any] = {
-        "fileName": str(raw_win.get("fileName") or data.get("windowsFileName") or ""),
-        "exeFileName": str(raw_win.get("exeFileName") or "PhotoOrganizerAI.exe"),
-        "downloadUrl": win_dl_cand or tag_release_url,
-        "sha256": str(raw_win.get("sha256") or data.get("windowsSha256") or ""),
-        "sizeBytes": int(raw_win.get("sizeBytes") or data.get("windowsSizeBytes") or 0),
-        "arch": str(raw_win.get("arch") or "64bit"),
-        "releaseUrl": _sanitize_http_url(raw_win.get("releaseUrl"), tag_release_url),
-        "sourceZipUrl": _sanitize_http_url(raw_win.get("sourceZipUrl"), config.UPDATE_GITHUB_SOURCE_ZIP_URL),
+    if _is_apk_url(win64_dl_cand):
+        win64_dl_cand = ""
+    win64_entry: dict[str, Any] = {
+        "fileName": str(raw_win64.get("fileName") or raw_win.get("fileName") or data.get("windowsFileName") or ""),
+        "exeFileName": str(raw_win64.get("exeFileName") or raw_win.get("exeFileName") or "PhotoOrganizerAI.exe"),
+        "downloadUrl": win64_dl_cand or tag_release_url,
+        "sha256": str(raw_win64.get("sha256") or raw_win.get("sha256") or data.get("windowsSha256") or ""),
+        "sizeBytes": int(raw_win64.get("sizeBytes") or raw_win.get("sizeBytes") or data.get("windowsSizeBytes") or 0),
+        "arch": "64bit",
+        "releaseUrl": _sanitize_http_url(raw_win64.get("releaseUrl") or raw_win.get("releaseUrl"), tag_release_url),
+        "sourceZipUrl": _sanitize_http_url(raw_win64.get("sourceZipUrl") or raw_win.get("sourceZipUrl"), config.UPDATE_GITHUB_SOURCE_ZIP_URL),
     }
+
+    # Windows 32-bit Lite entry (NEVER allow an .apk URL here)
+    win32_dl_cand = _sanitize_http_url(
+        raw_win32.get("downloadUrl")
+        or raw_win32.get("download_url")
+        or data.get("win32DownloadUrl")
+        or data.get("windows32DownloadUrl"),
+        "",
+    )
+    if _is_apk_url(win32_dl_cand):
+        win32_dl_cand = ""
+    win32_entry: dict[str, Any] = {
+        "fileName": str(raw_win32.get("fileName") or data.get("win32FileName") or ""),
+        "exeFileName": str(raw_win32.get("exeFileName") or "PhotoOrganizerAI_32bit.exe"),
+        "downloadUrl": win32_dl_cand or tag_release_url,
+        "sha256": str(raw_win32.get("sha256") or data.get("win32Sha256") or ""),
+        "sizeBytes": int(raw_win32.get("sizeBytes") or data.get("win32SizeBytes") or 0),
+        "arch": "32bit",
+        "releaseUrl": _sanitize_http_url(raw_win32.get("releaseUrl"), tag_release_url),
+        "sourceZipUrl": _sanitize_http_url(raw_win32.get("sourceZipUrl"), config.UPDATE_GITHUB_SOURCE_ZIP_URL),
+    }
+    win_entry = dict(win64_entry)
 
     # macOS entry (NEVER allow .apk or .exe)
     mac_dl_cand = _sanitize_http_url(
@@ -273,6 +341,8 @@ def _build_platforms_from_manifest(data: dict[str, Any], release_url: str) -> di
 
     return {
         "windows": win_entry,
+        "win64": win64_entry,
+        "win32": win32_entry,
         "android": and_entry,
         "macos": mac_entry,
         "ios": ios_entry,
@@ -282,7 +352,8 @@ def _build_platforms_from_manifest(data: dict[str, Any], release_url: str) -> di
 def _build_platforms_from_github_release(data: dict[str, Any], release_url: str) -> dict[str, dict[str, Any]]:
     """Build per-OS update entries from GitHub Releases API assets."""
     assets = data.get("assets") or []
-    win_dl, win_name, win_size = "", "", 0
+    win64_dl, win64_name, win64_size = "", "", 0
+    win32_dl, win32_name, win32_size = "", "", 0
     and_dl, and_name, and_size = "", "", 0
     mac_dl, mac_name, mac_size = "", "", 0
     ios_dl, ios_name, ios_size = "", "", 0
@@ -300,9 +371,12 @@ def _build_platforms_from_github_release(data: dict[str, Any], release_url: str)
             if aname.endswith(".apk") and not and_dl:
                 and_dl, and_name, and_size = aurl, raw_name, asize
             elif (aname.endswith(".exe") or aname.endswith(".msi") or (aname.endswith(".zip") and "win" in aname)):
-                # Prefer win64 zip/exe over win32 if multiple assets exist
-                if not win_dl or ("win64" in aname and "win64" not in win_name.lower()):
-                    win_dl, win_name, win_size = aurl, raw_name, asize
+                if "win32" in aname or "32bit" in aname or "x86" in aname:
+                    if not win32_dl:
+                        win32_dl, win32_name, win32_size = aurl, raw_name, asize
+                else:
+                    if not win64_dl or ("win64" in aname and "win64" not in win64_name.lower()):
+                        win64_dl, win64_name, win64_size = aurl, raw_name, asize
             elif aname.endswith((".dmg", ".pkg")) or (aname.endswith(".zip") and ("mac" in aname or "darwin" in aname)):
                 if not mac_dl:
                     mac_dl, mac_name, mac_size = aurl, raw_name, asize
@@ -310,17 +384,30 @@ def _build_platforms_from_github_release(data: dict[str, Any], release_url: str)
                 if not ios_dl:
                     ios_dl, ios_name, ios_size = aurl, raw_name, asize
 
+    win64_obj = {
+        "fileName": win64_name,
+        "exeFileName": "PhotoOrganizerAI.exe",
+        "downloadUrl": win64_dl or release_url,
+        "sha256": "",
+        "sizeBytes": win64_size,
+        "arch": "64bit",
+        "releaseUrl": release_url,
+        "sourceZipUrl": config.UPDATE_GITHUB_SOURCE_ZIP_URL,
+    }
+    win32_obj = {
+        "fileName": win32_name,
+        "exeFileName": "PhotoOrganizerAI_32bit.exe",
+        "downloadUrl": win32_dl or release_url,
+        "sha256": "",
+        "sizeBytes": win32_size,
+        "arch": "32bit",
+        "releaseUrl": release_url,
+        "sourceZipUrl": config.UPDATE_GITHUB_SOURCE_ZIP_URL,
+    }
     return {
-        "windows": {
-            "fileName": win_name,
-            "exeFileName": "PhotoOrganizerAI.exe",
-            "downloadUrl": win_dl or release_url,
-            "sha256": "",
-            "sizeBytes": win_size,
-            "arch": "64bit",
-            "releaseUrl": release_url,
-            "sourceZipUrl": config.UPDATE_GITHUB_SOURCE_ZIP_URL,
-        },
+        "windows": dict(win64_obj),
+        "win64": win64_obj,
+        "win32": win32_obj,
         "android": {
             "fileName": and_name,
             "downloadUrl": and_dl or release_url,
@@ -343,12 +430,20 @@ def _build_platforms_from_github_release(data: dict[str, Any], release_url: str)
     }
 
 
-def _resolve_platform_update_info(latest: Optional[dict[str, Any]], target_platform: str) -> dict[str, Any]:
-    """Resolve the exact download URL & metadata for `target_platform`, strictly preventing OS mismatch."""
+def _resolve_platform_update_info(
+    latest: Optional[dict[str, Any]],
+    target_platform: str,
+    target_arch: str = "",
+) -> dict[str, Any]:
+    """Resolve the exact download URL & metadata for `target_platform` + `target_arch`, strictly preventing OS/arch mismatch."""
     plat = _normalize_platform_name(target_platform) or _detect_host_platform()
+    arch = _normalize_arch_bits(target_arch) or _detect_windows_os_arch()
+    plat_key = ("win32" if arch == "32bit" else "win64") if plat == "windows" else plat
     if not latest:
         return {
             "platform": plat,
+            "platform_key": plat_key,
+            "arch": arch if plat == "windows" else "",
             "download_url": config.UPDATE_REPO_URL,
             "file_name": "",
             "sha256": "",
@@ -361,7 +456,13 @@ def _resolve_platform_update_info(latest: Optional[dict[str, Any]], target_platf
 
     release_url = _sanitize_http_url(latest.get("release_url"), config.UPDATE_REPO_URL)
     plats = latest.get("platforms") if isinstance(latest.get("platforms"), dict) else {}
-    entry = plats.get(plat) if isinstance(plats.get(plat), dict) else {}
+    if plat == "windows":
+        entry = plats.get(plat_key) if isinstance(plats.get(plat_key), dict) else {}
+        if not entry or not _sanitize_http_url(entry.get("downloadUrl") or entry.get("download_url"), ""):
+            if plat_key == "win64" and isinstance(plats.get("windows"), dict):
+                entry = plats["windows"]
+    else:
+        entry = plats.get(plat) if isinstance(plats.get(plat), dict) else {}
 
     dl_url = _sanitize_http_url(entry.get("downloadUrl") or entry.get("download_url"), "")
     file_name = str(entry.get("fileName") or entry.get("file_name") or "")
@@ -376,11 +477,11 @@ def _resolve_platform_update_info(latest: Optional[dict[str, Any]], target_platf
         if not file_name:
             file_name = str(latest.get("apk_filename") or "")
     elif plat == "windows":
-        if not dl_url:
+        if not dl_url and plat_key == "win64":
             dl_url = _sanitize_http_url(latest.get("windows_download_url") or latest.get("download_url"), release_url)
         if _is_apk_url(dl_url):
             dl_url = release_url
-        if not file_name:
+        if not file_name and plat_key == "win64":
             file_name = str(latest.get("windows_filename") or "")
     elif plat == "macos":
         if not dl_url:
@@ -403,6 +504,8 @@ def _resolve_platform_update_info(latest: Optional[dict[str, Any]], target_platf
     is_direct = bool(is_apk or is_win_pkg or dl_url.lower().endswith((".dmg", ".pkg", ".ipa", ".zip")))
     return {
         "platform": plat,
+        "platform_key": plat_key,
+        "arch": arch if plat == "windows" else "",
         "download_url": dl_url or release_url,
         "file_name": file_name,
         "sha256": sha256,
@@ -1165,16 +1268,21 @@ class MobileAppState:
         self,
         client_platform: str = "",
         is_remote_client: bool = False,
+        client_arch: str = "",
     ) -> dict[str, Any]:
         host_plat = _detect_host_platform()
+        os_arch = _detect_windows_os_arch()
+        app_arch = config.ARCH_BITS
         eff_client = _normalize_platform_name(client_platform) or host_plat
+        eff_arch = _normalize_arch_bits(client_arch) or os_arch
+        arch_mismatch = (host_plat == "windows") and (not is_remote_client) and (os_arch != app_arch)
         src_dir = _resolve_source_project_dir()
         win_build = _windows_build_instructions()
         with self.lock:
             latest = dict(self.update_latest) if self.update_latest else None
             last_src_upd = dict(self.last_source_update) if self.last_source_update else None
             needs_reinstall = False
-            resolved_update = _resolve_platform_update_info(latest, eff_client)
+            resolved_update = _resolve_platform_update_info(latest, eff_client, target_arch=eff_arch)
             if latest:
                 needs_reinstall = _needs_reinstall_for_update(
                     config.APP_VERSION_CODE,
@@ -1184,6 +1292,8 @@ class MobileAppState:
                 )
                 latest["needs_reinstall"] = needs_reinstall
                 latest["resolved_platform"] = resolved_update["platform"]
+                latest["resolved_platform_key"] = resolved_update.get("platform_key", resolved_update["platform"])
+                latest["resolved_arch"] = resolved_update.get("arch", "")
                 latest["resolved_download_url"] = resolved_update["download_url"]
                 latest["resolved_file_name"] = resolved_update["file_name"]
                 latest["resolved_sha256"] = resolved_update["sha256"]
@@ -1196,6 +1306,10 @@ class MobileAppState:
                 "is_desktop": self.is_desktop,
                 "host_platform": host_plat,
                 "client_platform": eff_client,
+                "client_arch": eff_arch,
+                "os_arch": os_arch,
+                "app_arch": app_arch,
+                "arch_mismatch": arch_mismatch,
                 "is_remote_client": bool(is_remote_client),
                 "is_windows": eff_client == "windows",
                 "is_android_host": host_plat == "android",
@@ -1252,9 +1366,13 @@ class MobileAppState:
         source_url: str = "",
         client_platform: str = "",
         is_remote_client: bool = False,
+        client_arch: str = "",
     ) -> dict[str, Any]:
         host_plat = _detect_host_platform()
+        os_arch = _detect_windows_os_arch()
         eff_client = _normalize_platform_name(client_platform) or host_plat
+        eff_arch = _normalize_arch_bits(client_arch) or os_arch
+        arch_mismatch = (host_plat == "windows") and (not is_remote_client) and (os_arch != config.ARCH_BITS)
         with self.lock:
             custom_src = (source_url or "").strip()
             if custom_src:
@@ -1365,7 +1483,7 @@ class MobileAppState:
                     cand_dl = str(pv.get("downloadUrl") or "")
                     cur_dl = str(cur_pv.get("downloadUrl") or "")
                     if cand_dl and (not cur_dl or cur_dl == best.get("release_url") or cur_dl == config.UPDATE_REPO_URL):
-                        if pk == "windows" and not _is_apk_url(cand_dl):
+                        if pk in ("windows", "win64", "win32") and not _is_apk_url(cand_dl):
                             cur_pv["downloadUrl"] = cand_dl
                         elif pk == "android" and not _is_windows_binary_url(cand_dl):
                             cur_pv["downloadUrl"] = cand_dl
@@ -1383,10 +1501,12 @@ class MobileAppState:
             int(best.get("min_compatible_version_code", 0) or 0),
             int(best.get("version_code", 0) or 0),
         )
-        resolved = _resolve_platform_update_info(best, eff_client)
+        resolved = _resolve_platform_update_info(best, eff_client, target_arch=eff_arch)
         best["has_update"] = has_upd
         best["needs_reinstall"] = needs_reinstall
         best["resolved_platform"] = resolved["platform"]
+        best["resolved_platform_key"] = resolved.get("platform_key", resolved["platform"])
+        best["resolved_arch"] = resolved.get("arch", "")
         best["resolved_download_url"] = resolved["download_url"]
         best["resolved_file_name"] = resolved["file_name"]
         best["resolved_sha256"] = resolved["sha256"]
@@ -1395,6 +1515,9 @@ class MobileAppState:
         if best["platforms"].get("windows", {}).get("downloadUrl"):
             best["windows_download_url"] = best["platforms"]["windows"]["downloadUrl"]
             best["windows_filename"] = best["platforms"]["windows"].get("fileName", "")
+        if best["platforms"].get("win32", {}).get("downloadUrl"):
+            best["win32_download_url"] = best["platforms"]["win32"]["downloadUrl"]
+            best["win32_filename"] = best["platforms"]["win32"].get("fileName", "")
         if best["platforms"].get("android", {}).get("downloadUrl"):
             best["apk_download_url"] = best["platforms"]["android"]["downloadUrl"]
             best["apk_filename"] = best["platforms"]["android"].get("fileName", "")
@@ -1403,7 +1526,7 @@ class MobileAppState:
             if needs_reinstall:
                 msg = f"⚠️ พบเวอร์ชันใหม่ v{best['version_name']} (ปัจจุบัน v{config.APP_VERSION_NAME}) — ต้องถอนการติดตั้งตัวเก่า 1 ครั้งก่อนติดตั้งใหม่"
             else:
-                msg = f"🎉 พบเวอร์ชันใหม่ v{best['version_name']} สำหรับ {eff_client.upper()} (ปัจจุบัน v{config.APP_VERSION_NAME})"
+                msg = f"🎉 พบเวอร์ชันใหม่ v{best['version_name']} สำหรับ {resolved['platform_key'].upper()} (ปัจจุบัน v{config.APP_VERSION_NAME})"
         else:
             msg = f"✅ เป็นเวอร์ชันล่าสุดแล้ว (v{config.APP_VERSION_NAME})"
 
@@ -1423,6 +1546,10 @@ class MobileAppState:
             "current_version_code": config.APP_VERSION_CODE,
             "host_platform": host_plat,
             "client_platform": eff_client,
+            "client_arch": eff_arch,
+            "os_arch": os_arch,
+            "app_arch": config.ARCH_BITS,
+            "arch_mismatch": arch_mismatch,
             "is_remote_client": bool(is_remote_client),
             "is_windows": eff_client == "windows",
             "is_desktop": self.is_desktop,
@@ -1528,22 +1655,24 @@ class MobileAppState:
             self.update_last_message = msg
         return result
 
-    def trigger_update_action(self, mode: str = "", client_platform: str = "") -> dict[str, Any]:
+    def trigger_update_action(self, mode: str = "", client_platform: str = "", client_arch: str = "") -> dict[str, Any]:
         if mode == "source":
             return self.update_windows_source()
         eff_client = _normalize_platform_name(client_platform) or _detect_host_platform()
+        eff_arch = _normalize_arch_bits(client_arch) or _detect_windows_os_arch()
         with self.lock:
             latest = dict(self.update_latest) if self.update_latest else None
-        resolved = _resolve_platform_update_info(latest, eff_client)
+        resolved = _resolve_platform_update_info(latest, eff_client, target_arch=eff_arch)
         url = resolved["download_url"]
         try:
             webbrowser.open(url)
             return {
                 "ok": True,
                 "platform": resolved["platform"],
+                "platform_key": resolved.get("platform_key", resolved["platform"]),
                 "opened_url": url,
                 "file_name": resolved["file_name"],
-                "message": f"เปิดลิงก์ดาวน์โหลดสำหรับ {resolved['platform'].upper()} แล้วครับ",
+                "message": f"เปิดลิงก์ดาวน์โหลดสำหรับ {resolved.get('platform_key', resolved['platform']).upper()} แล้วครับ",
             }
         except Exception as exc:
             return {
@@ -1551,6 +1680,98 @@ class MobileAppState:
                 "platform": resolved["platform"],
                 "opened_url": url,
                 "message": f"เปิดลิงก์ไม่สำเร็จ: {exc}",
+            }
+
+    def recover_architecture_package(
+        self,
+        target_arch: str = "",
+        install_root: Optional[Path] = None,
+    ) -> dict[str, Any]:
+        """Architecture Mismatch Auto-Recovery: fetch matching win64/win32 package from update.json & extract."""
+        desired_arch = _normalize_arch_bits(target_arch) or _detect_windows_os_arch()
+        plat_key = "win32" if desired_arch == "32bit" else "win64"
+        chk = self.check_for_updates(client_platform="windows", client_arch=desired_arch)
+        if not chk.get("ok") or not chk.get("latest"):
+            return {
+                "ok": False,
+                "target_arch": desired_arch,
+                "platform_key": plat_key,
+                "message": chk.get("message") or "ไม่สามารถดึงข้อมูลแพ็กเกจจาก update.json ได้",
+            }
+        resolved = _resolve_platform_update_info(chk["latest"], "windows", target_arch=desired_arch)
+        dl_url = str(resolved.get("download_url") or "")
+        expected_sha = str(resolved.get("sha256") or "").strip().lower()
+        if not dl_url or _is_apk_url(dl_url) or not dl_url.lower().endswith(".zip"):
+            return {
+                "ok": False,
+                "target_arch": desired_arch,
+                "platform_key": plat_key,
+                "download_url": dl_url,
+                "message": f"ไม่พบไฟล์ .zip สำหรับ {plat_key} ใน update.json (กรุณาดาวน์โหลดจาก GitHub Releases)",
+            }
+        dest_root = (install_root or (config.BASE_DIR / "dist")).resolve()
+        dest_root.mkdir(parents=True, exist_ok=True)
+        tmp_zip = dest_root / f"_recover_{plat_key}.zip"
+        try:
+            ctx = _build_ssl_context()
+            req = urllib.request.Request(dl_url, headers={"User-Agent": f"PhotoOrganizerAI/{config.APP_VERSION_NAME}"})
+            h = hashlib.sha256()
+            with urllib.request.urlopen(req, timeout=180, context=ctx) as resp, tmp_zip.open("wb") as out_f:
+                while True:
+                    chunk = resp.read(262144)
+                    if not chunk:
+                        break
+                    h.update(chunk)
+                    out_f.write(chunk)
+            actual_sha = h.hexdigest().lower()
+            if expected_sha and actual_sha != expected_sha:
+                tmp_zip.unlink(missing_ok=True)
+                return {
+                    "ok": False,
+                    "target_arch": desired_arch,
+                    "platform_key": plat_key,
+                    "message": f"ตรวจสอบ SHA-256 ไม่ผ่านสำหรับแพ็กเกจ {plat_key}",
+                }
+            with zipfile.ZipFile(tmp_zip, "r") as zf:
+                for info in zf.infolist():
+                    norm = info.filename.replace("\\", "/")
+                    if norm.startswith("/") or ".." in Path(norm).parts:
+                        continue
+                    target_path = dest_root / norm
+                    if info.is_dir():
+                        target_path.mkdir(parents=True, exist_ok=True)
+                    else:
+                        target_path.parent.mkdir(parents=True, exist_ok=True)
+                        with zf.open(info, "r") as src_f, target_path.open("wb") as dst_f:
+                            shutil.copyfileobj(src_f, dst_f, length=262144)
+            tmp_zip.unlink(missing_ok=True)
+            exe_rel = (
+                "PhotoOrganizerAI_32bit/PhotoOrganizerAI_32bit.exe"
+                if plat_key == "win32"
+                else "PhotoOrganizerAI/PhotoOrganizerAI.exe"
+            )
+            exe_path = dest_root / exe_rel
+            msg = f"✅ สลับและกู้คืนแพ็กเกจ {plat_key.upper()} ({desired_arch}) เรียบร้อยแล้วที่ {exe_path}"
+            with self.lock:
+                self.update_last_message = msg
+            return {
+                "ok": True,
+                "target_arch": desired_arch,
+                "platform_key": plat_key,
+                "download_url": dl_url,
+                "sha256": actual_sha,
+                "extracted_dir": str(dest_root),
+                "exe_path": str(exe_path),
+                "message": msg,
+            }
+        except Exception as exc:
+            tmp_zip.unlink(missing_ok=True)
+            return {
+                "ok": False,
+                "target_arch": desired_arch,
+                "platform_key": plat_key,
+                "download_url": dl_url,
+                "message": f"กู้คืนแพ็กเกจ {plat_key} ไม่สำเร็จ: {exc}",
             }
 
     def get_connect_info(self) -> dict[str, Any]:
@@ -5893,7 +6114,8 @@ function selectInstallPlatform(plat) {
 async function loadUpdateStatus() {
   try {
     const cPlat = detectClientPlatform();
-    updateState = await api('/api/update/status?platform=' + encodeURIComponent(cPlat));
+    const cArch = detectClientArch();
+    updateState = await api('/api/update/status?platform=' + encodeURIComponent(cPlat) + '&arch=' + encodeURIComponent(cArch));
     if (updateState && updateState.current_version_name) {
       const verStr = 'v' + updateState.current_version_name;
       const buildStr = updateState.current_version_code ? `build ${updateState.current_version_code}` : '';
@@ -5959,8 +6181,22 @@ function detectClientPlatform() {
   return 'pc';
 }
 
-function getPlatformLabel(plat) {
-  if (plat === 'windows') return 'Windows';
+function detectClientArch() {
+  const ua = navigator.userAgent || '';
+  if (/Win64|x64|WOW64|AMD64|ARM64|x86_64/i.test(ua)) return '64bit';
+  if (/Windows|Win32/i.test(ua)) {
+    if (updateState && !updateState.is_remote_client && updateState.os_arch) return updateState.os_arch;
+    return '32bit';
+  }
+  if (updateState && updateState.os_arch) return updateState.os_arch;
+  return '64bit';
+}
+
+function getPlatformLabel(plat, arch) {
+  if (plat === 'windows') {
+    const a = arch || detectClientArch();
+    return a === '32bit' ? 'Windows 32-bit (Lite)' : 'Windows 64-bit';
+  }
   if (plat === 'android') return 'Android';
   if (plat === 'macos') return 'macOS';
   if (plat === 'ios') return 'iOS / iPadOS';
@@ -5976,15 +6212,20 @@ function isWindowsBinaryUrl(url) {
   return c.endsWith('.exe') || c.endsWith('.msi') || (c.endsWith('.zip') && c.includes('win'));
 }
 
-function getPlatformUpdateInfo(latest, plat) {
+function getPlatformUpdateInfo(latest, plat, arch) {
   const target = plat || detectClientPlatform();
+  const targetArch = arch || detectClientArch();
+  const platKey = (target === 'windows') ? (targetArch === '32bit' ? 'win32' : 'win64') : target;
   const fallbackRepo = 'https://github.com/kaew957/PhotoOrganizerAI/releases';
   const relUrl = (latest && latest.release_url) || fallbackRepo;
   if (!latest) {
-    return { platform: target, downloadUrl: fallbackRepo, fileName: '', sizeBytes: 0, sha256: '', isDirect: false };
+    return { platform: target, platformKey: platKey, arch: targetArch, downloadUrl: fallbackRepo, fileName: '', sizeBytes: 0, sha256: '', isDirect: false };
   }
   const plats = (latest.platforms && typeof latest.platforms === 'object') ? latest.platforms : {};
-  const entry = (plats[target] && typeof plats[target] === 'object') ? plats[target] : {};
+  let entry = (plats[platKey] && typeof plats[platKey] === 'object') ? plats[platKey] : {};
+  if (target === 'windows' && (!entry || !entry.downloadUrl) && platKey === 'win64' && plats.windows) {
+    entry = plats.windows;
+  }
   let dl = String(entry.downloadUrl || entry.download_url || '').trim();
   let fname = String(entry.fileName || entry.file_name || '').trim();
   let sizeBytes = Number(entry.sizeBytes || entry.size_bytes || 0) || 0;
@@ -5995,9 +6236,11 @@ function getPlatformUpdateInfo(latest, plat) {
     if (isWindowsBinaryUrl(dl)) dl = relUrl;
     if (!fname) fname = String(latest.apk_filename || '');
   } else if (target === 'windows') {
-    if (!dl) dl = String(latest.windows_download_url || latest.resolved_download_url || latest.download_url || relUrl);
+    if (!dl && platKey === 'win32') dl = String(latest.win32_download_url || relUrl);
+    if (!dl && platKey === 'win64') dl = String(latest.windows_download_url || latest.resolved_download_url || latest.download_url || relUrl);
     if (isApkUrl(dl)) dl = relUrl;
-    if (!fname) fname = String(latest.windows_filename || latest.resolved_file_name || '');
+    if (!fname && platKey === 'win32') fname = String(latest.win32_filename || '');
+    if (!fname && platKey === 'win64') fname = String(latest.windows_filename || latest.resolved_file_name || '');
   } else if (target === 'macos') {
     if (!dl) dl = String(entry.sourceZipUrl || 'https://github.com/kaew957/PhotoOrganizerAI/archive/refs/heads/main.zip');
     if (isApkUrl(dl) || isWindowsBinaryUrl(dl)) dl = 'https://github.com/kaew957/PhotoOrganizerAI/archive/refs/heads/main.zip';
@@ -6008,7 +6251,29 @@ function getPlatformUpdateInfo(latest, plat) {
     if (!dl || isApkUrl(dl)) dl = relUrl;
   }
   const isDirect = isApkUrl(dl) || isWindowsBinaryUrl(dl) || /\.(dmg|pkg|ipa|zip)(\?|$)/i.test(dl);
-  return { platform: target, downloadUrl: dl || relUrl, fileName: fname, sizeBytes, sha256, isDirect };
+  return { platform: target, platformKey: platKey, arch: targetArch, downloadUrl: dl || relUrl, fileName: fname, sizeBytes, sha256, isDirect };
+}
+
+async function triggerArchAutoRecovery(targetArch) {
+  const arch = targetArch || (updateState && updateState.os_arch) || detectClientArch();
+  const btn = document.getElementById('btnArchAutoRecover');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = `⏳ กำลังดาวน์โหลดและสลับเป็นรุ่น ${arch === '32bit' ? 'Windows 32-bit (Lite)' : 'Windows 64-bit'}...`;
+  }
+  toast(`กำลังกู้คืนและสลับแพ็กเกจให้ตรงรุ่น ${arch}...`);
+  try {
+    const r = await api('/api/update/recover-arch', {
+      method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({target_arch: arch})
+    });
+    toast(r.message || (r.ok ? 'สลับรุ่นเรียบร้อยแล้ว!' : 'สลับรุ่นไม่สำเร็จ'));
+    await loadUpdateStatus();
+    renderInstallPlatformCard();
+  } catch (e) {
+    toast('กู้คืนแพ็กเกจไม่สำเร็จ: ' + (e && e.message ? e.message : e));
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 function formatUpdateSize(bytes) {
@@ -6206,7 +6471,7 @@ async function autoCheckUpdatesOnLaunch() {
     await loadUpdateStatus();
     if (!updateState || !updateState.auto_check) return;
     const r = await api('/api/update/check', {
-      method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({platform: detectClientPlatform()})
+      method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({platform: detectClientPlatform(), arch: detectClientArch()})
     });
     if (r.ok && r.has_update && r.latest) {
       updateState.latest = r.latest;
@@ -6252,7 +6517,7 @@ async function checkUpdateNow() {
   const st = document.getElementById('updResultTxt');
   if (st) st.textContent = '⏳ กำลังตรวจสอบเวอร์ชันล่าสุด...';
   const r = await api('/api/update/check', {
-    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({source_url: url, platform: detectClientPlatform()})
+    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({source_url: url, platform: detectClientPlatform(), arch: detectClientArch()})
   });
   await loadUpdateStatus();
   if (r.ok && r.has_update && r.latest) {
@@ -6428,6 +6693,15 @@ function renderInstallPlatformCard() {
         ? `<div style="margin-top:4px;font-size:0.74rem;color:#fde68a;">🌐 เปิดใช้งานข้ามอุปกรณ์ (Tailscale/LAN): เครื่องที่เปิดอยู่คือ <strong>${platLabel}</strong> (เซิร์ฟเวอร์หลักรันบน ${hostPlatLabel}) — ระบบจะเลือกลิงก์ดาวน์โหลดสำหรับ <strong>${platLabel}</strong> ให้โดยอัตโนมัติ</div>`
         : '';
 
+      const archMismatchHtml = (u.arch_mismatch && clientPlat === 'windows') ? `
+        <div style="margin-top:8px;background:rgba(245,158,11,0.16);border:1px solid rgba(245,158,11,0.6);border-radius:10px;padding:10px;font-size:0.76rem;color:#fef3c7;">
+          <div style="font-weight:800;color:#fcd34d;margin-bottom:4px;">⚠️ ตรวจพบการรันผิดสถาปัตยกรรม (Architecture Mismatch)</div>
+          <div>เครื่อง Windows นี้เป็น <strong>${escapeUpdateHtml(u.os_arch || '')}</strong> แต่โปรแกรมที่เปิดอยู่เป็นรุ่น <strong>${escapeUpdateHtml(u.app_arch || '')}</strong></div>
+          <button class="btn btn-amber" id="btnArchAutoRecover" style="width:100%;margin-top:7px;padding:8px;font-size:0.78rem;" onclick="triggerArchAutoRecovery('${escapeUpdateHtml(u.os_arch || '64bit')}')">
+            🔧 กู้คืนและสลับเป็นรุ่น ${u.os_arch === '32bit' ? 'Windows 32-bit (Lite)' : 'Windows 64-bit'} อัตโนมัติ
+          </button>
+        </div>` : '';
+
       const directPkgBtnHtml = (u.latest && pInfo.downloadUrl && !isApkUrl(pInfo.downloadUrl)) ? `
         <button class="btn btn-primary" style="width:100%;margin-top:11px;padding:11px 14px;font-size:0.84rem;" onclick="triggerPlatformDownload('${clientPlat}')">
           ⬇️ ดาวน์โหลดเวอร์ชันสำหรับ ${platLabel} (${pFileLabel})
@@ -6499,6 +6773,7 @@ function renderInstallPlatformCard() {
           <button class="btn btn-primary" style="padding:10px;font-size:0.8rem;" onclick="checkUpdateNow()">🔄 เช็กอัปเดตตอนนี้</button>
         </div>
         <div id="updResultTxt" style="margin-top:10px;font-size:0.8rem;color:#93c5fd;line-height:1.45;">${escapeUpdateHtml(u.last_message || 'กด "เช็กอัปเดตตอนนี้" เพื่อตรวจสอบเวอร์ชันล่าสุด')}</div>
+        ${archMismatchHtml}
         ${directPkgBtnHtml}
         ${winSourceSectionHtml}
       `;
@@ -9575,9 +9850,14 @@ def make_handler(state: MobileAppState):
                     explicit_platform=(qs.get("platform", [""])[0] or ""),
                     fallback_host=_detect_host_platform(),
                 )
+                req_arch = _detect_client_arch_from_ua(
+                    self.headers.get("User-Agent", ""),
+                    explicit_arch=(qs.get("arch", [""])[0] or ""),
+                    fallback_arch=_detect_windows_os_arch(),
+                )
                 client_ip = (self.client_address[0] if self.client_address else "")
                 is_remote = client_ip not in ("127.0.0.1", "::1", "localhost", "")
-                self._send_json(state.get_update_status(client_platform=req_plat, is_remote_client=is_remote))
+                self._send_json(state.get_update_status(client_platform=req_plat, is_remote_client=is_remote, client_arch=req_arch))
                 return
             if path == "/api/geo-lang":
                 self._send_json(state.get_geo_language())
@@ -9844,12 +10124,18 @@ def make_handler(state: MobileAppState):
                     explicit_platform=str(body.get("platform", "") or ""),
                     fallback_host=_detect_host_platform(),
                 )
+                req_arch = _detect_client_arch_from_ua(
+                    self.headers.get("User-Agent", ""),
+                    explicit_arch=str(body.get("arch", "") or ""),
+                    fallback_arch=_detect_windows_os_arch(),
+                )
                 client_ip = (self.client_address[0] if self.client_address else "")
                 is_remote = client_ip not in ("127.0.0.1", "::1", "localhost", "")
                 res = state.check_for_updates(
                     str(body.get("source_url", "") or ""),
                     client_platform=req_plat,
                     is_remote_client=is_remote,
+                    client_arch=req_arch,
                 )
                 self._send_json(res, status=200)
                 return
@@ -9864,7 +10150,22 @@ def make_handler(state: MobileAppState):
                     explicit_platform=str(body.get("platform", "") or ""),
                     fallback_host=_detect_host_platform(),
                 )
-                res = state.trigger_update_action(mode=req_mode, client_platform=req_plat)
+                req_arch = _detect_client_arch_from_ua(
+                    self.headers.get("User-Agent", ""),
+                    explicit_arch=str(body.get("arch", "") or ""),
+                    fallback_arch=_detect_windows_os_arch(),
+                )
+                res = state.trigger_update_action(mode=req_mode, client_platform=req_plat, client_arch=req_arch)
+                self._send_json(res, status=200 if res.get("ok") else 400)
+                return
+            if path == "/api/update/recover-arch":
+                client_ip = (self.client_address[0] if self.client_address else "")
+                if client_ip not in ("127.0.0.1", "::1", "localhost"):
+                    self._send_json({"ok": False, "message": "Architecture auto-recovery is allowed from local machine only"}, status=403)
+                    return
+                res = state.recover_architecture_package(
+                    target_arch=str(body.get("target_arch", "") or ""),
+                )
                 self._send_json(res, status=200 if res.get("ok") else 400)
                 return
             if path == "/api/update/source":

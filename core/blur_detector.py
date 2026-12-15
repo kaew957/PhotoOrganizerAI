@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import urllib.request
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Optional
@@ -248,7 +249,14 @@ class BlurAndEyeDetector:
         self._backend = "none"
         self._landmarker = None
         self._face_mesh = None
-        self._init_mediapipe(status_callback=status_callback)
+        self._mp_initialized = False
+        self._status_callback = status_callback
+
+    def _ensure_mediapipe(self) -> None:
+        if self._mp_initialized:
+            return
+        self._mp_initialized = True
+        self._init_mediapipe(status_callback=self._status_callback)
 
     def _init_mediapipe(self, status_callback: Optional[Callable[[str], None]] = None) -> None:
         """Initialize MediaPipe Tasks FaceLandmarker (preferred in MP 0.10+/1.x) or legacy FaceMesh."""
@@ -299,7 +307,7 @@ class BlurAndEyeDetector:
         self._backend = "none"
 
     def close(self) -> None:
-        """Release underlying MediaPipe resources."""
+        """Release underlying MediaPipe resources and reclaim RAM immediately."""
         if self._landmarker is not None:
             try:
                 self._landmarker.close()
@@ -312,6 +320,10 @@ class BlurAndEyeDetector:
             except Exception:
                 pass
             self._face_mesh = None
+        self._mp = None
+        self._backend = "none"
+        self._mp_initialized = False
+        gc.collect()
 
     def __enter__(self) -> "BlurAndEyeDetector":
         return self
@@ -323,7 +335,8 @@ class BlurAndEyeDetector:
         self,
         bgr_image: np.ndarray,
     ) -> tuple[int, bool, Optional[float], Optional[float]]:
-        """Run MediaPipe face & eye analysis."""
+        """Run MediaPipe face & eye analysis (lazy-loaded on first face check)."""
+        self._ensure_mediapipe()
         if self._backend == "none":
             return 0, False, None, None
 
