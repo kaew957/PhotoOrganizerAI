@@ -20,6 +20,8 @@ models/*.bin
 !models/.gitkeep
 
 # Output folders (if run inside project root)
+_PhotoOrganizer_Output/
+**/_PhotoOrganizer_Output/
 1_Best_Picks/
 2_Review_Sets/
 3_Duplicates/

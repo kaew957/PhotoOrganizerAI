@@ -157,6 +157,7 @@ class PhotoPipeline:
         state_callback: Optional[Callable[[str, str], None]] = None,
         item_callback: Optional[Callable[[PhotoRecord], None]] = None,
         blur_mode: str = "protect_bokeh",
+        bokeh_sensitivity: Optional[str] = None,
     ) -> PipelineResult:
         """Run selected tasks (modular or all-in-one) with Pause/Resume/Stop & SQLite checkpointing."""
         active_tasks = tasks if tasks is not None else TaskSelection()
@@ -299,6 +300,7 @@ class PhotoPipeline:
             with BlurAndEyeDetector(
                 blur_threshold=blur_threshold,
                 blur_mode=blur_mode,
+                bokeh_sensitivity=bokeh_sensitivity,
                 status_callback=lambda m: emit_stage_progress("blur", 0, 1, m),
             ) as detector:
                 valid_records, blurry_or_closed = detector.analyze_batch(

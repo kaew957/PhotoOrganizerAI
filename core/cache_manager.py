@@ -20,6 +20,21 @@ def normalize_path_key(path: Path | str) -> str:
     return os.path.normcase(str(Path(path).resolve()))
 
 
+def _load_blur_extras(record: PhotoRecord, row: dict) -> None:
+    """Copy cached region-sharpness / bokeh measurements onto a record (NULL-safe)."""
+    for field, default in (
+        ("center_sharpness", 0.0),
+        ("border_sharpness", 0.0),
+        ("motion_ratio", 1.0),
+        ("bokeh_score", 0.0),
+        ("border_flat_ratio", 0.0),
+        ("border_white_ratio", 0.0),
+        ("border_std", 25.0),
+    ):
+        val = row.get(field)
+        setattr(record, field, float(val) if val is not None else default)
+
+
 def _now_iso() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
@@ -184,6 +199,21 @@ class CacheManager:
             }
             if "musiq_score" not in existing_cols:
                 cur.execute("ALTER TABLE photo_cache ADD COLUMN musiq_score REAL;")
+            # v1.8.0.76: persist blur-type measurements (safe, idempotent migration)
+            for col in (
+                "center_sharpness",
+                "border_sharpness",
+                "motion_ratio",
+                "bokeh_score",
+                "border_flat_ratio",
+                "border_white_ratio",
+                "border_std",
+            ):
+                if col not in existing_cols:
+                    try:
+                        cur.execute(f"ALTER TABLE photo_cache ADD COLUMN {col} REAL;")
+                    except sqlite3.OperationalError:
+                        pass  # column already exists (concurrent/older DB)
             self._conn.commit()
 
     def close(self) -> None:
@@ -300,8 +330,10 @@ class CacheManager:
                     captured_at, timestamp_source, width, height,
                     blur_done, laplacian_var, face_laplacian_var, effective_sharpness,
                     faces_detected, eyes_closed, eye_blink_score,
-                    category, reject_reason, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    category, reject_reason, updated_at,
+                    center_sharpness, border_sharpness, motion_ratio, bokeh_score,
+                    border_flat_ratio, border_white_ratio, border_std
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(input_dir, file_path) DO UPDATE SET
                     file_size = excluded.file_size,
                     mtime_ns = excluded.mtime_ns,
@@ -318,7 +350,14 @@ class CacheManager:
                         ELSE photo_cache.category
                     END,
                     reject_reason = excluded.reject_reason,
-                    updated_at = excluded.updated_at
+                    updated_at = excluded.updated_at,
+                    center_sharpness = excluded.center_sharpness,
+                    border_sharpness = excluded.border_sharpness,
+                    motion_ratio = excluded.motion_ratio,
+                    bokeh_score = excluded.bokeh_score,
+                    border_flat_ratio = excluded.border_flat_ratio,
+                    border_white_ratio = excluded.border_white_ratio,
+                    border_std = excluded.border_std
                 """,
                 (
                     in_key,
@@ -338,6 +377,13 @@ class CacheManager:
                     record.category or "",
                     record.reject_reason or "",
                     now,
+                    float(getattr(record, "center_sharpness", 0.0) or 0.0),
+                    float(getattr(record, "border_sharpness", 0.0) or 0.0),
+                    float(getattr(record, "motion_ratio", 0.0) or 0.0),
+                    float(getattr(record, "bokeh_score", 0.0) or 0.0),
+                    float(getattr(record, "border_flat_ratio", 0.0) or 0.0),
+                    float(getattr(record, "border_white_ratio", 0.0) or 0.0),
+                    float(getattr(record, "border_std", 25.0) or 0.0),
                     config.FOLDER_BLURRY_OR_CLOSED_EYES,
                 ),
             )
@@ -503,6 +549,7 @@ class CacheManager:
             record.eyes_closed = bool(row.get("eyes_closed") or 0)
             blink = row.get("eye_blink_score")
             record.eye_blink_score = float(blink) if blink is not None else None
+            _load_blur_extras(record, row)
             record.blur_cached = True
 
         if row.get("phash"):
@@ -906,6 +953,60 @@ class CacheManager:
             )
             for r in rows
         ]
+
+    def get_output_folder_history(self, limit: int = 50) -> list[str]:
+        """Distinct Output folders used by previous scan sessions (most recent first)."""
+        out: list[str] = []
+        seen: set[str] = set()
+        try:
+            with self._lock:
+                rows = self._conn.execute(
+                    "SELECT output_folder FROM scan_sessions ORDER BY session_id DESC LIMIT ?",
+                    (int(limit),),
+                ).fetchall()
+        except sqlite3.Error:
+            return out
+        for r in rows:
+            od = str(r["output_folder"] or "").strip()
+            if not od:
+                continue
+            key = os.path.normcase(od)
+            if key not in seen:
+                seen.add(key)
+                out.append(od)
+        return out
+
+    def mark_outputs_finalized(self, output_folders: Optional[list[str]] = None) -> int:
+        """After 'finalize to source': clear destination paths so history never resurrects moved items.
+
+        Session file rows of the given output folders get destination_path='' and category 'Finalized';
+        photo_cache.destination_path is reset to NULL. Returns number of session rows updated.
+        """
+        folders = [str(f) for f in (output_folders or []) if f]
+        updated = 0
+        with self._lock:
+            try:
+                if folders:
+                    ph = ",".join("?" for _ in folders)
+                    cur = self._conn.execute(
+                        f"""
+                        UPDATE scan_session_files
+                        SET destination_path = '', category = 'Finalized'
+                        WHERE category != 'Finalized'
+                          AND session_id IN (
+                              SELECT session_id FROM scan_sessions WHERE output_folder IN ({ph})
+                          )
+                        """,
+                        folders,
+                    )
+                    updated = cur.rowcount or 0
+                self._conn.execute(
+                    "UPDATE photo_cache SET destination_path = NULL WHERE destination_path IS NOT NULL"
+                )
+                self._conn.commit()
+            except sqlite3.Error:
+                pass
+        return updated
 
     def delete_scan_session(self, session_id: int) -> int:
         """Delete a single scan session and its per-file history rows."""

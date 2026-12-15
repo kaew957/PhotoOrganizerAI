@@ -171,6 +171,8 @@ def scan_photos(
         # Prune symlinked directories and output_root so we never traverse them
         pruned_dirs: list[str] = []
         for dname in dirnames:
+            if dname.lower() == config.OUTPUT_SUBDIR_NAME.lower():
+                continue  # never rescan our own output folder
             sub = cur_dir / dname
             try:
                 if sub.is_symlink():

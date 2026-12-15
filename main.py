@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+import gc
 import math
+import os
 import threading
 from pathlib import Path
 from typing import Optional
@@ -24,7 +26,12 @@ from core.models import (
 )
 from core.pipeline import PhotoPipeline
 from core.platform_utils import open_path, reveal_in_file_manager
-from core.trash_manager import TrashManager, estimate_records_total_bytes, format_bytes
+from core.trash_manager import (
+    TrashManager,
+    estimate_records_total_bytes,
+    finalize_outputs_to_source,
+    format_bytes,
+)
 from core.ui_backend import ctk, filedialog, messagebox, ttk
 from core.ui_dialogs import ImageZoomDialog, TrashDialog
 from core.ui_theme import (
@@ -125,6 +132,7 @@ class PhotoOrganizerApp(ctk.CTk):
         self._blur_var = ctk.DoubleVar(value=config.DEFAULT_BLUR_THRESHOLD)
         self._mode_var = ctk.StringVar(value=config.DEFAULT_FILE_MODE)
         self._blur_mode_var = ctk.StringVar(value="protect_bokeh")
+        self._bokeh_sens_var = ctk.StringVar(value=config.BOKEH_SENSITIVITY)
 
         initial_status = "Ready — เลือกโฟลเดอร์ Input/Output และขั้นตอนที่ต้องการแล้วกด Start"
         if startup_purge.succeeded_count > 0:
@@ -192,7 +200,7 @@ class PhotoOrganizerApp(ctk.CTk):
         self._render_comparison_pair()
 
         # Live reactive bindings
-        self._input_var.trace_add("write", lambda *_: self._refresh_resume_banner())
+        self._input_var.trace_add("write", lambda *_: self._on_input_dir_changed())
         self._output_var.trace_add("write", lambda *_: self._sync_open_output_buttons())
         self._history_search_var.trace_add("write", lambda *_: self._schedule_history_search_refresh())
         self.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -454,15 +462,41 @@ class PhotoOrganizerApp(ctk.CTk):
         )
         self._blur_mode_selector.grid(row=7, column=0, sticky="ew", padx=8, pady=(0, 3))
 
+        blur_hint_box = ctk.CTkFrame(scroll, fg_color="transparent")
+        blur_hint_box.grid(row=8, column=0, sticky="ew", padx=0, pady=(0, 10))
+        blur_hint_box.grid_columnconfigure(0, weight=1)
         self._blur_mode_hint_label = ctk.CTkLabel(
-            scroll,
+            blur_hint_box,
             text=BLUR_MODE_HINTS["protect_bokeh"],
             font=font(12),
             text_color=PALETTE["text_muted"],
             wraplength=280,
             justify="left",
         )
-        self._blur_mode_hint_label.grid(row=8, column=0, sticky="w", padx=8, pady=(0, 10))
+        self._blur_mode_hint_label.grid(row=0, column=0, sticky="w", padx=8, pady=(0, 4))
+
+        bokeh_box = ctk.CTkFrame(blur_hint_box, fg_color="transparent")
+        bokeh_box.grid(row=1, column=0, sticky="ew", padx=0, pady=(0, 0))
+        bokeh_box.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(
+            bokeh_box,
+            text="ความไวคัดแยกโบเก้ (Bokeh Sensitivity)",
+            font=font(12, bold=True),
+            text_color=PALETTE["text"],
+        ).grid(row=0, column=0, sticky="w", padx=8, pady=(0, 2))
+        self._bokeh_sens_selector = ctk.CTkSegmentedButton(
+            bokeh_box,
+            values=list(config.BOKEH_SENSITIVITY_LEVELS),
+            variable=self._bokeh_sens_var,
+            fg_color=PALETTE["bg_elevated"],
+            selected_color=PALETTE["primary"],
+            selected_hover_color=PALETTE["primary_hover"],
+            unselected_color=PALETTE["card_alt"],
+            unselected_hover_color=PALETTE["control_hover"],
+            text_color=PALETTE["text"],
+            font=font(12, bold=True),
+        )
+        self._bokeh_sens_selector.grid(row=1, column=0, sticky="ew", padx=8)
 
         # 5. Sharpness Threshold Slider
         blur_hdr = ctk.CTkFrame(scroll, fg_color="transparent")
@@ -1157,7 +1191,16 @@ class PhotoOrganizerApp(ctk.CTk):
             state="disabled",
             command=self.action_delete_selected_permanently,
         )
-        self._btn_delete_perm.grid(row=0, column=2, padx=(0, 10), pady=8)
+        self._btn_delete_perm.grid(row=0, column=2, padx=(0, 6), pady=8)
+
+        self._btn_finalize = ctk.CTkButton(
+            action_bar,
+            text="🧹 เก็บงาน / ส่งคืนไฟล์กลับต้นทาง",
+            height=34,
+            **secondary_button_style(font=font(14, bold=True)),
+            command=self.action_finalize_output_to_source,
+        )
+        self._btn_finalize.grid(row=0, column=3, padx=(0, 10), pady=8)
 
         self._update_gallery_tab_styles()
         self._render_gallery_page()
@@ -1514,11 +1557,40 @@ class PhotoOrganizerApp(ctk.CTk):
         self._render_gallery_page()
         self._update_selection_action_bar()
 
+    def _collect_output_roots(self) -> list[Path]:
+        """Current Output dir plus all Output folders from scan history (deduplicated)."""
+        roots: list[Path] = []
+        seen: set[str] = set()
+        candidates = [self._output_var.get().strip()]
+        try:
+            candidates.extend(self._cache_manager.get_output_folder_history(limit=50))
+        except Exception:
+            pass
+        for raw in candidates:
+            if not raw:
+                continue
+            p = Path(raw)
+            k = os.path.normcase(str(p))
+            if k not in seen:
+                seen.add(k)
+                roots.append(p)
+        return roots
+
+    def _release_thumbnail_handles(self, records: list[PhotoRecord]) -> None:
+        """Drop cached thumbnails/previews of these records so Windows does not keep files locked."""
+        for r in records:
+            self._thumb_cache.pop(self._record_key(r), None)
+        self._compare_left_img = None
+        self._compare_right_img = None
+        self._history_thumb_img = None
+        gc.collect()
+
     def action_move_selected_to_trash(self) -> None:
         selected = self.get_checked_records_in_active_category()
         if not selected:
             return
-        res = self._trash_manager.move_to_trash(selected)
+        self._release_thumbnail_handles(selected)
+        res = self._trash_manager.move_to_trash(selected, extra_search_roots=self._collect_output_roots())
         if res.processed_paths:
             self._remove_records_from_gallery(res.processed_paths)
         self._refresh_trash_button()
@@ -1543,7 +1615,8 @@ class PhotoOrganizerApp(ctk.CTk):
             if not confirm:
                 return
 
-        res = self._trash_manager.delete_permanently(selected)
+        self._release_thumbnail_handles(selected)
+        res = self._trash_manager.delete_permanently(selected, extra_search_roots=self._collect_output_roots())
         if res.processed_paths:
             self._remove_records_from_gallery(res.processed_paths)
         self._status_var.set(
@@ -1551,6 +1624,52 @@ class PhotoOrganizerApp(ctk.CTk):
         )
         if res.errors:
             messagebox.showwarning("แจ้งเตือนบางรายการ", "\n".join(res.errors[:5]))
+
+    def action_finalize_output_to_source(self) -> None:
+        """Desktop equivalent of web finalize_output_to_source(): return files to source, clear UI + DB."""
+        if self._run_state in ("running", "paused"):
+            messagebox.showwarning("ยังทำงานอยู่", "กรุณาหยุดการสแกนก่อนเก็บงาน")
+            return
+        if not messagebox.askyesno(
+            "ยืนยันการเก็บงาน",
+            "ระบบจะย้ายไฟล์ที่เหลือในโฟลเดอร์ Output กลับไปโฟลเดอร์ต้นทาง\n"
+            "และลบสำเนาซ้ำซ้อน (เทียบขนาดไฟล์ก่อนลบ) ต้องการดำเนินการต่อหรือไม่?",
+        ):
+            return
+
+        roots = self._collect_output_roots()
+        dest_to_orig: dict[str, Path] = {}
+        all_records: list[PhotoRecord] = []
+        for items in self._gallery_items.values():
+            for rec in items:
+                all_records.append(rec)
+                if rec.destination_path:
+                    dest_to_orig[os.path.normcase(str(rec.destination_path))] = rec.path
+        self._release_thumbnail_handles(all_records)
+
+        in_txt = self._input_var.get().strip()
+        fallback_in = Path(in_txt) if in_txt else None
+        moved, deleted, freed = finalize_outputs_to_source(roots, dest_to_orig, fallback_in)
+
+        try:
+            self._cache_manager.mark_outputs_finalized([str(r) for r in roots])
+            self._cache_manager.flush()
+        except Exception:
+            pass
+
+        self._reset_gallery()
+        for cat in self._count_vars:
+            self._count_vars[cat].set("0")
+        self._update_counts_ui(0, 0, 0, 0)
+        self.set_comparison_pairs([])
+        self._update_gallery_tab_styles()
+        self._render_gallery_page()
+        self._update_selection_action_bar()
+        self._refresh_trash_button()
+        self._status_var.set(
+            f"เก็บงานเสร็จแล้ว! คืนไฟล์กลับต้นทาง {moved:,} ไฟล์ • "
+            f"ลบสำเนาซ้ำซ้อน {deleted:,} ไฟล์ (ประหยัดพื้นที่ {format_bytes(freed)})"
+        )
 
     # ==================================================================
     # TAB 3: SCAN HISTORY & SEARCH
@@ -2221,16 +2340,19 @@ class PhotoOrganizerApp(ctk.CTk):
     # ==================================================================
     # PIPELINE EXECUTION (BACKGROUND THREAD + self.after(0, ...))
     # ==================================================================
+    def _on_input_dir_changed(self) -> None:
+        """Auto-bind Output folder to <Input>/_PhotoOrganizer_Output whenever Input changes."""
+        folder = self._input_var.get().strip()
+        if folder:
+            self._output_var.set(str(Path(folder) / config.OUTPUT_SUBDIR_NAME))
+        else:
+            self._output_var.set("")
+        self._refresh_resume_banner()
+
     def _choose_input_dir(self) -> None:
         folder = filedialog.askdirectory(title="เลือกโฟลเดอร์รูปภาพต้นทาง (Input)")
         if folder:
             self._input_var.set(folder)
-            summary = self._cache_manager.get_resume_summary(folder)
-            if summary.has_cache and summary.output_dir:
-                self._output_var.set(summary.output_dir)
-            elif not self._output_var.get().strip():
-                self._output_var.set(str(Path(folder) / "Organized_Output"))
-            self._refresh_resume_banner()
 
     def _choose_output_dir(self) -> None:
         folder = filedialog.askdirectory(title="เลือกโฟลเดอร์ปลายทาง (Output)")
@@ -2307,11 +2429,9 @@ class PhotoOrganizerApp(ctk.CTk):
         if not input_dir or not Path(input_dir).is_dir():
             messagebox.showwarning("Input Folder", "กรุณาเลือกโฟลเดอร์รูปภาพต้นทาง (Input) ที่ถูกต้อง")
             return
-        if not output_dir and self._mode_var.get().strip().lower() != "inplace":
-            messagebox.showwarning("Output Folder", "กรุณาเลือกโฟลเดอร์ปลายทาง (Output)")
-            return
         if not output_dir:
-            output_dir = input_dir
+            output_dir = str(Path(input_dir) / config.OUTPUT_SUBDIR_NAME)
+            self._output_var.set(output_dir)
 
         mode = self._mode_var.get().strip().lower()
         if mode == "move":
@@ -2339,9 +2459,10 @@ class PhotoOrganizerApp(ctk.CTk):
 
         blur_threshold = float(self._blur_var.get())
         blur_mode = self._blur_mode_var.get().strip() or "protect_bokeh"
+        bokeh_sens = self._bokeh_sens_var.get().strip().lower() or "medium"
         self._worker_thread = threading.Thread(
             target=self._run_pipeline_worker,
-            args=(Path(input_dir), Path(output_dir), blur_threshold, mode, tasks, blur_mode),
+            args=(Path(input_dir), Path(output_dir), blur_threshold, mode, tasks, blur_mode, bokeh_sens),
             daemon=True,
         )
         self._worker_thread.start()
@@ -2387,6 +2508,7 @@ class PhotoOrganizerApp(ctk.CTk):
         mode: str,
         tasks: TaskSelection,
         blur_mode: str = "protect_bokeh",
+        bokeh_sensitivity: str = "medium",
     ) -> None:
         def on_progress(frac: float, msg: str) -> None:
             self._safe_after_ui(lambda f=frac, m=msg: self._update_progress_ui(f, m))
@@ -2421,6 +2543,7 @@ class PhotoOrganizerApp(ctk.CTk):
                 state_callback=on_state,
                 item_callback=on_item,
                 blur_mode=blur_mode,
+                bokeh_sensitivity=bokeh_sensitivity,
             )
             self._safe_after_ui(lambda res=result: self._finish_run(res))
         except Exception as exc:

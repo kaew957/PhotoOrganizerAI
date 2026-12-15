@@ -55,8 +55,8 @@ TRASH_DIR = BASE_DIR / "_Trash_30Days"
 TRASH_RETENTION_DAYS = 30
 
 # App version & auto-update sources
-APP_VERSION_NAME = "1.8.0.75"
-APP_VERSION_CODE = 75
+APP_VERSION_NAME = "1.8.0.76"
+APP_VERSION_CODE = 76
 MIN_COMPATIBLE_VERSION_CODE = 50
 REINSTALL_NOTICE = (
     "เวอร์ชันนี้เปลี่ยนมาใช้ลายเซ็นดิจิทัล (Keystore) มาตรฐานใหม่ร่วมกันทั้งมือถือและ Windows — "
@@ -127,6 +127,14 @@ EXCLUDED_VIDEO_EXTENSIONS = (
 DEFAULT_BLUR_THRESHOLD = 100.0
 BLUR_THRESHOLD_MIN = 20.0
 BLUR_THRESHOLD_MAX = 500.0
+
+# Output folder is auto-bound as a sub-folder of the chosen Input folder
+OUTPUT_SUBDIR_NAME = "_PhotoOrganizer_Output"
+
+# Bokeh / portrait-DOF strictness: low = lenient guards, high = stricter bokeh sorting
+BOKEH_SENSITIVITY_LEVELS = ("low", "medium", "high")
+BOKEH_SENSITIVITY = "medium"
+BOKEH_SENSITIVITY_MULT = {"low": 0.8, "medium": 1.0, "high": 1.25}
 
 # Face & closed-eye detection thresholds
 EYE_BLINK_BLENDSHAPE_THRESHOLD = 0.55  # MediaPipe FaceLandmarker eyeBlinkLeft/Right score (0..1)

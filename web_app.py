@@ -431,7 +431,7 @@ def _count_images_quick(path: Path, depth: int = 0, max_depth: Optional[int] = 2
             if max_depth is not None and cur_rel_depth >= max_depth:
                 dirnames[:] = []
             else:
-                dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+                dirnames[:] = [d for d in dirnames if not d.startswith(".") and d.lower() != config.OUTPUT_SUBDIR_NAME.lower()]
             for fn in filenames:
                 if fn.startswith("."):
                     continue
@@ -710,7 +710,7 @@ class MobileAppState:
         self.counts = {"best": 0, "set": 0, "dup": 0, "blurry": 0}
         self.last_error = ""
         self.current_input_dir = ""
-        self.current_output_dir = _default_output_dir()
+        self.current_output_dir = ""
         self.worker_thread: Optional[threading.Thread] = None
 
         # Gallery items keyed by category -> OrderedDict[norm_key, PhotoRecord]
@@ -1730,6 +1730,8 @@ class MobileAppState:
             cur = Path(dirpath)
             safe_dirs: list[str] = []
             for dname in dirnames:
+                if dname.lower() == config.OUTPUT_SUBDIR_NAME.lower():
+                    continue
                 sub = cur / dname
                 try:
                     if sub.is_symlink():
@@ -1873,7 +1875,10 @@ class MobileAppState:
                 return False, "กำลังสแกนอยู่ กรุณารอหรือหยุดงานเดิมก่อน"
 
             input_dir = str(params.get("input_dir", "")).strip()
-            output_dir = str(params.get("output_dir", "")).strip() or _default_output_dir()
+            output_dir = str(params.get("output_dir", "")).strip()
+            if not output_dir and input_dir:
+                output_dir = str(Path(input_dir) / config.OUTPUT_SUBDIR_NAME)
+            output_dir = output_dir or _default_output_dir()
             if not input_dir or not Path(input_dir).is_dir():
                 return False, "ไม่พบโฟลเดอร์ Input ที่เลือก"
 
@@ -1881,6 +1886,9 @@ class MobileAppState:
             blur_mode = str(params.get("blur_mode", "protect_bokeh")).strip().lower()
             if blur_mode not in ("protect_bokeh", "strict", "shake_only"):
                 blur_mode = "protect_bokeh"
+            bokeh_sensitivity = str(params.get("bokeh_sensitivity", config.BOKEH_SENSITIVITY)).strip().lower()
+            if bokeh_sensitivity not in config.BOKEH_SENSITIVITY_LEVELS:
+                bokeh_sensitivity = "medium"
             mode = str(params.get("mode", "inplace")).strip().lower()
             if mode not in ("inplace", "copy", "move"):
                 mode = "inplace"
@@ -1944,6 +1952,7 @@ class MobileAppState:
                         state_callback=on_state,
                         item_callback=on_item,
                         blur_mode=blur_mode,
+                        bokeh_sensitivity=bokeh_sensitivity,
                     )
                     with self.lock:
                         self.run_state = "idle"
@@ -2187,18 +2196,7 @@ class MobileAppState:
             if not selected_recs:
                 return {"ok": False, "message": "ยังไม่ได้เลือกรูปภาพ"}
 
-            search_roots: list[Path] = []
-            if self.current_output_dir:
-                search_roots.append(Path(self.current_output_dir))
-            try:
-                for sess in self.cache_manager.list_scan_sessions(limit=20):
-                    od = sess.get("output_folder")
-                    if od:
-                        p = Path(od)
-                        if p not in search_roots:
-                            search_roots.append(p)
-            except Exception:
-                pass
+            search_roots = self._collect_output_roots()
 
             if action == "trash":
                 res = self.trash_manager.move_to_trash(selected_recs, extra_search_roots=search_roots)
@@ -2245,18 +2243,7 @@ class MobileAppState:
     def finalize_output_to_source(self) -> dict[str, Any]:
         """Return remaining moved photos back to source folder and delete redundant Output copies."""
         with self.lock:
-            roots: list[Path] = []
-            if self.current_output_dir:
-                roots.append(Path(self.current_output_dir))
-            try:
-                for sess in self.cache_manager.list_scan_sessions(limit=20):
-                    od = sess.get("output_folder")
-                    if od:
-                        p = Path(od)
-                        if p not in roots:
-                            roots.append(p)
-            except Exception:
-                pass
+            roots = self._collect_output_roots()
 
             dest_to_orig: dict[str, Path] = {}
             for od_map in self.gallery_items.values():
@@ -2283,10 +2270,15 @@ class MobileAppState:
                                 continue
                             sz = fp.stat().st_size
                             orig = dest_to_orig.get(os.path.normcase(str(fp)))
+                            from_fallback = False
                             if orig is None and fallback_in is not None and fallback_in.is_dir():
                                 orig = fallback_in / fn
+                                from_fallback = True
                             if orig is not None and orig.is_file():
                                 try:
+                                    # Name-only matches must also match file size before deleting the copy
+                                    if from_fallback and orig.stat().st_size != sz:
+                                        continue
                                     os.remove(str(fp))
                                     redundant_deleted += 1
                                     bytes_freed += sz
@@ -2305,21 +2297,53 @@ class MobileAppState:
                         except OSError:
                             pass
 
-            for od_map in self.gallery_items.values():
-                for rec in od_map.values():
-                    rec.destination_path = None
+            # Clear every gallery category + selection so nothing lingers on any client
+            for cat_key in list(self.gallery_items.keys()):
+                self.gallery_items[cat_key].clear()
+            for cat_key in list(self.checked_keys.keys()):
+                self.checked_keys[cat_key].clear()
+            self.counts = {k: 0 for k in self.counts}
+            try:
+                self.cache_manager.mark_outputs_finalized([str(r) for r in roots])
+                self.cache_manager.flush()
+            except Exception:
+                pass
 
             msg = (
                 f"เก็บงานเสร็จแล้ว! คืนไฟล์กลับต้นทาง {moved_back} ไฟล์ • "
                 f"ลบสำเนาซ้ำซ้อน {redundant_deleted} ไฟล์ (ประหยัดพื้นที่ {format_bytes(bytes_freed)})"
             )
-            return {
+            out = {
                 "ok": True,
                 "moved_back": moved_back,
                 "redundant_deleted": redundant_deleted,
                 "bytes_freed_fmt": format_bytes(bytes_freed),
                 "message": msg,
             }
+        self.broadcast_sync("gallery_action", "all", msg)
+        return out
+
+    def _collect_output_roots(self) -> list[Path]:
+        """Current Output dir plus every Output folder from scan history (deduplicated)."""
+        roots: list[Path] = []
+        seen: set[str] = set()
+
+        def _add(raw: Any) -> None:
+            if not raw:
+                return
+            p = Path(str(raw))
+            k = os.path.normcase(str(p))
+            if k not in seen:
+                seen.add(k)
+                roots.append(p)
+
+        _add(self.current_output_dir)
+        try:
+            for od in self.cache_manager.get_output_folder_history(limit=50):
+                _add(od)
+        except Exception:
+            pass
+        return roots
 
     def get_trash_payload(self) -> dict[str, Any]:
         with self.lock:
@@ -2692,7 +2716,10 @@ MOBILE_HTML = r"""<!doctype html>
     display: grid; place-items: center; font-size: 1.125rem; box-shadow: 0 4px 14px var(--primary-glow);
   }
   .brand-text { min-width: 0; overflow: hidden; }
-  .brand-title { font-weight: 800; font-size: 1.05rem; letter-spacing: -0.02em; word-break: break-word; overflow-wrap: break-word; }
+  .brand-title { font-weight: 800; font-size: 1.05rem; letter-spacing: -0.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .brand-title > span:first-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .brand-title > span + span { flex: 0 0 auto; white-space: nowrap; }
+  @media (max-width: 420px) { .brand-title { font-size: 0.95rem; } }
   .brand-sub { font-size: 0.74rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .pill-badge {
     font-size: 0.74rem; padding: 5px 12px; border-radius: 999px; white-space: nowrap; flex: 0 0 auto;
@@ -2733,6 +2760,7 @@ MOBILE_HTML = r"""<!doctype html>
     flex: 0 0 auto; border: 1px solid var(--border); background: var(--surface2);
     color: var(--text); border-radius: 999px; padding: 0.48rem 0.85rem;
     font-size: 0.82rem; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 70vw;
     transition: all 0.14s ease;
   }
   .chip:hover { border-color: var(--primary); transform: translateY(-1px); }
@@ -3435,7 +3463,7 @@ MOBILE_HTML = r"""<!doctype html>
     <div class="brand">
       <div class="brand-icon">📸</div>
       <div class="brand-text">
-        <div class="brand-title" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+        <div class="brand-title" style="display:flex;align-items:center;gap:6px;flex-wrap:nowrap;">
           <span>PhotoOrganizerAI</span>
           <span id="appVersionBadge" onclick="openInstallModal('update')" title="คลิกเพื่อดูสถานะเวอร์ชัน / อัปเดตแอป" style="cursor:pointer;font-size:0.68rem;font-weight:700;padding:2px 7px;border-radius:999px;background:rgba(59,130,246,0.18);border:1px solid rgba(96,165,250,0.45);color:#93c5fd;letter-spacing:0.01em;">v__APP_VERSION__</span>
         </div>
@@ -3571,6 +3599,15 @@ MOBILE_HTML = r"""<!doctype html>
           <option value="protect_bokeh" data-i18n="blur_opt_bokeh">✨ Protect Bokeh &amp; Portrait DOF (Recommended — only flag shake / back-focus / out-of-focus)</option>
           <option value="strict" data-i18n="blur_opt_strict">🎯 Strict All Levels (also flag low-sharpness shallow-DOF shots)</option>
           <option value="shake_only" data-i18n="blur_opt_shake">💨 Camera Shake &amp; Full Out-of-Focus Only</option>
+        </select>
+      </div>
+
+      <div class="field">
+        <label data-i18n="lbl_bokeh_sens">Bokeh Sensitivity</label>
+        <select id="bokehSensSelect" style="width:100%;font-size:0.84rem;font-weight:600;">
+          <option value="low" data-i18n="bokeh_sens_low">Low (lenient)</option>
+          <option value="medium" selected data-i18n="bokeh_sens_medium">Medium (default)</option>
+          <option value="high" data-i18n="bokeh_sens_high">High (strict)</option>
         </select>
       </div>
 
@@ -4515,7 +4552,7 @@ async function init() {
   if (devEl) devEl.value = detectClientDeviceName();
   const data = await api('/api/quick-folders');
   if (typeof data.is_desktop === 'boolean') isDesktopHost = data.is_desktop;
-  document.getElementById('outputDir').value = data.default_output_dir;
+  document.getElementById('outputDir').value = '';
   const wrap = document.getElementById('quickFolders');
   wrap.innerHTML = '';
   data.folders.forEach((f, idx) => {
@@ -4530,6 +4567,10 @@ async function init() {
     };
     wrap.appendChild(btn);
     if (idx === 0) document.getElementById('inputDir').value = f.path;
+  });
+  document.getElementById('inputDir').addEventListener('input', () => {
+    clearActiveFolderChips();
+    autoBindOutputToInput(document.getElementById('inputDir').value.trim());
   });
   document.getElementById('inputDir').addEventListener('change', () => {
     clearActiveFolderChips();
@@ -5031,7 +5072,7 @@ const UI_I18N = {
     task3_name: '3. Group Burst Sets & Best Picks', task3_desc: 'Cluster similar burst shots with AI and auto-rank the sharpest Best Pick',
     lbl_blur_thresh: 'Blur Threshold (higher = stricter filtering)',
     preset_relaxed: '🟢 Relaxed (60)', preset_standard: '🔵 Standard (100)', preset_strict: '🟠 Strict (160)',
-    lbl_blur_mode: 'Photography Blur Mode',
+    lbl_blur_mode: 'Photography Blur Mode', lbl_bokeh_sens: 'Bokeh Sensitivity', bokeh_sens_low: 'Low (lenient)', bokeh_sens_medium: 'Medium (default)', bokeh_sens_high: 'High (strict)',
     blur_opt_bokeh: '✨ Protect Bokeh & Portrait DOF (Recommended — only flag shake / back-focus / out-of-focus)',
     blur_opt_strict: '🎯 Strict All Levels (also flag low-sharpness shallow-DOF shots)',
     blur_opt_shake: '💨 Camera Shake & Full Out-of-Focus Only',
@@ -5077,7 +5118,7 @@ const UI_I18N = {
     task3_name: '3. จัดกลุ่มภาพชุด & คัด Best Pick', task3_desc: 'รวมภาพถ่ายรัวด้วย AI และให้ดาวเลือกภาพที่คมชัดที่สุดอัตโนมัติ',
     lbl_blur_thresh: 'เกณฑ์ความเบลอ (ค่าสูง = คัดออกเข้มงวดขึ้น)',
     preset_relaxed: '🟢 ผ่อนปรน (60)', preset_standard: '🔵 มาตรฐาน (100)', preset_strict: '🟠 เข้มงวด (160)',
-    lbl_blur_mode: 'ระดับการแยกประเภทภาพเบลอ (Photography Blur Mode)',
+    lbl_blur_mode: 'ระดับการแยกประเภทภาพเบลอ (Photography Blur Mode)', lbl_bokeh_sens: 'ความไวในการคัดแยกโบเก้', bokeh_sens_low: 'ต่ำ (ผ่อนปรน)', bokeh_sens_medium: 'ปานกลาง (ค่าเริ่มต้น)', bokeh_sens_high: 'สูง (เข้มงวด)',
     blur_opt_bokeh: '✨ ปกป้องภาพโบเก้ & หน้าชัดหลังเบลอ (แนะนำ — คัดเฉพาะสั่นไหว / หลังชัดหน้าเบลอ / หลุดโฟกัส)',
     blur_opt_strict: '🎯 คัดเข้มทุกระดับ (รวมหน้าชัดหลังเบลอที่ค่าคมรวมต่ำ)',
     blur_opt_shake: '💨 เฉพาะภาพสั่นไหว & หลุดโฟกัสทั้งภาพเท่านั้น',
@@ -6491,6 +6532,7 @@ async function uploadSelectedFiles(inputEl) {
   if (folderPath) {
     lastUploadedFolder = folderPath;
     document.getElementById('inputDir').value = folderPath;
+    autoBindOutputToInput(folderPath);
     document.getElementById('btnScanUploaded').style.display = 'inline-flex';
     loadExternalDrives();
   }
@@ -7026,8 +7068,20 @@ async function deleteCloudRemote(remoteName) {
   loadCloudStatus();
 }
 
+// Output is always bound to <Input>/_PhotoOrganizer_Output (never remembered across folders)
+function autoBindOutputToInput(dir) {
+  const out = document.getElementById('outputDir');
+  if (!out) return;
+  if (!dir) { out.value = ''; return; }
+  const useBack = dir.indexOf('\\') >= 0 || /^[A-Za-z]:/.test(dir);
+  const sep = useBack ? '\\' : '/';
+  const base = dir.replace(/[\\/]+$/, '');
+  out.value = (base || dir) + sep + '_PhotoOrganizer_Output';
+}
+
 async function checkFolderResume() {
   const dir = document.getElementById('inputDir').value.trim();
+  autoBindOutputToInput(dir);
   if (!dir) { folderResumeInfo = null; renderResumeBanner(); return; }
   try {
     folderResumeInfo = await api('/api/resume?input_dir=' + encodeURIComponent(dir));
@@ -7221,6 +7275,7 @@ function buildScanPayload() {
     output_dir: document.getElementById('outputDir').value.trim(),
     blur_threshold: Number(document.getElementById('blurRange').value),
     blur_mode: (document.getElementById('blurModeSelect') || {}).value || 'protect_bokeh',
+    bokeh_sensitivity: (document.getElementById('bokehSensSelect') || {}).value || 'medium',
     mode: currentMode,
     run_blur: document.getElementById('chkBlur').checked,
     run_duplicates: document.getElementById('chkDup').checked,
@@ -7268,8 +7323,8 @@ async function loadSessionById(sessionId, openGallery) {
   }
   loadedSessionId = r.session_id;
   document.getElementById('inputDir').value = r.input_folder;
-  document.getElementById('outputDir').value = r.output_folder;
   await checkFolderResume();
+  document.getElementById('outputDir').value = r.output_folder;
   await pollStatus();
   toast(r.message);
   if (openGallery) {

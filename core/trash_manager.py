@@ -174,7 +174,8 @@ def _find_output_subfolder_copies(
         )
         if not (same_exact or same_suffixed):
             continue
-        if same_suffixed and expected_size > 0:
+        # Safety: never match by filename alone - the copy must have the same byte size as the source
+        if expected_size > 0:
             try:
                 if cand.stat().st_size != expected_size:
                     continue
@@ -205,6 +206,56 @@ def _cleanup_empty_set_dirs(search_roots: Optional[list[Path]]) -> None:
                         pass
         except OSError:
             pass
+
+
+def finalize_outputs_to_source(
+    roots: list[Path],
+    dest_to_orig: dict[str, Path],
+    fallback_input: Optional[Path] = None,
+) -> tuple[int, int, int]:
+    """Send files in Output category folders back to source and delete redundant copies.
+
+    Returns (moved_back, redundant_deleted, bytes_freed). Name-only matches against the
+    fallback input folder are deleted only when the byte size is identical.
+    """
+    moved_back = redundant_deleted = bytes_freed = 0
+    for root in roots:
+        if root is None or not root.is_dir():
+            continue
+        for cat in config.OUTPUT_FOLDERS:
+            cat_dir = root / cat
+            if not cat_dir.is_dir():
+                continue
+            for dirpath, _dn, fnames in os.walk(cat_dir, topdown=False):
+                for fn in fnames:
+                    fp = Path(dirpath) / fn
+                    try:
+                        if not fp.is_file() or fp.is_symlink():
+                            continue
+                        sz = fp.stat().st_size
+                        orig = dest_to_orig.get(os.path.normcase(str(fp)))
+                        from_fallback = False
+                        if orig is None and fallback_input is not None and fallback_input.is_dir():
+                            orig = fallback_input / fn
+                            from_fallback = True
+                        if orig is not None and orig.is_file():
+                            if from_fallback and orig.stat().st_size != sz:
+                                continue
+                            os.remove(str(fp))
+                            redundant_deleted += 1
+                            bytes_freed += sz
+                        elif orig is not None:
+                            orig.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.move(str(fp), str(orig))
+                            moved_back += 1
+                    except OSError:
+                        pass
+                try:
+                    if not any(Path(dirpath).iterdir()):
+                        Path(dirpath).rmdir()
+                except OSError:
+                    pass
+    return moved_back, redundant_deleted, bytes_freed
 
 
 class TrashManager:

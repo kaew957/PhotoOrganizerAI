@@ -6,7 +6,7 @@ echo ============================================================
 
 where python >nul 2>&1
 if errorlevel 1 (
-    echo [ERROR] Python 64-bit not found in PATH. Please install Python 3.10+ (64-bit).
+    echo [ERROR] Python 64-bit not found in PATH. Please install Python 3.10+ ^(64-bit^).
     exit /b 1
 )
 

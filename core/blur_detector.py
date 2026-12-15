@@ -55,7 +55,13 @@ def compute_laplacian_variance(bgr_image: np.ndarray) -> float:
     return float(cv2.Laplacian(gray, cv2.CV_64F).var())
 
 
-def analyze_photography_blur(bgr_image: np.ndarray) -> dict[str, float]:
+def get_bokeh_sensitivity_mult(level: str | None = None) -> float:
+    """Map 'low'/'medium'/'high' bokeh sensitivity to its multiplier (default medium=1.0)."""
+    key = str(level if level is not None else getattr(config, "BOKEH_SENSITIVITY", "medium")).strip().lower()
+    return float(config.BOKEH_SENSITIVITY_MULT.get(key, 1.0))
+
+
+def analyze_photography_blur(bgr_image: np.ndarray, sensitivity_mult: float = 1.0) -> dict[str, float]:
     """Compute multi-region sharpness, directional motion shake ratio, border texture, and true bokeh orb score."""
     gray = cv2.cvtColor(bgr_image, cv2.COLOR_BGR2GRAY)
     h, w = gray.shape[:2]
@@ -98,10 +104,18 @@ def analyze_photography_blur(bgr_image: np.ndarray) -> dict[str, float]:
         border_flat_ratio = float(np.mean(border_abs_lap < 1.5))
         border_white_ratio = float(np.mean(border_gray >= 246))
         border_std = float(np.std(border_gray))
-        # Real bokeh orbs: glowing bright smooth spots (175..245) that are soft (not razor-sharp text & not dead-flat white paper)
-        bokeh_score = float(
-            np.mean((border_gray >= 175) & (border_gray <= 245) & (border_abs_lap >= 1.5) & (border_abs_lap < 22.0))
-        )
+        # Real bokeh orbs = localized bright blobs that stand >= 50 levels above the surrounding
+        # local mean, and only counted where the surroundings are truly blurred.
+        if border_lap < 180.0 * sensitivity_mult:
+            gray_f = gray.astype(np.float32)
+            ksize = max(15, (min(h, w) // 12) | 1)
+            local_mean = cv2.blur(gray_f, (ksize, ksize))
+            peak = (gray_f - local_mean) >= 50.0
+            local_sharp = cv2.blur(np.abs(lap).astype(np.float32), (15, 15))
+            blob = peak & (local_sharp < 25.0) & (gray_f < 252)
+            bokeh_score = float(np.mean(blob[~mask]))
+        else:
+            bokeh_score = 0.0
     else:
         border_flat_ratio = 0.0
         border_white_ratio = 0.0
@@ -133,6 +147,7 @@ def classify_blur_type(
     border_flat_ratio: float = 0.0,
     border_white_ratio: float = 0.0,
     border_std: float = 25.0,
+    sensitivity_mult: float = 1.0,
 ) -> tuple[str, str]:
     """Classify photo into one of 6 photography focus/blur categories, avoiding false bokeh on flat/white graphics."""
     t = max(10.0, float(threshold))
@@ -143,21 +158,31 @@ def classify_blur_type(
         or border_white_ratio >= 0.25
         or border_lap < 4.0
     )
+    # True blurred background: absolute ceiling AND clearly softer than the subject
+    border_cap = min(t * 2.5, 250.0) * sensitivity_mult
+    bg_truly_blurred = border_lap < border_cap and border_lap < subj * 0.35
 
-    # 1. Back-focus (natural background sharp, center subject clearly soft)
-    if not is_flat_graphic_bg and border_lap >= t * 0.95 and center_lap < t * 0.80 and center_lap < border_lap * 0.50:
+    # 1. Back-focus (background genuinely sharp & textured, centre subject clearly soft)
+    if (
+        not is_flat_graphic_bg
+        and border_lap >= max(t * 1.2, 40.0)
+        and border_std >= 18.0
+        and center_lap < t * 0.60
+        and center_lap < border_lap * 0.40
+        and subject_lap < border_lap * 0.80
+    ):
         return "back_focus", BLUR_TYPE_LABELS["back_focus"]
-    # 2. Intentional Bokeh (sharp subject + creamy photographic blur + localized glowing orbs, NOT white/flat background)
+    # 2. Intentional Bokeh (sharp subject + creamy photographic blur + localized glowing orbs)
     if (
         not is_flat_graphic_bg
         and subj >= t * 1.05
-        and border_lap < subj * 0.45
+        and bg_truly_blurred
         and 0.015 <= bokeh_score <= 0.28
         and border_std >= 18.0
     ):
         return "bokeh", BLUR_TYPE_LABELS["bokeh"]
     # 3. Portrait / Shallow Depth of Field (sharp subject + clearly softer real photographic background)
-    if not is_flat_graphic_bg and subj >= t * 1.05 and border_lap < subj * 0.48:
+    if not is_flat_graphic_bg and subj >= t * 1.05 and bg_truly_blurred:
         return "portrait_dof", BLUR_TYPE_LABELS["portrait_dof"]
     # 4. Sharp all over (includes crisp graphics/maps/screenshots/photos)
     if global_lap >= t or (center_lap >= t and border_lap >= t * 0.65) or (is_flat_graphic_bg and subj >= t):
@@ -210,11 +235,14 @@ class BlurAndEyeDetector:
         ear_threshold: float = config.EYE_AR_THRESHOLD,
         blur_mode: str = "protect_bokeh",
         status_callback: Optional[Callable[[str], None]] = None,
+        bokeh_sensitivity: Optional[str] = None,
     ) -> None:
         self.blur_threshold = float(blur_threshold)
         self.blink_threshold = float(blink_threshold)
         self.ear_threshold = float(ear_threshold)
         self.blur_mode = blur_mode or "protect_bokeh"
+        self.bokeh_sensitivity = str(bokeh_sensitivity or getattr(config, "BOKEH_SENSITIVITY", "medium")).lower()
+        self.sensitivity_mult = get_bokeh_sensitivity_mult(self.bokeh_sensitivity)
 
         self._mp = None
         self._backend = "none"
@@ -390,6 +418,7 @@ class BlurAndEyeDetector:
             border_flat_ratio=getattr(record, "border_flat_ratio", 0.0),
             border_white_ratio=getattr(record, "border_white_ratio", 0.0),
             border_std=getattr(record, "border_std", 25.0),
+            sensitivity_mult=self.sensitivity_mult,
         )
         record.blur_type = btype
         record.blur_type_label = blabel
@@ -434,7 +463,7 @@ class BlurAndEyeDetector:
 
         try:
             resized = _resize_for_analysis(bgr, max_dim=1280)
-            metrics = analyze_photography_blur(resized)
+            metrics = analyze_photography_blur(resized, sensitivity_mult=self.sensitivity_mult)
             full_lap = metrics["global_lap"]
             faces_detected, eyes_closed, blink_score, face_lap = self._analyze_faces(resized)
 
@@ -474,6 +503,20 @@ class BlurAndEyeDetector:
         record.eyes_closed = bool(cached_row.get("eyes_closed") or 0)
         blink = cached_row.get("eye_blink_score")
         record.eye_blink_score = float(blink) if blink is not None else None
+        for fld, default in (
+            ("center_sharpness", 0.0),
+            ("border_sharpness", 0.0),
+            ("motion_ratio", 1.0),
+            ("bokeh_score", 0.0),
+            ("border_flat_ratio", 0.0),
+            ("border_white_ratio", 0.0),
+            ("border_std", 25.0),
+        ):
+            val = cached_row.get(fld)
+            if val is not None:
+                setattr(record, fld, float(val))
+            elif not getattr(record, fld, None):
+                setattr(record, fld, default)
         record.blur_cached = True
         return self._apply_thresholds(record)
 
