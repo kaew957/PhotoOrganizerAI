@@ -55,6 +55,66 @@ public class MainActivity extends Activity {
     private ValueCallback<Uri[]> fileChooserCallback;
     private TextToSpeech tts;
     private volatile boolean ttsReady = false;
+    private volatile String pendingSpeechText = null;
+    private volatile String pendingSpeechLocale = null;
+    private volatile float pendingSpeechPitch = 1.12f;
+    private volatile float pendingSpeechRate = 1.02f;
+
+    private void speakInternal(final String text, final String localeTag, final float pitch, final float rate) {
+        if (text == null || text.trim().isEmpty()) return;
+        if (tts == null || !ttsReady) {
+            pendingSpeechText = text;
+            pendingSpeechLocale = localeTag;
+            pendingSpeechPitch = pitch;
+            pendingSpeechRate = rate;
+            return;
+        }
+        try {
+            Locale requested = (localeTag != null && !localeTag.trim().isEmpty())
+                ? Locale.forLanguageTag(localeTag.trim())
+                : Locale.getDefault();
+            Locale activeLoc = requested;
+            int avail = tts.isLanguageAvailable(requested);
+            if (avail == TextToSpeech.LANG_MISSING_DATA || avail == TextToSpeech.LANG_NOT_SUPPORTED) {
+                // Graceful TTS Fallback when selected language pack is missing
+                if (tts.isLanguageAvailable(Locale.US) >= TextToSpeech.LANG_AVAILABLE) {
+                    activeLoc = Locale.US;
+                } else if (tts.isLanguageAvailable(Locale.ENGLISH) >= TextToSpeech.LANG_AVAILABLE) {
+                    activeLoc = Locale.ENGLISH;
+                } else {
+                    activeLoc = Locale.getDefault();
+                }
+            }
+            tts.setLanguage(activeLoc);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                try {
+                    String langPrefix = activeLoc.getLanguage().toLowerCase(Locale.US);
+                    for (Voice v : tts.getVoices()) {
+                        if (v == null || v.getLocale() == null) continue;
+                        if (!v.getLocale().getLanguage().toLowerCase(Locale.US).equals(langPrefix)) continue;
+                        String vn = v.getName() != null ? v.getName().toLowerCase(Locale.US) : "";
+                        if (vn.contains("female") || vn.contains("thf") || vn.contains("sfg")
+                                || vn.contains("kanya") || vn.contains("premwadee")
+                                || vn.contains("xiaoxiao") || vn.contains("nanami")
+                                || vn.contains("sunhi") || vn.contains("helena")
+                                || vn.contains("denise") || vn.contains("katja")) {
+                            tts.setVoice(v);
+                            break;
+                        }
+                    }
+                } catch (Exception ignored) {}
+            }
+            tts.setPitch(pitch > 0.5f ? pitch : 1.12f);
+            tts.setSpeechRate(rate > 0.5f ? rate : 1.02f);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                // 300ms silent pre-padding prevents clipped first syllables on Android/Bluetooth audio
+                tts.playSilentUtterance(300L, TextToSpeech.QUEUE_FLUSH, "poai_prepad");
+                tts.speak(text.trim(), TextToSpeech.QUEUE_ADD, null, "poai_sec");
+            } else {
+                tts.speak(text.trim(), TextToSpeech.QUEUE_FLUSH, null);
+            }
+        } catch (Exception ignored) {}
+    }
 
     public class AndroidJsBridge {
         @JavascriptInterface
@@ -63,45 +123,58 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public boolean isTtsReady() {
+            return ttsReady;
+        }
+
+        @JavascriptInterface
+        public boolean isTtsLanguageAvailable(final String localeTag) {
+            if (tts == null || !ttsReady) return true;
+            try {
+                Locale loc = (localeTag != null && !localeTag.trim().isEmpty())
+                    ? Locale.forLanguageTag(localeTag.trim())
+                    : Locale.getDefault();
+                int avail = tts.isLanguageAvailable(loc);
+                return avail >= TextToSpeech.LANG_AVAILABLE;
+            } catch (Exception e) {
+                return true;
+            }
+        }
+
+        @JavascriptInterface
+        public void openTtsSettings() {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        Intent installIntent = new Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA);
+                        installIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(installIntent);
+                    } catch (Exception e1) {
+                        try {
+                            Intent settingsIntent = new Intent("com.android.settings.TTS_SETTINGS");
+                            settingsIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                            startActivity(settingsIntent);
+                        } catch (Exception ignored) {}
+                    }
+                }
+            });
+        }
+
+        @JavascriptInterface
         public void speakText(final String text, final String localeTag, final float pitch, final float rate) {
             if (text == null || text.trim().isEmpty()) return;
             runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
-                    if (tts == null || !ttsReady) return;
-                    try {
-                        Locale loc = (localeTag != null && !localeTag.trim().isEmpty())
-                            ? Locale.forLanguageTag(localeTag.trim())
-                            : Locale.getDefault();
-                        tts.setLanguage(loc);
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                            try {
-                                String langPrefix = loc.getLanguage().toLowerCase(Locale.US);
-                                for (Voice v : tts.getVoices()) {
-                                    if (v == null || v.getLocale() == null) continue;
-                                    if (!v.getLocale().getLanguage().toLowerCase(Locale.US).equals(langPrefix)) continue;
-                                    String vn = v.getName() != null ? v.getName().toLowerCase(Locale.US) : "";
-                                    if (vn.contains("female") || vn.contains("thf") || vn.contains("sfg") || vn.contains("kanya") || vn.contains("premwadee")) {
-                                        tts.setVoice(v);
-                                        break;
-                                    }
-                                }
-                            } catch (Exception ignored) {}
-                        }
-                        tts.setPitch(pitch > 0.5f ? pitch : 1.12f);
-                        tts.setSpeechRate(rate > 0.5f ? rate : 1.02f);
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                            tts.speak(text.trim(), TextToSpeech.QUEUE_FLUSH, null, "poai_sec");
-                        } else {
-                            tts.speak(text.trim(), TextToSpeech.QUEUE_FLUSH, null);
-                        }
-                    } catch (Exception ignored) {}
+                    speakInternal(text, localeTag, pitch, rate);
                 }
             });
         }
 
         @JavascriptInterface
         public void stopSpeaking() {
+            pendingSpeechText = null;
             runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
@@ -308,6 +381,25 @@ public class MainActivity extends Activity {
                 @Override
                 public void onInit(int status) {
                     ttsReady = (status == TextToSpeech.SUCCESS);
+                    if (ttsReady) {
+                        // Warm up audio synthesizer on startup
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                            try { tts.playSilentUtterance(120L, TextToSpeech.QUEUE_ADD, "poai_warmup"); } catch (Exception ignored) {}
+                        }
+                        final String pText = pendingSpeechText;
+                        final String pLoc = pendingSpeechLocale;
+                        final float pPitch = pendingSpeechPitch;
+                        final float pRate = pendingSpeechRate;
+                        if (pText != null && !pText.trim().isEmpty()) {
+                            pendingSpeechText = null;
+                            handler.postDelayed(new Runnable() {
+                                @Override
+                                public void run() {
+                                    speakInternal(pText, pLoc, pPitch, pRate);
+                                }
+                            }, 180L);
+                        }
+                    }
                 }
             });
         } catch (Exception ignored) {}

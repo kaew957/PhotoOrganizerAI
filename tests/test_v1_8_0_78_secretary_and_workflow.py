@@ -40,7 +40,7 @@ class TestV18078SecretaryAndWorkflow(unittest.TestCase):
         self.assertIn("sec-idle", html)
         self.assertIn("sec-speaking", html)
         self.assertIn("sec-celebrate", html)
-        self.assertIn("สวัสดีค่ะ! PhotoOrganizerAI พร้อมให้บริการแล้วค่ะ", html)
+        self.assertIn("สวัสดีค่ะ! ${n} พร้อมให้บริการแล้วค่ะ", html)
 
         # Verify all 8 languages exist in backend SECRETARY_GUIDE_SCRIPTS and frontend SEC_SCRIPTS
         for lang in SUPPORTED_GUIDE_LANGS:

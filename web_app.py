@@ -3427,6 +3427,37 @@ MOBILE_HTML = r"""<!doctype html>
   .topbar-row2 {
     display: flex; align-items: center; justify-content: flex-start; gap: 6px; width: 100%; flex-wrap: wrap;
   }
+  @media (max-width: 520px) {
+    .topbar { padding: calc(8px + env(safe-area-inset-top, 0px)) 10px 8px; gap: 6px; }
+    .topbar-row2 { gap: 5px; }
+    .topbar-row2 .btn, .topbar-row2 select {
+      font-size: 0.7rem !important;
+      padding: 0.36rem 0.5rem !important;
+      line-height: 1.2 !important;
+      white-space: nowrap;
+      max-width: 100%;
+    }
+    .font-zoom-btn, .font-zoom-val {
+      font-size: 0.68rem !important;
+      padding: 0.34rem 0.42rem !important;
+    }
+    .btn-row .btn {
+      font-size: 0.76rem !important;
+      padding: 0.58rem 0.55rem !important;
+      line-height: 1.25 !important;
+      white-space: normal !important;
+      word-break: keep-all;
+      overflow-wrap: break-word;
+    }
+    .seg button {
+      font-size: 0.72rem !important;
+      padding: 0.48rem 0.35rem !important;
+      line-height: 1.2 !important;
+      white-space: normal !important;
+      word-break: keep-all;
+    }
+    .nav-btn { font-size: 0.68rem !important; padding: 6px 2px !important; }
+  }
   .font-zoom-group {
     display: inline-flex; align-items: center; flex: 0 0 auto;
     background: var(--surface2); border: 1px solid var(--border);
@@ -4363,6 +4394,38 @@ MOBILE_HTML = r"""<!doctype html>
     box-shadow: 0 4px 12px rgba(2,6,23,0.3); transition: transform 0.18s ease;
   }
   .sec-mic-fab:hover { transform: scale(1.1); }
+  .sec-mute-fab {
+    width: 34px; height: 34px; border-radius: 50%; border: 1.5px solid rgba(148,163,184,0.45);
+    background: var(--surface); color: var(--text); font-size: 0.88rem;
+    display: flex; align-items: center; justify-content: center; cursor: pointer;
+    box-shadow: 0 4px 12px rgba(2,6,23,0.3); transition: transform 0.18s ease, border-color 0.18s ease;
+  }
+  .sec-mute-fab:hover { transform: scale(1.1); }
+  .sec-mute-fab.is-muted {
+    border-color: rgba(248,113,113,0.75); color: #fca5a5; background: rgba(127,29,29,0.45);
+  }
+  .sec-inline-rename {
+    display: none; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border);
+  }
+  .sec-inline-rename.open { display: block; }
+  .sec-inline-rename-row { display: flex; gap: 6px; align-items: center; margin-top: 4px; }
+  .sec-inline-rename-row input {
+    flex: 1; min-width: 0; padding: 6px 8px; font-size: 0.76rem; border-radius: 8px;
+    background: var(--surface2); color: var(--text); border: 1px solid var(--border);
+  }
+  .sec-settings-box {
+    margin-top: 10px; padding: 11px 12px; border-radius: 12px;
+    background: rgba(37,99,235,0.08); border: 1px solid rgba(96,165,250,0.32);
+  }
+  .tts-voice-banner {
+    pointer-events: auto; display: none; max-width: min(320px, calc(100vw - 32px));
+    background: linear-gradient(135deg, rgba(30,41,59,0.96), rgba(15,23,42,0.96));
+    color: #f8fafc; border: 1.5px solid rgba(251,191,36,0.65);
+    border-radius: 14px; padding: 9px 12px; box-shadow: 0 10px 28px rgba(2,6,23,0.45);
+    font-size: 0.75rem; line-height: 1.42;
+  }
+  .tts-voice-banner.show { display: block; }
+  .tts-voice-banner-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 7px; }
   .sec-eyes { transform-origin: 50% 48%; animation: secBlink 4.6s infinite; }
   @keyframes secBlink {
     0%, 92%, 100% { transform: scaleY(1); }
@@ -4430,6 +4493,7 @@ MOBILE_HTML = r"""<!doctype html>
     <button class="btn btn-soft" style="padding:0.42rem 0.7rem;font-size:0.76rem;border-radius:10px;flex:1 1 auto;" onclick="openInstallModal()" id="btnTopInstall">📲 Install / Update</button>
     <button class="btn btn-soft" style="padding:0.42rem 0.65rem;font-size:0.76rem;border-radius:10px;flex:0 0 auto;border-color:rgba(96,165,250,0.42);" onclick="toggleUserGuide()" id="btnTopGuide" title="Interactive Visual User Guide">📖 คู่มือ / Guide</button>
     <button class="btn btn-soft" style="padding:0.42rem 0.65rem;font-size:0.75rem;border-radius:10px;flex:0 0 auto;border-color:rgba(52,211,153,0.45);color:#6ee7b7;" onclick="toggleAiSecretary()" id="btnSecToggle" title="AI Secretary ON/OFF">👩‍💼 เลขา AI: ON</button>
+    <button class="btn btn-soft" style="padding:0.42rem 0.6rem;font-size:0.75rem;border-radius:10px;flex:0 0 auto;border-color:rgba(96,165,250,0.45);color:#93c5fd;" onclick="toggleAiSecretaryMute()" id="btnSecMuteTop" title="Mute / Unmute AI Secretary Voice">🔊 เสียง: ON</button>
     <select id="langSelect" onchange="setLanguage(this.value)" style="width:auto;background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:0.42rem 0.6rem;font-size:0.76rem;font-weight:600;outline:none;flex:0 0 auto;">
       <option value="en">🇺🇸 English</option>
       <option value="th">🇹🇭 ภาษาไทย</option>
@@ -4580,6 +4644,22 @@ MOBILE_HTML = r"""<!doctype html>
           <option value="month">🗓️ Group by Month (YYYY-MM)</option>
           <option value="trip">✈️ Smart Trip &amp; Event Grouping (EXIF Time Gaps)</option>
         </select>
+      </div>
+
+      <div class="field sec-settings-box" id="secSettingsBox">
+        <label id="lblSecSettingsTitle" style="font-weight:700;color:#93c5fd;">👩‍💼 ตั้งชื่อเลขา AI &amp; เสียงพูด (AI Secretary Settings)</label>
+        <div style="display:flex;gap:6px;align-items:center;margin-top:6px;flex-wrap:wrap;">
+          <input type="text" id="secCustomNameInput" maxlength="28" placeholder="เช่น น้องแก้ว, Mina..." style="flex:1;min-width:130px;padding:7px 10px;font-size:0.82rem;border-radius:10px;background:var(--surface2);color:var(--text);border:1px solid var(--border);" onkeydown="if(event.key==='Enter'){saveSecretaryNameFromSettings();}">
+          <button type="button" class="btn btn-primary" id="btnSaveSecName" style="width:auto;padding:7px 12px;font-size:0.76rem;" onclick="saveSecretaryNameFromSettings()">💾 บันทึกชื่อ</button>
+          <button type="button" class="btn btn-soft" id="btnResetSecName" style="width:auto;padding:7px 10px;font-size:0.74rem;" onclick="resetSecretaryNameFromSettings()">↺ ค่าเริ่มต้น</button>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:9px;flex-wrap:wrap;">
+          <label style="display:inline-flex;align-items:center;gap:7px;font-size:0.76rem;color:var(--text);cursor:pointer;margin:0;">
+            <input type="checkbox" id="chkSecVoiceMute" onchange="AiSecretary.setMuted(this.checked)" style="width:16px;height:16px;accent-color:#f87171;">
+            <span id="lblSecMuteSetting">🔇 ปิดเสียงพูดเลขา AI (ยังแสดงตัวละครและข้อความ)</span>
+          </label>
+          <button type="button" class="btn btn-soft" id="btnOpenSpeechSettings" style="width:auto;padding:5px 10px;font-size:0.72rem;" onclick="AiSecretary.openSpeechSettings()">⚙️ ตั้งค่าเสียงพูด (TTS)</button>
+        </div>
       </div>
     </div>
     </div>
@@ -5387,19 +5467,35 @@ MOBILE_HTML = r"""<!doctype html>
 </div>
 
 <!-- AI Secretary Minimalist SVG + CSS Animated Widget (Bottom-Right) -->
-<div class="ai-sec-widget sec-idle" id="aiSecWidget" aria-live="polite">
+<div class="ai-sec-widget sec-welcome" id="aiSecWidget" aria-live="polite">
+  <div class="tts-voice-banner" id="ttsVoiceBanner" role="status">
+    <div id="ttsVoiceBannerText"></div>
+    <div class="tts-voice-banner-actions">
+      <button type="button" class="btn btn-amber" id="btnTtsInstallPack" style="padding:5px 10px;font-size:0.72rem;" onclick="AiSecretary.openSpeechSettings()">⚙️ ตั้งค่าเสียงพูด</button>
+      <button type="button" class="btn btn-soft" id="btnTtsDismiss" style="padding:5px 9px;font-size:0.72rem;" onclick="AiSecretary.dismissVoiceBanner()">✕</button>
+    </div>
+  </div>
   <div class="sec-bubble" id="aiSecBubble">
     <div class="sec-bubble-head">
-      <span id="aiSecName">👩‍💼 เลขา AI (Mina)</span>
+      <span id="aiSecName" style="cursor:pointer;" onclick="AiSecretary.toggleInlineRename()" title="Rename AI Secretary">👩‍💼 เลขา AI (น้องแก้ว)</span>
       <div style="display:flex;gap:5px;align-items:center;">
-        <button type="button" style="background:none;border:none;color:var(--muted);cursor:pointer;font-size:0.78rem;padding:0 3px;" onclick="AiSecretary.stopSpeech()" title="Mute">🔇</button>
+        <button type="button" id="btnSecRename" style="background:none;border:none;color:var(--muted);cursor:pointer;font-size:0.76rem;padding:0 3px;" onclick="AiSecretary.toggleInlineRename()" title="Rename">✏️</button>
+        <button type="button" id="btnSecMuteBubble" style="background:none;border:none;color:var(--muted);cursor:pointer;font-size:0.8rem;padding:0 3px;" onclick="AiSecretary.toggleMute()" title="Mute / Unmute Voice">🔊</button>
         <button type="button" style="background:none;border:none;color:var(--muted);cursor:pointer;font-size:0.78rem;padding:0 3px;" onclick="AiSecretary.hideBubble()" title="Close">✕</button>
       </div>
     </div>
     <div id="aiSecText"></div>
     <div class="sec-bubble-actions" id="aiSecActions"></div>
+    <div class="sec-inline-rename" id="secInlineRenameWrap">
+      <div style="font-size:0.7rem;color:#93c5fd;font-weight:700;" id="secInlineRenameLbl">✏️ ตั้งชื่อเลขา AI ของคุณ:</div>
+      <div class="sec-inline-rename-row">
+        <input type="text" id="secInlineNameInput" maxlength="28" placeholder="น้องแก้ว / Mina" onkeydown="if(event.key==='Enter'){AiSecretary.saveInlineRename();}">
+        <button type="button" class="btn btn-primary" style="width:auto;padding:5px 9px;font-size:0.72rem;" onclick="AiSecretary.saveInlineRename()">✓</button>
+      </div>
+    </div>
   </div>
   <div class="sec-avatar-dock">
+    <button type="button" class="sec-mute-fab" id="btnSecMuteFab" onclick="event.stopPropagation();AiSecretary.toggleMute()" title="Mute / Unmute Voice">🔊</button>
     <button type="button" class="sec-mic-fab" id="btnSecMic" onclick="event.stopPropagation();startVoiceAsk('secretary')" title="Voice Ask">🎙️</button>
     <div class="sec-svg-wrap" id="aiSecAvatarBtn" onclick="AiSecretary.onAvatarClick()" title="AI Secretary">
       <svg viewBox="0 0 100 100" width="68" height="68" aria-hidden="true">
@@ -6507,6 +6603,214 @@ function initLanguage() {
   setLanguage(currentLang, true);
 }
 
+const SCAN_STATUS_I18N = {
+  th: {
+    ready: 'พร้อมใช้งาน — เลือกโฟลเดอร์รูปภาพแล้วกดเริ่มสแกน',
+    scan_exif: 'สแกนไฟล์รูปภาพและอ่านข้อมูล EXIF',
+    scan_list: 'สแกนรายชื่อรูปภาพ',
+    blur: 'ตรวจความคมชัดและสถานะการหลับตา',
+    phash: 'ตรวจสอบภาพซ้ำ (Perceptual Hash)',
+    siglip: 'จัดกลุ่มภาพถ่ายต่อเนื่อง (Burst / Sets)',
+    best_pick: 'ให้คะแนนคุณภาพและเลือกใบที่ดีที่สุด',
+    organize: 'จัดระเบียบไฟล์รูปภาพ',
+    copying: 'กำลังคัดลอกรูปภาพ',
+    moving: 'กำลังย้ายรูปภาพ',
+    resuming: 'กำลังสแกนต่อจากจุดที่ค้างไว้...',
+    stopped: 'หยุดการสแกนแล้ว (บันทึกความคืบหน้าลงแคชเรียบร้อย)',
+    paused: 'พักการสแกนชั่วคราว (บันทึกความคืบหน้าไว้แล้ว)',
+    done_tpl: (n) => `เสร็จสิ้น! สแกนทั้งหมด ${n} รูป`,
+    cache_cleared_tpl: (n) => `ล้างแคชเรียบร้อยแล้ว (${n} รายการ) — พร้อมสแกนใหม่`,
+    deleting: 'กำลังลบไฟล์...',
+    scanning: 'กำลังสแกน...',
+    downloading_model: 'กำลังดาวน์โหลดโมเดล AI...',
+    loading_model: 'กำลังโหลดโมเดล AI...',
+  },
+  en: {
+    ready: 'Ready — select a photo folder and click Start.',
+    scan_exif: 'Scanning photo files & reading EXIF',
+    scan_list: 'Scanning photo list',
+    blur: 'Checking sharpness & closed eyes',
+    phash: 'Detecting duplicate photos (Perceptual Hash)',
+    siglip: 'Grouping burst / similar photo sets',
+    best_pick: 'Scoring quality & selecting Best Picks',
+    organize: 'Organizing photo files',
+    copying: 'Copying photos',
+    moving: 'Moving photos',
+    resuming: 'Resuming scan from saved checkpoint...',
+    stopped: 'Scan stopped (progress safely saved to cache)',
+    paused: 'Scan paused (progress saved)',
+    done_tpl: (n) => `Completed! Scanned ${n} photos`,
+    cache_cleared_tpl: (n) => `Cache cleared (${n} items) — ready for a fresh scan`,
+    deleting: 'Deleting files...',
+    scanning: 'Scanning...',
+    downloading_model: 'Downloading AI model...',
+    loading_model: 'Loading AI model...',
+  },
+  zh: {
+    ready: '就绪 — 请选择照片文件夹并点击开始扫描。',
+    scan_exif: '正在扫描照片文件并读取 EXIF',
+    scan_list: '正在扫描照片列表',
+    blur: '正在检测清晰度与闭眼状态',
+    phash: '正在检测重复照片 (感知哈希)',
+    siglip: '正在分组连拍与相似照片',
+    best_pick: '正在评分并挑选最佳照片',
+    organize: '正在整理照片文件',
+    copying: '正在复制照片',
+    moving: '正在移动照片',
+    resuming: '正在从断点继续扫描...',
+    stopped: '已停止扫描（进度已安全保存至缓存）',
+    paused: '扫描已暂停（进度已保存）',
+    done_tpl: (n) => `完成！共扫描 ${n} 张照片`,
+    cache_cleared_tpl: (n) => `已清除缓存（${n} 条）— 可开始全新扫描`,
+    deleting: '正在删除文件...',
+    scanning: '正在扫描...',
+    downloading_model: '正在下载 AI 模型...',
+    loading_model: '正在加载 AI 模型...',
+  },
+  ja: {
+    ready: '準備完了 — 写真フォルダを選択して開始を押してください。',
+    scan_exif: '写真ファイルをスキャンして EXIF を読込中',
+    scan_list: '写真リストをスキャン中',
+    blur: '鮮明度と目つむりをチェック中',
+    phash: '重複写真を検出中 (パーセプチュアルハッシュ)',
+    siglip: '連写・類似ショットをグループ化中',
+    best_pick: '画質スコアを評価してベストを選択中',
+    organize: '写真ファイルを整理中',
+    copying: '写真をコピー中',
+    moving: '写真を移動中',
+    resuming: '保存ポイントからスキャンを再開中...',
+    stopped: 'スキャンを停止しました（進捗はキャッシュに保存済み）',
+    paused: 'スキャンを一時停止中（進捗保存済み）',
+    done_tpl: (n) => `完了！全 ${n} 枚をスキャンしました`,
+    cache_cleared_tpl: (n) => `キャッシュを削除しました（${n} 件）— 新規スキャン可能`,
+    deleting: 'ファイルを削除中...',
+    scanning: 'スキャン中...',
+    downloading_model: 'AI モデルをダウンロード中...',
+    loading_model: 'AI モデルを読み込み中...',
+  },
+  ko: {
+    ready: '준비 완료 — 사진 폴더를 선택하고 시작을 누르세요.',
+    scan_exif: '사진 파일 스캔 및 EXIF 읽는 중',
+    scan_list: '사진 목록 스캔 중',
+    blur: '선명도 및 눈 감음 검사 중',
+    phash: '중복 사진 검사 중 (퍼셉추얼 해시)',
+    siglip: '연사 및 유사 사진 그룹화 중',
+    best_pick: '품질 점수 평가 및 베스트 컷 선택 중',
+    organize: '사진 파일 정리 중',
+    copying: '사진 복사 중',
+    moving: '사진 이동 중',
+    resuming: '저장된 지점부터 스캔 재개 중...',
+    stopped: '스캔 중지됨 (진행 상태가 캐시에 저장되었습니다)',
+    paused: '스캔 일시정지됨 (진행 상태 저장됨)',
+    done_tpl: (n) => `완료! 총 ${n}장 스캔됨`,
+    cache_cleared_tpl: (n) => `캐시 초기화 완료 (${n}개) — 새 스캔 준비됨`,
+    deleting: '파일 삭제 중...',
+    scanning: '스캔 중...',
+    downloading_model: 'AI 모델 다운로드 중...',
+    loading_model: 'AI 모델 불러오는 중...',
+  },
+  es: {
+    ready: 'Listo — selecciona una carpeta de fotos y pulsa Iniciar.',
+    scan_exif: 'Escaneando fotos y leyendo EXIF',
+    scan_list: 'Escaneando lista de fotos',
+    blur: 'Comprobando nitidez y ojos cerrados',
+    phash: 'Detectando fotos duplicadas (Hash perceptual)',
+    siglip: 'Agrupando ráfagas y fotos similares',
+    best_pick: 'Evaluando calidad y eligiendo mejores fotos',
+    organize: 'Organizando archivos de fotos',
+    copying: 'Copiando fotos',
+    moving: 'Moviendo fotos',
+    resuming: 'Reanudando escaneo desde el punto guardado...',
+    stopped: 'Escaneo detenido (progreso guardado en caché)',
+    paused: 'Escaneo en pausa (progreso guardado)',
+    done_tpl: (n) => `¡Completado! ${n} fotos escaneadas`,
+    cache_cleared_tpl: (n) => `Caché borrada (${n} elementos) — listo para escanear`,
+    deleting: 'Eliminando archivos...',
+    scanning: 'Escaneando...',
+    downloading_model: 'Descargando modelo de IA...',
+    loading_model: 'Cargando modelo de IA...',
+  },
+  fr: {
+    ready: 'Prêt — sélectionnez un dossier photo puis cliquez sur Démarrer.',
+    scan_exif: 'Analyse des photos et lecture EXIF',
+    scan_list: 'Analyse de la liste des photos',
+    blur: 'Vérification de la netteté et des yeux fermés',
+    phash: 'Détection des doublons (Perceptual Hash)',
+    siglip: 'Regroupement des rafales et photos similaires',
+    best_pick: 'Évaluation qualité et sélection des meilleures photos',
+    organize: 'Organisation des fichiers photo',
+    copying: 'Copie des photos',
+    moving: 'Déplacement des photos',
+    resuming: 'Reprise de l\'analyse depuis le point de sauvegarde...',
+    stopped: 'Analyse arrêtée (progression enregistrée en cache)',
+    paused: 'Analyse en pause (progression sauvegardée)',
+    done_tpl: (n) => `Terminé ! ${n} photos analysées`,
+    cache_cleared_tpl: (n) => `Cache vidé (${n} éléments) — prêt pour une nouvelle analyse`,
+    deleting: 'Suppression des fichiers...',
+    scanning: 'Analyse en cours...',
+    downloading_model: 'Téléchargement du modèle IA...',
+    loading_model: 'Chargement du modèle IA...',
+  },
+  de: {
+    ready: 'Bereit — wähle einen Fotoordner und klicke auf Start.',
+    scan_exif: 'Fotos werden gescannt & EXIF gelesen',
+    scan_list: 'Fotoliste wird gescannt',
+    blur: 'Schärfe & geschlossene Augen werden geprüft',
+    phash: 'Duplikate werden erkannt (Perceptual Hash)',
+    siglip: 'Serienbilder & ähnliche Fotos werden gruppiert',
+    best_pick: 'Qualität wird bewertet & Beste ausgewählt',
+    organize: 'Fotodateien werden organisiert',
+    copying: 'Fotos werden kopiert',
+    moving: 'Fotos werden verschoben',
+    resuming: 'Scan wird ab letztem Stand fortgesetzt...',
+    stopped: 'Scan gestoppt (Fortschritt im Cache gespeichert)',
+    paused: 'Scan pausiert (Fortschritt gespeichert)',
+    done_tpl: (n) => `Fertig! ${n} Fotos gescannt`,
+    cache_cleared_tpl: (n) => `Cache geleert (${n} Einträge) — bereit für neuen Scan`,
+    deleting: 'Dateien werden gelöscht...',
+    scanning: 'Wird gescannt...',
+    downloading_model: 'KI-Modell wird heruntergeladen...',
+    loading_model: 'KI-Modell wird geladen...',
+  },
+};
+
+function translateScanStatus(rawMsg, lang) {
+  const s = String(rawMsg || '').trim();
+  const code = String(lang || currentLang || 'en').slice(0, 2).toLowerCase();
+  const pack = SCAN_STATUS_I18N[code] || SCAN_STATUS_I18N.en;
+  if (!s) return pack.ready;
+  if (code === 'th') return s;
+
+  // Preserve trailing "(12/100): filename.jpg" or "(12/100)..." suffixes
+  const suffixMatch = s.match(/(\(\s*\d+\s*\/\s*\d+\s*\)(?:\s*:\s*.*|\.\.\.)?)/);
+  const suffix = suffixMatch ? (' ' + suffixMatch[1]) : '';
+
+  if (s.startsWith('พร้อมใช้งาน')) return pack.ready;
+  if (/ตรวจความคมชัด|ตรวจสอบความเบลอ|ตรวจความเบลอ|Checking blur|Blur/i.test(s)) return pack.blur + (suffix || '...');
+  if (/สแกนไฟล์รูปภาพ|อ่านข้อมูล EXIF|Scanning EXIF/i.test(s)) return pack.scan_exif + (suffix || '...');
+  if (/สแกนรายชื่อรูปภาพ/i.test(s)) return pack.scan_list + (suffix || '...');
+  if (/ตรวจสอบรูปซ้ำ|ตรวจภาพซ้ำ|ImageHash|pHash|duplicate/i.test(s)) return pack.phash + (suffix || '...');
+  if (/จัดกลุ่มภาพชุด|จัดกลุ่มรูปถ่ายต่อเนื่อง|SigLIP|Grouping/i.test(s)) return pack.siglip + (suffix || '...');
+  if (/ให้คะแนนคุณภาพ|เลือกใบที่ดีที่สุด|Best Pick|Scoring/i.test(s)) return pack.best_pick + (suffix || '...');
+  if (/กำลังคัดลอก|Copying/i.test(s)) return pack.copying + (suffix || '...');
+  if (/กำลังย้าย|Moving/i.test(s)) return pack.moving + (suffix || '...');
+  if (/จัดระเบียบไฟล์|Organizing/i.test(s)) return pack.organize + (suffix || '...');
+  if (/กำลังสแกนต่อ|Resum/i.test(s)) return pack.resuming;
+  if (/หยุดการสแกนแล้ว/i.test(s)) return pack.stopped;
+  if (/พักการสแกน|หยุดชั่วคราว/i.test(s)) return pack.paused;
+  if (/กำลังลบไฟล์/i.test(s)) return pack.deleting;
+  if (/Downloading .*model/i.test(s)) return pack.downloading_model;
+  if (/Loading .*model/i.test(s)) return pack.loading_model;
+  const doneM = s.match(/เสร็จสิ้น.*?(\d+)/);
+  if (doneM) return pack.done_tpl(doneM[1]);
+  const cacheM = s.match(/ล้างแคชเรียบร้อยแล้ว\s*\((\d+)/);
+  if (cacheM) return pack.cache_cleared_tpl(cacheM[1]);
+  if (/กำลังสแกน/i.test(s)) return pack.scanning;
+  // Never leave raw Thai text when user selected another language
+  if (/[\u0E00-\u0E7F]/.test(s)) return pack.scanning + suffix;
+  return s;
+}
+
 function setLanguage(lang, silent) {
   if (!I18N[lang]) lang = 'en';
   currentLang = lang;
@@ -6563,14 +6867,23 @@ function setLanguage(lang, silent) {
     pill.textContent = stateMap[lastRunState] || tr('state_idle');
   }
   const stEl = document.getElementById('statusTxt');
-  if (stEl && lastRunState === 'idle' && (!stEl.dataset.hasLiveStatus)) {
-    stEl.textContent = tr('status_ready_hint');
+  if (stEl) {
+    if (lastRunState === 'idle' && (!stEl.dataset.hasLiveStatus)) {
+      stEl.textContent = tr('status_ready_hint');
+    } else if (window._lastRawStatusMessage) {
+      stEl.textContent = translateScanStatus(window._lastRawStatusMessage, lang);
+    }
   }
   renderCatChips(window._lastGalleryCounts || {});
   if (typeof renderScanTelemetry === 'function') renderScanTelemetry(window._lastTelemetry || null, lastRunState);
   renderResumeBanner();
   renderInstallPlatformCard();
   if (typeof syncUserGuideLanguage === 'function') syncUserGuideLanguage(lang);
+  if (window.AiSecretary) {
+    AiSecretary.syncUiLabels();
+    AiSecretary.ensureVisible();
+    AiSecretary.checkVoicePack(lang);
+  }
   if (!silent) toast('🌐 ' + lang.toUpperCase());
 }
 
@@ -8539,7 +8852,7 @@ async function pollStatus() {
       if (bo.active) {
         const pct = bo.total > 0 ? Math.min(100, Math.round((bo.processed / bo.total) * 100)) : 0;
         bBanner.style.display = 'block';
-        document.getElementById('bulkProgressText').textContent = '🗑 ' + (bo.message || 'กำลังลบไฟล์...');
+        document.getElementById('bulkProgressText').textContent = '🗑 ' + translateScanStatus(bo.message || 'กำลังลบไฟล์...', currentLang);
         document.getElementById('bulkProgressPct').textContent = pct + '%';
         document.getElementById('bulkProgressFill').style.width = pct + '%';
       } else {
@@ -8573,13 +8886,14 @@ async function pollStatus() {
     const pctEl = document.getElementById('progPctTxt');
     if (pctEl) pctEl.textContent = pctVal + '%';
     const stEl = document.getElementById('statusTxt');
+    window._lastRawStatusMessage = s.status_message || '';
     const isDefaultIdleMsg = s.run_state === 'idle' && pctVal === 0 && (s.status_message || '').startsWith('พร้อมใช้งาน');
     if (isDefaultIdleMsg) {
       delete stEl.dataset.hasLiveStatus;
       stEl.textContent = tr('status_ready_hint');
     } else {
       stEl.dataset.hasLiveStatus = '1';
-      stEl.textContent = s.status_message;
+      stEl.textContent = translateScanStatus(s.status_message, currentLang);
     }
     const gCounts = s.gallery_counts || {};
     const cObj = s.counts || {};
@@ -10180,10 +10494,24 @@ const SEC_MALE_AVOID = ['niwat', 'david', 'mark', 'guy', 'yunxi', 'keita', 'injo
 
 const SEC_SCRIPTS = {
   th: {
-    name: '👩‍💼 เลขา AI (Mina)',
+    defaultName: 'น้องแก้ว',
+    nameTpl: (n) => `👩‍💼 เลขา AI (${n})`,
     toggleOn: '👩‍💼 เลขา AI: ON',
     toggleOff: '👩‍💼 เลขา AI: OFF',
-    welcome: 'สวัสดีค่ะ! PhotoOrganizerAI พร้อมให้บริการแล้วค่ะ วันนี้ให้หนูช่วยจัดระเบียบรูปภาพโฟลเดอร์ไหนดีคะ ยินดีรับใช้เสมอค่ะ!',
+    muteOn: '🔇 เสียง: OFF',
+    muteOff: '🔊 เสียง: ON',
+    settingsTitle: '👩‍💼 ตั้งชื่อเลขา AI & เสียงพูด (AI Secretary Settings)',
+    namePlaceholder: 'เช่น น้องแก้ว, Mina...',
+    btnSaveName: '💾 บันทึกชื่อ',
+    btnResetName: '↺ ค่าเริ่มต้น',
+    muteSettingLbl: '🔇 ปิดเสียงพูดเลขา AI (ยังแสดงตัวละครและข้อความ)',
+    btnSpeechSettings: '⚙️ ตั้งค่าเสียงพูด (TTS)',
+    renameInlineLbl: '✏️ ตั้งชื่อเลขา AI ของคุณ:',
+    renameSaved: (n) => `บันทึกชื่อใหม่เป็น "${n}" เรียบร้อยแล้วค่ะ! ยินดีรับใช้เสมอค่ะ`,
+    tapForSound: '🔊 แตะเพื่อเปิดเสียงต้อนรับ',
+    missingVoiceMsg: '⚠️ เครื่องนี้ยังไม่มีแพ็กเกจเสียงภาษาไทย (กำลังใช้เสียงสำรอง) แตะเพื่อติดตั้งเสียงภาษาไทยได้ทันที',
+    btnInstallVoice: '⚙️ ติดตั้ง/ตั้งค่าเสียงพูด',
+    welcome: (n) => `สวัสดีค่ะ! ${n} พร้อมให้บริการแล้วค่ะ วันนี้ให้${n}ช่วยจัดระเบียบรูปภาพโฟลเดอร์ไหนดีคะ ยินดีรับใช้เสมอค่ะ!`,
     start_inplace: 'รับทราบคำสั่งค่ะ! กำลังเริ่มสแกนวิเคราะห์รูปภาพในโฟลเดอร์ให้ทันทีเลยนะคะ',
     start_copy: 'รับทราบค่ะ! กำลังเริ่มสแกนและคัดลอกจัดระเบียบรูปภาพไปยังโฟลเดอร์ปลายทางให้นะคะ',
     start_move: 'รับทราบค่ะ! กำลังเริ่มสแกนและย้ายจัดระเบียบรูปภาพให้อย่างปลอดภัยนะคะ',
@@ -10203,10 +10531,24 @@ const SEC_SCRIPTS = {
     groupingLbl: '🗂️ จัดกลุ่มอัลบั้มอัตโนมัติตามช่วงเวลาและทริป (Export Subfolders)',
   },
   en: {
-    name: '👩‍💼 AI Secretary (Mina)',
+    defaultName: 'Mina',
+    nameTpl: (n) => `👩‍💼 AI Secretary (${n})`,
     toggleOn: '👩‍💼 Secretary: ON',
     toggleOff: '👩‍💼 Secretary: OFF',
-    welcome: 'Hello! PhotoOrganizerAI is ready to assist you! Which photo folder would you like me to organize today? Always happy to help!',
+    muteOn: '🔇 Voice: OFF',
+    muteOff: '🔊 Voice: ON',
+    settingsTitle: '👩‍💼 AI Secretary Name & Voice Settings',
+    namePlaceholder: 'e.g. Mina, Aria, Luna...',
+    btnSaveName: '💾 Save Name',
+    btnResetName: '↺ Reset',
+    muteSettingLbl: '🔇 Mute AI Secretary voice (keep animations & text)',
+    btnSpeechSettings: '⚙️ Speech Settings (TTS)',
+    renameInlineLbl: '✏️ Rename your AI Secretary:',
+    renameSaved: (n) => `Nice to meet you! My new name is "${n}". Always ready to help!`,
+    tapForSound: '🔊 Tap to enable greeting voice',
+    missingVoiceMsg: '⚠️ English TTS voice pack is missing (using fallback voice). Tap to open Speech Settings.',
+    btnInstallVoice: '⚙️ Install / Open Speech Settings',
+    welcome: (n) => `Hello! ${n} is ready to assist you! Which photo folder would you like ${n} to organize today? Always happy to help!`,
     start_inplace: 'Got it! Starting smart photo scan right away.',
     start_copy: 'Got it! Starting scan and copying organized photos to your output folder.',
     start_move: 'Got it! Starting scan and safely moving organized photos for you.',
@@ -10226,10 +10568,24 @@ const SEC_SCRIPTS = {
     groupingLbl: '🗂️ Smart Trip & Event Grouping (Export Subfolders)',
   },
   zh: {
-    name: '👩‍💼 AI 秘书 (Mina)',
+    defaultName: 'Mina',
+    nameTpl: (n) => `👩‍💼 AI 秘书 (${n})`,
     toggleOn: '👩‍💼 AI 秘书: 开',
     toggleOff: '👩‍💼 AI 秘书: 关',
-    welcome: '您好！PhotoOrganizerAI 已准备就绪！今天想让我帮您整理哪个照片文件夹呢？随时为您效劳！',
+    muteOn: '🔇 语音: 关',
+    muteOff: '🔊 语音: 开',
+    settingsTitle: '👩‍💼 AI 秘书名称与语音设置',
+    namePlaceholder: '例如：小美、Mina...',
+    btnSaveName: '💾 保存名称',
+    btnResetName: '↺ 重置',
+    muteSettingLbl: '🔇 关闭 AI 秘书语音（保留动画和文字气泡）',
+    btnSpeechSettings: '⚙️ 语音设置 (TTS)',
+    renameInlineLbl: '✏️ 为您的 AI 秘书取名：',
+    renameSaved: (n) => `已将我的名字更改为「${n}」！随时为您效劳！`,
+    tapForSound: '🔊 点击播放欢迎语音',
+    missingVoiceMsg: '⚠️ 未检测到中文语音包（已启用备用语音），点击打开语音设置安装。',
+    btnInstallVoice: '⚙️ 打开语音设置',
+    welcome: (n) => `您好！${n} 已准备就绪！今天想让 ${n} 帮您整理哪个照片文件夹呢？随时为您效劳！`,
     start_inplace: '收到指令！马上开始为您智能扫描照片。',
     start_copy: '收到！正在开始扫描并复制整理照片到目标文件夹。',
     start_move: '收到！正在开始扫描并安全移动整理照片。',
@@ -10249,10 +10605,24 @@ const SEC_SCRIPTS = {
     groupingLbl: '🗂️ 智能行程与日期分组 (导出子文件夹)',
   },
   ja: {
-    name: '👩‍💼 AI秘書 (Mina)',
+    defaultName: 'Mina',
+    nameTpl: (n) => `👩‍💼 AI秘書 (${n})`,
     toggleOn: '👩‍💼 AI秘書: ON',
     toggleOff: '👩‍💼 AI秘書: OFF',
-    welcome: 'こんにちは！PhotoOrganizerAIの準備ができました！今日はどの写真フォルダを整理しましょうか？いつでもお手伝いしますね！',
+    muteOn: '🔇 音声: OFF',
+    muteOff: '🔊 音声: ON',
+    settingsTitle: '👩‍💼 AI秘書の名付け・音声設定',
+    namePlaceholder: '例: ミナ、さくら...',
+    btnSaveName: '💾 名前を保存',
+    btnResetName: '↺ 初期値',
+    muteSettingLbl: '🔇 AI秘書の音声をミュート（キャラと字幕は表示）',
+    btnSpeechSettings: '⚙️ 音声設定 (TTS)',
+    renameInlineLbl: '✏️ AI秘書の名前を変更：',
+    renameSaved: (n) => `名前を「${n}」に変更しました！いつでもお手伝いしますね！`,
+    tapForSound: '🔊 タップして挨拶音声を再生',
+    missingVoiceMsg: '⚠️ 日本語の音声データが見つかりません（代替音声を使用中）。設定から追加できます。',
+    btnInstallVoice: '⚙️ 音声設定を開く',
+    welcome: (n) => `こんにちは！${n}の準備ができました！今日はどの写真フォルダを整理しましょうか？いつでもお手伝いしますね！`,
     start_inplace: 'かしこまりました！写真のスマートスキャンを開始しますね。',
     start_copy: 'かしこまりました！スキャンして出力フォルダへコピー整理しますね。',
     start_move: 'かしこまりました！スキャンして安全に移動整理しますね。',
@@ -10272,10 +10642,24 @@ const SEC_SCRIPTS = {
     groupingLbl: '🗂️ 旅行・日付ごとの自動フォルダ分け (エクスポート)',
   },
   ko: {
-    name: '👩‍💼 AI 비서 (Mina)',
+    defaultName: 'Mina',
+    nameTpl: (n) => `👩‍💼 AI 비서 (${n})`,
     toggleOn: '👩‍💼 AI 비서: ON',
     toggleOff: '👩‍💼 AI 비서: OFF',
-    welcome: '안녕하세요! PhotoOrganizerAI가 준비되었습니다! 오늘은 어떤 사진 폴더를 정리해 드릴까요? 언제든 도와드릴게요!',
+    muteOn: '🔇 음성: OFF',
+    muteOff: '🔊 음성: ON',
+    settingsTitle: '👩‍💼 AI 비서 이름 및 음성 설정',
+    namePlaceholder: '예: 미나, 하윤...',
+    btnSaveName: '💾 이름 저장',
+    btnResetName: '↺ 초기화',
+    muteSettingLbl: '🔇 AI 비서 음성 음소거 (애니메이션 및 말풍선 유지)',
+    btnSpeechSettings: '⚙️ 음성 설정 (TTS)',
+    renameInlineLbl: '✏️ AI 비서 이름 지정:',
+    renameSaved: (n) => `이제 제 이름은 "${n}"이에요! 언제든 불러주세요!`,
+    tapForSound: '🔊 탭하여 인사 음성 듣기',
+    missingVoiceMsg: '⚠️ 한국어 음성 팩이 설치되어 있지 않습니다 (대체 음성 사용 중). 설정에서 설치하세요.',
+    btnInstallVoice: '⚙️ 음성 설정 열기',
+    welcome: (n) => `안녕하세요! ${n}가 준비되었습니다! 오늘은 어떤 사진 폴더를 정리해 드릴까요? 언제든 도와드릴게요!`,
     start_inplace: '알겠습니다! 지금 바로 스마트 사진 스캔을 시작할게요.',
     start_copy: '알겠습니다! 스캔 후 결과 폴더로 복사 정리를 시작합니다.',
     start_move: '알겠습니다! 스캔 후 안전하게 이동 정리를 시작합니다.',
@@ -10295,10 +10679,24 @@ const SEC_SCRIPTS = {
     groupingLbl: '🗂️ 날짜 및 여행별 자동 폴더 분류 (내보내기)',
   },
   es: {
-    name: '👩‍💼 Secretaria IA (Mina)',
+    defaultName: 'Mina',
+    nameTpl: (n) => `👩‍💼 Secretaria IA (${n})`,
     toggleOn: '👩‍💼 Secretaria: ON',
     toggleOff: '👩‍💼 Secretaria: OFF',
-    welcome: '¡Hola! ¡PhotoOrganizerAI está listo para ayudarte! ¿Qué carpeta de fotos organizamos hoy? ¡Siempre a tu servicio!',
+    muteOn: '🔇 Voz: OFF',
+    muteOff: '🔊 Voz: ON',
+    settingsTitle: '👩‍💼 Nombre y Voz de la Secretaria IA',
+    namePlaceholder: 'ej. Mina, Sofía...',
+    btnSaveName: '💾 Guardar',
+    btnResetName: '↺ Restablecer',
+    muteSettingLbl: '🔇 Silenciar voz (mantener personaje y texto)',
+    btnSpeechSettings: '⚙️ Ajustes de voz (TTS)',
+    renameInlineLbl: '✏️ Cambia el nombre de tu Secretaria IA:',
+    renameSaved: (n) => `¡Encantada! Mi nuevo nombre es "${n}". ¡Siempre lista para ayudarte!`,
+    tapForSound: '🔊 Toca para activar el saludo de voz',
+    missingVoiceMsg: '⚠️ Falta el paquete de voz en español (usando voz alternativa). Toca para abrir ajustes.',
+    btnInstallVoice: '⚙️ Ajustes de voz',
+    welcome: (n) => `¡Hola! ¡${n} está lista para ayudarte! ¿Qué carpeta de fotos organizamos hoy? ¡Siempre a tu servicio!`,
     start_inplace: '¡Entendido! Iniciando el escaneo inteligente ahora mismo.',
     start_copy: '¡Entendido! Escaneando y copiando las fotos organizadas.',
     start_move: '¡Entendido! Escaneando y moviendo tus fotos de forma segura.',
@@ -10318,10 +10716,24 @@ const SEC_SCRIPTS = {
     groupingLbl: '🗂️ Agrupación por Fecha o Viaje (Subcarpetas)',
   },
   fr: {
-    name: '👩‍💼 Secrétaire IA (Mina)',
+    defaultName: 'Mina',
+    nameTpl: (n) => `👩‍💼 Secrétaire IA (${n})`,
     toggleOn: '👩‍💼 Secrétaire : ON',
     toggleOff: '👩‍💼 Secrétaire : OFF',
-    welcome: 'Bonjour ! PhotoOrganizerAI est prêt ! Quel dossier photo souhaitez-vous organiser aujourd\'hui ? Toujours ravie de vous aider !',
+    muteOn: '🔇 Voix : OFF',
+    muteOff: '🔊 Voix : ON',
+    settingsTitle: '👩‍💼 Nom et Voix de la Secrétaire IA',
+    namePlaceholder: 'ex. Mina, Claire...',
+    btnSaveName: '💾 Enregistrer',
+    btnResetName: '↺ Réinitialiser',
+    muteSettingLbl: '🔇 Couper la voix (garder l\'avatar et les bulles)',
+    btnSpeechSettings: '⚙️ Paramètres vocaux (TTS)',
+    renameInlineLbl: '✏️ Renommer votre Secrétaire IA :',
+    renameSaved: (n) => `Enchantée ! Je m'appelle désormais « ${n} ». Toujours prête à vous aider !`,
+    tapForSound: '🔊 Touchez pour activer la voix',
+    missingVoiceMsg: '⚠️ Pack vocal français absent (voix de secours utilisée). Touchez pour ouvrir les paramètres.',
+    btnInstallVoice: '⚙️ Paramètres vocaux',
+    welcome: (n) => `Bonjour ! ${n} est prête ! Quel dossier photo souhaitez-vous organiser aujourd'hui ? Toujours ravie de vous aider !`,
     start_inplace: 'Compris ! Je lance l\'analyse intelligente tout de suite.',
     start_copy: 'Compris ! Analyse et copie des photos organisées en cours.',
     start_move: 'Compris ! Analyse et déplacement sécurisé des photos en cours.',
@@ -10341,10 +10753,24 @@ const SEC_SCRIPTS = {
     groupingLbl: '🗂️ Regroupement par Date / Voyage (Sous-dossiers)',
   },
   de: {
-    name: '👩‍💼 KI-Assistentin (Mina)',
+    defaultName: 'Mina',
+    nameTpl: (n) => `👩‍💼 KI-Assistentin (${n})`,
     toggleOn: '👩‍💼 Assistentin: AN',
     toggleOff: '👩‍💼 Assistentin: AUS',
-    welcome: 'Hallo! PhotoOrganizerAI ist bereit! Welchen Fotoordner soll ich heute für dich ordnen? Immer gern zu Diensten!',
+    muteOn: '🔇 Stimme: AUS',
+    muteOff: '🔊 Stimme: AN',
+    settingsTitle: '👩‍💼 Name & Stimme der KI-Assistentin',
+    namePlaceholder: 'z.B. Mina, Lena...',
+    btnSaveName: '💾 Speichern',
+    btnResetName: '↺ Zurücksetzen',
+    muteSettingLbl: '🔇 Stimme stummschalten (Avatar & Text bleiben aktiv)',
+    btnSpeechSettings: '⚙️ Spracheinstellungen (TTS)',
+    renameInlineLbl: '✏️ Name deiner KI-Assistentin:',
+    renameSaved: (n) => `Freut mich! Mein neuer Name ist „${n}“. Immer gern für dich da!`,
+    tapForSound: '🔊 Tippen, um Begrüßung zu hören',
+    missingVoiceMsg: '⚠️ Deutsches Sprachpaket fehlt (Ersatzstimme aktiv). Tippe für Spracheinstellungen.',
+    btnInstallVoice: '⚙️ Spracheinstellungen',
+    welcome: (n) => `Hallo! ${n} ist bereit! Welchen Fotoordner soll ${n} heute für dich ordnen? Immer gern zu Diensten!`,
     start_inplace: 'Verstanden! Ich starte sofort den intelligenten Scan.',
     start_copy: 'Verstanden! Scanne und kopiere die sortierten Fotos.',
     start_move: 'Verstanden! Scanne und verschiebe die Fotos sicher.',
@@ -10370,50 +10796,223 @@ function getSecPack(lang) {
   return SEC_SCRIPTS[code] || SEC_SCRIPTS.en;
 }
 
+const TTS_PRE_SPEECH_DELAY_MS = 300;
+
 window.AiSecretary = {
   enabled: localStorage.getItem('photoai_sec_enabled') !== '0',
+  muted: localStorage.getItem('photoai_sec_muted') === '1',
+  customName: (localStorage.getItem('photoai_sec_name') || '').trim(),
   _queue: [],
   _speaking: false,
   _pendingAutoplayText: null,
+  _pendingAutoplayState: 'welcome',
   _autoplayUnlocked: false,
+  _ttsWarmedUp: false,
+  _preSpeechTimer: null,
+  _startupSpoken: false,
+  _dismissedVoiceBannerLangs: {},
+  _lastVoiceFallback: false,
   _lastMilestone: 0,
   _lastProgressSpeakAt: 0,
   _promptedCheckpointKey: '',
   _bubbleTimer: null,
 
+  getName(lang) {
+    if (this.customName && this.customName.trim()) return this.customName.trim();
+    const p = getSecPack(lang || currentLang);
+    return p.defaultName || 'Mina';
+  },
+
+  setCustomName(newName, silent) {
+    const cleaned = String(newName || '').trim().slice(0, 28);
+    this.customName = cleaned;
+    if (cleaned) {
+      localStorage.setItem('photoai_sec_name', cleaned);
+    } else {
+      localStorage.removeItem('photoai_sec_name');
+    }
+    this.syncUiLabels();
+    if (!silent) {
+      const p = getSecPack(currentLang);
+      const activeName = this.getName(currentLang);
+      this.speakNow(p.renameSaved ? p.renameSaved(activeName) : this.getWelcomeText(currentLang), 'welcome');
+    }
+  },
+
+  resetCustomName() {
+    this.setCustomName('', false);
+  },
+
+  getWelcomeText(lang) {
+    const p = getSecPack(lang || currentLang);
+    const nm = this.getName(lang || currentLang);
+    return typeof p.welcome === 'function' ? p.welcome(nm) : String(p.welcome || '');
+  },
+
+  setMuted(isMuted, silent) {
+    this.muted = !!isMuted;
+    localStorage.setItem('photoai_sec_muted', this.muted ? '1' : '0');
+    if (this.muted) {
+      this._pendingAutoplayText = null;
+      this._stopAudioOnly();
+    }
+    this.syncUiLabels();
+    if (!silent && !this.muted && this.enabled) {
+      this.warmUpTts();
+    }
+  },
+
+  toggleMute() {
+    this.setMuted(!this.muted);
+  },
+
+  ensureVisible() {
+    const w = document.getElementById('aiSecWidget');
+    if (!w) return;
+    w.classList.toggle('sec-hidden', !this.enabled);
+    if (this.enabled) {
+      w.style.display = 'flex';
+      w.style.visibility = 'visible';
+    }
+  },
+
+  warmUpTts() {
+    try {
+      if (window.speechSynthesis && typeof window.speechSynthesis.getVoices === 'function') {
+        window.speechSynthesis.getVoices();
+      }
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) {
+        if (!this._audioCtx) this._audioCtx = new AC();
+        if (this._audioCtx.state === 'suspended') {
+          this._audioCtx.resume().catch(() => {});
+        }
+        const buf = this._audioCtx.createBuffer(1, 1, 22050);
+        const src = this._audioCtx.createBufferSource();
+        src.buffer = buf;
+        src.connect(this._audioCtx.destination);
+        src.start(0);
+      }
+      this._ttsWarmedUp = true;
+    } catch (e) {}
+  },
+
+  prepareSpeechText(text) {
+    const clean = String(text || '').trim();
+    if (!clean) return '';
+    // Subtle leading space padding helps desktop/mobile TTS synthesizers avoid clipping the first syllable
+    return '  ' + clean;
+  },
+
   init() {
     this.syncUiLabels();
-    this._applyEnabledClass();
-    if (window.speechSynthesis && window.speechSynthesis.onvoiceschanged !== undefined) {
-      window.speechSynthesis.onvoiceschanged = () => {};
+    this.ensureVisible();
+    this.warmUpTts();
+
+    const triggerStartupGreeting = () => {
+      if (this._startupSpoken || !this.enabled) return;
+      this._startupSpoken = true;
+      this.welcome();
+      setTimeout(() => this.checkVoicePack(currentLang), 650);
+    };
+
+    // Immediately show smiling/waving avatar & welcome text bubble on screen at app launch
+    if (this.enabled) {
+      this.setState('welcome');
+      this.showBubble(this.getWelcomeText(currentLang), '', 15000);
     }
+
+    if (window.speechSynthesis && window.speechSynthesis.onvoiceschanged !== undefined) {
+      window.speechSynthesis.onvoiceschanged = () => {
+        if (this.enabled && !this._startupSpoken) {
+          triggerStartupGreeting();
+        } else {
+          this.checkVoicePack(currentLang);
+        }
+      };
+    }
+
     const unlock = () => {
       this._autoplayUnlocked = true;
-      if (this._pendingAutoplayText && this.enabled) {
+      this.warmUpTts();
+      if (this._pendingAutoplayText && this.enabled && !this.muted) {
         const pending = this._pendingAutoplayText;
+        const st = this._pendingAutoplayState || 'welcome';
         this._pendingAutoplayText = null;
-        this.speakNow(pending, 'welcome');
+        this.speakNow(pending, st);
       }
-      document.removeEventListener('pointerdown', unlock);
-      document.removeEventListener('keydown', unlock);
+      if (!this._pendingAutoplayText) {
+        document.removeEventListener('pointerdown', unlock);
+        document.removeEventListener('click', unlock);
+        document.removeEventListener('touchstart', unlock);
+        document.removeEventListener('keydown', unlock);
+      }
     };
     document.addEventListener('pointerdown', unlock, { passive: true });
+    document.addEventListener('click', unlock, { passive: true });
+    document.addEventListener('touchstart', unlock, { passive: true });
     document.addEventListener('keydown', unlock, { passive: true });
 
     if (this.enabled) {
-      setTimeout(() => this.welcome(), 450);
+      const hasNativeAndroid = !!(window.AndroidBridge && typeof window.AndroidBridge.speakText === 'function');
+      const voicesReady = !!(window.speechSynthesis && (window.speechSynthesis.getVoices() || []).length > 0);
+      setTimeout(triggerStartupGreeting, (hasNativeAndroid || voicesReady) ? 180 : 420);
     }
   },
 
   syncUiLabels() {
     const p = getSecPack(currentLang);
+    const nm = this.getName(currentLang);
     const btn = document.getElementById('btnSecToggle');
     if (btn) {
       btn.textContent = this.enabled ? p.toggleOn : p.toggleOff;
       btn.style.color = this.enabled ? '#6ee7b7' : 'var(--muted)';
     }
-    const nm = document.getElementById('aiSecName');
-    if (nm) nm.textContent = p.name;
+    const muteTop = document.getElementById('btnSecMuteTop');
+    if (muteTop) {
+      muteTop.textContent = this.muted ? p.muteOn : p.muteOff;
+      muteTop.style.color = this.muted ? '#fca5a5' : '#93c5fd';
+      muteTop.style.borderColor = this.muted ? 'rgba(248,113,113,0.55)' : 'rgba(96,165,250,0.45)';
+    }
+    const muteBubble = document.getElementById('btnSecMuteBubble');
+    if (muteBubble) {
+      muteBubble.textContent = this.muted ? '🔇' : '🔊';
+      muteBubble.title = this.muted ? p.muteOn : p.muteOff;
+    }
+    const muteFab = document.getElementById('btnSecMuteFab');
+    if (muteFab) {
+      muteFab.textContent = this.muted ? '🔇' : '🔊';
+      muteFab.classList.toggle('is-muted', this.muted);
+      muteFab.title = this.muted ? p.muteOn : p.muteOff;
+    }
+    const chkMute = document.getElementById('chkSecVoiceMute');
+    if (chkMute) chkMute.checked = this.muted;
+    const nmEl = document.getElementById('aiSecName');
+    if (nmEl) nmEl.textContent = typeof p.nameTpl === 'function' ? p.nameTpl(nm) : `👩‍💼 ${nm}`;
+    const setTitle = document.getElementById('lblSecSettingsTitle');
+    if (setTitle && p.settingsTitle) setTitle.textContent = p.settingsTitle;
+    const inpSet = document.getElementById('secCustomNameInput');
+    if (inpSet) {
+      inpSet.placeholder = p.namePlaceholder || nm;
+      if (document.activeElement !== inpSet) inpSet.value = this.customName || '';
+    }
+    const inpInline = document.getElementById('secInlineNameInput');
+    if (inpInline) {
+      inpInline.placeholder = nm;
+      if (document.activeElement !== inpInline) inpInline.value = this.customName || '';
+    }
+    const inlineLbl = document.getElementById('secInlineRenameLbl');
+    if (inlineLbl && p.renameInlineLbl) inlineLbl.textContent = p.renameInlineLbl;
+    const btnSave = document.getElementById('btnSaveSecName');
+    if (btnSave && p.btnSaveName) btnSave.textContent = p.btnSaveName;
+    const btnReset = document.getElementById('btnResetSecName');
+    if (btnReset && p.btnResetName) btnReset.textContent = p.btnResetName;
+    const lblMuteSet = document.getElementById('lblSecMuteSetting');
+    if (lblMuteSet && p.muteSettingLbl) lblMuteSet.textContent = p.muteSettingLbl;
+    const btnSp = document.getElementById('btnOpenSpeechSettings');
+    if (btnSp && p.btnSpeechSettings) btnSp.textContent = p.btnSpeechSettings;
+    const btnTts = document.getElementById('btnTtsInstallPack');
+    if (btnTts && p.btnInstallVoice) btnTts.textContent = p.btnInstallVoice;
     const stTitle = document.getElementById('lblStorageSavedTitle');
     if (stTitle) stTitle.textContent = p.savedTitle;
     const grpLbl = document.getElementById('lblExportGrouping');
@@ -10421,22 +11020,43 @@ window.AiSecretary = {
   },
 
   _applyEnabledClass() {
-    const w = document.getElementById('aiSecWidget');
-    if (!w) return;
-    w.classList.toggle('sec-hidden', !this.enabled);
+    this.ensureVisible();
   },
 
   setEnabled(on) {
     this.enabled = !!on;
     localStorage.setItem('photoai_sec_enabled', this.enabled ? '1' : '0');
     this.syncUiLabels();
-    this._applyEnabledClass();
+    this.ensureVisible();
     if (!this.enabled) {
       this.stopSpeech();
       this.hideBubble();
+      this.dismissVoiceBanner();
     } else {
       this.welcome();
     }
+  },
+
+  toggleInlineRename() {
+    const wrap = document.getElementById('secInlineRenameWrap');
+    if (!wrap) return;
+    const opening = !wrap.classList.contains('open');
+    wrap.classList.toggle('open', opening);
+    if (opening) {
+      const inp = document.getElementById('secInlineNameInput');
+      if (inp) {
+        inp.value = this.customName || '';
+        setTimeout(() => inp.focus(), 40);
+      }
+    }
+  },
+
+  saveInlineRename() {
+    const inp = document.getElementById('secInlineNameInput');
+    if (!inp) return;
+    const wrap = document.getElementById('secInlineRenameWrap');
+    if (wrap) wrap.classList.remove('open');
+    this.setCustomName(inp.value, false);
   },
 
   setState(stateName) {
@@ -10468,6 +11088,70 @@ window.AiSecretary = {
   hideBubble() {
     const b = document.getElementById('aiSecBubble');
     if (b) b.classList.remove('show');
+    const wrap = document.getElementById('secInlineRenameWrap');
+    if (wrap) wrap.classList.remove('open');
+  },
+
+  checkVoicePack(langCode) {
+    if (!this.enabled) return true;
+    const shortLang = String(langCode || currentLang || 'th').slice(0, 2).toLowerCase();
+    const locale = SEC_LOCALE_MAP[shortLang] || 'en-US';
+    const banner = document.getElementById('ttsVoiceBanner');
+    const txt = document.getElementById('ttsVoiceBannerText');
+    if (!banner || !txt) return true;
+    if (this._dismissedVoiceBannerLangs[shortLang]) {
+      banner.classList.remove('show');
+      return true;
+    }
+
+    let missing = false;
+    if (window.AndroidBridge && typeof window.AndroidBridge.isTtsLanguageAvailable === 'function') {
+      try {
+        const ready = (typeof window.AndroidBridge.isTtsReady === 'function') ? window.AndroidBridge.isTtsReady() : true;
+        if (ready && !window.AndroidBridge.isTtsLanguageAvailable(locale)) {
+          missing = true;
+        }
+      } catch (e) {}
+    } else if (window.speechSynthesis && typeof window.speechSynthesis.getVoices === 'function') {
+      const voices = window.speechSynthesis.getVoices() || [];
+      if (voices.length > 0) {
+        const hasMatch = voices.some(v => (v.lang || '').toLowerCase().startsWith(shortLang));
+        if (!hasMatch) missing = true;
+      }
+    }
+
+    if (missing) {
+      const p = getSecPack(shortLang);
+      txt.textContent = p.missingVoiceMsg || 'TTS voice pack for this language is not installed (using fallback voice).';
+      banner.classList.add('show');
+      return false;
+    }
+    banner.classList.remove('show');
+    return true;
+  },
+
+  dismissVoiceBanner() {
+    const shortLang = String(currentLang || 'th').slice(0, 2).toLowerCase();
+    this._dismissedVoiceBannerLangs[shortLang] = true;
+    const banner = document.getElementById('ttsVoiceBanner');
+    if (banner) banner.classList.remove('show');
+  },
+
+  async openSpeechSettings() {
+    if (window.AndroidBridge && typeof window.AndroidBridge.openTtsSettings === 'function') {
+      try {
+        window.AndroidBridge.openTtsSettings();
+        return;
+      } catch (e) {}
+    }
+    try {
+      const r = await api('/api/native/open-speech-settings', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}' });
+      if (r && r.ok) {
+        toast('⚙️ Opened Windows Speech Settings (ms-settings:speech)');
+        return;
+      }
+    } catch (e) {}
+    toast('⚙️ Open OS Speech / TTS Settings to install language voice packs');
   },
 
   pickFemaleVoice(langCode) {
@@ -10476,7 +11160,14 @@ window.AiSecretary = {
     if (!voices.length) return null;
     const shortLang = String(langCode || 'th').slice(0, 2).toLowerCase();
     const matching = voices.filter(v => (v.lang || '').toLowerCase().startsWith(shortLang));
-    const pool = matching.length ? matching : voices;
+    let pool = matching;
+    this._lastVoiceFallback = false;
+    if (!pool.length) {
+      // TTS Fallback: prefer English female voice or any available voice instead of silent failure
+      this._lastVoiceFallback = true;
+      const enVoices = voices.filter(v => (v.lang || '').toLowerCase().startsWith('en'));
+      pool = enVoices.length ? enVoices : voices;
+    }
     let best = pool[0];
     let bestScore = -999;
     pool.forEach(v => {
@@ -10491,11 +11182,16 @@ window.AiSecretary = {
     return best;
   },
 
+  _stopAudioOnly() {
+    if (this._preSpeechTimer) { clearTimeout(this._preSpeechTimer); this._preSpeechTimer = null; }
+    try { if (window.speechSynthesis) window.speechSynthesis.cancel(); } catch (e) {}
+    try { if (window.AndroidBridge && window.AndroidBridge.stopSpeaking) window.AndroidBridge.stopSpeaking(); } catch (e) {}
+  },
+
   stopSpeech() {
     this._queue = [];
     this._speaking = false;
-    try { if (window.speechSynthesis) window.speechSynthesis.cancel(); } catch (e) {}
-    try { if (window.AndroidBridge && window.AndroidBridge.stopSpeaking) window.AndroidBridge.stopSpeaking(); } catch (e) {}
+    this._stopAudioOnly();
     this.setState('idle');
   },
 
@@ -10509,8 +11205,7 @@ window.AiSecretary = {
     if (!this.enabled || !text) return;
     this._queue = [];
     this._speaking = false;
-    try { if (window.speechSynthesis) window.speechSynthesis.cancel(); } catch (e) {}
-    try { if (window.AndroidBridge && window.AndroidBridge.stopSpeaking) window.AndroidBridge.stopSpeaking(); } catch (e) {}
+    this._stopAudioOnly();
     this.enqueue(text, stateName, opts);
   },
 
@@ -10534,11 +11229,18 @@ window.AiSecretary = {
       this._drainQueue();
     };
 
-    // Native Android TTS Bridge (guarantees locale-aware female speech inside Android WebView)
+    // If user muted voice, still animate character & display speech bubble without audio!
+    if (this.muted) {
+      const estMuteMs = Math.max(2200, Math.min(8000, item.text.length * 55));
+      setTimeout(doneCb, estMuteMs);
+      return;
+    }
+
+    // Native Android TTS Bridge (guarantees locale-aware female speech + 300ms pre-padding inside Android WebView)
     if (window.AndroidBridge && typeof window.AndroidBridge.speakText === 'function') {
       try {
         window.AndroidBridge.speakText(item.text, locale, 1.12, 1.02);
-        const estMs = Math.max(2400, Math.min(12000, item.text.length * 75));
+        const estMs = Math.max(2600, Math.min(12500, item.text.length * 75 + TTS_PRE_SPEECH_DELAY_MS));
         setTimeout(doneCb, estMs);
         return;
       } catch (e) {}
@@ -10549,40 +11251,83 @@ window.AiSecretary = {
       return;
     }
 
-    const utt = new SpeechSynthesisUtterance(item.text);
+    this.warmUpTts();
+    const paddedText = this.prepareSpeechText(item.text);
+    const utt = new SpeechSynthesisUtterance(paddedText);
     utt.lang = locale;
     utt.pitch = 1.12;
     utt.rate = 1.02;
     const voice = this.pickFemaleVoice(currentLang);
-    if (voice) utt.voice = voice;
+    if (voice) {
+      utt.voice = voice;
+      if (this._lastVoiceFallback && voice.lang) {
+        utt.lang = voice.lang;
+      }
+    }
 
     let started = false;
-    utt.onstart = () => { started = true; this._autoplayUnlocked = true; };
-    utt.onend = doneCb;
-    utt.onerror = () => {
-      if (!started && item.opts.isWelcome && !this._autoplayUnlocked) {
-        this._pendingAutoplayText = item.text;
-      }
+    let finished = false;
+    const safeDone = () => {
+      if (finished) return;
+      finished = true;
       doneCb();
     };
-    try {
-      window.speechSynthesis.speak(utt);
-      if (item.opts.isWelcome && !this._autoplayUnlocked) {
-        setTimeout(() => {
-          if (!started && !this._autoplayUnlocked) {
-            this._pendingAutoplayText = item.text;
-          }
-        }, 480);
+    const markPendingAutoplay = () => {
+      if (started || this._autoplayUnlocked || this.muted) return;
+      this._pendingAutoplayText = item.text;
+      this._pendingAutoplayState = item.state || 'welcome';
+      if (item.opts.isWelcome) {
+        const p = getSecPack(currentLang);
+        const btnHtml = `<button type="button" class="btn btn-primary" style="padding:5px 10px;font-size:0.73rem;" onclick="AiSecretary.playPendingGreeting()">${p.tapForSound || '🔊 Tap for voice'}</button>`;
+        this.showBubble(item.text, btnHtml, 0);
       }
-    } catch (e) {
-      if (item.opts.isWelcome) this._pendingAutoplayText = item.text;
-      doneCb();
-    }
+    };
+
+    utt.onstart = () => {
+      started = true;
+      this._autoplayUnlocked = true;
+      if (this._pendingAutoplayText === item.text) this._pendingAutoplayText = null;
+    };
+    utt.onend = safeDone;
+    utt.onerror = () => {
+      if (!started && item.opts.isWelcome && !this._autoplayUnlocked) {
+        markPendingAutoplay();
+      }
+      safeDone();
+    };
+
+    // Pre-speech warm-up delay (~300ms) prevents OS TTS engines from clipping the first word
+    if (this._preSpeechTimer) clearTimeout(this._preSpeechTimer);
+    this._preSpeechTimer = setTimeout(() => {
+      this._preSpeechTimer = null;
+      if (!this.enabled || this.muted) { safeDone(); return; }
+      try {
+        window.speechSynthesis.speak(utt);
+        if (item.opts.isWelcome && !this._autoplayUnlocked) {
+          setTimeout(() => {
+            if (!started && !this._autoplayUnlocked && !(window.speechSynthesis && window.speechSynthesis.speaking)) {
+              markPendingAutoplay();
+            }
+          }, 620);
+        }
+      } catch (e) {
+        if (item.opts.isWelcome) markPendingAutoplay();
+        safeDone();
+      }
+    }, TTS_PRE_SPEECH_DELAY_MS);
+  },
+
+  playPendingGreeting() {
+    this._autoplayUnlocked = true;
+    const txt = this._pendingAutoplayText || this.getWelcomeText(currentLang);
+    const st = this._pendingAutoplayState || 'welcome';
+    this._pendingAutoplayText = null;
+    if (this.muted) this.setMuted(false, true);
+    this.speakNow(txt, st);
   },
 
   welcome() {
-    const p = getSecPack(currentLang);
-    this.speakNow(p.welcome, 'welcome', { isWelcome: true });
+    this.speakNow(this.getWelcomeText(currentLang), 'welcome', { isWelcome: true });
   },
 
   onAvatarClick() {
@@ -10670,6 +11415,20 @@ window.AiSecretary = {
 
 function toggleAiSecretary() {
   AiSecretary.setEnabled(!AiSecretary.enabled);
+}
+
+function toggleAiSecretaryMute() {
+  AiSecretary.toggleMute();
+}
+
+function saveSecretaryNameFromSettings() {
+  const inp = document.getElementById('secCustomNameInput');
+  if (!inp) return;
+  AiSecretary.setCustomName(inp.value, false);
+}
+
+function resetSecretaryNameFromSettings() {
+  AiSecretary.resetCustomName();
 }
 
 function askGuideTopic(topicQuery) {
@@ -10999,6 +11758,20 @@ def _open_folder_native(folder_path: str) -> tuple[bool, str]:
         return True, f"เปิดโฟลเดอร์ {p.name} แล้ว"
     except Exception as exc:
         return False, f"ไม่สามารถเปิดโฟลเดอร์ได้: {exc}"
+
+
+def _open_speech_settings_native() -> tuple[bool, str]:
+    """Open OS Speech / TTS voice settings (ms-settings:speech on Windows)."""
+    try:
+        if os.name == "nt":
+            os.startfile("ms-settings:speech")  # type: ignore[attr-defined]
+            return True, "Opened Windows Speech Settings (ms-settings:speech)"
+        if sys.platform == "darwin":
+            subprocess.Popen(["open", "x-apple.systempreferences:com.apple.preference.universalaccess?SpokenContent"])
+            return True, "Opened macOS Spoken Content Settings"
+        return False, "Speech settings shortcut is only supported on Windows/macOS desktop"
+    except Exception as exc:
+        return False, f"Cannot open speech settings: {exc}"
 
 
 def make_handler(state: MobileAppState):
@@ -11596,6 +12369,14 @@ def make_handler(state: MobileAppState):
                     return
                 ok, msg = _open_folder_native(str(body.get("path", "") or ""))
                 self._send_json({"ok": ok, "message": msg}, status=200 if ok else 400)
+                return
+            if path == "/api/native/open-speech-settings":
+                client_ip = (self.client_address[0] if self.client_address else "")
+                if client_ip not in ("127.0.0.1", "::1", "localhost"):
+                    self._send_json({"ok": False, "message": "Local desktop only"}, status=403)
+                    return
+                ok, msg = _open_speech_settings_native()
+                self._send_json({"ok": ok, "message": msg, "uri": "ms-settings:speech"}, status=200 if ok else 400)
                 return
             if path == "/api/update/check":
                 req_plat = _detect_client_platform_from_ua(
