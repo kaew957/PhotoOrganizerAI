@@ -15,11 +15,12 @@ from core.best_picker import (
     build_duplicate_comparison_pairs,
     pick_best_in_sets,
 )
-from core.cache_manager import CacheManager
+from core.cache_manager import CacheManager, normalize_path_key
 from core.file_manager import organize_files
 from core.models import ComparisonPair, PhotoRecord, PhotoSet, PipelineResult, TaskSelection
 from core.scanner import scan_photos
 from core.set_grouper import SigLIPSetGrouper, find_duplicates_phash
+from core.telemetry import ScanTelemetry
 
 
 class PhotoPipeline:
@@ -53,6 +54,7 @@ class PhotoPipeline:
         self._processed_files: int = 0
         self._live_counts: dict[str, int] = {"best": 0, "set": 0, "dup": 0, "blurry": 0}
         self._session_records: list[PhotoRecord] = []
+        self.telemetry: ScanTelemetry = ScanTelemetry()
 
     @property
     def grouper(self) -> SigLIPSetGrouper:
@@ -77,10 +79,12 @@ class PhotoPipeline:
     def pause(self) -> None:
         """Request pause; pipeline will halt immediately after finishing the current file."""
         self.pause_event.set()
+        self.telemetry.pause()
 
     def resume(self) -> None:
         """Resume a paused pipeline run."""
         self.pause_event.clear()
+        self.telemetry.resume()
 
     def stop(self) -> None:
         """Request stop/cancel (also unblocks a paused pipeline immediately)."""
@@ -141,6 +145,8 @@ class PhotoPipeline:
                 duplicate_count=self._live_counts["dup"],
                 blurry_count=self._live_counts["blurry"],
             )
+        if status == "stopped":
+            self.telemetry.finish(total_items=self._total_files, cancelled=True)
         if status in ("paused", "stopped", "completed"):
             self.cache_manager.flush()
 
@@ -198,6 +204,8 @@ class PhotoPipeline:
         self._processed_files = 0
         self._live_counts = {"best": 0, "set": 0, "dup": 0, "blurry": 0}
         self._session_records = []
+        self.telemetry.start(total_items=0)
+        category_by_path: dict[str, str] = {}
         self._current_session_id = self.cache_manager.create_scan_session(
             input_folder=in_path,
             output_folder=out_path,
@@ -210,14 +218,20 @@ class PhotoPipeline:
         ranges = self._compute_stage_ranges(active_tasks)
 
         def emit_stage_progress(stage_key: str, i: int, n: int, msg: str) -> None:
+            lo, hi = ranges[stage_key]
+            frac = max(0.0, min(1.0, lo + (hi - lo) * (i / max(1, n))))
+            if stage_key == "scan" and n > 0 and self._total_files == 0:
+                self.telemetry.update(progress=frac, total_items=n)
+            else:
+                self.telemetry.update(progress=frac, total_items=self._total_files if self._total_files > 0 else None)
             if progress_callback:
-                lo, hi = ranges[stage_key]
-                frac = lo + (hi - lo) * (i / max(1, n))
-                progress_callback(max(0.0, min(1.0, frac)), msg)
+                progress_callback(frac, msg)
 
         def emit_progress(frac: float, msg: str) -> None:
+            clamped = max(0.0, min(1.0, frac))
+            self.telemetry.update(progress=clamped, total_items=self._total_files if self._total_files > 0 else None)
             if progress_callback:
-                progress_callback(max(0.0, min(1.0, frac)), msg)
+                progress_callback(clamped, msg)
 
         def emit_counts(best: int, review: int, dup: int, blurry: int) -> None:
             self._live_counts = {"best": best, "set": review, "dup": dup, "blurry": blurry}
@@ -225,10 +239,30 @@ class PhotoPipeline:
                 counts_callback(best, review, dup, blurry)
 
         def emit_state(state: str, msg: str) -> None:
+            if state == "paused":
+                self.telemetry.pause()
+            elif state == "running":
+                self.telemetry.resume()
             if state_callback:
                 state_callback(state, msg)
 
         def emit_item(rec: PhotoRecord) -> None:
+            cat = rec.category
+            if cat in (
+                config.FOLDER_BEST_PICKS,
+                config.FOLDER_REVIEW_SETS,
+                config.FOLDER_DUPLICATES,
+                config.FOLDER_BLURRY_OR_CLOSED_EYES,
+            ):
+                key = normalize_path_key(rec.path)
+                prev_cat = category_by_path.get(key)
+                if prev_cat != cat:
+                    category_by_path[key] = cat
+                    best_c = sum(1 for v in category_by_path.values() if v == config.FOLDER_BEST_PICKS)
+                    set_c = sum(1 for v in category_by_path.values() if v == config.FOLDER_REVIEW_SETS)
+                    dup_c = sum(1 for v in category_by_path.values() if v == config.FOLDER_DUPLICATES)
+                    blur_c = sum(1 for v in category_by_path.values() if v == config.FOLDER_BLURRY_OR_CLOSED_EYES)
+                    emit_counts(best_c, set_c, dup_c, blur_c)
             if item_callback:
                 item_callback(rec)
 
@@ -274,6 +308,7 @@ class PhotoPipeline:
         )
         if self.stop_event.is_set():
             self._save_checkpoint("stopped")
+            self.telemetry.finish(total_items=self._total_files, cancelled=True)
             return PipelineResult(
                 cancelled=True,
                 session_id=self._current_session_id,
@@ -281,10 +316,12 @@ class PhotoPipeline:
             )
 
         self._total_files = len(records)
+        self.telemetry.update(total_items=self._total_files)
         self._session_records = records
         self._save_checkpoint("running")
         if not records:
             self._save_checkpoint("completed")
+            self.telemetry.finish(total_items=0, cancelled=False)
             return PipelineResult(
                 total_scanned=0,
                 session_id=self._current_session_id,
@@ -534,11 +571,13 @@ class PhotoPipeline:
         if result.cancelled or self.stop_event.is_set():
             result.cancelled = True
             self._save_checkpoint("stopped")
+            self.telemetry.finish(total_items=len(records), cancelled=True)
         else:
             self._current_stage = "completed"
             self._processed_files = len(records)
             self._save_checkpoint("completed")
             emit_progress(1.0, f"เสร็จสิ้น ({active_tasks.summary_label()})!")
+            self.telemetry.finish(total_items=len(records), cancelled=False)
 
         self.release_memory()
         return result

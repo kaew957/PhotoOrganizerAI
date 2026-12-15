@@ -7,6 +7,7 @@ import gc
 import math
 import os
 import threading
+from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
@@ -14,6 +15,7 @@ from PIL import Image, ImageOps
 
 import config
 from core.cache_manager import CacheManager, normalize_path_key
+from core.telemetry import format_duration_short
 from core.image_loader import open_pil_image
 from core.models import (
     ComparisonPair,
@@ -150,6 +152,8 @@ class PhotoOrganizerApp(ctk.CTk):
 
         self._run_state: str = "idle"  # "idle" | "running" | "paused"
         self._closing: bool = False
+        self._telemetry_after_id: Optional[str] = None
+        self._telemetry_var = ctk.StringVar(value="")
         self._resume_summary: ResumeSummary = ResumeSummary()
         self._worker_thread: Optional[threading.Thread] = None
         self._last_result: Optional[PipelineResult] = None
@@ -727,6 +731,15 @@ class PhotoOrganizerApp(ctk.CTk):
         )
         self._progress_bar.set(0.0)
         self._progress_bar.grid(row=1, column=0, sticky="ew")
+
+        self._telemetry_label = ctk.CTkLabel(
+            prog_wrap,
+            textvariable=self._telemetry_var,
+            font=font(12),
+            text_color=PALETTE["text_secondary"],
+            anchor="w",
+        )
+        self._telemetry_label.grid(row=2, column=0, sticky="ew", pady=(4, 0))
 
         btns_wrap = ctk.CTkFrame(ctrl_bar, fg_color="transparent")
         btns_wrap.grid(row=0, column=1, sticky="e", padx=(0, 14), pady=10)
@@ -2406,6 +2419,54 @@ class PhotoOrganizerApp(ctk.CTk):
     def _update_progress_ui(self, fraction: float, message: str) -> None:
         self._progress_bar.set(max(0.0, min(1.0, fraction)))
         self._status_var.set(message)
+        self._render_telemetry_ui()
+
+    def _render_telemetry_ui(self) -> None:
+        tele = self._pipeline.telemetry.snapshot()
+        if not tele.get("has_data"):
+            self._telemetry_var.set("")
+            return
+        elapsed_str = format_duration_short(tele.get("elapsed_sec"), lang="th")
+        if tele.get("completed") and self._run_state == "idle":
+            avg_spd = tele.get("avg_speed_pps") or tele.get("speed_pps") or 0.0
+            fin_ts = tele.get("finish_timestamp")
+            fin_str = datetime.fromtimestamp(fin_ts).strftime("%H:%M") if fin_ts else "--:--"
+            self._telemetry_var.set(
+                f"✅ สแกนเสร็จสิ้น • เวลารวม {elapsed_str} • ความเร็วเฉลี่ย {avg_spd:.1f} รูป/วิ • เสร็จเวลา {fin_str}"
+            )
+            return
+        paused_tag = " (หยุดชั่วคราว)" if (tele.get("paused") or self._run_state == "paused") else ""
+        rem_sec = tele.get("remaining_sec")
+        rem_str = f"~{format_duration_short(rem_sec, lang='th')}" if rem_sec is not None else "--"
+        est_sec = tele.get("est_total_sec")
+        fin_ts = tele.get("finish_timestamp")
+        if est_sec is not None and fin_ts:
+            fin_str = datetime.fromtimestamp(fin_ts).strftime("%H:%M")
+            tot_str = f"รวม ~{format_duration_short(est_sec, lang='th')} • เสร็จเวลา {fin_str}"
+        else:
+            tot_str = "รวม --"
+        spd = tele.get("speed_pps") or 0.0
+        spd_str = f"{spd:.1f} รูป/วิ" if spd > 0 else "--"
+        self._telemetry_var.set(
+            f"⏱ ใช้ไป {elapsed_str}{paused_tag}  |  ⏳ เหลืออีก {rem_str}  |  🕒 {tot_str}  |  ⚡ {spd_str}"
+        )
+
+    def _schedule_telemetry_tick(self) -> None:
+        if self._closing:
+            return
+        if self._telemetry_after_id is not None:
+            try:
+                self.after_cancel(self._telemetry_after_id)
+            except Exception:
+                pass
+            self._telemetry_after_id = None
+        self._render_telemetry_ui()
+        if self._run_state in ("running", "paused"):
+            try:
+                if self.winfo_exists():
+                    self._telemetry_after_id = self.after(500, self._schedule_telemetry_tick)
+            except Exception:
+                pass
 
     def _update_counts_ui(self, best: int, review: int, dup: int, blurry: int) -> None:
         self._count_vars[config.FOLDER_BEST_PICKS].set(str(best))
@@ -2456,6 +2517,7 @@ class PhotoOrganizerApp(ctk.CTk):
         self._reset_gallery()
         self.set_comparison_pairs([])
         self._update_progress_ui(0.0, f"กำลังเริ่มต้น ({tasks.summary_label()})...")
+        self._schedule_telemetry_tick()
 
         blur_threshold = float(self._blur_var.get())
         blur_mode = self._blur_mode_var.get().strip() or "protect_bokeh"
@@ -2593,6 +2655,7 @@ class PhotoOrganizerApp(ctk.CTk):
             1.0,
             f"เสร็จสิ้น [{task_label}]! สแกนทั้งหมด {result.total_scanned:,} รูป{cache_note}",
         )
+        self._render_telemetry_ui()
         self._btn_open_output.configure(state="normal")
         self._btn_top_open_output.configure(state="normal")
         self._sync_open_output_buttons()

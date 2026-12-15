@@ -133,6 +133,23 @@ public class PhotoEngine {
 
     private int cntBest = 0, cntSet = 0, cntDup = 0, cntBlur = 0;
 
+    // Real-time scan telemetry (pause-aware elapsed time + EMA speed + ETA + finish time)
+    private boolean teleActive = false;
+    private boolean telePaused = false;
+    private boolean teleCompleted = false;
+    private boolean teleCancelled = false;
+    private double teleAccumSec = 0.0;
+    private long teleRunStartNs = 0L;
+    private int teleTotalItems = 0;
+    private double teleProcessed = 0.0;
+    private double teleEmaSpeed = -1.0;
+    private double teleLastSampleSec = 0.0;
+    private double teleLastSampleProc = 0.0;
+    private double teleFinishedWallSec = 0.0;
+    private static final double TELE_EMA_ALPHA = 0.25;
+    private static final double TELE_MIN_SAMPLE_SEC = 0.5;
+    private final java.util.concurrent.atomic.AtomicLong galleryVersion = new java.util.concurrent.atomic.AtomicLong(0);
+
     // Non-blocking background bulk delete/trash progress
     private volatile boolean bulkActive = false;
     private volatile int bulkProcessed = 0;
@@ -931,6 +948,8 @@ public class PhotoEngine {
             out.put("bulk_op", bulk);
             out.put("external_import_ver", externalImportVersion.get());
             out.put("sync_ver", syncVersion.get());
+            out.put("gallery_ver", galleryVersion.get());
+            out.put("telemetry", buildTelemetryJsonLocked());
             out.put("last_imported_path", lastImportedPath);
             out.put("last_imported_label", lastImportedLabel);
 
@@ -1022,6 +1041,8 @@ public class PhotoEngine {
             progress = 0.0;
             lastError = "";
             cntBest = cntSet = cntDup = cntBlur = 0;
+            teleStartLocked(0);
+            galleryVersion.incrementAndGet();
             pauseFlag.set(false);
             stopFlag.set(false);
             for (String cat : ALL_CATS) {
@@ -1057,6 +1078,7 @@ public class PhotoEngine {
             if ("running".equals(runState)) {
                 pauseFlag.set(true);
                 runState = "paused";
+                telePauseLocked();
                 statusMessage = "หยุดชั่วคราว — บันทึกความคืบหน้าลงแคชแล้ว";
                 notifyService("หยุดชั่วคราว (กดเปิดแอปเพื่อทำต่อ)", progress, true);
             }
@@ -1068,6 +1090,7 @@ public class PhotoEngine {
             if ("paused".equals(runState)) {
                 pauseFlag.set(false);
                 runState = "running";
+                teleResumeLocked();
                 statusMessage = "กำลังสแกนต่อจากจุดที่ค้างไว้...";
                 notifyService(statusMessage, progress, true);
             }
@@ -1150,6 +1173,138 @@ public class PhotoEngine {
         return stopFlag.get();
     }
 
+    private double teleActiveElapsedLocked(long nowNs) {
+        double el = teleAccumSec;
+        if (teleActive && !telePaused && teleRunStartNs > 0L) {
+            el += Math.max(0.0, (nowNs - teleRunStartNs) / 1_000_000_000.0);
+        }
+        return el;
+    }
+
+    private void teleStartLocked(int total) {
+        teleActive = true;
+        telePaused = false;
+        teleCompleted = false;
+        teleCancelled = false;
+        teleAccumSec = 0.0;
+        teleRunStartNs = System.nanoTime();
+        teleTotalItems = Math.max(0, total);
+        teleProcessed = 0.0;
+        teleEmaSpeed = -1.0;
+        teleLastSampleSec = 0.0;
+        teleLastSampleProc = 0.0;
+        teleFinishedWallSec = 0.0;
+    }
+
+    private void telePauseLocked() {
+        if (!teleActive || telePaused) return;
+        long now = System.nanoTime();
+        if (teleRunStartNs > 0L) {
+            teleAccumSec += Math.max(0.0, (now - teleRunStartNs) / 1_000_000_000.0);
+        }
+        teleRunStartNs = 0L;
+        telePaused = true;
+    }
+
+    private void teleResumeLocked() {
+        if (!teleActive || !telePaused) return;
+        telePaused = false;
+        teleRunStartNs = System.nanoTime();
+        teleLastSampleSec = teleAccumSec;
+        teleLastSampleProc = teleProcessed;
+    }
+
+    private void teleUpdate(double prog, int total) {
+        long now = System.nanoTime();
+        synchronized (stateLock) {
+            if (!teleActive) return;
+            if (total > 0) teleTotalItems = total;
+            double clamped = Math.max(0.0, Math.min(1.0, prog));
+            if (teleTotalItems > 0) {
+                double derived = clamped * teleTotalItems;
+                if (derived > teleProcessed) {
+                    teleProcessed = Math.min(teleTotalItems, derived);
+                }
+            }
+            if (telePaused) return;
+            double activeSec = teleActiveElapsedLocked(now);
+            double dt = activeSec - teleLastSampleSec;
+            double dp = teleProcessed - teleLastSampleProc;
+            if (dt >= TELE_MIN_SAMPLE_SEC && dp > 0.0) {
+                double inst = dp / dt;
+                teleEmaSpeed = (teleEmaSpeed < 0.0) ? inst : (TELE_EMA_ALPHA * inst + (1.0 - TELE_EMA_ALPHA) * teleEmaSpeed);
+                teleLastSampleSec = activeSec;
+                teleLastSampleProc = teleProcessed;
+            } else if (teleEmaSpeed < 0.0 && activeSec >= 0.15 && teleProcessed > 0.0) {
+                teleEmaSpeed = teleProcessed / activeSec;
+            }
+        }
+    }
+
+    private void teleFinishLocked(int total, boolean cancelled) {
+        long nowNs = System.nanoTime();
+        double nowWall = System.currentTimeMillis() / 1000.0;
+        if (teleActive && !telePaused && teleRunStartNs > 0L) {
+            teleAccumSec += Math.max(0.0, (nowNs - teleRunStartNs) / 1_000_000_000.0);
+        }
+        teleRunStartNs = 0L;
+        teleActive = false;
+        telePaused = false;
+        teleCancelled = cancelled;
+        teleCompleted = !cancelled;
+        if (total >= 0) teleTotalItems = total;
+        if (teleCompleted && teleTotalItems > 0) teleProcessed = teleTotalItems;
+        teleFinishedWallSec = nowWall;
+        if (teleAccumSec > 0.0 && teleProcessed > 0.0) {
+            teleEmaSpeed = teleProcessed / teleAccumSec;
+        }
+    }
+
+    private JSONObject buildTelemetryJsonLocked() throws Exception {
+        long nowNs = System.nanoTime();
+        double nowWall = System.currentTimeMillis() / 1000.0;
+        double elapsed = teleActiveElapsedLocked(nowNs);
+        double avgSpeed = (elapsed > 0.0 && teleProcessed > 0.0) ? (teleProcessed / elapsed) : 0.0;
+        JSONObject t = new JSONObject();
+        t.put("active", teleActive);
+        t.put("paused", telePaused);
+        t.put("completed", teleCompleted);
+        t.put("cancelled", teleCancelled);
+        t.put("has_data", teleActive || teleCompleted || teleCancelled);
+        t.put("elapsed_sec", Math.round(elapsed * 100.0) / 100.0);
+        t.put("processed_items", (int) Math.round(teleProcessed));
+        t.put("total_items", teleTotalItems);
+        t.put("avg_speed_pps", Math.round(avgSpeed * 100.0) / 100.0);
+
+        if (teleCompleted) {
+            t.put("speed_pps", Math.round(avgSpeed * 100.0) / 100.0);
+            t.put("remaining_sec", 0.0);
+            t.put("est_total_sec", Math.round(elapsed * 100.0) / 100.0);
+            t.put("finish_timestamp", Math.round((teleFinishedWallSec > 0.0 ? teleFinishedWallSec : nowWall) * 100.0) / 100.0);
+        } else if (teleActive) {
+            double spd = (teleEmaSpeed >= 0.0) ? teleEmaSpeed : avgSpeed;
+            t.put("speed_pps", Math.round(spd * 100.0) / 100.0);
+            double remItems = teleTotalItems > 0 ? Math.max(0.0, teleTotalItems - teleProcessed) : 0.0;
+            if (teleTotalItems > 0 && spd > 1e-6) {
+                double remSec = remItems / spd;
+                t.put("remaining_sec", Math.round(remSec * 100.0) / 100.0);
+                t.put("est_total_sec", Math.round((elapsed + remSec) * 100.0) / 100.0);
+                t.put("finish_timestamp", Math.round((nowWall + remSec) * 100.0) / 100.0);
+            } else {
+                t.put("remaining_sec", JSONObject.NULL);
+                t.put("est_total_sec", JSONObject.NULL);
+                t.put("finish_timestamp", JSONObject.NULL);
+            }
+        } else {
+            double spd = (teleEmaSpeed >= 0.0) ? teleEmaSpeed : avgSpeed;
+            t.put("speed_pps", Math.round(spd * 100.0) / 100.0);
+            t.put("remaining_sec", JSONObject.NULL);
+            t.put("est_total_sec", JSONObject.NULL);
+            t.put("finish_timestamp", JSONObject.NULL);
+        }
+        return t;
+    }
+
     private void addGalleryItem(PhotoItem item) {
         if (item.category == null || !galleryItems.containsKey(item.category)) return;
         synchronized (stateLock) {
@@ -1163,6 +1318,7 @@ public class PhotoEngine {
             cntDup = galleryItems.get(CAT_DUP).size();
             cntSet = galleryItems.get(CAT_SET).size();
             cntBest = galleryItems.get(CAT_BEST).size();
+            galleryVersion.incrementAndGet();
         }
     }
 
@@ -1242,6 +1398,7 @@ public class PhotoEngine {
                 if (i % 25 == 0 || i == total - 1) {
                     double p = 0.12 * ((double) (i + 1) / total);
                     progress = p;
+                    teleUpdate(p, total);
                     statusMessage = "สแกนรายชื่อรูปภาพ (" + (i + 1) + "/" + total + ")...";
                     notifyService(statusMessage, p, true);
                 }
@@ -1274,6 +1431,7 @@ public class PhotoEngine {
                     if (i % 5 == 0 || i == total - 1) {
                         double p = 0.12 + 0.30 * ((double) (i + 1) / total);
                         progress = p;
+                        teleUpdate(p, total);
                         statusMessage = "ตรวจความคมชัด (" + (i + 1) + "/" + total + "): " + it.filename;
                         notifyService(statusMessage, p, true);
                     }
@@ -1301,6 +1459,7 @@ public class PhotoEngine {
                     if (i % 5 == 0 || i == nSurv - 1) {
                         double p = 0.42 + 0.22 * ((double) (i + 1) / Math.max(1, nSurv));
                         progress = p;
+                        teleUpdate(p, total);
                         statusMessage = "ค้นหารูปซ้ำ (" + (i + 1) + "/" + nSurv + "): " + it.filename;
                         notifyService(statusMessage, p, true);
                     }
@@ -1368,6 +1527,7 @@ public class PhotoEngine {
                     if (i % 5 == 0 || i == nGrp - 1) {
                         double p = 0.64 + 0.24 * ((double) (i + 1) / Math.max(1, nGrp));
                         progress = p;
+                        teleUpdate(p, total);
                         statusMessage = "จัดกลุ่มภาพชุด (" + (i + 1) + "/" + nGrp + "): " + it.filename;
                         notifyService(statusMessage, p, true);
                     }
@@ -1497,6 +1657,7 @@ public class PhotoEngine {
                     if (i % 10 == 0 || i == nOrg - 1) {
                         double p = 0.88 + 0.12 * ((double) (i + 1) / Math.max(1, nOrg));
                         progress = p;
+                        teleUpdate(p, total);
                         statusMessage = "จัดเก็บไฟล์ (" + (i + 1) + "/" + nOrg + "): " + it.filename;
                         notifyService(statusMessage, p, true);
                     }
@@ -1517,6 +1678,7 @@ public class PhotoEngine {
             synchronized (stateLock) {
                 runState = "idle";
                 progress = 1.0;
+                teleFinishLocked(total, false);
                 statusMessage = "เสร็จสิ้น! สแกนทั้งหมด " + total + " รูป" + cacheNote;
             }
             notifyService("สแกนเสร็จสิ้น (" + total + " รูป)", 1.0, false);
@@ -1526,6 +1688,7 @@ public class PhotoEngine {
             db.updateScanSession(sessionId, "Stopped", 0, cntBest, cntSet, cntDup, cntBlur);
             synchronized (stateLock) {
                 runState = "idle";
+                teleFinishLocked(teleTotalItems, true);
                 lastError = exc.getMessage() != null ? exc.getMessage() : exc.toString();
                 statusMessage = "เกิดข้อผิดพลาด: " + lastError;
             }
@@ -1557,6 +1720,7 @@ public class PhotoEngine {
         db.upsertSessionFiles(sessionId, records);
         synchronized (stateLock) {
             runState = "idle";
+            teleFinishLocked(teleTotalItems, true);
             statusMessage = "หยุดการสแกนแล้ว (บันทึกความคืบหน้าลงแคชเรียบร้อย)";
         }
         notifyService("หยุดการสแกนแล้ว", progress, false);

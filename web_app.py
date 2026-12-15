@@ -2381,6 +2381,7 @@ class MobileAppState:
                 "counts": dict(self.counts),
                 "gallery_counts": {k: len(v) for k, v in self.gallery_items.items()},
                 "checked_counts": {k: len(v) for k, v in self.checked_keys.items()},
+                "telemetry": self.pipeline.telemetry.snapshot(),
                 "input_dir": self.current_input_dir,
                 "output_dir": self.current_output_dir,
                 "grouping_engine": (
@@ -2496,6 +2497,14 @@ class MobileAppState:
                     self.gallery_items[cat][key] = rec
                     if is_new and cat in AUTO_CHECK_CATEGORIES:
                         self.checked_keys[cat].add(key)
+                    # Keep live summary counters & gallery version immediately in sync during scan
+                    self.counts = {
+                        "best": len(self.gallery_items[config.FOLDER_BEST_PICKS]),
+                        "set": len(self.gallery_items[config.FOLDER_REVIEW_SETS]),
+                        "dup": len(self.gallery_items[config.FOLDER_DUPLICATES]),
+                        "blurry": len(self.gallery_items[config.FOLDER_BLURRY_OR_CLOSED_EYES]),
+                    }
+                    self.gallery_ver += 1
 
             def worker() -> None:
                 try:
@@ -3405,6 +3414,63 @@ MOBILE_HTML = r"""<!doctype html>
   .prog-pct { color: var(--primary); font-weight: 800; font-size: 0.88rem; }
   .prog-track { width: 100%; height: 11px; background: var(--input-bg); border: 1px solid var(--border); border-radius: 999px; overflow: hidden; margin: 6px 0 8px; }
   .prog-fill { height: 100%; width: 0%; background: linear-gradient(90deg,#3b82f6,#6366f1,#22c55e); transition: width 0.28s ease; border-radius: 999px; }
+  .telemetry-panel {
+    margin: 8px 0 10px;
+    padding: 9px 10px;
+    background: var(--input-bg);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    transition: border-color 0.2s ease, background 0.2s ease;
+  }
+  .telemetry-panel.tele-done {
+    border-color: rgba(34, 197, 94, 0.45);
+    background: rgba(34, 197, 94, 0.08);
+  }
+  .telemetry-panel.tele-paused {
+    border-color: rgba(245, 158, 11, 0.45);
+    background: rgba(245, 158, 11, 0.08);
+  }
+  .telemetry-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px 10px;
+  }
+  @media (min-width: 900px) {
+    .telemetry-grid {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+  }
+  .tele-item {
+    min-width: 0;
+    padding: 5px 7px;
+    border-radius: 8px;
+    background: rgba(148, 163, 184, 0.06);
+  }
+  .tele-lbl {
+    font-size: 0.69rem;
+    color: var(--muted);
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .tele-val {
+    font-size: 0.82rem;
+    font-weight: 700;
+    color: var(--text);
+    margin-top: 2px;
+    font-variant-numeric: tabular-nums;
+    word-break: break-word;
+  }
+  .tele-summary {
+    margin-top: 7px;
+    padding-top: 7px;
+    border-top: 1px dashed var(--border);
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: #22c55e;
+    line-height: 1.4;
+  }
   .status-txt { font-size: 0.83rem; color: var(--text-soft); line-height: 1.45; word-break: break-word; overflow-wrap: break-word; }
 
   .stats-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 14px; }
@@ -4213,6 +4279,27 @@ MOBILE_HTML = r"""<!doctype html>
         <span class="prog-pct" id="progPctTxt">0%</span>
       </div>
       <div class="prog-track"><div class="prog-fill" id="progFill"></div></div>
+      <div class="telemetry-panel" id="scanTelemetryPanel" style="display:none;">
+        <div class="telemetry-grid">
+          <div class="tele-item">
+            <div class="tele-lbl" id="teleLblElapsed" data-i18n="tele_elapsed">⏱ Elapsed</div>
+            <div class="tele-val" id="teleValElapsed">0s</div>
+          </div>
+          <div class="tele-item">
+            <div class="tele-lbl" id="teleLblRemaining" data-i18n="tele_remaining">⏳ Remaining</div>
+            <div class="tele-val" id="teleValRemaining">--</div>
+          </div>
+          <div class="tele-item">
+            <div class="tele-lbl" id="teleLblTotal" data-i18n="tele_est_total">🕒 Est. Total &amp; Finish</div>
+            <div class="tele-val" id="teleValTotal">--</div>
+          </div>
+          <div class="tele-item">
+            <div class="tele-lbl" id="teleLblSpeed" data-i18n="tele_speed">⚡ Speed</div>
+            <div class="tele-val" id="teleValSpeed">--</div>
+          </div>
+        </div>
+        <div class="tele-summary" id="teleSummaryTxt" style="display:none;"></div>
+      </div>
       <div class="status-txt" id="statusTxt" data-i18n="status_ready_hint">Ready — select a photo folder on the left and click Start.</div>
 
       <div class="stats-grid">
@@ -5142,7 +5229,7 @@ async function init() {
   await checkFolderResume();
   pollStatus();
   loadUpdateStatus();
-  setInterval(pollStatus, 2500);
+  scheduleNextPoll();
   connectSyncEvents();
   setTimeout(autoCheckUpdatesOnLaunch, 2200);
   setTimeout(detectAndPromptGeoLanguage, 900);
@@ -5641,6 +5728,9 @@ const UI_I18N = {
     hint_move: 'Move mode moves photos into sorted folders (use "🧹 Finalize" in Gallery to return kept photos to source).',
     sec_run: '🚀 3. Scan Controls & Progress', btn_load_cache: '📂 Load Cache', btn_open_gallery: '🖼 Open Gallery',
     lbl_progress: 'Scan Progress', status_ready_hint: 'Ready — select a photo folder on the left and click Start.',
+    tele_elapsed: '⏱ Elapsed', tele_remaining: '⏳ Remaining', tele_est_total: '🕒 Est. Total & Finish', tele_speed: '⚡ Speed', tele_avg_speed: '⚡ Avg Speed',
+    tele_pps: 'photos/s', tele_finish_at: 'Done', tele_total_prefix: 'Total', tele_done_summary: '✅ Completed', tele_paused_tag: 'Paused',
+    tele_unit_h: 'h', tele_unit_m: 'm', tele_unit_s: 's',
     stat_blurry: 'Blurry / Eyes', stat_dup: 'Duplicates', stat_set: 'Review Sets', stat_best: 'Best Picks',
     cat_blurry: 'Blurry', cat_dup: 'Duplicates', cat_set: 'Sets', cat_best: 'Best',
     guide_title: '💡 Quick Guide in 3 Easy Steps',
@@ -5687,6 +5777,9 @@ const UI_I18N = {
     hint_move: 'โหมด Move จะย้ายไฟล์แยกโฟลเดอร์ (หลังคัดเสร็จ กดปุ่ม "🧹 เก็บงาน" เพื่อย้ายรูปที่เหลือกลับโฟลเดอร์ต้นทางได้)',
     sec_run: '🚀 3. เริ่มสแกนและติดตามผล', btn_load_cache: '📂 โหลดแคชมาทำต่อ', btn_open_gallery: '🖼 เปิดแกลเลอรี',
     lbl_progress: 'ความคืบหน้าการสแกน', status_ready_hint: 'พร้อมใช้งาน — เลือกโฟลเดอร์ด้านซ้ายแล้วกดเริ่มสแกน',
+    tele_elapsed: '⏱ เวลาที่ใช้ไป', tele_remaining: '⏳ เหลืออีก', tele_est_total: '🕒 เวลารวม • เสร็จเวลา', tele_speed: '⚡ ความเร็ว', tele_avg_speed: '⚡ ความเร็วเฉลี่ย',
+    tele_pps: 'รูป/วิ', tele_finish_at: 'เสร็จเวลา', tele_total_prefix: 'รวม', tele_done_summary: '✅ สแกนเสร็จสิ้น', tele_paused_tag: 'หยุดชั่วคราว',
+    tele_unit_h: 'ชม.', tele_unit_m: 'นาที', tele_unit_s: 'วิ',
     stat_blurry: 'เบลอ/หลับตา', stat_dup: 'รูปซ้ำ', stat_set: 'จัดชุด', stat_best: 'Best Picks',
     cat_blurry: 'เบลอ', cat_dup: 'ซ้ำ', cat_set: 'จัดชุด', cat_best: 'Best',
     guide_title: '💡 วิธีใช้งานง่ายๆ ใน 3 ขั้นตอน',
@@ -5730,6 +5823,9 @@ const UI_I18N = {
     hint_copy: '复制模式会将分类结果复制到输出目录。', hint_move: '移动模式会将照片移动到分类目录。',
     sec_run: '🚀 3. 扫描控制与进度', btn_load_cache: '📂 加载缓存', btn_open_gallery: '🖼 打开相册',
     lbl_progress: '扫描进度', status_ready_hint: '就绪 — 请在左侧选择照片文件夹后点击开始。',
+    tele_elapsed: '⏱ 已用时间', tele_remaining: '⏳ 预计剩余', tele_est_total: '🕒 预计总计与完成', tele_speed: '⚡ 实时速度', tele_avg_speed: '⚡ 平均速度',
+    tele_pps: '张/秒', tele_finish_at: '预计完成', tele_total_prefix: '总计', tele_done_summary: '✅ 扫描完成', tele_paused_tag: '已暂停',
+    tele_unit_h: '小时', tele_unit_m: '分', tele_unit_s: '秒',
     stat_blurry: '模糊/闭眼', stat_dup: '重复照片', stat_set: '连拍组', stat_best: '最佳精选',
     cat_blurry: '模糊', cat_dup: '重复', cat_set: '分组', cat_best: '最佳',
     guide_title: '💡 3 步快速使用指南',
@@ -5769,6 +5865,9 @@ const UI_I18N = {
     hint_copy: 'コピーモードは出力フォルダに複製します。', hint_move: '移動モードは出力フォルダへ移動します。',
     sec_run: '🚀 3. スキャン操作と進捗', btn_load_cache: '📂 キャッシュ読込', btn_open_gallery: '🖼 ギャラリーを開く',
     lbl_progress: 'スキャン進捗', status_ready_hint: '準備完了 — 左側でフォルダを選んで開始を押してください。',
+    tele_elapsed: '⏱ 経過時間', tele_remaining: '⏳ 残り時間', tele_est_total: '🕒 合計目安・完了予定', tele_speed: '⚡ 処理速度', tele_avg_speed: '⚡ 平均速度',
+    tele_pps: '枚/秒', tele_finish_at: '完了予定', tele_total_prefix: '合計', tele_done_summary: '✅ スキャン完了', tele_paused_tag: '一時停止',
+    tele_unit_h: '時間', tele_unit_m: '分', tele_unit_s: '秒',
     stat_blurry: 'ボケ/目つぶり', stat_dup: '重複', stat_set: '連写セット', stat_best: 'ベスト',
     cat_blurry: 'ボケ', cat_dup: '重複', cat_set: 'セット', cat_best: 'ベスト',
     guide_title: '💡 簡単 3 ステップ',
@@ -5808,6 +5907,9 @@ const UI_I18N = {
     hint_copy: '복사 모드는 출력 폴더에 사본을 생성합니다.', hint_move: '이동 모드는 출력 폴더로 이동합니다.',
     sec_run: '🚀 3. 스캔 제어 및 진행률', btn_load_cache: '📂 캐시 불러오기', btn_open_gallery: '🖼 갤러리 열기',
     lbl_progress: '스캔 진행률', status_ready_hint: '준비됨 — 왼쪽에서 폴더를 선택한 뒤 시작을 누르세요.',
+    tele_elapsed: '⏱ 경과 시간', tele_remaining: '⏳ 남은 시간', tele_est_total: '🕒 예상 총시간·완료', tele_speed: '⚡ 처리 속도', tele_avg_speed: '⚡ 평균 속도',
+    tele_pps: '장/초', tele_finish_at: '완료 예정', tele_total_prefix: '총', tele_done_summary: '✅ 스캔 완료', tele_paused_tag: '일시정지',
+    tele_unit_h: '시간', tele_unit_m: '분', tele_unit_s: '초',
     stat_blurry: '흐림/눈감음', stat_dup: '중복', stat_set: '연사 세트', stat_best: '베스트 픽',
     cat_blurry: '흐림', cat_dup: '중복', cat_set: '세트', cat_best: '베스트',
     guide_title: '💡 간단한 3단계 사용법',
@@ -5847,6 +5949,9 @@ const UI_I18N = {
     hint_copy: 'Copia los resultados en la carpeta de salida.', hint_move: 'Mueve los archivos a la carpeta de salida.',
     sec_run: '🚀 3. Control y progreso', btn_load_cache: '📂 Cargar caché', btn_open_gallery: '🖼 Abrir galería',
     lbl_progress: 'Progreso del escaneo', status_ready_hint: 'Listo — elige una carpeta a la izquierda y pulsa Iniciar.',
+    tele_elapsed: '⏱ Transcurrido', tele_remaining: '⏳ Restante', tele_est_total: '🕒 Total est. y fin', tele_speed: '⚡ Velocidad', tele_avg_speed: '⚡ Vel. media',
+    tele_pps: 'fotos/s', tele_finish_at: 'Fin', tele_total_prefix: 'Total', tele_done_summary: '✅ Completado', tele_paused_tag: 'Pausado',
+    tele_unit_h: 'h', tele_unit_m: 'm', tele_unit_s: 's',
     stat_blurry: 'Borrosas', stat_dup: 'Duplicadas', stat_set: 'Ráfagas', stat_best: 'Mejores',
     cat_blurry: 'Borrosas', cat_dup: 'Duplicadas', cat_set: 'Ráfagas', cat_best: 'Mejores',
     guide_title: '💡 Guía rápida en 3 pasos',
@@ -5886,6 +5991,9 @@ const UI_I18N = {
     hint_copy: 'Copie les photos triées dans le dossier de sortie.', hint_move: 'Déplace les photos dans le dossier de sortie.',
     sec_run: '🚀 3. Contrôles et progression', btn_load_cache: '📂 Charger le cache', btn_open_gallery: '🖼 Ouvrir galerie',
     lbl_progress: 'Progression', status_ready_hint: 'Prêt — choisissez un dossier à gauche puis cliquez sur Démarrer.',
+    tele_elapsed: '⏱ Écoulé', tele_remaining: '⏳ Restant', tele_est_total: '🕒 Total est. & Fin', tele_speed: '⚡ Vitesse', tele_avg_speed: '⚡ Vitesse moy.',
+    tele_pps: 'photos/s', tele_finish_at: 'Fin', tele_total_prefix: 'Total', tele_done_summary: '✅ Terminé', tele_paused_tag: 'En pause',
+    tele_unit_h: 'h', tele_unit_m: 'min', tele_unit_s: 's',
     stat_blurry: 'Floues', stat_dup: 'Doublons', stat_set: 'Séries', stat_best: 'Meilleures',
     cat_blurry: 'Floues', cat_dup: 'Doublons', cat_set: 'Séries', cat_best: 'Best',
     guide_title: '💡 Guide rapide en 3 étapes',
@@ -5925,6 +6033,9 @@ const UI_I18N = {
     hint_copy: 'Kopiert sortierte Fotos in den Zielordner.', hint_move: 'Verschiebt Fotos in den Zielordner.',
     sec_run: '🚀 3. Steuerung & Fortschritt', btn_load_cache: '📂 Cache laden', btn_open_gallery: '🖼 Galerie öffnen',
     lbl_progress: 'Scan-Fortschritt', status_ready_hint: 'Bereit — wählen Sie links einen Ordner und klicken Sie auf Starten.',
+    tele_elapsed: '⏱ Vergangen', tele_remaining: '⏳ Verbleibend', tele_est_total: '🕒 Gesamt & Ende', tele_speed: '⚡ Tempo', tele_avg_speed: '⚡ Ø Tempo',
+    tele_pps: 'Fotos/s', tele_finish_at: 'Fertig', tele_total_prefix: 'Gesamt', tele_done_summary: '✅ Abgeschlossen', tele_paused_tag: 'Pausiert',
+    tele_unit_h: 'Std.', tele_unit_m: 'Min.', tele_unit_s: 'Sek.',
     stat_blurry: 'Unscharf', stat_dup: 'Duplikate', stat_set: 'Serien', stat_best: 'Beste',
     cat_blurry: 'Unscharf', cat_dup: 'Duplikate', cat_set: 'Serien', cat_best: 'Beste',
     guide_title: '💡 Kurzanleitung in 3 Schritten',
@@ -6032,6 +6143,7 @@ function setLanguage(lang, silent) {
     stEl.textContent = tr('status_ready_hint');
   }
   renderCatChips(window._lastGalleryCounts || {});
+  if (typeof renderScanTelemetry === 'function') renderScanTelemetry(window._lastTelemetry || null, lastRunState);
   renderResumeBanner();
   renderInstallPlatformCard();
   if (typeof syncUserGuideLanguage === 'function') syncUserGuideLanguage(lang);
@@ -7874,6 +7986,103 @@ function renderCatChips(counts) {
   });
 }
 
+let pollTimerId = null;
+let lastGalleryVer = -1;
+let lastLiveGalReloadAt = 0;
+
+function scheduleNextPoll() {
+  if (pollTimerId) clearTimeout(pollTimerId);
+  const delay = (lastRunState === 'running' || lastRunState === 'stopping') ? 750 : 2500;
+  pollTimerId = setTimeout(async () => {
+    await pollStatus();
+    scheduleNextPoll();
+  }, delay);
+}
+
+function formatTelemetryDuration(seconds) {
+  if (seconds == null || !isFinite(seconds) || seconds < 0) return '--';
+  const totalSec = Math.max(0, Math.round(seconds));
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  const uh = tr('tele_unit_h') || 'h';
+  const um = tr('tele_unit_m') || 'm';
+  const us = tr('tele_unit_s') || 's';
+  const sep = (currentLang === 'zh' || currentLang === 'ja' || currentLang === 'ko') ? '' : ' ';
+  if (h > 0) return m > 0 ? `${h}${sep}${uh} ${m}${sep}${um}` : `${h}${sep}${uh}`;
+  if (m > 0) return s > 0 ? `${m}${sep}${um} ${s}${sep}${us}` : `${m}${sep}${um}`;
+  return `${s}${sep}${us}`;
+}
+
+function formatClockTime(unixSec) {
+  if (unixSec == null || !isFinite(unixSec) || unixSec <= 0) return '--:--';
+  const d = new Date(unixSec * 1000);
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+function renderScanTelemetry(tele, runState) {
+  window._lastTelemetry = tele || null;
+  const panel = document.getElementById('scanTelemetryPanel');
+  if (!panel) return;
+  if (!tele || !tele.has_data) {
+    panel.style.display = 'none';
+    return;
+  }
+  panel.style.display = 'block';
+  const isDone = !!tele.completed && runState === 'idle';
+  const isPaused = !!tele.paused || runState === 'paused';
+  panel.classList.toggle('tele-done', isDone);
+  panel.classList.toggle('tele-paused', !isDone && isPaused);
+
+  const lblSpeed = document.getElementById('teleLblSpeed');
+  const valElapsed = document.getElementById('teleValElapsed');
+  const valRemaining = document.getElementById('teleValRemaining');
+  const valTotal = document.getElementById('teleValTotal');
+  const valSpeed = document.getElementById('teleValSpeed');
+  const sumEl = document.getElementById('teleSummaryTxt');
+  const ppsUnit = tr('tele_pps') || 'photos/s';
+  const finishLbl = tr('tele_finish_at') || 'Done';
+  const totalPrefix = tr('tele_total_prefix') || 'Total';
+
+  const elapsedStr = formatTelemetryDuration(tele.elapsed_sec);
+  if (valElapsed) {
+    valElapsed.textContent = isPaused ? `${elapsedStr} (${tr('tele_paused_tag') || 'Paused'})` : elapsedStr;
+  }
+
+  if (isDone) {
+    if (lblSpeed) lblSpeed.textContent = tr('tele_avg_speed') || '⚡ Avg Speed';
+    if (valRemaining) valRemaining.textContent = '0' + ((currentLang === 'zh' || currentLang === 'ja' || currentLang === 'ko') ? '' : ' ') + (tr('tele_unit_s') || 's');
+    const finClock = formatClockTime(tele.finish_timestamp);
+    if (valTotal) valTotal.textContent = `${totalPrefix} ${elapsedStr} • ${finishLbl} ${finClock}`;
+    const avgSpd = (tele.avg_speed_pps != null ? tele.avg_speed_pps : tele.speed_pps) || 0;
+    const spdStr = `${Number(avgSpd).toFixed(1)} ${ppsUnit}`;
+    if (valSpeed) valSpeed.textContent = spdStr;
+    if (sumEl) {
+      sumEl.style.display = 'block';
+      sumEl.textContent = `${tr('tele_done_summary') || '✅ Completed'} • ${totalPrefix} ${elapsedStr} • ${tr('tele_avg_speed') || '⚡ Avg Speed'} ${spdStr} • ${finishLbl} ${finClock}`;
+    }
+  } else {
+    if (lblSpeed) lblSpeed.textContent = tr('tele_speed') || '⚡ Speed';
+    if (valRemaining) {
+      valRemaining.textContent = (tele.remaining_sec != null) ? ('~' + formatTelemetryDuration(tele.remaining_sec)) : '--';
+    }
+    if (valTotal) {
+      if (tele.est_total_sec != null && tele.finish_timestamp != null) {
+        valTotal.textContent = `${totalPrefix} ~${formatTelemetryDuration(tele.est_total_sec)} • ${finishLbl} ${formatClockTime(tele.finish_timestamp)}`;
+      } else {
+        valTotal.textContent = '--';
+      }
+    }
+    if (valSpeed) {
+      const spd = tele.speed_pps || 0;
+      valSpeed.textContent = spd > 0 ? `${Number(spd).toFixed(1)} ${ppsUnit}` : '--';
+    }
+    if (sumEl) sumEl.style.display = 'none';
+  }
+}
+
 async function pollStatus() {
   if (pollInFlight) return;
   pollInFlight = true;
@@ -7948,10 +8157,13 @@ async function pollStatus() {
       stEl.dataset.hasLiveStatus = '1';
       stEl.textContent = s.status_message;
     }
-    document.getElementById('cntBlurry').textContent = s.counts.blurry || 0;
-    document.getElementById('cntDup').textContent = s.counts.dup || 0;
-    document.getElementById('cntSet').textContent = s.counts.set || 0;
-    document.getElementById('cntBest').textContent = s.counts.best || 0;
+    const gCounts = s.gallery_counts || {};
+    const cObj = s.counts || {};
+    document.getElementById('cntBlurry').textContent = Math.max(cObj.blurry || 0, gCounts['4_Blurry_or_ClosedEyes'] || 0);
+    document.getElementById('cntDup').textContent = Math.max(cObj.dup || 0, gCounts['3_Duplicates'] || 0);
+    document.getElementById('cntSet').textContent = Math.max(cObj.set || 0, gCounts['2_Review_Sets'] || 0);
+    document.getElementById('cntBest').textContent = Math.max(cObj.best || 0, gCounts['1_Best_Picks'] || 0);
+    renderScanTelemetry(s.telemetry || null, s.run_state);
 
     const isRunning = s.run_state === 'running';
     const isPaused = s.run_state === 'paused';
@@ -7995,15 +8207,26 @@ async function pollStatus() {
     badge.textContent = tc;
     badge.classList.toggle('show', tc > 0);
 
+    // Always keep Gallery category chip counts updated in real time (even before opening Gallery tab)
+    renderCatChips(s.gallery_counts || {});
     if (currentView === 'gallery') {
-      renderCatChips(s.gallery_counts || {});
-      if (isActive || lastRunState !== s.run_state) loadGallery();
+      const galVerChanged = (s.gallery_ver != null && s.gallery_ver !== lastGalleryVer);
+      if (s.gallery_ver != null) lastGalleryVer = s.gallery_ver;
+      const nowMs = Date.now();
+      if (lastRunState !== s.run_state || (galVerChanged && (nowMs - lastLiveGalReloadAt >= 700 || !isActive))) {
+        lastLiveGalReloadAt = nowMs;
+        loadGallery();
+      }
+    } else if (s.gallery_ver != null) {
+      lastGalleryVer = s.gallery_ver;
     }
     if (lastRunState !== 'idle' && s.run_state === 'idle') {
       checkFolderResume();
       if (!s.last_error) toast('สแกนเสร็จแล้ว! แตะแท็บแกลเลอรีเพื่อดูผล');
     }
+    const prevRunState = lastRunState;
     lastRunState = s.run_state;
+    if (prevRunState !== lastRunState) scheduleNextPoll();
   } catch (e) {
     pollFailCount += 1;
     if (pollFailCount >= 2) {
