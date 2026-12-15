@@ -1,14 +1,14 @@
 {
-  "versionCode": 75,
-  "versionName": "1.8.0.75",
-  "apkFileName": "PhotoOrganizerAI-v1.8.0.75.apk",
-  "downloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.8.0.75/PhotoOrganizerAI-v1.8.0.75.apk",
-  "apkDownloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.8.0.75/PhotoOrganizerAI-v1.8.0.75.apk",
-  "sha256": "54d7334d23dee71dc8762651b7c8bb5c5694de4b9928c32df9636613d07590cc",
+  "versionCode": 76,
+  "versionName": "1.8.0.76",
+  "apkFileName": "PhotoOrganizerAI-v1.8.0.76.apk",
+  "downloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.8.0.76/PhotoOrganizerAI-v1.8.0.76.apk",
+  "apkDownloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.8.0.76/PhotoOrganizerAI-v1.8.0.76.apk",
+  "sha256": "f5159527c8aba5d514656c0731594b5db86aa91c2b4f45b65d8061c73ad34cb8",
   "sizeBytes": 55456827,
-  "publishedAt": "2026-12-14T15:24:41Z",
+  "publishedAt": "2026-12-15T07:55:47Z",
   "requires_reinstall": true,
   "min_compatible_version_code": 50,
   "reinstall_notice": "เวอร์ชันนี้เปลี่ยนมาใช้ลายเซ็นดิจิทัล (Keystore) มาตรฐานใหม่ร่วมกันทั้งมือถือและ Windows — กรุณาดาวน์โหลดไฟล์ APK ก่อน แล้วถอนการติดตั้งแอปเวอร์ชันเก่าออก 1 ครั้ง จากนั้นเปิดไฟล์ที่ดาวน์โหลดไว้เพื่อติดตั้งใหม่ (หลังจากนี้จะอัปเดตทับได้ทันที)\nThis release migrates to a unified signing keystore across Android and Windows. Please download the APK first, uninstall the previous version once, then open the downloaded APK to install (future updates will install seamlessly in-place).",
-  "notes": "PhotoOrganizerAI v1.8.0.75 — Custom Google OAuth Client ID & Client Secret in Connect tab (saved locally in _app_profile/google_oauth.json and auto-injected into rclone.conf for Google Drive & Google Photos to fix Error 403 rate_limit_exceeded)"
+  "notes": "PhotoOrganizerAI v1.8.0.76 — Improve bokeh/blur detection & cache, safe multi-folder delete/finalize, auto-bind _PhotoOrganizer_Output, and mobile UI polish"
 }
