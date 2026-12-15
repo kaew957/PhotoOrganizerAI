@@ -48,6 +48,18 @@ from core.image_loader import LIVE_PHOTO_VIDEO_EXTENSIONS, open_pil_image
 from core.models import PhotoRecord, PipelineResult, TaskSelection
 from core.pipeline import PhotoPipeline
 from core.scanner import is_excluded_video_file, is_supported_image_file, is_video_mime
+from core.security import (
+    MAX_IMAGE_FILE_BYTES,
+    SECURITY_HTTP_HEADERS,
+    SecurityPolicyError,
+    build_strict_ssl_context,
+    redact_secrets,
+    safe_join_within,
+    sanitize_filename,
+    secure_urlopen,
+    validate_image_bytes,
+    verify_sha256,
+)
 from core.set_grouper import SigLIPSetGrouper
 from core.trash_manager import (
     TrashManager,
@@ -1615,10 +1627,22 @@ class MobileAppState:
 
         try:
             req = urllib.request.Request(zip_url, headers=headers)
-            with urllib.request.urlopen(req, context=_build_ssl_context(), timeout=60.0) as resp:
+            with secure_urlopen(req, context=build_strict_ssl_context(), timeout=60.0) as resp:
                 zip_bytes = resp.read()
+        except SecurityPolicyError as exc:
+            msg = f"บล็อกการอัปเดตจากแหล่งที่ไม่ปลอดภัย: {redact_secrets(exc)}"
+            with self.lock:
+                self.update_last_message = msg
+            return {
+                "ok": False,
+                "security_alert": True,
+                "message": msg,
+                "source_zip_url": zip_url,
+                "project_dir": str(resolved_target),
+                **win_build,
+            }
         except Exception as exc:
-            msg = f"ดาวน์โหลดซอร์สโค้ดล่าสุดจาก GitHub main ไม่สำเร็จ: {exc}"
+            msg = f"ดาวน์โหลดซอร์สโค้ดล่าสุดจาก GitHub main ไม่สำเร็จ: {redact_secrets(exc)}"
             with self.lock:
                 self.update_last_message = msg
             return {
@@ -1732,31 +1756,33 @@ class MobileAppState:
         dest_root.mkdir(parents=True, exist_ok=True)
         tmp_zip = dest_root / f"_recover_{plat_key}.zip"
         try:
-            ctx = _build_ssl_context()
+            ctx = build_strict_ssl_context()
             req = urllib.request.Request(dl_url, headers={"User-Agent": f"PhotoOrganizerAI/{config.APP_VERSION_NAME}"})
-            h = hashlib.sha256()
-            with urllib.request.urlopen(req, timeout=180, context=ctx) as resp, tmp_zip.open("wb") as out_f:
+            with secure_urlopen(req, timeout=180, context=ctx) as resp, tmp_zip.open("wb") as out_f:
                 while True:
                     chunk = resp.read(262144)
                     if not chunk:
                         break
-                    h.update(chunk)
                     out_f.write(chunk)
-            actual_sha = h.hexdigest().lower()
-            if expected_sha and actual_sha != expected_sha:
+            sha_ok, actual_sha, sha_msg = verify_sha256(tmp_zip, expected_sha, require_expected=True)
+            if not sha_ok:
                 tmp_zip.unlink(missing_ok=True)
                 return {
                     "ok": False,
+                    "security_alert": True,
                     "target_arch": desired_arch,
                     "platform_key": plat_key,
-                    "message": f"ตรวจสอบ SHA-256 ไม่ผ่านสำหรับแพ็กเกจ {plat_key}",
+                    "message": f"ตรวจสอบ SHA-256 ไม่ผ่านสำหรับแพ็กเกจ {plat_key}: {sha_msg}",
                 }
             with zipfile.ZipFile(tmp_zip, "r") as zf:
                 for info in zf.infolist():
                     norm = info.filename.replace("\\", "/")
                     if norm.startswith("/") or ".." in Path(norm).parts:
                         continue
-                    target_path = dest_root / norm
+                    try:
+                        target_path = safe_join_within(dest_root, norm)
+                    except SecurityPolicyError:
+                        continue
                     if info.is_dir():
                         target_path.mkdir(parents=True, exist_ok=True)
                     else:
@@ -1783,6 +1809,16 @@ class MobileAppState:
                 "exe_path": str(exe_path),
                 "message": msg,
             }
+        except SecurityPolicyError as exc:
+            tmp_zip.unlink(missing_ok=True)
+            return {
+                "ok": False,
+                "security_alert": True,
+                "target_arch": desired_arch,
+                "platform_key": plat_key,
+                "download_url": dl_url,
+                "message": f"บล็อกแพ็กเกจอัปเดตที่ไม่ปลอดภัย ({plat_key}): {redact_secrets(exc)}",
+            }
         except Exception as exc:
             tmp_zip.unlink(missing_ok=True)
             return {
@@ -1790,7 +1826,7 @@ class MobileAppState:
                 "target_arch": desired_arch,
                 "platform_key": plat_key,
                 "download_url": dl_url,
-                "message": f"กู้คืนแพ็กเกจ {plat_key} ไม่สำเร็จ: {exc}",
+                "message": f"กู้คืนแพ็กเกจ {plat_key} ไม่สำเร็จ: {redact_secrets(exc)}",
             }
 
     def get_connect_info(self) -> dict[str, Any]:
@@ -1818,33 +1854,39 @@ class MobileAppState:
         data: bytes,
         content_type: str = "",
     ) -> dict[str, Any]:
-        safe_dev = re.sub(r"[^A-Za-z0-9ก-๙._ -]", "_", (device or "External").strip())[:40] or "External"
-        safe_sub = re.sub(r"[^A-Za-z0-9ก-๙._ -]", "_", (folder or "").strip())[:50]
-        safe_name = Path(filename or f"photo_{int(time.time()*1000)}.jpg").name
-        safe_name = re.sub(r"[^A-Za-z0-9ก-๙._ -]", "_", safe_name)
+        safe_dev = sanitize_filename(device or "External", default="External", max_len=40)
+        safe_sub = sanitize_filename(folder, default="", max_len=50) if (folder or "").strip() else ""
+        safe_name = sanitize_filename(filename or f"photo_{int(time.time()*1000)}.jpg", default=f"photo_{int(time.time()*1000)}.jpg")
         if is_excluded_video_file(safe_name, mime_type=content_type):
             return {
                 "ok": False,
                 "skipped": True,
                 "message": f"ข้ามไฟล์วิดีโอ ({safe_name}) — รองรับเฉพาะไฟล์รูปภาพเท่านั้น",
             }
+        valid_img, magic_fmt, magic_err = validate_image_bytes(data, max_size_bytes=MAX_IMAGE_FILE_BYTES)
+        if not valid_img:
+            return {
+                "ok": False,
+                "security_alert": True,
+                "message": f"ปฏิเสธไฟล์ {safe_name}: {magic_err}",
+            }
         if not is_supported_image_file(safe_name):
-            ext = ".jpg"
-            if data[:4] == b"\x89PNG":
-                ext = ".png"
-            elif data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-                ext = ".webp"
-            elif data[:6] in (b"GIF87a", b"GIF89a"):
-                ext = ".gif"
-            elif len(data) >= 12 and data[4:8] == b"ftyp" and data[8:11].lower() in (b"hei", b"mif", b"msf"):
-                ext = ".heic"
-            elif len(data) >= 12 and data[4:8] == b"ftyp" and data[8:12].lower() in (b"avif", b"avis"):
-                ext = ".avif"
-            safe_name = safe_name + ext
-        top_dir = _external_import_root() / safe_dev
-        target_dir = top_dir
-        if safe_sub:
-            target_dir = target_dir / safe_sub
+            ext_map = {
+                "jpeg": ".jpg",
+                "png": ".png",
+                "webp": ".webp",
+                "gif": ".gif",
+                "heic": ".heic",
+                "avif": ".avif",
+                "bmp": ".bmp",
+                "tiff_or_raw": ".tif",
+                "raw": ".raw",
+                "jxl": ".jxl",
+            }
+            safe_name = safe_name + ext_map.get(magic_fmt or "jpeg", ".jpg")
+        imp_root = _external_import_root()
+        top_dir = safe_join_within(imp_root, safe_dev)
+        target_dir = safe_join_within(top_dir, safe_sub) if safe_sub else top_dir
         target_dir.mkdir(parents=True, exist_ok=True)
         resolved_target = str(target_dir.resolve())
         self.session_imported_paths.add(resolved_target)
@@ -1852,15 +1894,15 @@ class MobileAppState:
         self.last_imported_path = resolved_target
         self.last_imported_label = f"{safe_dev}/{safe_sub}" if safe_sub else safe_dev
         self.external_import_ver += 1
-        dest = target_dir / safe_name
+        dest = safe_join_within(target_dir, safe_name)
         if dest.exists():
             stem, suf = dest.stem, dest.suffix
             idx = 1
             while dest.exists():
-                dest = target_dir / f"{stem}_{idx}{suf}"
+                dest = safe_join_within(target_dir, f"{stem}_{idx}{suf}")
                 idx += 1
         dest.write_bytes(data)
-        return {"ok": True, "saved_path": str(dest), "folder_path": str(target_dir)}
+        return {"ok": True, "saved_path": str(dest), "folder_path": str(target_dir), "detected_format": magic_fmt}
 
     def clear_imported_folder(self, req_path: str = "") -> dict[str, Any]:
         imp_root = _external_import_root().resolve()
@@ -4413,9 +4455,28 @@ MOBILE_HTML = r"""<!doctype html>
     flex: 1; min-width: 0; padding: 6px 8px; font-size: 0.76rem; border-radius: 8px;
     background: var(--surface2); color: var(--text); border: 1px solid var(--border);
   }
+  .sec-name-chip {
+    cursor: pointer; display: inline-flex; align-items: center; gap: 4px;
+    padding: 2px 7px; border-radius: 999px; transition: background 0.16s ease, border-color 0.16s ease;
+    border: 1px solid rgba(96,165,250,0.28); background: rgba(59,130,246,0.12);
+  }
+  .sec-name-chip:hover {
+    background: rgba(59,130,246,0.26); border-color: rgba(147,197,253,0.7);
+  }
+  .sec-rename-pill {
+    display: inline-flex; align-items: center; gap: 3px;
+    background: rgba(59,130,246,0.2); color: #bfdbfe;
+    border: 1px solid rgba(96,165,250,0.55); border-radius: 999px;
+    cursor: pointer; font-size: 0.68rem; font-weight: 700; padding: 2px 7px;
+    white-space: nowrap; transition: background 0.16s ease, transform 0.12s ease;
+  }
+  .sec-rename-pill:hover {
+    background: rgba(59,130,246,0.36); color: #ffffff; transform: translateY(-1px);
+  }
   .sec-settings-box {
-    margin-top: 10px; padding: 11px 12px; border-radius: 12px;
-    background: rgba(37,99,235,0.08); border: 1px solid rgba(96,165,250,0.32);
+    margin-top: 2px; margin-bottom: 12px; padding: 11px 12px; border-radius: 12px;
+    background: linear-gradient(135deg, rgba(37,99,235,0.14), rgba(59,130,246,0.08));
+    border: 1.5px solid rgba(96,165,250,0.48);
   }
   .tts-voice-banner {
     pointer-events: auto; display: none; max-width: min(320px, calc(100vw - 32px));
@@ -4571,6 +4632,21 @@ MOBILE_HTML = r"""<!doctype html>
 
     <div class="card">
       <div class="card-title"><span data-i18n="sec_ai">⚡ 2. AI Tasks &amp; Settings</span></div>
+      <div class="field sec-settings-box" id="secSettingsBox">
+        <label id="lblSecSettingsTitle" style="font-weight:700;color:#93c5fd;">👩‍💼 ตั้งชื่อเลขา AI &amp; เสียงพูด (AI Secretary Settings)</label>
+        <div style="display:flex;gap:6px;align-items:center;margin-top:6px;flex-wrap:wrap;">
+          <input type="text" id="secCustomNameInput" maxlength="28" placeholder="เช่น น้องแก้ว, Mina..." style="flex:1;min-width:130px;padding:7px 10px;font-size:0.82rem;border-radius:10px;background:var(--surface2);color:var(--text);border:1px solid var(--border);" onkeydown="if(event.key==='Enter'){saveSecretaryNameFromSettings();}">
+          <button type="button" class="btn btn-primary" id="btnSaveSecName" style="width:auto;padding:7px 12px;font-size:0.76rem;" onclick="saveSecretaryNameFromSettings()">💾 บันทึกชื่อ</button>
+          <button type="button" class="btn btn-soft" id="btnResetSecName" style="width:auto;padding:7px 10px;font-size:0.74rem;" onclick="resetSecretaryNameFromSettings()">↺ ค่าเริ่มต้น</button>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:9px;flex-wrap:wrap;">
+          <label style="display:inline-flex;align-items:center;gap:7px;font-size:0.76rem;color:var(--text);cursor:pointer;margin:0;">
+            <input type="checkbox" id="chkSecVoiceMute" onchange="AiSecretary.setMuted(this.checked)" style="width:16px;height:16px;accent-color:#f87171;">
+            <span id="lblSecMuteSetting">🔇 ปิดเสียงพูดเลขา AI (ยังแสดงตัวละครและข้อความ)</span>
+          </label>
+          <button type="button" class="btn btn-soft" id="btnOpenSpeechSettings" style="width:auto;padding:5px 10px;font-size:0.72rem;" onclick="AiSecretary.openSpeechSettings()">⚙️ ตั้งค่าเสียงพูด (TTS)</button>
+        </div>
+      </div>
       <div class="task-item">
         <div class="task-info">
           <div class="task-name" data-i18n="task1_name">1. Detect Blurry &amp; Closed-Eye Photos</div>
@@ -4644,22 +4720,6 @@ MOBILE_HTML = r"""<!doctype html>
           <option value="month">🗓️ Group by Month (YYYY-MM)</option>
           <option value="trip">✈️ Smart Trip &amp; Event Grouping (EXIF Time Gaps)</option>
         </select>
-      </div>
-
-      <div class="field sec-settings-box" id="secSettingsBox">
-        <label id="lblSecSettingsTitle" style="font-weight:700;color:#93c5fd;">👩‍💼 ตั้งชื่อเลขา AI &amp; เสียงพูด (AI Secretary Settings)</label>
-        <div style="display:flex;gap:6px;align-items:center;margin-top:6px;flex-wrap:wrap;">
-          <input type="text" id="secCustomNameInput" maxlength="28" placeholder="เช่น น้องแก้ว, Mina..." style="flex:1;min-width:130px;padding:7px 10px;font-size:0.82rem;border-radius:10px;background:var(--surface2);color:var(--text);border:1px solid var(--border);" onkeydown="if(event.key==='Enter'){saveSecretaryNameFromSettings();}">
-          <button type="button" class="btn btn-primary" id="btnSaveSecName" style="width:auto;padding:7px 12px;font-size:0.76rem;" onclick="saveSecretaryNameFromSettings()">💾 บันทึกชื่อ</button>
-          <button type="button" class="btn btn-soft" id="btnResetSecName" style="width:auto;padding:7px 10px;font-size:0.74rem;" onclick="resetSecretaryNameFromSettings()">↺ ค่าเริ่มต้น</button>
-        </div>
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:9px;flex-wrap:wrap;">
-          <label style="display:inline-flex;align-items:center;gap:7px;font-size:0.76rem;color:var(--text);cursor:pointer;margin:0;">
-            <input type="checkbox" id="chkSecVoiceMute" onchange="AiSecretary.setMuted(this.checked)" style="width:16px;height:16px;accent-color:#f87171;">
-            <span id="lblSecMuteSetting">🔇 ปิดเสียงพูดเลขา AI (ยังแสดงตัวละครและข้อความ)</span>
-          </label>
-          <button type="button" class="btn btn-soft" id="btnOpenSpeechSettings" style="width:auto;padding:5px 10px;font-size:0.72rem;" onclick="AiSecretary.openSpeechSettings()">⚙️ ตั้งค่าเสียงพูด (TTS)</button>
-        </div>
       </div>
     </div>
     </div>
@@ -5204,7 +5264,7 @@ MOBILE_HTML = r"""<!doctype html>
           <strong id="guideFloatTitle" style="font-size:0.8rem;color:var(--text);">✨ ค้นหาคู่มือด้วย AI (ไทย / English)</strong>
           <span class="guide-count-badge" id="guideSearchCountBadge" style="display:none;"></span>
         </div>
-        <button type="button" class="btn btn-soft" id="btnGuideFloatCollapse" style="padding:4px 9px;font-size:0.72rem;border-radius:999px;" onclick="collapseFloatingGuideSearch()" title="Minimize">▾</button>
+        <button type="button" class="btn btn-soft" id="btnGuideFloatCollapse" style="padding:4px 10px;font-size:0.76rem;font-weight:700;border-radius:999px;" onclick="collapseFloatingGuideSearch()" title="Close" aria-label="Close">✕</button>
       </div>
 
       <div class="guide-search-row">
@@ -5477,9 +5537,9 @@ MOBILE_HTML = r"""<!doctype html>
   </div>
   <div class="sec-bubble" id="aiSecBubble">
     <div class="sec-bubble-head">
-      <span id="aiSecName" style="cursor:pointer;" onclick="AiSecretary.toggleInlineRename()" title="Rename AI Secretary">👩‍💼 เลขา AI (น้องแก้ว)</span>
-      <div style="display:flex;gap:5px;align-items:center;">
-        <button type="button" id="btnSecRename" style="background:none;border:none;color:var(--muted);cursor:pointer;font-size:0.76rem;padding:0 3px;" onclick="AiSecretary.toggleInlineRename()" title="Rename">✏️</button>
+      <span id="aiSecName" class="sec-name-chip" onclick="AiSecretary.toggleInlineRename()" title="Rename AI Secretary">👩‍💼 เลขา AI (น้องแก้ว)</span>
+      <div style="display:flex;gap:5px;align-items:center;flex-shrink:0;">
+        <button type="button" id="btnSecRename" class="sec-rename-pill" onclick="AiSecretary.toggleInlineRename()" title="Rename Secretary">✏️ ตั้งชื่อเลขา</button>
         <button type="button" id="btnSecMuteBubble" style="background:none;border:none;color:var(--muted);cursor:pointer;font-size:0.8rem;padding:0 3px;" onclick="AiSecretary.toggleMute()" title="Mute / Unmute Voice">🔊</button>
         <button type="button" style="background:none;border:none;color:var(--muted);cursor:pointer;font-size:0.78rem;padding:0 3px;" onclick="AiSecretary.hideBubble()" title="Close">✕</button>
       </div>
@@ -7116,6 +7176,9 @@ async function triggerArchAutoRecovery(targetArch) {
       method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({target_arch: arch})
     });
     toast(r.message || (r.ok ? 'สลับรุ่นเรียบร้อยแล้ว!' : 'สลับรุ่นไม่สำเร็จ'));
+    if (r && r.security_alert && window.AiSecretary) {
+      AiSecretary.announceSecurityAlert(r.message || '');
+    }
     await loadUpdateStatus();
     renderInstallPlatformCard();
   } catch (e) {
@@ -7452,6 +7515,9 @@ async function triggerApkUpdate() {
   const r = await api('/api/update/install', {
     method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({platform: 'android'})
   });
+  if (r && r.security_alert && window.AiSecretary) {
+    AiSecretary.announceSecurityAlert(r.message || '');
+  }
   if (r.need_install_permission) {
     toast(r.message);
     requestInstallAppPerm();
@@ -9254,14 +9320,20 @@ async function doGalAction(action) {
   if (bTr) bTr.disabled = true;
   if (bDel) bDel.disabled = true;
   try {
-    if (window.AiSecretary && action === 'trash') {
-      AiSecretary.announceCommandStart('trash');
-    }
     const r = await api('/api/gallery/action', {
       method: 'POST', headers: {'Content-Type':'application/json'},
       body: JSON.stringify({category: activeCat, action})
     });
     toast(r.message || 'ดำเนินการแล้ว');
+    if (r && r.ok && !r.async && window.AiSecretary) {
+      const cnt = Number(r.succeeded || 0);
+      const sz = r.bytes_fmt || '0 B';
+      if (action === 'trash') {
+        AiSecretary.announceTrashMoved(cnt, sz);
+      } else if (action === 'delete') {
+        AiSecretary.announceDeletedPerm(cnt, sz);
+      }
+    }
     if (r && r.async) {
       bulkOpActive = true;
       pollStatus();
@@ -9535,6 +9607,9 @@ async function deleteAndroidCopiesToo() {
     body: JSON.stringify({category: activeCat, action: 'trash'})
   });
   toast(r.message || 'ย้ายสำเนาเข้าถังขยะ 30 วันแล้ว');
+  if (r && r.ok && window.AiSecretary) {
+    AiSecretary.announceTrashMoved(Number(r.succeeded || 0), r.bytes_fmt || '0 B');
+  }
   closeIosDeleteModal();
   loadGallery();
   pollStatus();
@@ -9628,6 +9703,9 @@ async function restoreTrash(id) {
     method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({trash_ids:[id]})
   });
   toast(r.message || 'กู้คืนแล้ว');
+  if (r && r.ok && window.AiSecretary) {
+    AiSecretary.announceRestored(Number(r.succeeded || 1));
+  }
   loadTrash();
   pollStatus();
 }
@@ -9636,6 +9714,9 @@ async function emptyTrash() {
   if (!confirm('ยืนยันล้างถังขยะทั้งหมดแบบถาวร?')) return;
   const r = await api('/api/trash/empty', {method:'POST'});
   toast(r.message || 'ล้างถังขยะแล้ว');
+  if (r && r.ok && window.AiSecretary) {
+    AiSecretary.announceTrashEmptied(Number(r.succeeded || 0), r.bytes_fmt || '');
+  }
   loadTrash();
   pollStatus();
 }
@@ -9873,7 +9954,8 @@ document.addEventListener('keydown', (ev) => {
 // ------------------------------------------------------------------
 const GUIDE_TOPBAR_LABELS = __GUIDE_TOPBAR_LABELS_JSON__;
 const GUIDE_SYNONYMS = __GUIDE_SYNONYMS_JSON__;
-const GUIDE_AUTOCOLLAPSE_MS = 4000;
+const GUIDE_AUTOCOLLAPSE_DISABLED = true;
+const GUIDE_AUTOCOLLAPSE_MS = 0;
 const _guideCache = {};
 let _guideActiveData = null;
 let _guideDebounceTimer = null;
@@ -9905,30 +9987,20 @@ function clearGuideAutoCollapseTimer() {
 }
 
 function scheduleGuideAutoCollapse() {
+  // Auto-hide is intentionally disabled while Guide AI Search is open:
+  // panel stays open until the user explicitly clicks the Close (X) button.
   clearGuideAutoCollapseTimer();
-  if (!isFloatingGuideSearchOpen()) return;
-  _guideAutoCollapseTimer = setTimeout(() => {
-    if (!isFloatingGuideSearchOpen()) return;
-    if (_guideIsComposing) {
-      scheduleGuideAutoCollapse();
-      return;
-    }
-    const elapsedSinceKey = Date.now() - _guideLastKeystrokeAt;
-    if (elapsedSinceKey < GUIDE_AUTOCOLLAPSE_MS - 150) {
-      scheduleGuideAutoCollapse();
-      return;
-    }
-    collapseFloatingGuideSearch();
-  }, GUIDE_AUTOCOLLAPSE_MS);
 }
 
 function noteGuideSearchInteraction(isTyping) {
   if (isTyping) _guideLastKeystrokeAt = Date.now();
-  scheduleGuideAutoCollapse();
+  clearGuideAutoCollapseTimer();
 }
 
-function openFloatingGuideSearch() {
+function openFloatingGuideSearch(opts) {
   bindGuideFloatingEvents();
+  clearGuideAutoCollapseTimer();
+  const preserveQuery = !!(opts && opts.preserveQuery);
   const panel = document.getElementById('floatingGuideSearch');
   const fab = document.getElementById('btnFloatingGuideSearch');
   const body = document.getElementById('guideBody');
@@ -9944,12 +10016,24 @@ function openFloatingGuideSearch() {
     fab.classList.add('hidden');
     fab.setAttribute('aria-expanded', 'true');
   }
+  if (!preserveQuery) {
+    // 1. Stop any leftover speech queue & clear previous search query/results immediately
+    if (_guideDebounceTimer) { clearTimeout(_guideDebounceTimer); _guideDebounceTimer = null; }
+    if (window.AiSecretary) AiSecretary.stopSpeech();
+    clearGuideSearch();
+    // 2. Always greet the user into AI Search in the active language
+    if (window.AiSecretary && AiSecretary.enabled) {
+      const p = getSecPack(currentLang);
+      if (p && p.guideSearchWelcome) {
+        AiSecretary.speakNow(p.guideSearchWelcome, 'welcome', { keepOpen: true });
+      }
+    }
+  }
   const inp = document.getElementById('guideSearchInput');
   if (inp) {
     try { inp.focus({ preventScroll: true }); } catch (e) { try { inp.focus(); } catch (e2) {} }
   }
   _guideLastKeystrokeAt = Date.now();
-  scheduleGuideAutoCollapse();
 }
 
 function collapseFloatingGuideSearch() {
@@ -9979,13 +10063,7 @@ function bindGuideFloatingEvents() {
 
   if (body) {
     body.addEventListener('scroll', () => {
-      const curTop = body.scrollTop;
-      if (isFloatingGuideSearchOpen() && Date.now() > _guideIgnoreScrollUntil) {
-        if (Math.abs(curTop - _guideLastBodyScrollTop) >= 8) {
-          collapseFloatingGuideSearch();
-        }
-      }
-      _guideLastBodyScrollTop = curTop;
+      _guideLastBodyScrollTop = body.scrollTop;
     }, { passive: true });
   }
 
@@ -10506,8 +10584,15 @@ const SEC_SCRIPTS = {
     btnResetName: '↺ ค่าเริ่มต้น',
     muteSettingLbl: '🔇 ปิดเสียงพูดเลขา AI (ยังแสดงตัวละครและข้อความ)',
     btnSpeechSettings: '⚙️ ตั้งค่าเสียงพูด (TTS)',
+    btnRenameShort: '✏️ ตั้งชื่อเลขา',
     renameInlineLbl: '✏️ ตั้งชื่อเลขา AI ของคุณ:',
     renameSaved: (n) => `บันทึกชื่อใหม่เป็น "${n}" เรียบร้อยแล้วค่ะ! ยินดีรับใช้เสมอค่ะ`,
+    guideSearchWelcome: 'ขอต้อนรับเข้าสู่ระบบค้นหาในโปรแกรมค่ะ อยากให้ช่วยค้นหาอะไรดีคะ กดช่องค้นหาแล้วพิมพ์หรือสั่งด้วยเสียงได้เลยค่ะ',
+    trashMoved: (c, sz) => `ย้ายรูปลงถังขยะเรียบร้อยแล้วค่ะ จำนวน ${c} รูป ประหยัดพื้นที่ได้ ${sz} ค่ะ`,
+    deletedPerm: (c, sz) => `ลบไฟล์ถาวรเรียบร้อยแล้วค่ะ จำนวน ${c} รูป คืนพื้นที่จัดเก็บได้ ${sz} ค่ะ`,
+    trashEmptied: (c, sz) => `ลบไฟล์ถาวรออกจากถังขยะเรียบร้อยแล้วค่ะ จำนวน ${c} รูป${sz ? ' คืนพื้นที่ได้ ' + sz : ''} ค่ะ`,
+    restored: (c) => `กู้คืนรูปภาพกลับไปยังอัลบั้มเดิมเรียบร้อยแล้วค่ะ จำนวน ${c} รูป ค่ะ`,
+    securityAlert: (detail) => `คำเตือนด้านความปลอดภัยค่ะ! ตรวจพบไฟล์อัปเดตที่ไม่ปลอดภัยหรือค่า SHA-256 ไม่ตรงกัน ระบบได้บล็อกการติดตั้งเพื่อความปลอดภัยแล้วค่ะ ${detail || ''}`,
     tapForSound: '🔊 แตะเพื่อเปิดเสียงต้อนรับ',
     missingVoiceMsg: '⚠️ เครื่องนี้ยังไม่มีแพ็กเกจเสียงภาษาไทย (กำลังใช้เสียงสำรอง) แตะเพื่อติดตั้งเสียงภาษาไทยได้ทันที',
     btnInstallVoice: '⚙️ ติดตั้ง/ตั้งค่าเสียงพูด',
@@ -10543,8 +10628,15 @@ const SEC_SCRIPTS = {
     btnResetName: '↺ Reset',
     muteSettingLbl: '🔇 Mute AI Secretary voice (keep animations & text)',
     btnSpeechSettings: '⚙️ Speech Settings (TTS)',
+    btnRenameShort: '✏️ Rename',
     renameInlineLbl: '✏️ Rename your AI Secretary:',
     renameSaved: (n) => `Nice to meet you! My new name is "${n}". Always ready to help!`,
+    guideSearchWelcome: 'Welcome to AI Search! What would you like to find? Tap the search box to type or use voice command anytime.',
+    trashMoved: (c, sz) => `Moved ${c} photo(s) to the 30-day Trash, freeing up ${sz} of storage!`,
+    deletedPerm: (c, sz) => `Permanently deleted ${c} file(s), freeing up ${sz} of storage!`,
+    trashEmptied: (c, sz) => `Emptied the Trash and permanently deleted ${c} file(s)${sz ? ', freeing up ' + sz : ''}!`,
+    restored: (c) => `Restored ${c} photo(s) back to the original album!`,
+    securityAlert: (detail) => `Security warning! Detected an unsafe update package or SHA-256 mismatch. Installation has been blocked for your safety. ${detail || ''}`,
     tapForSound: '🔊 Tap to enable greeting voice',
     missingVoiceMsg: '⚠️ English TTS voice pack is missing (using fallback voice). Tap to open Speech Settings.',
     btnInstallVoice: '⚙️ Install / Open Speech Settings',
@@ -10580,8 +10672,15 @@ const SEC_SCRIPTS = {
     btnResetName: '↺ 重置',
     muteSettingLbl: '🔇 关闭 AI 秘书语音（保留动画和文字气泡）',
     btnSpeechSettings: '⚙️ 语音设置 (TTS)',
+    btnRenameShort: '✏️ 改名',
     renameInlineLbl: '✏️ 为您的 AI 秘书取名：',
     renameSaved: (n) => `已将我的名字更改为「${n}」！随时为您效劳！`,
+    guideSearchWelcome: '欢迎使用程序内 AI 搜索！请问您想查找什么内容？点击搜索框即可输入文字或语音提问哦。',
+    trashMoved: (c, sz) => `已将 ${c} 张照片移入回收站，释放空间 ${sz}！`,
+    deletedPerm: (c, sz) => `已永久删除 ${c} 个文件，释放空间 ${sz}！`,
+    trashEmptied: (c, sz) => `已清空回收站并永久删除 ${c} 个文件${sz ? '，释放空间 ' + sz : ''}！`,
+    restored: (c) => `已成功将 ${c} 张照片恢复至原相册！`,
+    securityAlert: (detail) => `安全警告！检测到不安全的更新文件或 SHA-256 校验不匹配，已拦截安装以保护您的设备。${detail || ''}`,
     tapForSound: '🔊 点击播放欢迎语音',
     missingVoiceMsg: '⚠️ 未检测到中文语音包（已启用备用语音），点击打开语音设置安装。',
     btnInstallVoice: '⚙️ 打开语音设置',
@@ -10617,8 +10716,15 @@ const SEC_SCRIPTS = {
     btnResetName: '↺ 初期値',
     muteSettingLbl: '🔇 AI秘書の音声をミュート（キャラと字幕は表示）',
     btnSpeechSettings: '⚙️ 音声設定 (TTS)',
+    btnRenameShort: '✏️ 名前変更',
     renameInlineLbl: '✏️ AI秘書の名前を変更：',
     renameSaved: (n) => `名前を「${n}」に変更しました！いつでもお手伝いしますね！`,
+    guideSearchWelcome: 'AI検索へようこそ！何をお探しですか？検索欄をタップして入力するか、音声で話しかけてくださいね。',
+    trashMoved: (c, sz) => `${c} 枚の写真をゴミ箱へ移動しました。${sz} の容量を節約できます！`,
+    deletedPerm: (c, sz) => `${c} 件のファイルを完全に削除しました。${sz} の空き容量を確保しました！`,
+    trashEmptied: (c, sz) => `ゴミ箱を空にして ${c} 件のファイルを完全削除しました${sz ? '（' + sz + ' 解放）' : ''}！`,
+    restored: (c) => `${c} 枚の写真を元のアルバムへ復元しました！`,
+    securityAlert: (detail) => `セキュリティ警告です！安全でない更新ファイルまたは SHA-256 不一致を検出したため、インストールをブロックしました。${detail || ''}`,
     tapForSound: '🔊 タップして挨拶音声を再生',
     missingVoiceMsg: '⚠️ 日本語の音声データが見つかりません（代替音声を使用中）。設定から追加できます。',
     btnInstallVoice: '⚙️ 音声設定を開く',
@@ -10654,8 +10760,15 @@ const SEC_SCRIPTS = {
     btnResetName: '↺ 초기화',
     muteSettingLbl: '🔇 AI 비서 음성 음소거 (애니메이션 및 말풍선 유지)',
     btnSpeechSettings: '⚙️ 음성 설정 (TTS)',
+    btnRenameShort: '✏️ 이름 변경',
     renameInlineLbl: '✏️ AI 비서 이름 지정:',
     renameSaved: (n) => `이제 제 이름은 "${n}"이에요! 언제든 불러주세요!`,
+    guideSearchWelcome: 'AI 검색에 오신 것을 환영합니다! 무엇을 찾아드릴까요? 검색창을 눌러 입력하거나 음성으로 말씀해 주세요.',
+    trashMoved: (c, sz) => `사진 ${c}장을 휴지통으로 이동했습니다! ${sz}의 저장 공간을 절약했어요.`,
+    deletedPerm: (c, sz) => `파일 ${c}개를 영구 삭제했습니다! ${sz}의 공간을 확보했어요.`,
+    trashEmptied: (c, sz) => `휴지통을 비워 ${c}개의 파일을 영구 삭제했습니다${sz ? ' (' + sz + ' 확보)' : ''}!`,
+    restored: (c) => `사진 ${c}장을 원래 앨범으로 안전하게 복원했습니다!`,
+    securityAlert: (detail) => `보안 경고! 안전하지 않은 업데이트 파일 또는 SHA-256 불일치가 감지되어 설치를 차단했습니다. ${detail || ''}`,
     tapForSound: '🔊 탭하여 인사 음성 듣기',
     missingVoiceMsg: '⚠️ 한국어 음성 팩이 설치되어 있지 않습니다 (대체 음성 사용 중). 설정에서 설치하세요.',
     btnInstallVoice: '⚙️ 음성 설정 열기',
@@ -10691,8 +10804,15 @@ const SEC_SCRIPTS = {
     btnResetName: '↺ Restablecer',
     muteSettingLbl: '🔇 Silenciar voz (mantener personaje y texto)',
     btnSpeechSettings: '⚙️ Ajustes de voz (TTS)',
+    btnRenameShort: '✏️ Renombrar',
     renameInlineLbl: '✏️ Cambia el nombre de tu Secretaria IA:',
     renameSaved: (n) => `¡Encantada! Mi nuevo nombre es "${n}". ¡Siempre lista para ayudarte!`,
+    guideSearchWelcome: '¡Bienvenido a la búsqueda con IA! ¿Qué deseas buscar? Toca el cuadro para escribir o usa comandos de voz.',
+    trashMoved: (c, sz) => `Se movieron ${c} foto(s) a la papelera, ahorrando ${sz} de espacio.`,
+    deletedPerm: (c, sz) => `Se eliminaron permanentemente ${c} archivo(s), liberando ${sz}.`,
+    trashEmptied: (c, sz) => `Papelera vaciada: ${c} archivo(s) eliminados permanentemente${sz ? ', liberando ' + sz : ''}.`,
+    restored: (c) => `Se restauraron ${c} foto(s) a su álbum original.`,
+    securityAlert: (detail) => `¡Alerta de seguridad! Paquete de actualización no seguro o SHA-256 no coincide. Instalación bloqueada. ${detail || ''}`,
     tapForSound: '🔊 Toca para activar el saludo de voz',
     missingVoiceMsg: '⚠️ Falta el paquete de voz en español (usando voz alternativa). Toca para abrir ajustes.',
     btnInstallVoice: '⚙️ Ajustes de voz',
@@ -10728,8 +10848,15 @@ const SEC_SCRIPTS = {
     btnResetName: '↺ Réinitialiser',
     muteSettingLbl: '🔇 Couper la voix (garder l\'avatar et les bulles)',
     btnSpeechSettings: '⚙️ Paramètres vocaux (TTS)',
+    btnRenameShort: '✏️ Renommer',
     renameInlineLbl: '✏️ Renommer votre Secrétaire IA :',
     renameSaved: (n) => `Enchantée ! Je m'appelle désormais « ${n} ». Toujours prête à vous aider !`,
+    guideSearchWelcome: 'Bienvenue dans la recherche IA ! Que souhaitez-vous trouver ? Touchez la barre pour écrire ou parler.',
+    trashMoved: (c, sz) => `${c} photo(s) déplacée(s) dans la corbeille, libérant ${sz} d'espace.`,
+    deletedPerm: (c, sz) => `${c} fichier(s) supprimé(s) définitivement, libérant ${sz}.`,
+    trashEmptied: (c, sz) => `Corbeille vidée : ${c} fichier(s) supprimé(s) définitivement${sz ? ', ' + sz + ' libérés' : ''}.`,
+    restored: (c) => `${c} photo(s) restaurée(s) dans leur album d'origine.`,
+    securityAlert: (detail) => `Alerte de sécurité ! Fichier de mise à jour non fiable ou SHA-256 invalide. Installation bloquée. ${detail || ''}`,
     tapForSound: '🔊 Touchez pour activer la voix',
     missingVoiceMsg: '⚠️ Pack vocal français absent (voix de secours utilisée). Touchez pour ouvrir les paramètres.',
     btnInstallVoice: '⚙️ Paramètres vocaux',
@@ -10765,8 +10892,15 @@ const SEC_SCRIPTS = {
     btnResetName: '↺ Zurücksetzen',
     muteSettingLbl: '🔇 Stimme stummschalten (Avatar & Text bleiben aktiv)',
     btnSpeechSettings: '⚙️ Spracheinstellungen (TTS)',
+    btnRenameShort: '✏️ Umbenennen',
     renameInlineLbl: '✏️ Name deiner KI-Assistentin:',
     renameSaved: (n) => `Freut mich! Mein neuer Name ist „${n}“. Immer gern für dich da!`,
+    guideSearchWelcome: 'Willkommen bei der KI-Suche! Wonach möchtest du suchen? Tippe in das Suchfeld oder nutze die Spracheingabe.',
+    trashMoved: (c, sz) => `${c} Foto(s) in den Papierkorb verschoben, ${sz} Speicherplatz gespart!`,
+    deletedPerm: (c, sz) => `${c} Datei(en) dauerhaft gelöscht, ${sz} Speicherplatz freigegeben!`,
+    trashEmptied: (c, sz) => `Papierkorb geleert: ${c} Datei(en) dauerhaft gelöscht${sz ? ' (' + sz + ' frei)' : ''}!`,
+    restored: (c) => `${c} Foto(s) erfolgreich im ursprünglichen Album wiederhergestellt!`,
+    securityAlert: (detail) => `Sicherheitswarnung! Unsicheres Update-Paket oder SHA-256-Abweichung erkannt. Installation blockiert. ${detail || ''}`,
     tapForSound: '🔊 Tippen, um Begrüßung zu hören',
     missingVoiceMsg: '⚠️ Deutsches Sprachpaket fehlt (Ersatzstimme aktiv). Tippe für Spracheinstellungen.',
     btnInstallVoice: '⚙️ Spracheinstellungen',
@@ -10989,6 +11123,8 @@ window.AiSecretary = {
     if (chkMute) chkMute.checked = this.muted;
     const nmEl = document.getElementById('aiSecName');
     if (nmEl) nmEl.textContent = typeof p.nameTpl === 'function' ? p.nameTpl(nm) : `👩‍💼 ${nm}`;
+    const btnRen = document.getElementById('btnSecRename');
+    if (btnRen && p.btnRenameShort) btnRen.textContent = p.btnRenameShort;
     const setTitle = document.getElementById('lblSecSettingsTitle');
     if (setTitle && p.settingsTitle) setTitle.textContent = p.settingsTitle;
     const inpSet = document.getElementById('secCustomNameInput');
@@ -11357,6 +11493,49 @@ window.AiSecretary = {
     this.speakNow(getSecPack(currentLang).stop, 'speaking');
   },
 
+  announceTrashMoved(count, sizeStr) {
+    if (!this.enabled) return;
+    this.ensureVisible();
+    const p = getSecPack(currentLang);
+    const msg = typeof p.trashMoved === 'function' ? p.trashMoved(count, sizeStr || '0 B') : '';
+    if (msg) this.speakNow(msg, 'celebrate');
+  },
+
+  announceDeletedPerm(count, sizeStr) {
+    if (!this.enabled) return;
+    this.ensureVisible();
+    const p = getSecPack(currentLang);
+    const msg = typeof p.deletedPerm === 'function' ? p.deletedPerm(count, sizeStr || '0 B') : '';
+    if (msg) this.speakNow(msg, 'celebrate');
+  },
+
+  announceTrashEmptied(count, sizeStr) {
+    if (!this.enabled) return;
+    this.ensureVisible();
+    const p = getSecPack(currentLang);
+    const msg = typeof p.trashEmptied === 'function' ? p.trashEmptied(count, sizeStr || '') : '';
+    if (msg) this.speakNow(msg, 'celebrate');
+  },
+
+  announceRestored(count) {
+    if (!this.enabled) return;
+    this.ensureVisible();
+    const p = getSecPack(currentLang);
+    const msg = typeof p.restored === 'function' ? p.restored(count) : '';
+    if (msg) this.speakNow(msg, 'celebrate');
+  },
+
+  announceSecurityAlert(detail) {
+    this.ensureVisible();
+    const p = getSecPack(currentLang);
+    const msg = typeof p.securityAlert === 'function' ? p.securityAlert(detail || '') : String(detail || 'Security Alert');
+    if (this.enabled) {
+      this.speakNow(msg, 'speaking', { keepOpen: true });
+    } else {
+      this.showBubble(msg, '', 0);
+    }
+  },
+
   onStatusPoll(s, prevRunState) {
     if (!this.enabled || !s) return;
     const p = getSecPack(currentLang);
@@ -11435,7 +11614,7 @@ function askGuideTopic(topicQuery) {
   const inp = document.getElementById('guideSearchInput');
   if (inp) inp.value = topicQuery;
   openUserGuide();
-  openFloatingGuideSearch();
+  openFloatingGuideSearch({ preserveQuery: true });
   runGuideAiSearch({ fromVoice: true });
 }
 
@@ -11487,7 +11666,7 @@ window.__onAndroidVoiceResult = function(transcript) {
   if (inp) inp.value = q;
   const modal = document.getElementById('guideModal');
   if (modal && !modal.classList.contains('open')) openUserGuide();
-  openFloatingGuideSearch();
+  openFloatingGuideSearch({ preserveQuery: true });
   runGuideAiSearch({ fromVoice: true });
 };
 
@@ -11779,9 +11958,14 @@ def make_handler(state: MobileAppState):
         def log_message(self, format: str, *args: Any) -> None:
             pass
 
+        def _send_security_headers(self) -> None:
+            for hdr_name, hdr_val in SECURITY_HTTP_HEADERS.items():
+                self.send_header(hdr_name, hdr_val)
+
         def _send_json(self, obj: Any, status: int = 200) -> None:
             body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
             self.send_response(status)
+            self._send_security_headers()
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
@@ -11790,6 +11974,7 @@ def make_handler(state: MobileAppState):
 
         def _send_bytes(self, data: bytes, content_type: str, status: int = 200, cache_control: str = "no-store") -> None:
             self.send_response(status)
+            self._send_security_headers()
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", cache_control)
@@ -11995,6 +12180,7 @@ def make_handler(state: MobileAppState):
                 ctype = mimetypes.guess_type(str(p))[0] or "application/octet-stream"
                 file_len = p.stat().st_size
                 self.send_response(200)
+                self._send_security_headers()
                 self.send_header("Content-Type", ctype)
                 self.send_header("Content-Disposition", f'attachment; filename="{p.name}"')
                 self.send_header("Content-Length", str(file_len))
@@ -12154,7 +12340,7 @@ def make_handler(state: MobileAppState):
                 try:
                     res = state.install_rclone()
                 except Exception as exc:
-                    detail = f"{type(exc).__name__}: {exc}"
+                    detail = redact_secrets(f"{type(exc).__name__}: {exc}")
                     res = {
                         "ok": False,
                         "installed": False,
@@ -12338,11 +12524,13 @@ def make_handler(state: MobileAppState):
                 return
             if path == "/api/trash/empty":
                 res = state.trash_manager.empty_trash()
-                msg = f"ล้างถังขยะแล้ว {res.succeeded_count} ไฟล์ ({format_bytes(res.bytes_affected)})"
+                bytes_fmt = format_bytes(res.bytes_affected)
+                msg = f"ล้างถังขยะแล้ว {res.succeeded_count} ไฟล์ ({bytes_fmt})"
                 state.broadcast_sync("trash_update", "all", msg)
                 self._send_json({
                     "ok": True,
                     "succeeded": res.succeeded_count,
+                    "bytes_fmt": bytes_fmt,
                     "message": msg,
                 })
                 return

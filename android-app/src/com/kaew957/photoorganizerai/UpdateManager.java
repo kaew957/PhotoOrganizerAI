@@ -143,7 +143,7 @@ public class UpdateManager {
         }
         if (body.has("auth_token")) {
             String tok = body.optString("auth_token", "").trim();
-            if (!"__KEEP__".equals(tok)) ed.putString(KEY_TOKEN, tok);
+            if (!"__KEEP__".equals(tok)) ed.putString(KEY_TOKEN, SecurityHelper.protectSecret(tok));
         }
         if (body.has("auto_check")) ed.putBoolean(KEY_AUTO_CHECK, body.optBoolean("auto_check", true));
         if (body.has("auto_download")) ed.putBoolean(KEY_AUTO_DOWNLOAD, body.optBoolean("auto_download", false));
@@ -159,18 +159,27 @@ public class UpdateManager {
         String urlStr = (overrideUrl != null && !overrideUrl.trim().isEmpty())
             ? overrideUrl.trim()
             : prefs.getString(KEY_SOURCE_URL, DEFAULT_SOURCE_URL);
-        String token = prefs.getString(KEY_TOKEN, "").trim();
+        String token = SecurityHelper.unprotectSecret(prefs.getString(KEY_TOKEN, "")).trim();
 
         try {
-            HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
-            conn.setRequestMethod("GET");
-            conn.setRequestProperty("User-Agent", "PhotoOrganizerAI-Android/" + getCurrentVersionName());
-            conn.setRequestProperty("Accept", "application/vnd.github+json, application/json");
-            if (!token.isEmpty()) {
-                conn.setRequestProperty("Authorization", "Bearer " + token);
+            HttpURLConnection conn;
+            if (urlStr.startsWith("https://")) {
+                conn = SecurityHelper.openTrustedHttpsFollowingRedirects(
+                    urlStr,
+                    "PhotoOrganizerAI-Android/" + getCurrentVersionName(),
+                    "application/vnd.github+json, application/json",
+                    token,
+                    10000,
+                    12000
+                );
+            } else {
+                conn = (HttpURLConnection) new URL(urlStr).openConnection();
+                conn.setRequestMethod("GET");
+                conn.setRequestProperty("User-Agent", "PhotoOrganizerAI-Android/" + getCurrentVersionName());
+                conn.setRequestProperty("Accept", "application/vnd.github+json, application/json");
+                conn.setConnectTimeout(10000);
+                conn.setReadTimeout(12000);
             }
-            conn.setConnectTimeout(10000);
-            conn.setReadTimeout(12000);
 
             int code = conn.getResponseCode();
             if (code < 200 || code >= 300) {
@@ -298,7 +307,7 @@ public class UpdateManager {
             return resp;
 
         } catch (Exception exc) {
-            lastMessage = "เช็กอัปเดตไม่สำเร็จ: " + exc.getMessage();
+            lastMessage = "เช็กอัปเดตไม่สำเร็จ: " + SecurityHelper.redactSecrets(exc.getMessage());
             resp.put("ok", false);
             resp.put("message", lastMessage);
             return resp;
@@ -336,22 +345,19 @@ public class UpdateManager {
         downloadPct = 0;
         lastMessage = "กำลังดาวน์โหลดไฟล์อัปเดต APK...";
 
-        String token = prefs.getString(KEY_TOKEN, "").trim();
+        String token = SecurityHelper.unprotectSecret(prefs.getString(KEY_TOKEN, "")).trim();
         File outFile = ApkFileProvider.getUpdateApkFile(context);
         File tmpFile = new File(outFile.getParentFile(), "update.tmp.apk");
 
         try {
-            HttpURLConnection conn = (HttpURLConnection) new URL(dlUrl).openConnection();
-            conn.setInstanceFollowRedirects(true);
-            conn.setRequestProperty("User-Agent", "PhotoOrganizerAI-Android/" + getCurrentVersionName());
-            if (dlUrl.contains("api.github.com")) {
-                conn.setRequestProperty("Accept", "application/octet-stream");
-            }
-            if (!token.isEmpty()) {
-                conn.setRequestProperty("Authorization", "Bearer " + token);
-            }
-            conn.setConnectTimeout(15000);
-            conn.setReadTimeout(30000);
+            HttpURLConnection conn = SecurityHelper.openTrustedHttpsFollowingRedirects(
+                dlUrl,
+                "PhotoOrganizerAI-Android/" + getCurrentVersionName(),
+                dlUrl.contains("api.github.com") ? "application/octet-stream" : "*/*",
+                token,
+                15000,
+                30000
+            );
 
             int code = conn.getResponseCode();
             if (code < 200 || code >= 300) {
@@ -391,8 +397,9 @@ public class UpdateManager {
             if (headerRead < 4 || header4[0] != 0x50 || header4[1] != 0x4B || header4[2] != 0x03 || header4[3] != 0x04) {
                 tmpFile.delete();
                 downloadState = "error";
-                lastMessage = "ไฟล์ที่ดาวน์โหลดไม่ใช่ไฟล์ APK ที่ถูกต้อง";
+                lastMessage = "ไฟล์ที่ดาวน์โหลดไม่ใช่ไฟล์ APK ที่ถูกต้อง (บล็อกเพื่อความปลอดภัย)";
                 resp.put("ok", false);
+                resp.put("security_alert", true);
                 resp.put("message", lastMessage);
                 return resp;
             }
@@ -401,8 +408,9 @@ public class UpdateManager {
             if (!wantSha.isEmpty() && !wantSha.equals(actualSha)) {
                 tmpFile.delete();
                 downloadState = "error";
-                lastMessage = "ตรวจสอบ SHA-256 ไม่ผ่าน (ไฟล์อาจเสียหาย)";
+                lastMessage = "ตรวจสอบ SHA-256 ไม่ผ่าน (ไฟล์อาจเสียหายหรือถูกดัดแปลง)";
                 resp.put("ok", false);
+                resp.put("security_alert", true);
                 resp.put("message", lastMessage);
                 return resp;
             }
@@ -448,10 +456,18 @@ public class UpdateManager {
             resp.put("message", lastMessage);
             return resp;
 
+        } catch (SecurityException sexc) {
+            if (tmpFile.exists()) tmpFile.delete();
+            downloadState = "error";
+            lastMessage = "บล็อกการอัปเดตที่ไม่ปลอดภัย: " + SecurityHelper.redactSecrets(sexc.getMessage());
+            resp.put("ok", false);
+            resp.put("security_alert", true);
+            resp.put("message", lastMessage);
+            return resp;
         } catch (Exception exc) {
             if (tmpFile.exists()) tmpFile.delete();
             downloadState = "error";
-            lastMessage = "อัปเดตไม่สำเร็จ: " + exc.getMessage();
+            lastMessage = "อัปเดตไม่สำเร็จ: " + SecurityHelper.redactSecrets(exc.getMessage());
             resp.put("ok", false);
             resp.put("message", lastMessage);
             return resp;

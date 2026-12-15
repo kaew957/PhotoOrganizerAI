@@ -24,6 +24,13 @@ from pathlib import Path
 from typing import Any, Optional
 
 import config
+from core.security import (
+    SecurityPolicyError,
+    protect_secret,
+    redact_secrets,
+    secure_urlopen,
+    unprotect_secret,
+)
 
 CLOUD_MANIFEST_NAME = ".cloud_origin.json"
 CLOUD_TRASH_PREFIX = "_PhotoOrganizerAI_Trash"
@@ -465,33 +472,23 @@ def _download_rclone_portable() -> tuple[bool, str, str]:
     dest_bin = dest_dir / exe_name
     tmp_bin = dest_dir / f".{exe_name}.tmp"
 
-    # 1. Download zip archive via Python urllib.request
+    # 1. Download zip archive via strict HTTPS + Domain Allowlist + Redirect Guard
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "PhotoOrganizerAI/1.8"})
-        try:
-            resp_ctx = urllib.request.urlopen(req, timeout=60)
-        except urllib.error.URLError as url_exc:
-            if isinstance(getattr(url_exc, "reason", None), ssl.SSLError):
-                try:
-                    import certifi  # type: ignore[import-not-found]
-                    ssl_ctx = ssl.create_default_context(cafile=certifi.where())
-                    resp_ctx = urllib.request.urlopen(req, timeout=60, context=ssl_ctx)
-                except Exception:
-                    raise url_exc
-            else:
-                raise
-        with resp_ctx as resp:
+        with secure_urlopen(req, timeout=60) as resp:
             raw_zip = resp.read()
         if not raw_zip:
             return False, "", f"ดาวน์โหลดไฟล์จาก {url} ได้ข้อมูลว่างเปล่า (0 bytes)"
+    except SecurityPolicyError as exc:
+        return False, "", f"บล็อกการดาวน์โหลด rclone เพื่อความปลอดภัย: {redact_secrets(exc)}"
     except urllib.error.HTTPError as exc:
-        return False, "", f"ดาวน์โหลด rclone ไม่สำเร็จ (HTTP {exc.code} {exc.reason}) จาก {url}"
+        return False, "", f"ดาวน์โหลด rclone ไม่สำเร็จ (HTTP {exc.code} {redact_secrets(exc.reason)}) จาก {url}"
     except urllib.error.URLError as exc:
-        return False, "", f"เชื่อมต่อเซิร์ฟเวอร์ดาวน์โหลด rclone ไม่สำเร็จ ({exc.reason}) จาก {url}"
+        return False, "", f"เชื่อมต่อเซิร์ฟเวอร์ดาวน์โหลด rclone ไม่สำเร็จ ({redact_secrets(exc.reason)}) จาก {url}"
     except (TimeoutError, socket.timeout) as exc:
-        return False, "", f"ดาวน์โหลด rclone หมดเวลาเชื่อมต่อ (timeout: {exc}) จาก {url}"
+        return False, "", f"ดาวน์โหลด rclone หมดเวลาเชื่อมต่อ (timeout: {redact_secrets(exc)}) จาก {url}"
     except Exception as exc:
-        return False, "", f"ดาวน์โหลด rclone ไม่สำเร็จ ({type(exc).__name__}: {exc}) จาก {url}"
+        return False, "", f"ดาวน์โหลด rclone ไม่สำเร็จ ({type(exc).__name__}: {redact_secrets(exc)}) จาก {url}"
 
     # 2. Extract only the rclone binary using Python's built-in zipfile module
     try:
@@ -784,7 +781,8 @@ class CloudStorageManager:
                 if not isinstance(doc, dict):
                     continue
                 cid = str(doc.get("client_id") or "").strip()
-                csec = str(doc.get("client_secret") or "").strip()
+                raw_enc = str(doc.get("client_secret_enc") or "").strip()
+                csec = unprotect_secret(raw_enc, key_dir=p.parent) if raw_enc else unprotect_secret(str(doc.get("client_secret") or "").strip(), key_dir=p.parent)
                 if cid or csec:
                     client_id = cid
                     client_secret = csec
@@ -878,11 +876,6 @@ class CloudStorageManager:
                 }
 
         now_ts = time.time()
-        payload = {
-            "client_id": cid,
-            "client_secret": csec,
-            "updated_at": now_ts,
-        }
         profile_paths = self._get_google_oauth_profile_paths()
         primary_path = profile_paths[0]
 
@@ -893,14 +886,26 @@ class CloudStorageManager:
                     continue
                 try:
                     p.parent.mkdir(parents=True, exist_ok=True)
+                    enc_secret = protect_secret(csec, key_dir=p.parent) if csec else ""
+                    payload = {
+                        "client_id": cid,
+                        "client_secret_enc": enc_secret,
+                        "encrypted": bool(enc_secret),
+                        "updated_at": now_ts,
+                    }
                     tmp_p = p.with_name(f".{p.name}.tmp")
                     tmp_p.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                    if os.name != "nt":
+                        try:
+                            os.chmod(tmp_p, 0o600)
+                        except OSError:
+                            pass
                     os.replace(tmp_p, p)
                 except OSError as exc:
                     if idx == 0:
                         return {
                             "ok": False,
-                            "message": f"บันทึกไฟล์ตั้งค่า Google OAuth ที่ {p} ไม่สำเร็จ: {exc}",
+                            "message": f"บันทึกไฟล์ตั้งค่า Google OAuth ที่ {p} ไม่สำเร็จ: {redact_secrets(exc)}",
                         }
 
         sync_res = self.sync_google_oauth_to_rclone_conf(cid, csec)

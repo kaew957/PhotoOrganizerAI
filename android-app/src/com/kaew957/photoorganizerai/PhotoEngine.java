@@ -2988,6 +2988,7 @@ public class PhotoEngine {
             resp.put("ok", true);
             resp.put("async", false);
             resp.put("succeeded", ok);
+            resp.put("bytes_fmt", formatBytes(bytes));
             resp.put("message", msg);
             return resp;
         } finally {

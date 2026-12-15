@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Optional
 
 import config
+from core.security import redact_secrets
 import web_app
 
 
@@ -132,12 +133,12 @@ def _pick_free_port(start: int = 8080, end: int = 8099) -> int:
     for port in range(start, end + 1):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
             try:
-                s.bind(("0.0.0.0", port))
+                s.bind(("127.0.0.1", port))
                 return port
             except OSError:
                 continue
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("0.0.0.0", 0))
+        s.bind(("127.0.0.1", 0))
         return int(s.getsockname()[1])
 
 
@@ -297,16 +298,17 @@ def _run_fallback_control_window(url: str, shutdown_event: threading.Event) -> b
 
 
 def _show_error_dialog(message: str) -> None:
+    safe_msg = redact_secrets(message)
     try:
         log_path = config.BASE_DIR / "launcher_error.log"
-        log_path.write_text(message, encoding="utf-8")
+        log_path.write_text(safe_msg, encoding="utf-8")
     except Exception:
         pass
     if os.name == "nt":
         try:
             ctypes.windll.user32.MessageBoxW(
                 0,
-                f"ไม่สามารถเปิด PhotoOrganizerAI ได้:\n\n{message[:900]}",
+                f"ไม่สามารถเปิด PhotoOrganizerAI ได้:\n\n{safe_msg[:900]}",
                 "PhotoOrganizerAI — Error",
                 0x10,
             )
@@ -331,7 +333,8 @@ def main() -> None:
             return
 
     port = _pick_free_port(8080, 8099)
-    server, state = web_app.create_server(host="0.0.0.0", port=port)
+    # Security Hardening: bind Web UI strictly to 127.0.0.1 (localhost-only)
+    server, state = web_app.create_server(host="127.0.0.1", port=port)
     state.port = port
 
     shutdown_event = threading.Event()

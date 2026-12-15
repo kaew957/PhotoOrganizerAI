@@ -1011,6 +1011,7 @@ public class ScanService extends Service {
         String reason = (code == 200) ? "OK" : (code == 400 ? "Bad Request" : (code == 401 ? "Unauthorized" : (code == 403 ? "Forbidden" : (code == 404 ? "Not Found" : (code == 405 ? "Method Not Allowed" : (code == 429 ? "Too Many Requests" : "Error"))))));
         String headers =
             "HTTP/1.1 " + code + " " + reason + "\r\n" +
+            SecurityHelper.SECURITY_HTTP_HEADERS +
             "Content-Type: " + contentType + "\r\n" +
             "Content-Length: " + data.length + "\r\n" +
             "Cache-Control: " + cacheControl + "\r\n" +

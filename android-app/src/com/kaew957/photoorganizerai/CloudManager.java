@@ -655,9 +655,13 @@ public class CloudManager {
             if (!f.isFile()) return new String[]{"", ""};
             try {
                 JSONObject doc = new JSONObject(readFileUtf8(f));
+                String encSec = doc.optString("client_secret_enc", "").trim();
+                String plainSec = !encSec.isEmpty()
+                    ? SecurityHelper.unprotectSecret(encSec)
+                    : SecurityHelper.unprotectSecret(doc.optString("client_secret", "").trim());
                 return new String[]{
                     doc.optString("client_id", "").trim(),
-                    doc.optString("client_secret", "").trim()
+                    plainSec
                 };
             } catch (Exception ignored) {
                 return new String[]{"", ""};
@@ -831,8 +835,10 @@ public class CloudManager {
         synchronized (configLock) {
             File f = getGoogleOauthProfileFile();
             JSONObject doc = new JSONObject();
+            String encSec = csec.isEmpty() ? "" : SecurityHelper.protectSecret(csec);
             doc.put("client_id", cid);
-            doc.put("client_secret", csec);
+            doc.put("client_secret_enc", encSec);
+            doc.put("encrypted", !encSec.isEmpty());
             doc.put("updated_at", System.currentTimeMillis() / 1000.0);
             File tmp = new File(f.getParentFile(), f.getName() + ".tmp");
             writeFileUtf8(tmp, doc.toString(2) + "\n");
