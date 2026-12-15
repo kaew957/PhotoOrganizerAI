@@ -128,6 +128,292 @@ def _detect_host_platform() -> str:
     return "linux"
 
 
+def _normalize_platform_name(raw: str) -> str:
+    val = str(raw or "").strip().lower()
+    if not val:
+        return ""
+    if val in ("windows", "win", "win32", "win64", "nt"):
+        return "windows"
+    if val in ("android", "apk"):
+        return "android"
+    if val in ("macos", "mac", "darwin", "osx", "os x"):
+        return "macos"
+    if val in ("ios", "iphone", "ipad", "ipados", "ipod"):
+        return "ios"
+    if val in ("linux", "unix"):
+        return "linux"
+    return ""
+
+
+def _detect_client_platform_from_ua(
+    user_agent: str = "",
+    explicit_platform: str = "",
+    fallback_host: str = "",
+) -> str:
+    """Detect client OS from explicit hint or HTTP User-Agent (works across Tailscale/LAN)."""
+    norm_explicit = _normalize_platform_name(explicit_platform)
+    if norm_explicit:
+        return norm_explicit
+    ua = str(user_agent or "").lower()
+    if ua:
+        if "android" in ua:
+            return "android"
+        if any(tok in ua for tok in ("iphone", "ipad", "ipod", "cpu os", "cpu iphone os")):
+            return "ios"
+        if any(tok in ua for tok in ("windows", "win64", "win32", "wow64")):
+            return "windows"
+        if any(tok in ua for tok in ("macintosh", "mac os x", "macos")):
+            return "macos"
+        if "linux" in ua or "x11" in ua:
+            return "linux"
+    norm_fallback = _normalize_platform_name(fallback_host)
+    return norm_fallback or _detect_host_platform()
+
+
+def _sanitize_http_url(url: Any, fallback: str = "") -> str:
+    val = str(url or "").strip()
+    if val.startswith(("http://", "https://")):
+        return val
+    return fallback
+
+
+def _is_apk_url(url: str) -> bool:
+    clean = str(url or "").split("?", 1)[0].strip().lower()
+    return clean.endswith(".apk")
+
+
+def _is_windows_binary_url(url: str) -> bool:
+    clean = str(url or "").split("?", 1)[0].strip().lower()
+    return clean.endswith((".exe", ".msi")) or (clean.endswith(".zip") and "win" in clean)
+
+
+def _build_platforms_from_manifest(data: dict[str, Any], release_url: str) -> dict[str, dict[str, Any]]:
+    """Build normalized per-OS update entries from update.json (supports both new `platforms` & legacy fields)."""
+    raw_plats = data.get("platforms") if isinstance(data.get("platforms"), dict) else {}
+    raw_win = raw_plats.get("windows") if isinstance(raw_plats.get("windows"), dict) else {}
+    raw_and = raw_plats.get("android") if isinstance(raw_plats.get("android"), dict) else {}
+    raw_mac = raw_plats.get("macos") if isinstance(raw_plats.get("macos"), dict) else {}
+    raw_ios = raw_plats.get("ios") if isinstance(raw_plats.get("ios"), dict) else {}
+
+    vname = str(data.get("versionName") or "").lstrip("vV").strip()
+    tag_release_url = _sanitize_http_url(
+        data.get("releaseUrl") or data.get("release_url"),
+        f"https://github.com/kaew957/PhotoOrganizerAI/releases/tag/v{vname}" if vname else release_url,
+    )
+
+    # Android entry
+    and_dl = _sanitize_http_url(
+        raw_and.get("downloadUrl")
+        or raw_and.get("download_url")
+        or data.get("apkDownloadUrl")
+        or (data.get("downloadUrl") if _is_apk_url(str(data.get("downloadUrl") or "")) else ""),
+        "",
+    )
+    if _is_windows_binary_url(and_dl):
+        and_dl = ""
+    and_entry: dict[str, Any] = {
+        "fileName": str(raw_and.get("fileName") or data.get("apkFileName") or (f"PhotoOrganizerAI-v{vname}.apk" if vname else "PhotoOrganizerAI.apk")),
+        "downloadUrl": and_dl or tag_release_url,
+        "sha256": str(raw_and.get("sha256") or data.get("sha256") or ""),
+        "sizeBytes": int(raw_and.get("sizeBytes") or data.get("sizeBytes") or 0),
+        "releaseUrl": _sanitize_http_url(raw_and.get("releaseUrl"), tag_release_url),
+        "requires_reinstall": bool(raw_and.get("requires_reinstall", data.get("requires_reinstall", False))),
+        "min_compatible_version_code": int(raw_and.get("min_compatible_version_code", data.get("min_compatible_version_code", 0)) or 0),
+    }
+
+    # Windows entry (NEVER allow an .apk URL here)
+    win_dl_cand = _sanitize_http_url(
+        raw_win.get("downloadUrl")
+        or raw_win.get("download_url")
+        or data.get("windowsDownloadUrl")
+        or data.get("windows_download_url")
+        or (data.get("downloadUrl") if _is_windows_binary_url(str(data.get("downloadUrl") or "")) else ""),
+        "",
+    )
+    if _is_apk_url(win_dl_cand):
+        win_dl_cand = ""
+    win_entry: dict[str, Any] = {
+        "fileName": str(raw_win.get("fileName") or data.get("windowsFileName") or ""),
+        "exeFileName": str(raw_win.get("exeFileName") or "PhotoOrganizerAI.exe"),
+        "downloadUrl": win_dl_cand or tag_release_url,
+        "sha256": str(raw_win.get("sha256") or data.get("windowsSha256") or ""),
+        "sizeBytes": int(raw_win.get("sizeBytes") or data.get("windowsSizeBytes") or 0),
+        "arch": str(raw_win.get("arch") or "64bit"),
+        "releaseUrl": _sanitize_http_url(raw_win.get("releaseUrl"), tag_release_url),
+        "sourceZipUrl": _sanitize_http_url(raw_win.get("sourceZipUrl"), config.UPDATE_GITHUB_SOURCE_ZIP_URL),
+    }
+
+    # macOS entry (NEVER allow .apk or .exe)
+    mac_dl_cand = _sanitize_http_url(
+        raw_mac.get("downloadUrl") or raw_mac.get("download_url") or data.get("macosDownloadUrl"),
+        config.UPDATE_GITHUB_SOURCE_ZIP_URL,
+    )
+    if _is_apk_url(mac_dl_cand) or _is_windows_binary_url(mac_dl_cand):
+        mac_dl_cand = config.UPDATE_GITHUB_SOURCE_ZIP_URL
+    mac_entry: dict[str, Any] = {
+        "fileName": str(raw_mac.get("fileName") or ""),
+        "downloadUrl": mac_dl_cand,
+        "releaseUrl": _sanitize_http_url(raw_mac.get("releaseUrl"), tag_release_url),
+        "installMode": str(raw_mac.get("installMode") or "source_zip"),
+    }
+
+    # iOS entry (NEVER allow .apk or .exe)
+    ios_dl_cand = _sanitize_http_url(
+        raw_ios.get("downloadUrl") or raw_ios.get("download_url") or data.get("iosDownloadUrl"),
+        tag_release_url,
+    )
+    if _is_apk_url(ios_dl_cand) or _is_windows_binary_url(ios_dl_cand):
+        ios_dl_cand = tag_release_url
+    ios_entry: dict[str, Any] = {
+        "fileName": str(raw_ios.get("fileName") or ""),
+        "downloadUrl": ios_dl_cand,
+        "releaseUrl": _sanitize_http_url(raw_ios.get("releaseUrl"), tag_release_url),
+        "installMode": str(raw_ios.get("installMode") or "xcode_or_pwa"),
+    }
+
+    return {
+        "windows": win_entry,
+        "android": and_entry,
+        "macos": mac_entry,
+        "ios": ios_entry,
+    }
+
+
+def _build_platforms_from_github_release(data: dict[str, Any], release_url: str) -> dict[str, dict[str, Any]]:
+    """Build per-OS update entries from GitHub Releases API assets."""
+    assets = data.get("assets") or []
+    win_dl, win_name, win_size = "", "", 0
+    and_dl, and_name, and_size = "", "", 0
+    mac_dl, mac_name, mac_size = "", "", 0
+    ios_dl, ios_name, ios_size = "", "", 0
+
+    if isinstance(assets, list):
+        for a in assets:
+            if not isinstance(a, dict):
+                continue
+            raw_name = str(a.get("name") or "")
+            aname = raw_name.lower()
+            aurl = _sanitize_http_url(a.get("browser_download_url"), "")
+            asize = int(a.get("size") or 0)
+            if not aurl:
+                continue
+            if aname.endswith(".apk") and not and_dl:
+                and_dl, and_name, and_size = aurl, raw_name, asize
+            elif (aname.endswith(".exe") or aname.endswith(".msi") or (aname.endswith(".zip") and "win" in aname)):
+                # Prefer win64 zip/exe over win32 if multiple assets exist
+                if not win_dl or ("win64" in aname and "win64" not in win_name.lower()):
+                    win_dl, win_name, win_size = aurl, raw_name, asize
+            elif aname.endswith((".dmg", ".pkg")) or (aname.endswith(".zip") and ("mac" in aname or "darwin" in aname)):
+                if not mac_dl:
+                    mac_dl, mac_name, mac_size = aurl, raw_name, asize
+            elif aname.endswith(".ipa"):
+                if not ios_dl:
+                    ios_dl, ios_name, ios_size = aurl, raw_name, asize
+
+    return {
+        "windows": {
+            "fileName": win_name,
+            "exeFileName": "PhotoOrganizerAI.exe",
+            "downloadUrl": win_dl or release_url,
+            "sha256": "",
+            "sizeBytes": win_size,
+            "arch": "64bit",
+            "releaseUrl": release_url,
+            "sourceZipUrl": config.UPDATE_GITHUB_SOURCE_ZIP_URL,
+        },
+        "android": {
+            "fileName": and_name,
+            "downloadUrl": and_dl or release_url,
+            "sha256": "",
+            "sizeBytes": and_size,
+            "releaseUrl": release_url,
+        },
+        "macos": {
+            "fileName": mac_name,
+            "downloadUrl": mac_dl or config.UPDATE_GITHUB_SOURCE_ZIP_URL,
+            "releaseUrl": release_url,
+            "installMode": "dmg" if mac_dl else "source_zip",
+        },
+        "ios": {
+            "fileName": ios_name,
+            "downloadUrl": ios_dl or release_url,
+            "releaseUrl": release_url,
+            "installMode": "ipa" if ios_dl else "xcode_or_pwa",
+        },
+    }
+
+
+def _resolve_platform_update_info(latest: Optional[dict[str, Any]], target_platform: str) -> dict[str, Any]:
+    """Resolve the exact download URL & metadata for `target_platform`, strictly preventing OS mismatch."""
+    plat = _normalize_platform_name(target_platform) or _detect_host_platform()
+    if not latest:
+        return {
+            "platform": plat,
+            "download_url": config.UPDATE_REPO_URL,
+            "file_name": "",
+            "sha256": "",
+            "size_bytes": 0,
+            "release_url": config.UPDATE_REPO_URL,
+            "is_direct_package": False,
+            "is_apk": False,
+            "is_windows_package": False,
+        }
+
+    release_url = _sanitize_http_url(latest.get("release_url"), config.UPDATE_REPO_URL)
+    plats = latest.get("platforms") if isinstance(latest.get("platforms"), dict) else {}
+    entry = plats.get(plat) if isinstance(plats.get(plat), dict) else {}
+
+    dl_url = _sanitize_http_url(entry.get("downloadUrl") or entry.get("download_url"), "")
+    file_name = str(entry.get("fileName") or entry.get("file_name") or "")
+    sha256 = str(entry.get("sha256") or "")
+    size_bytes = int(entry.get("sizeBytes") or entry.get("size_bytes") or 0)
+
+    if plat == "android":
+        if not dl_url:
+            dl_url = _sanitize_http_url(latest.get("apk_download_url") or latest.get("download_url"), release_url)
+        if _is_windows_binary_url(dl_url):
+            dl_url = release_url
+        if not file_name:
+            file_name = str(latest.get("apk_filename") or "")
+    elif plat == "windows":
+        if not dl_url:
+            dl_url = _sanitize_http_url(latest.get("windows_download_url") or latest.get("download_url"), release_url)
+        if _is_apk_url(dl_url):
+            dl_url = release_url
+        if not file_name:
+            file_name = str(latest.get("windows_filename") or "")
+    elif plat == "macos":
+        if not dl_url:
+            dl_url = config.UPDATE_GITHUB_SOURCE_ZIP_URL
+        if _is_apk_url(dl_url) or _is_windows_binary_url(dl_url):
+            dl_url = config.UPDATE_GITHUB_SOURCE_ZIP_URL
+    elif plat == "ios":
+        if not dl_url:
+            dl_url = release_url
+        if _is_apk_url(dl_url) or _is_windows_binary_url(dl_url):
+            dl_url = release_url
+    else:
+        if not dl_url:
+            dl_url = config.UPDATE_GITHUB_SOURCE_ZIP_URL
+        if _is_apk_url(dl_url) or _is_windows_binary_url(dl_url):
+            dl_url = release_url
+
+    is_apk = _is_apk_url(dl_url)
+    is_win_pkg = _is_windows_binary_url(dl_url)
+    is_direct = bool(is_apk or is_win_pkg or dl_url.lower().endswith((".dmg", ".pkg", ".ipa", ".zip")))
+    return {
+        "platform": plat,
+        "download_url": dl_url or release_url,
+        "file_name": file_name,
+        "sha256": sha256,
+        "size_bytes": size_bytes,
+        "release_url": release_url,
+        "is_direct_package": is_direct,
+        "is_apk": is_apk,
+        "is_windows_package": is_win_pkg,
+    }
+
+
 def _resolve_source_project_dir() -> Optional[Path]:
     """Locate writable PhotoOrganizerAI source directory (works from source or adjacent dist\\ folder)."""
     candidates: list[Path] = []
@@ -875,14 +1161,20 @@ class MobileAppState:
             self._geo_cache = dict(res)
         return res
 
-    def get_update_status(self) -> dict[str, Any]:
+    def get_update_status(
+        self,
+        client_platform: str = "",
+        is_remote_client: bool = False,
+    ) -> dict[str, Any]:
         host_plat = _detect_host_platform()
+        eff_client = _normalize_platform_name(client_platform) or host_plat
         src_dir = _resolve_source_project_dir()
         win_build = _windows_build_instructions()
         with self.lock:
             latest = dict(self.update_latest) if self.update_latest else None
             last_src_upd = dict(self.last_source_update) if self.last_source_update else None
             needs_reinstall = False
+            resolved_update = _resolve_platform_update_info(latest, eff_client)
             if latest:
                 needs_reinstall = _needs_reinstall_for_update(
                     config.APP_VERSION_CODE,
@@ -891,19 +1183,27 @@ class MobileAppState:
                     int(latest.get("version_code", 0) or 0),
                 )
                 latest["needs_reinstall"] = needs_reinstall
+                latest["resolved_platform"] = resolved_update["platform"]
+                latest["resolved_download_url"] = resolved_update["download_url"]
+                latest["resolved_file_name"] = resolved_update["file_name"]
+                latest["resolved_sha256"] = resolved_update["sha256"]
+                latest["resolved_size_bytes"] = resolved_update["size_bytes"]
+                latest["download_url"] = resolved_update["download_url"]
             return {
                 "current_version_code": config.APP_VERSION_CODE,
                 "current_version_name": config.APP_VERSION_NAME,
                 "can_install_packages": False,
                 "is_desktop": self.is_desktop,
                 "host_platform": host_plat,
-                "is_windows": host_plat == "windows",
+                "client_platform": eff_client,
+                "is_remote_client": bool(is_remote_client),
+                "is_windows": eff_client == "windows",
                 "is_android_host": host_plat == "android",
                 "is_frozen": bool(getattr(sys, "frozen", False)),
                 "arch_bits": config.ARCH_BITS,
                 "edition_label": config.RUNTIME_EDITION_LABEL,
                 "project_dir": str(src_dir or config.BASE_DIR),
-                "can_update_source": src_dir is not None,
+                "can_update_source": (src_dir is not None) and (not is_remote_client) and (host_plat == "windows"),
                 "source_zip_url": config.UPDATE_GITHUB_SOURCE_ZIP_URL,
                 "recommended_build_cmd": win_build["recommended_build_cmd"],
                 "build_commands": win_build["build_commands"],
@@ -914,6 +1214,7 @@ class MobileAppState:
                 "auto_check": self.update_auto_check,
                 "auto_download": self.update_auto_download,
                 "latest": latest,
+                "resolved_update": resolved_update,
                 "has_update": bool(
                     latest
                     and _is_newer_version(
@@ -946,7 +1247,14 @@ class MobileAppState:
         out["message"] = self.update_last_message
         return out
 
-    def check_for_updates(self, source_url: str = "") -> dict[str, Any]:
+    def check_for_updates(
+        self,
+        source_url: str = "",
+        client_platform: str = "",
+        is_remote_client: bool = False,
+    ) -> dict[str, Any]:
+        host_plat = _detect_host_platform()
+        eff_client = _normalize_platform_name(client_platform) or host_plat
         with self.lock:
             custom_src = (source_url or "").strip()
             if custom_src:
@@ -968,26 +1276,18 @@ class MobileAppState:
                 if "tag_name" in data:
                     # GitHub Releases API payload
                     vname = str(data.get("tag_name") or data.get("name") or "").lstrip("vV").strip()
-                    rel_url = str(data.get("html_url") or config.UPDATE_REPO_URL)
-                    dl_url = rel_url
-                    apk_url = ""
-                    assets = data.get("assets") or []
-                    if isinstance(assets, list):
-                        for a in assets:
-                            if not isinstance(a, dict):
-                                continue
-                            aname = str(a.get("name", "")).lower()
-                            aurl = str(a.get("browser_download_url") or "")
-                            if aname.endswith(".apk") and aurl and not apk_url:
-                                apk_url = aurl
-                            if aname.endswith((".exe", ".zip")) and "win" in aname and aurl:
-                                dl_url = aurl
+                    rel_url = _sanitize_http_url(data.get("html_url"), config.UPDATE_REPO_URL)
+                    plats = _build_platforms_from_github_release(data, rel_url)
                     candidates.append({
                         "version_name": vname,
                         "version_code": 0,
                         "notes": str(data.get("body") or data.get("name") or "").strip()[:500],
-                        "download_url": dl_url,
-                        "apk_download_url": apk_url or rel_url,
+                        "download_url": plats["windows"]["downloadUrl"],
+                        "windows_download_url": plats["windows"]["downloadUrl"],
+                        "windows_filename": plats["windows"]["fileName"],
+                        "apk_download_url": plats["android"]["downloadUrl"],
+                        "apk_filename": plats["android"]["fileName"],
+                        "platforms": plats,
                         "release_url": rel_url,
                         "published_at": str(data.get("published_at") or ""),
                     })
@@ -995,14 +1295,11 @@ class MobileAppState:
                     # PhotoOrganizerAI update.json manifest payload
                     vname = str(data.get("versionName") or "").lstrip("vV").strip()
                     vcode = int(data.get("versionCode") or 0)
-                    dl_raw = str(data.get("downloadUrl") or config.UPDATE_REPO_URL)
-                    if not dl_raw.startswith(("http://", "https://")):
-                        dl_raw = config.UPDATE_REPO_URL
-                    apk_raw = str(data.get("apkDownloadUrl") or dl_raw)
-                    if not apk_raw.startswith(("http://", "https://")):
-                        apk_raw = config.UPDATE_REPO_URL
-                    # On desktop/Windows, never treat an Android .apk link as the desktop download_url
-                    desktop_dl = config.UPDATE_REPO_URL if (self.is_desktop and dl_raw.lower().endswith(".apk")) else dl_raw
+                    rel_url = _sanitize_http_url(
+                        data.get("releaseUrl") or data.get("release_url"),
+                        f"https://github.com/kaew957/PhotoOrganizerAI/releases/tag/v{vname}" if vname else config.UPDATE_REPO_URL,
+                    )
+                    plats = _build_platforms_from_manifest(data, rel_url)
                     req_reinstall = bool(data.get("requires_reinstall", data.get("requiresReinstall", False)))
                     min_compat = int(data.get("min_compatible_version_code", data.get("minCompatibleVersionCode", 0)) or 0)
                     reinstall_notice = str(data.get("reinstall_notice", data.get("reinstallNotice", "")) or "").strip()
@@ -1010,9 +1307,13 @@ class MobileAppState:
                         "version_name": vname,
                         "version_code": vcode,
                         "notes": str(data.get("notes") or "").strip()[:500],
-                        "download_url": desktop_dl,
-                        "apk_download_url": apk_raw,
-                        "release_url": config.UPDATE_REPO_URL,
+                        "download_url": plats["windows"]["downloadUrl"] if self.is_desktop else plats["android"]["downloadUrl"],
+                        "windows_download_url": plats["windows"]["downloadUrl"],
+                        "windows_filename": plats["windows"]["fileName"],
+                        "apk_download_url": plats["android"]["downloadUrl"],
+                        "apk_filename": plats["android"]["fileName"],
+                        "platforms": plats,
+                        "release_url": rel_url,
                         "published_at": str(data.get("publishedAt") or ""),
                         "requires_reinstall": req_reinstall,
                         "min_compatible_version_code": min_compat,
@@ -1031,16 +1332,21 @@ class MobileAppState:
                 "has_update": False,
                 "current_version_name": config.APP_VERSION_NAME,
                 "current_version_code": config.APP_VERSION_CODE,
+                "host_platform": host_plat,
+                "client_platform": eff_client,
+                "is_remote_client": bool(is_remote_client),
                 "message": msg,
             }
 
         # Pick the highest version across all reachable sources
         best = dict(candidates[0])
+        best["platforms"] = {k: dict(v) for k, v in (best.get("platforms") or {}).items()}
         for c in candidates[1:]:
             if _is_newer_version(c["version_name"], c["version_code"], best["version_name"], best["version_code"]):
                 best = dict(c)
+                best["platforms"] = {k: dict(v) for k, v in (c.get("platforms") or {}).items()}
 
-        # Preserve keystore migration metadata from update.json even if GitHub Release tag matched
+        # Merge platform assets & keystore migration metadata across same-version candidates (e.g. Releases API + update.json)
         for c in candidates:
             if not best.get("min_compatible_version_code") and c.get("min_compatible_version_code"):
                 best["min_compatible_version_code"] = int(c["min_compatible_version_code"])
@@ -1048,6 +1354,23 @@ class MobileAppState:
                 best["requires_reinstall"] = bool(c["requires_reinstall"])
             if not best.get("reinstall_notice") and c.get("reinstall_notice"):
                 best["reinstall_notice"] = str(c["reinstall_notice"])
+            if c.get("version_name") == best.get("version_name") and isinstance(c.get("platforms"), dict):
+                for pk, pv in c["platforms"].items():
+                    if not isinstance(pv, dict):
+                        continue
+                    cur_pv = best["platforms"].setdefault(pk, {})
+                    for fld in ("fileName", "exeFileName", "sha256", "sizeBytes", "arch", "sourceZipUrl", "releaseUrl", "installMode"):
+                        if not cur_pv.get(fld) and pv.get(fld):
+                            cur_pv[fld] = pv[fld]
+                    cand_dl = str(pv.get("downloadUrl") or "")
+                    cur_dl = str(cur_pv.get("downloadUrl") or "")
+                    if cand_dl and (not cur_dl or cur_dl == best.get("release_url") or cur_dl == config.UPDATE_REPO_URL):
+                        if pk == "windows" and not _is_apk_url(cand_dl):
+                            cur_pv["downloadUrl"] = cand_dl
+                        elif pk == "android" and not _is_windows_binary_url(cand_dl):
+                            cur_pv["downloadUrl"] = cand_dl
+                        elif pk in ("macos", "ios") and not _is_apk_url(cand_dl) and not _is_windows_binary_url(cand_dl):
+                            cur_pv["downloadUrl"] = cand_dl
 
         best.setdefault("requires_reinstall", False)
         best.setdefault("min_compatible_version_code", 0)
@@ -1060,14 +1383,27 @@ class MobileAppState:
             int(best.get("min_compatible_version_code", 0) or 0),
             int(best.get("version_code", 0) or 0),
         )
+        resolved = _resolve_platform_update_info(best, eff_client)
         best["has_update"] = has_upd
         best["needs_reinstall"] = needs_reinstall
+        best["resolved_platform"] = resolved["platform"]
+        best["resolved_download_url"] = resolved["download_url"]
+        best["resolved_file_name"] = resolved["file_name"]
+        best["resolved_sha256"] = resolved["sha256"]
+        best["resolved_size_bytes"] = resolved["size_bytes"]
+        best["download_url"] = resolved["download_url"]
+        if best["platforms"].get("windows", {}).get("downloadUrl"):
+            best["windows_download_url"] = best["platforms"]["windows"]["downloadUrl"]
+            best["windows_filename"] = best["platforms"]["windows"].get("fileName", "")
+        if best["platforms"].get("android", {}).get("downloadUrl"):
+            best["apk_download_url"] = best["platforms"]["android"]["downloadUrl"]
+            best["apk_filename"] = best["platforms"]["android"].get("fileName", "")
 
         if has_upd:
             if needs_reinstall:
                 msg = f"⚠️ พบเวอร์ชันใหม่ v{best['version_name']} (ปัจจุบัน v{config.APP_VERSION_NAME}) — ต้องถอนการติดตั้งตัวเก่า 1 ครั้งก่อนติดตั้งใหม่"
             else:
-                msg = f"🎉 พบเวอร์ชันใหม่ v{best['version_name']} (ปัจจุบัน v{config.APP_VERSION_NAME})"
+                msg = f"🎉 พบเวอร์ชันใหม่ v{best['version_name']} สำหรับ {eff_client.upper()} (ปัจจุบัน v{config.APP_VERSION_NAME})"
         else:
             msg = f"✅ เป็นเวอร์ชันล่าสุดแล้ว (v{config.APP_VERSION_NAME})"
 
@@ -1085,9 +1421,12 @@ class MobileAppState:
             "reinstall_notice": str(best.get("reinstall_notice", "")),
             "current_version_name": config.APP_VERSION_NAME,
             "current_version_code": config.APP_VERSION_CODE,
-            "host_platform": _detect_host_platform(),
-            "is_windows": _detect_host_platform() == "windows",
+            "host_platform": host_plat,
+            "client_platform": eff_client,
+            "is_remote_client": bool(is_remote_client),
+            "is_windows": eff_client == "windows",
             "is_desktop": self.is_desktop,
+            "resolved_update": resolved,
             "latest": best,
             "message": msg,
         }
@@ -1189,29 +1528,27 @@ class MobileAppState:
             self.update_last_message = msg
         return result
 
-    def trigger_update_action(self, mode: str = "") -> dict[str, Any]:
+    def trigger_update_action(self, mode: str = "", client_platform: str = "") -> dict[str, Any]:
         if mode == "source":
             return self.update_windows_source()
+        eff_client = _normalize_platform_name(client_platform) or _detect_host_platform()
         with self.lock:
             latest = dict(self.update_latest) if self.update_latest else None
-        if latest:
-            raw_url = str(latest.get("download_url") or latest.get("release_url") or config.UPDATE_REPO_URL)
-            if self.is_desktop and raw_url.lower().endswith(".apk"):
-                url = str(latest.get("release_url") or config.UPDATE_REPO_URL)
-            else:
-                url = raw_url
-        else:
-            url = config.UPDATE_REPO_URL
+        resolved = _resolve_platform_update_info(latest, eff_client)
+        url = resolved["download_url"]
         try:
             webbrowser.open(url)
             return {
                 "ok": True,
+                "platform": resolved["platform"],
                 "opened_url": url,
-                "message": "เปิดหน้าดาวน์โหลดเวอร์ชันใหม่บน GitHub แล้วครับ",
+                "file_name": resolved["file_name"],
+                "message": f"เปิดลิงก์ดาวน์โหลดสำหรับ {resolved['platform'].upper()} แล้วครับ",
             }
         except Exception as exc:
             return {
                 "ok": False,
+                "platform": resolved["platform"],
                 "opened_url": url,
                 "message": f"เปิดลิงก์ไม่สำเร็จ: {exc}",
             }
@@ -5555,7 +5892,8 @@ function selectInstallPlatform(plat) {
 
 async function loadUpdateStatus() {
   try {
-    updateState = await api('/api/update/status');
+    const cPlat = detectClientPlatform();
+    updateState = await api('/api/update/status?platform=' + encodeURIComponent(cPlat));
     if (updateState && updateState.current_version_name) {
       const verStr = 'v' + updateState.current_version_name;
       const buildStr = updateState.current_version_code ? `build ${updateState.current_version_code}` : '';
@@ -5608,14 +5946,99 @@ function openAndroidAppInfo() {
 function detectClientPlatform() {
   if (window.AndroidBridge && window.AndroidBridge.isAndroidApp) return 'android';
   const ua = navigator.userAgent || '';
-  if (/Android/i.test(ua)) return 'android';
-  if (/iPhone|iPad|iPod/i.test(ua)) return 'ios';
-  if (/Windows/i.test(ua)) return 'windows';
-  if (/Macintosh|Mac OS X/i.test(ua)) return 'macos';
+  const uaPlat = (navigator.userAgentData && navigator.userAgentData.platform) ? String(navigator.userAgentData.platform) : '';
+  const navPlat = String(navigator.platform || '');
+  if (/Android/i.test(ua) || /Android/i.test(uaPlat)) return 'android';
+  if (/iPhone|iPad|iPod/i.test(ua) || (navPlat === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1)) return 'ios';
+  if (/Windows/i.test(ua) || /Windows/i.test(uaPlat) || /^Win/i.test(navPlat)) return 'windows';
+  if (/Macintosh|Mac OS X/i.test(ua) || /macOS|Mac/i.test(uaPlat) || /^Mac/i.test(navPlat)) return 'macos';
+  if (updateState && updateState.client_platform) return updateState.client_platform;
   if (updateState && updateState.host_platform === 'windows') return 'windows';
   if (updateState && updateState.host_platform === 'macos') return 'macos';
-  if (isDesktopHost) return 'pc';
+  if (isDesktopHost) return 'windows';
   return 'pc';
+}
+
+function getPlatformLabel(plat) {
+  if (plat === 'windows') return 'Windows';
+  if (plat === 'android') return 'Android';
+  if (plat === 'macos') return 'macOS';
+  if (plat === 'ios') return 'iOS / iPadOS';
+  return 'PC / Desktop';
+}
+
+function isApkUrl(url) {
+  return String(url || '').split('?')[0].trim().toLowerCase().endsWith('.apk');
+}
+
+function isWindowsBinaryUrl(url) {
+  const c = String(url || '').split('?')[0].trim().toLowerCase();
+  return c.endsWith('.exe') || c.endsWith('.msi') || (c.endsWith('.zip') && c.includes('win'));
+}
+
+function getPlatformUpdateInfo(latest, plat) {
+  const target = plat || detectClientPlatform();
+  const fallbackRepo = 'https://github.com/kaew957/PhotoOrganizerAI/releases';
+  const relUrl = (latest && latest.release_url) || fallbackRepo;
+  if (!latest) {
+    return { platform: target, downloadUrl: fallbackRepo, fileName: '', sizeBytes: 0, sha256: '', isDirect: false };
+  }
+  const plats = (latest.platforms && typeof latest.platforms === 'object') ? latest.platforms : {};
+  const entry = (plats[target] && typeof plats[target] === 'object') ? plats[target] : {};
+  let dl = String(entry.downloadUrl || entry.download_url || '').trim();
+  let fname = String(entry.fileName || entry.file_name || '').trim();
+  let sizeBytes = Number(entry.sizeBytes || entry.size_bytes || 0) || 0;
+  let sha256 = String(entry.sha256 || '').trim();
+
+  if (target === 'android') {
+    if (!dl) dl = String(latest.apk_download_url || latest.download_url || relUrl);
+    if (isWindowsBinaryUrl(dl)) dl = relUrl;
+    if (!fname) fname = String(latest.apk_filename || '');
+  } else if (target === 'windows') {
+    if (!dl) dl = String(latest.windows_download_url || latest.resolved_download_url || latest.download_url || relUrl);
+    if (isApkUrl(dl)) dl = relUrl;
+    if (!fname) fname = String(latest.windows_filename || latest.resolved_file_name || '');
+  } else if (target === 'macos') {
+    if (!dl) dl = String(entry.sourceZipUrl || 'https://github.com/kaew957/PhotoOrganizerAI/archive/refs/heads/main.zip');
+    if (isApkUrl(dl) || isWindowsBinaryUrl(dl)) dl = 'https://github.com/kaew957/PhotoOrganizerAI/archive/refs/heads/main.zip';
+  } else if (target === 'ios') {
+    if (!dl) dl = relUrl;
+    if (isApkUrl(dl) || isWindowsBinaryUrl(dl)) dl = relUrl;
+  } else {
+    if (!dl || isApkUrl(dl)) dl = relUrl;
+  }
+  const isDirect = isApkUrl(dl) || isWindowsBinaryUrl(dl) || /\.(dmg|pkg|ipa|zip)(\?|$)/i.test(dl);
+  return { platform: target, downloadUrl: dl || relUrl, fileName: fname, sizeBytes, sha256, isDirect };
+}
+
+function formatUpdateSize(bytes) {
+  const b = Number(bytes || 0);
+  if (!b || b <= 0) return '';
+  if (b >= 1024 * 1024) return (b / (1024 * 1024)).toFixed(1) + ' MB';
+  if (b >= 1024) return (b / 1024).toFixed(0) + ' KB';
+  return b + ' B';
+}
+
+function triggerPlatformDownload(plat) {
+  const target = plat || detectClientPlatform();
+  const latest = updateState && updateState.latest;
+  const info = getPlatformUpdateInfo(latest, target);
+  if (target === 'android') {
+    if (window.AndroidBridge && window.AndroidBridge.isAndroidApp) {
+      return triggerApkUpdate();
+    }
+    const url = (info.downloadUrl && isApkUrl(info.downloadUrl)) ? info.downloadUrl : withPin('/api/download-apk');
+    toast(`กำลังดาวน์โหลด APK สำหรับ Android${info.fileName ? ' (' + info.fileName + ')' : ''}...`);
+    window.open(url, '_blank', 'noopener');
+    return;
+  }
+  if (isApkUrl(info.downloadUrl)) {
+    toast('บล็อกลิงก์ .apk บนเครื่องที่ไม่ใช่ Android — เปิดหน้า GitHub Releases แทนครับ');
+    window.open((latest && latest.release_url) || 'https://github.com/kaew957/PhotoOrganizerAI/releases', '_blank', 'noopener');
+    return;
+  }
+  toast(`กำลังดาวน์โหลดเวอร์ชันสำหรับ ${getPlatformLabel(target)}${info.fileName ? ' (' + info.fileName + ')' : ''}...`);
+  window.open(info.downloadUrl, '_blank', 'noopener');
 }
 
 function isAndroidUpdatePlatform() {
@@ -5624,7 +6047,7 @@ function isAndroidUpdatePlatform() {
 
 function isWindowsOrPcUpdatePlatform() {
   const p = detectClientPlatform();
-  return p === 'windows' || p === 'macos' || p === 'pc';
+  return p === 'windows' || p === 'macos' || p === 'ios' || p === 'pc';
 }
 
 function escapeUpdateHtml(str) {
@@ -5654,14 +6077,17 @@ function updateBannerFromResult(r) {
       if (btnAppInfo) btnAppInfo.style.display = (window.AndroidBridge && window.AndroidBridge.openAppInfoSettings) ? 'inline-flex' : 'none';
       if (btnNow) btnNow.textContent = '⬇ ดูขั้นตอน / โหลด APK';
     } else if (!isAndroidClient) {
+      const cPlat = detectClientPlatform();
+      const platLabel = getPlatformLabel(cPlat);
+      const pInfo = getPlatformUpdateInfo(r.latest, cPlat);
       b.style.background = 'linear-gradient(135deg,rgba(59,130,246,0.22),rgba(16,185,129,0.18))';
       b.style.borderColor = 'rgba(96,165,250,0.6)';
       if (txt) {
         txt.style.color = '#dbeafe';
-        txt.textContent = `🖥 พบเวอร์ชันใหม่ v${r.latest.version_name} สำหรับ Windows / PC (ปัจจุบัน v${r.current_version_name})`;
+        txt.textContent = `🖥 พบเวอร์ชันใหม่ v${r.latest.version_name} สำหรับ ${platLabel} (ปัจจุบัน v${r.current_version_name})`;
       }
       if (btnAppInfo) btnAppInfo.style.display = 'none';
-      if (btnNow) btnNow.textContent = '🔄 อัปเดตซอร์สโค้ด (PC)';
+      if (btnNow) btnNow.textContent = (cPlat === 'windows' && pInfo.isDirect) ? '⬇ ดาวน์โหลด (Windows)' : `⬇ อัปเดต (${platLabel})`;
     } else {
       b.style.background = 'linear-gradient(135deg,rgba(34,197,94,0.18),rgba(59,130,246,0.18))';
       b.style.borderColor = 'rgba(34,197,94,0.5)';
@@ -5697,11 +6123,21 @@ function onBannerUpdateClick() {
 }
 
 function onUpdateAlertPrimaryClick() {
-  if (!isAndroidUpdatePlatform()) {
-    triggerWindowsSourceUpdate(true);
+  const cPlat = detectClientPlatform();
+  const latest = updateState && updateState.latest;
+  if (cPlat !== 'android') {
+    const pInfo = getPlatformUpdateInfo(latest, cPlat);
+    if (pInfo.isDirect && !isApkUrl(pInfo.downloadUrl)) {
+      triggerPlatformDownload(cPlat);
+      return;
+    }
+    if (cPlat === 'windows' && updateState && updateState.can_update_source) {
+      triggerWindowsSourceUpdate(true);
+      return;
+    }
+    triggerPlatformDownload(cPlat);
     return;
   }
-  const latest = updateState && updateState.latest;
   const curCode = updateState && updateState.current_version_code;
   if (latest && isReinstallRequired(latest, curCode)) {
     triggerApkUpdate();
@@ -5743,7 +6179,15 @@ function showUpdateAlertModal(latest, curVer, curCode, forceShow) {
   if (btnNow) {
     btnNow.disabled = false;
     if (!isAndroidClient) {
-      btnNow.textContent = '🔄 อัปเดตซอร์สโค้ด (Windows)';
+      const cPlat = detectClientPlatform();
+      const pInfo = getPlatformUpdateInfo(latest, cPlat);
+      if (cPlat === 'windows' && pInfo.isDirect) {
+        btnNow.textContent = `⬇ ดาวน์โหลดสำหรับ Windows (${pInfo.fileName || '.zip'})`;
+      } else if (cPlat === 'windows' && updateState && updateState.can_update_source) {
+        btnNow.textContent = '🔄 อัปเดตซอร์สโค้ด (Windows)';
+      } else {
+        btnNow.textContent = `⬇ ดาวน์โหลดสำหรับ ${getPlatformLabel(cPlat)}`;
+      }
     } else {
       btnNow.textContent = needReinstall ? '⬇ ดาวน์โหลดไฟล์ APK ก่อน' : '⬇ Update Now';
     }
@@ -5762,7 +6206,7 @@ async function autoCheckUpdatesOnLaunch() {
     await loadUpdateStatus();
     if (!updateState || !updateState.auto_check) return;
     const r = await api('/api/update/check', {
-      method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({})
+      method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({platform: detectClientPlatform()})
     });
     if (r.ok && r.has_update && r.latest) {
       updateState.latest = r.latest;
@@ -5808,7 +6252,7 @@ async function checkUpdateNow() {
   const st = document.getElementById('updResultTxt');
   if (st) st.textContent = '⏳ กำลังตรวจสอบเวอร์ชันล่าสุด...';
   const r = await api('/api/update/check', {
-    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({source_url: url})
+    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({source_url: url, platform: detectClientPlatform()})
   });
   await loadUpdateStatus();
   if (r.ok && r.has_update && r.latest) {
@@ -5950,10 +6394,17 @@ function renderInstallPlatformCard() {
 
     if (!isAndroidClient) {
       const clientPlat = detectClientPlatform();
-      const platLabel = clientPlat === 'windows' ? 'Windows' : (clientPlat === 'macos' ? 'macOS' : 'PC / Desktop');
+      const platLabel = getPlatformLabel(clientPlat);
+      const hostPlatLabel = getPlatformLabel(u.host_platform || 'windows');
+      const isCrossDevice = !!(u.is_remote_client || (u.host_platform && u.host_platform !== clientPlat));
       const editionTxt = escapeUpdateHtml(u.edition_label || `${platLabel} Edition`);
       const projDirTxt = escapeUpdateHtml(u.project_dir || 'PhotoOrganizerAI');
       const latestVerTxt = (u.latest && u.latest.version_name) ? ('v' + escapeUpdateHtml(u.latest.version_name)) : 'ยังไม่ได้ตรวจสอบ';
+      const pInfo = getPlatformUpdateInfo(u.latest, clientPlat);
+      const pSizeTxt = formatUpdateSize(pInfo.sizeBytes);
+      const pFileLabel = pInfo.fileName
+        ? `${escapeUpdateHtml(pInfo.fileName)}${pSizeTxt ? ' • ' + pSizeTxt : ''}`
+        : `${platLabel} Release`;
       const statusPill = hasUpd
         ? `<span style="font-size:0.74rem;font-weight:800;padding:4px 9px;border-radius:999px;background:rgba(34,197,94,0.18);border:1px solid rgba(34,197,94,0.5);color:#86efac;">🎉 มีเวอร์ชันใหม่ ${latestVerTxt}</span>`
         : `<span style="font-size:0.74rem;font-weight:700;padding:4px 9px;border-radius:999px;background:rgba(59,130,246,0.18);border:1px solid rgba(96,165,250,0.45);color:#93c5fd;">🖥 ${platLabel} • v${escapeUpdateHtml(u.current_version_name)}</span>`;
@@ -5973,40 +6424,19 @@ function renderInstallPlatformCard() {
           ${(lastSrc.errors && lastSrc.errors.length) ? `<div style="margin-top:5px;color:#fde68a;font-size:0.73rem;">⚠️ ไฟล์ที่ถูกใช้งานอยู่จึงข้าม (${lastSrc.errors.length}): ${escapeUpdateHtml(lastSrc.errors.slice(0, 3).join(', '))}</div>` : ''}
         </div>` : `<div id="winSourceUpdateResult" style="display:none;margin-top:10px;background:rgba(59,130,246,0.12);border:1px solid rgba(96,165,250,0.45);border-radius:12px;padding:10px;font-size:0.78rem;color:#dbeafe;line-height:1.5;"></div>`;
 
-      card.innerHTML = `
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
-          <div style="font-weight:800;font-size:0.95rem;">🖥 อัปเดตระบบฝั่ง Windows / PC</div>
-          ${statusPill}
-        </div>
-        <div style="background:rgba(15,23,42,0.55);border:1px solid var(--border);border-radius:12px;padding:11px 12px;margin-bottom:12px;font-size:0.79rem;line-height:1.6;">
-          <div><strong>ระบบที่ตรวจพบ:</strong> ${platLabel} (${editionTxt})</div>
-          <div><strong>เวอร์ชันปัจจุบันฝั่ง Windows:</strong> <span style="color:#93c5fd;font-weight:800;">v${escapeUpdateHtml(u.current_version_name)}</span> (Build ${Number(u.current_version_code || 0)}) ${u.is_frozen ? '• โหมด .exe' : '• โหมด Python Source'}</div>
-          <div><strong>เวอร์ชันล่าสุดบน GitHub:</strong> <span style="color:${hasUpd ? '#4ade80' : '#cbd5e1'};font-weight:700;">${latestVerTxt}</span></div>
-          <div style="font-size:0.73rem;color:var(--muted);word-break:break-all;"><strong>โฟลเดอร์โปรเจกต์:</strong> ${projDirTxt}</div>
-          <div style="margin-top:6px;font-size:0.74rem;color:#93c5fd;">ℹ️ โหมด Windows / PC จะไม่ดาวน์โหลดไฟล์ <code>.apk</code> แต่จะดึงซอร์สโค้ดล่าสุดจาก <strong>GitHub main</strong> มาเขียนทับโดยตรง (ไม่ต้องติดตั้ง <code>git.exe</code>)</div>
-        </div>
-        <div class="task-item">
-          <div class="task-info">
-            <div class="task-name">เช็กอัปเดตอัตโนมัติเมื่อเปิดแอป</div>
-            <div class="task-desc">ตรวจสอบเวอร์ชันล่าสุดจาก GitHub และแจ้งเตือนทันทีเมื่อมีเวอร์ชันใหม่</div>
-          </div>
-          <label class="switch"><input type="checkbox" id="updAutoCheck" ${u.auto_check ? 'checked' : ''} onchange="saveUpdateSettings()"><span class="slider-sw"></span></label>
-        </div>
-        <div class="field">
-          <label>แหล่งเช็กอัปเดต (GitHub Releases API)</label>
-          <input type="text" id="updSourceUrl" value="${escapeUpdateHtml(u.source_url || '')}">
-        </div>
-        <div class="field">
-          <label>GitHub Token (ใส่เฉพาะกรณี repo เป็น Private ${u.has_token ? '• บันทึกไว้แล้ว' : ''})</label>
-          <input type="text" id="updTokenInput" placeholder="${u.has_token ? '•••••••• (บันทึกไว้แล้ว)' : 'ไม่บังคับ (สำหรับ Private Repo)'}">
-        </div>
-        <div class="btn-row" style="margin-top:10px;">
-          <button class="btn btn-soft" style="padding:10px;font-size:0.8rem;" onclick="saveUpdateSettings()">💾 บันทึกการตั้งค่า</button>
-          <button class="btn btn-primary" style="padding:10px;font-size:0.8rem;" onclick="checkUpdateNow()">🔄 เช็กอัปเดตตอนนี้</button>
-        </div>
-        <div id="updResultTxt" style="margin-top:10px;font-size:0.8rem;color:#93c5fd;line-height:1.45;">${escapeUpdateHtml(u.last_message || 'กด "เช็กอัปเดตตอนนี้" เพื่อตรวจสอบเวอร์ชันล่าสุด')}</div>
-        <button class="btn btn-green" id="btnWinSourceUpdate" style="width:100%;margin-top:11px;padding:11px 14px;font-size:0.84rem;" onclick="triggerWindowsSourceUpdate(false)">
-          ⬇️ อัปเดตซอร์สโค้ด Windows จาก GitHub (main) โดยตรง (ไม่ต้องใช้ git.exe)
+      const crossDeviceInfoHtml = isCrossDevice
+        ? `<div style="margin-top:4px;font-size:0.74rem;color:#fde68a;">🌐 เปิดใช้งานข้ามอุปกรณ์ (Tailscale/LAN): เครื่องที่เปิดอยู่คือ <strong>${platLabel}</strong> (เซิร์ฟเวอร์หลักรันบน ${hostPlatLabel}) — ระบบจะเลือกลิงก์ดาวน์โหลดสำหรับ <strong>${platLabel}</strong> ให้โดยอัตโนมัติ</div>`
+        : '';
+
+      const directPkgBtnHtml = (u.latest && pInfo.downloadUrl && !isApkUrl(pInfo.downloadUrl)) ? `
+        <button class="btn btn-primary" style="width:100%;margin-top:11px;padding:11px 14px;font-size:0.84rem;" onclick="triggerPlatformDownload('${clientPlat}')">
+          ⬇️ ดาวน์โหลดเวอร์ชันสำหรับ ${platLabel} (${pFileLabel})
+        </button>` : '';
+
+      const canLocalWinSource = (clientPlat === 'windows' && !u.is_remote_client && u.host_platform === 'windows');
+      const winSourceSectionHtml = canLocalWinSource ? `
+        <button class="btn btn-green" id="btnWinSourceUpdate" style="width:100%;margin-top:9px;padding:11px 14px;font-size:0.82rem;" onclick="triggerWindowsSourceUpdate(false)">
+          🔄 อัปเดตซอร์สโค้ด Windows จาก GitHub (main) โดยตรง (ไม่ต้องใช้ git.exe)
         </button>
         ${lastSrcHtml}
         <div style="margin-top:12px;background:rgba(30,41,59,0.55);border:1px solid var(--border);border-radius:12px;padding:11px 12px;">
@@ -6034,7 +6464,43 @@ function renderInstallPlatformCard() {
               <button class="btn btn-soft" style="padding:4px 9px;font-size:0.72rem;width:auto;flex:0 0 auto;" onclick="copyText('${escapeUpdateHtml(buildCmds.restart_bat)}')">📋 Run</button>
             </div>
           </div>
+        </div>` : '';
+
+      card.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+          <div style="font-weight:800;font-size:0.95rem;">🖥 อัปเดตระบบฝั่ง ${platLabel}</div>
+          ${statusPill}
         </div>
+        <div style="background:rgba(15,23,42,0.55);border:1px solid var(--border);border-radius:12px;padding:11px 12px;margin-bottom:12px;font-size:0.79rem;line-height:1.6;">
+          <div><strong>ระบบปฏิบัติการของเครื่องนี้:</strong> ${platLabel} (${editionTxt})</div>
+          <div><strong>เวอร์ชันปัจจุบัน:</strong> <span style="color:#93c5fd;font-weight:800;">v${escapeUpdateHtml(u.current_version_name)}</span> (Build ${Number(u.current_version_code || 0)}) ${u.is_frozen ? '• โหมด .exe' : '• โหมด Python Source'}</div>
+          <div><strong>เวอร์ชันล่าสุดบน GitHub:</strong> <span style="color:${hasUpd ? '#4ade80' : '#cbd5e1'};font-weight:700;">${latestVerTxt}</span></div>
+          <div style="font-size:0.73rem;color:var(--muted);word-break:break-all;"><strong>โฟลเดอร์โปรเจกต์:</strong> ${projDirTxt}</div>
+          <div style="margin-top:6px;font-size:0.74rem;color:#93c5fd;">ℹ️ ระบบตรวจจับ OS อัตโนมัติ: เครื่อง <strong>${platLabel}</strong> จะดึงแพ็กเกจสำหรับ <strong>${platLabel}</strong> จาก <code>update.json</code> เท่านั้น (ไม่ดึงไฟล์ <code>.apk</code> ของ Android)</div>
+          ${crossDeviceInfoHtml}
+        </div>
+        <div class="task-item">
+          <div class="task-info">
+            <div class="task-name">เช็กอัปเดตอัตโนมัติเมื่อเปิดแอป</div>
+            <div class="task-desc">ตรวจสอบเวอร์ชันล่าสุดจาก GitHub และแจ้งเตือนทันทีเมื่อมีเวอร์ชันใหม่</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="updAutoCheck" ${u.auto_check ? 'checked' : ''} onchange="saveUpdateSettings()"><span class="slider-sw"></span></label>
+        </div>
+        <div class="field">
+          <label>แหล่งเช็กอัปเดต (GitHub Releases API)</label>
+          <input type="text" id="updSourceUrl" value="${escapeUpdateHtml(u.source_url || '')}">
+        </div>
+        <div class="field">
+          <label>GitHub Token (ใส่เฉพาะกรณี repo เป็น Private ${u.has_token ? '• บันทึกไว้แล้ว' : ''})</label>
+          <input type="text" id="updTokenInput" placeholder="${u.has_token ? '•••••••• (บันทึกไว้แล้ว)' : 'ไม่บังคับ (สำหรับ Private Repo)'}">
+        </div>
+        <div class="btn-row" style="margin-top:10px;">
+          <button class="btn btn-soft" style="padding:10px;font-size:0.8rem;" onclick="saveUpdateSettings()">💾 บันทึกการตั้งค่า</button>
+          <button class="btn btn-primary" style="padding:10px;font-size:0.8rem;" onclick="checkUpdateNow()">🔄 เช็กอัปเดตตอนนี้</button>
+        </div>
+        <div id="updResultTxt" style="margin-top:10px;font-size:0.8rem;color:#93c5fd;line-height:1.45;">${escapeUpdateHtml(u.last_message || 'กด "เช็กอัปเดตตอนนี้" เพื่อตรวจสอบเวอร์ชันล่าสุด')}</div>
+        ${directPkgBtnHtml}
+        ${winSourceSectionHtml}
       `;
       return;
     }
@@ -6118,8 +6584,13 @@ function renderInstallPlatformCard() {
     title = t.win_title;
     steps = t.win_steps;
     const cmd = 'build_win64.bat';
+    const winInfo = getPlatformUpdateInfo(updateState && updateState.latest, 'windows');
+    const winDlBtn = (winInfo.downloadUrl && !isApkUrl(winInfo.downloadUrl))
+      ? `<a class="btn btn-primary" style="text-decoration:none;width:100%;margin-top:10px;display:inline-flex;justify-content:center;" href="${escapeUpdateHtml(winInfo.downloadUrl)}" target="_blank" rel="noopener">⬇️ ดาวน์โหลดแพ็กเกจ Windows (${escapeUpdateHtml(winInfo.fileName || 'PhotoOrganizerAI Windows')})</a>`
+      : '';
     extra = `
-      <button class="btn btn-green" style="width:100%;margin-top:10px;" onclick="selectInstallPlatform('update')">🔄 อัปเดตซอร์สโค้ด Windows จาก GitHub main โดยตรง (ไม่ต้องใช้ git.exe)</button>
+      ${winDlBtn}
+      <button class="btn btn-green" style="width:100%;margin-top:8px;" onclick="selectInstallPlatform('update')">🔄 เช็กอัปเดต / อัปเดตซอร์สโค้ด Windows (ไม่ต้องใช้ git.exe)</button>
       <pre style="background:#0b1220;padding:10px;border-radius:10px;font-size:0.75rem;overflow-x:auto;color:#93c5fd;margin-top:10px;white-space:pre-wrap;">build_win64.bat   (Windows 64-bit Full AI)\nbuild_win32.bat   (Windows 32-bit Lite)\nStart_PhotoOrganizerAI_Windows.bat</pre>
       <button class="btn btn-soft" style="margin-top:6px;width:100%;" onclick="copyText('${cmd}')">📋 ${t.copy_cmd} (build_win64.bat)</button>`;
   }
@@ -9099,7 +9570,14 @@ def make_handler(state: MobileAppState):
                     })
                 return
             if path == "/api/update/status":
-                self._send_json(state.get_update_status())
+                req_plat = _detect_client_platform_from_ua(
+                    self.headers.get("User-Agent", ""),
+                    explicit_platform=(qs.get("platform", [""])[0] or ""),
+                    fallback_host=_detect_host_platform(),
+                )
+                client_ip = (self.client_address[0] if self.client_address else "")
+                is_remote = client_ip not in ("127.0.0.1", "::1", "localhost", "")
+                self._send_json(state.get_update_status(client_platform=req_plat, is_remote_client=is_remote))
                 return
             if path == "/api/geo-lang":
                 self._send_json(state.get_geo_language())
@@ -9361,7 +9839,18 @@ def make_handler(state: MobileAppState):
                 self._send_json({"ok": ok, "message": msg}, status=200 if ok else 400)
                 return
             if path == "/api/update/check":
-                res = state.check_for_updates(str(body.get("source_url", "") or ""))
+                req_plat = _detect_client_platform_from_ua(
+                    self.headers.get("User-Agent", ""),
+                    explicit_platform=str(body.get("platform", "") or ""),
+                    fallback_host=_detect_host_platform(),
+                )
+                client_ip = (self.client_address[0] if self.client_address else "")
+                is_remote = client_ip not in ("127.0.0.1", "::1", "localhost", "")
+                res = state.check_for_updates(
+                    str(body.get("source_url", "") or ""),
+                    client_platform=req_plat,
+                    is_remote_client=is_remote,
+                )
                 self._send_json(res, status=200)
                 return
             if path == "/api/update/settings":
@@ -9370,7 +9859,12 @@ def make_handler(state: MobileAppState):
                 return
             if path == "/api/update/install":
                 req_mode = str(body.get("mode", "") or "").strip().lower()
-                res = state.trigger_update_action(mode=req_mode)
+                req_plat = _detect_client_platform_from_ua(
+                    self.headers.get("User-Agent", ""),
+                    explicit_platform=str(body.get("platform", "") or ""),
+                    fallback_host=_detect_host_platform(),
+                )
+                res = state.trigger_update_action(mode=req_mode, client_platform=req_plat)
                 self._send_json(res, status=200 if res.get("ok") else 400)
                 return
             if path == "/api/update/source":

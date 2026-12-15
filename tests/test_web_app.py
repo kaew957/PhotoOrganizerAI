@@ -1705,6 +1705,107 @@ class TestMobileWebApp(unittest.TestCase):
             self.assertTrue(cleared["ok"])
             self.assertFalse(cleared["configured"])
 
+    def test_cross_os_update_detection_and_platform_download_urls(self) -> None:
+        """Verify OS detection across Windows/Android/macOS/iOS (incl. Tailscale/LAN) and strict non-APK guard on Windows."""
+        from unittest.mock import patch
+
+        # 1. User-Agent & explicit platform detection
+        self.assertEqual(
+            web_app._detect_client_platform_from_ua("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"),
+            "windows",
+        )
+        self.assertEqual(
+            web_app._detect_client_platform_from_ua("Mozilla/5.0 (Linux; Android 14; RMX3771) AppleWebKit/537.36"),
+            "android",
+        )
+        self.assertEqual(
+            web_app._detect_client_platform_from_ua("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/605.1.15"),
+            "macos",
+        )
+        self.assertEqual(
+            web_app._detect_client_platform_from_ua("Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15"),
+            "ios",
+        )
+        self.assertEqual(
+            web_app._detect_client_platform_from_ua("Mozilla/5.0 (Windows NT 10.0)", explicit_platform="android"),
+            "android",
+        )
+
+        # 2. Manifest with separated platforms -> each OS resolves strictly to its own package
+        sample_manifest = {
+            "versionCode": 99,
+            "versionName": "1.9.0.99",
+            "releaseUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/tag/v1.9.0.99",
+            "apkFileName": "PhotoOrganizerAI-v1.9.0.99.apk",
+            "apkDownloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.9.0.99/PhotoOrganizerAI-v1.9.0.99.apk",
+            "downloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.9.0.99/PhotoOrganizerAI-v1.9.0.99.apk",
+            "windowsFileName": "PhotoOrganizerAI-v1.9.0.99-win64.zip",
+            "windowsDownloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.9.0.99/PhotoOrganizerAI-v1.9.0.99-win64.zip",
+            "windowsSha256": "winhash123",
+            "windowsSizeBytes": 123456789,
+            "platforms": {
+                "windows": {
+                    "fileName": "PhotoOrganizerAI-v1.9.0.99-win64.zip",
+                    "exeFileName": "PhotoOrganizerAI.exe",
+                    "downloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.9.0.99/PhotoOrganizerAI-v1.9.0.99-win64.zip",
+                    "sha256": "winhash123",
+                    "sizeBytes": 123456789,
+                },
+                "android": {
+                    "fileName": "PhotoOrganizerAI-v1.9.0.99.apk",
+                    "downloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.9.0.99/PhotoOrganizerAI-v1.9.0.99.apk",
+                    "sha256": "apkhash456",
+                    "sizeBytes": 55000000,
+                },
+                "macos": {
+                    "downloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/archive/refs/heads/main.zip",
+                },
+                "ios": {
+                    "downloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/tag/v1.9.0.99",
+                },
+            },
+        }
+        with patch.object(web_app, "_fetch_json_url", return_value=sample_manifest):
+            r_win = self.state.check_for_updates("https://example.com/update.json", client_platform="windows")
+            self.assertTrue(r_win["ok"])
+            self.assertEqual(r_win["client_platform"], "windows")
+            self.assertTrue(r_win["resolved_update"]["download_url"].endswith("-win64.zip"))
+            self.assertFalse(r_win["resolved_update"]["download_url"].endswith(".apk"))
+            self.assertFalse(r_win["latest"]["download_url"].endswith(".apk"))
+
+            r_and = self.state.check_for_updates("https://example.com/update.json", client_platform="android")
+            self.assertTrue(r_and["ok"])
+            self.assertEqual(r_and["client_platform"], "android")
+            self.assertTrue(r_and["resolved_update"]["download_url"].endswith(".apk"))
+
+            r_mac = self.state.check_for_updates("https://example.com/update.json", client_platform="macos")
+            self.assertEqual(r_mac["client_platform"], "macos")
+            self.assertFalse(r_mac["resolved_update"]["download_url"].endswith(".apk"))
+            self.assertFalse(r_mac["resolved_update"]["download_url"].endswith("-win64.zip"))
+
+            r_ios = self.state.check_for_updates("https://example.com/update.json", client_platform="ios")
+            self.assertEqual(r_ios["client_platform"], "ios")
+            self.assertFalse(r_ios["resolved_update"]["download_url"].endswith(".apk"))
+            self.assertFalse(r_ios["resolved_update"]["download_url"].endswith("-win64.zip"))
+
+        # 3. Legacy APK-only manifest MUST NEVER return .apk for Windows
+        legacy_apk_only = {
+            "versionCode": 99,
+            "versionName": "1.9.0.99",
+            "apkFileName": "PhotoOrganizerAI-v1.9.0.99.apk",
+            "downloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.9.0.99/PhotoOrganizerAI-v1.9.0.99.apk",
+            "apkDownloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.9.0.99/PhotoOrganizerAI-v1.9.0.99.apk",
+        }
+        with patch.object(web_app, "_fetch_json_url", return_value=legacy_apk_only):
+            r_win_leg = self.state.check_for_updates("https://example.com/update.json", client_platform="windows")
+            self.assertFalse(r_win_leg["resolved_update"]["download_url"].endswith(".apk"))
+            self.assertFalse(r_win_leg["latest"]["download_url"].endswith(".apk"))
+
+        # 4. Frontend HTML includes OS-aware download helper
+        html = self._get("/").decode("utf-8")
+        self.assertIn("function getPlatformUpdateInfo(", html)
+        self.assertIn("function triggerPlatformDownload(", html)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

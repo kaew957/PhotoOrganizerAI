@@ -1,4 +1,4 @@
-# Build & sign PhotoOrganizerAI Android APK on Windows
+﻿# Build & sign PhotoOrganizerAI Android APK on Windows
 # Uses the SAME unified project keystore and auto-incrementing versionCode as build_apk.sh
 $ErrorActionPreference = "Stop"
 
@@ -473,6 +473,8 @@ default_reinstall_notice = (
     "to install (future updates will install seamlessly in-place)."
 )
 prev_reinstall_notice = ""
+prev_platforms = {}
+prev_win = {}
 if out_json.exists():
     try:
         prev = json.loads(out_json.read_text(encoding="utf-8"))
@@ -484,22 +486,67 @@ if out_json.exists():
             prev_requires_reinstall = bool(prev["requires_reinstall"])
         if prev.get("reinstall_notice"):
             prev_reinstall_notice = str(prev["reinstall_notice"])
+        if isinstance(prev.get("platforms"), dict):
+            prev_platforms = dict(prev["platforms"])
+        if str(prev.get("versionName", "")) == vname and isinstance(prev_platforms.get("windows"), dict):
+            prev_win = dict(prev_platforms["windows"])
     except Exception:
         pass
+
+release_url = f"https://github.com/kaew957/PhotoOrganizerAI/releases/tag/v{vname}"
+apk_url = f"https://github.com/kaew957/PhotoOrganizerAI/releases/download/v{vname}/{apk_filename}"
+win_entry = prev_win or {
+    "fileName": f"PhotoOrganizerAI-v{vname}-win64.zip",
+    "exeFileName": "PhotoOrganizerAI.exe",
+    "downloadUrl": release_url,
+    "sha256": "",
+    "sizeBytes": 0,
+    "arch": "64bit",
+    "releaseUrl": release_url,
+    "sourceZipUrl": "https://github.com/kaew957/PhotoOrganizerAI/archive/refs/heads/main.zip",
+}
+platforms = {
+    "windows": win_entry,
+    "android": {
+        "fileName": apk_filename,
+        "downloadUrl": apk_url,
+        "sha256": sha,
+        "sizeBytes": apk_path.stat().st_size,
+        "releaseUrl": release_url,
+        "requires_reinstall": prev_requires_reinstall,
+        "min_compatible_version_code": prev_min_compat,
+    },
+    "macos": prev_platforms.get("macos") or {
+        "downloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/archive/refs/heads/main.zip",
+        "releaseUrl": release_url,
+        "installMode": "source_zip",
+    },
+    "ios": prev_platforms.get("ios") or {
+        "downloadUrl": release_url,
+        "releaseUrl": release_url,
+        "installMode": "xcode_or_pwa",
+    },
+}
 
 doc = {
     "versionCode": vcode,
     "versionName": vname,
+    "releaseUrl": release_url,
     "apkFileName": apk_filename,
-    "downloadUrl": f"https://github.com/kaew957/PhotoOrganizerAI/releases/download/v{vname}/{apk_filename}",
-    "apkDownloadUrl": f"https://github.com/kaew957/PhotoOrganizerAI/releases/download/v{vname}/{apk_filename}",
+    "downloadUrl": apk_url,
+    "apkDownloadUrl": apk_url,
     "sha256": sha,
     "sizeBytes": apk_path.stat().st_size,
+    "windowsFileName": win_entry.get("fileName", ""),
+    "windowsDownloadUrl": win_entry.get("downloadUrl", release_url),
+    "windowsSha256": win_entry.get("sha256", ""),
+    "windowsSizeBytes": int(win_entry.get("sizeBytes") or 0),
     "publishedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     "requires_reinstall": prev_requires_reinstall,
     "min_compatible_version_code": prev_min_compat,
     "reinstall_notice": prev_reinstall_notice or default_reinstall_notice,
     "notes": prev_notes or f"PhotoOrganizerAI v{vname} (Universal Android 6.0-15+, Windows 32/64-bit, Full 8-Language UI & Auto-Updater)",
+    "platforms": platforms,
 }
 out_json.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 print("Wrote update.json:", doc["versionName"], "code=", doc["versionCode"], "apk=", apk_filename, "sha256=", sha[:16] + "...")

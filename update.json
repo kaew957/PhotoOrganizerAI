@@ -1,14 +1,50 @@
 {
   "versionCode": 76,
   "versionName": "1.8.0.76",
+  "releaseUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/tag/v1.8.0.76",
   "apkFileName": "PhotoOrganizerAI-v1.8.0.76.apk",
   "downloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.8.0.76/PhotoOrganizerAI-v1.8.0.76.apk",
   "apkDownloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.8.0.76/PhotoOrganizerAI-v1.8.0.76.apk",
   "sha256": "f5159527c8aba5d514656c0731594b5db86aa91c2b4f45b65d8061c73ad34cb8",
   "sizeBytes": 55456827,
-  "publishedAt": "2026-12-15T07:55:47Z",
+  "windowsFileName": "PhotoOrganizerAI-v1.8.0.76-win64.zip",
+  "windowsDownloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.8.0.76/PhotoOrganizerAI-v1.8.0.76-win64.zip",
+  "windowsSha256": "4a5b38d46f94f18a932d3ae70c074e5eb4063d35f0d17f44326a6b6db21ada2f",
+  "windowsSizeBytes": 369731187,
+  "publishedAt": "2026-12-15T08:35:00Z",
   "requires_reinstall": true,
   "min_compatible_version_code": 50,
   "reinstall_notice": "เวอร์ชันนี้เปลี่ยนมาใช้ลายเซ็นดิจิทัล (Keystore) มาตรฐานใหม่ร่วมกันทั้งมือถือและ Windows — กรุณาดาวน์โหลดไฟล์ APK ก่อน แล้วถอนการติดตั้งแอปเวอร์ชันเก่าออก 1 ครั้ง จากนั้นเปิดไฟล์ที่ดาวน์โหลดไว้เพื่อติดตั้งใหม่ (หลังจากนี้จะอัปเดตทับได้ทันที)\nThis release migrates to a unified signing keystore across Android and Windows. Please download the APK first, uninstall the previous version once, then open the downloaded APK to install (future updates will install seamlessly in-place).",
-  "notes": "PhotoOrganizerAI v1.8.0.76 — Improve bokeh/blur detection & cache, safe multi-folder delete/finalize, auto-bind _PhotoOrganizer_Output, and mobile UI polish"
+  "notes": "PhotoOrganizerAI v1.8.0.76 — OS-aware multi-platform updater (Windows/Android/macOS/iOS + Tailscale/LAN), Windows 64-bit portable PhotoOrganizerAI.exe package, bokeh/blur detection & cache improvements, safe multi-folder delete/finalize, auto-bind _PhotoOrganizer_Output, and mobile UI polish",
+  "platforms": {
+    "windows": {
+      "fileName": "PhotoOrganizerAI-v1.8.0.76-win64.zip",
+      "exeFileName": "PhotoOrganizerAI.exe",
+      "downloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.8.0.76/PhotoOrganizerAI-v1.8.0.76-win64.zip",
+      "sha256": "4a5b38d46f94f18a932d3ae70c074e5eb4063d35f0d17f44326a6b6db21ada2f",
+      "sizeBytes": 369731187,
+      "arch": "64bit",
+      "releaseUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/tag/v1.8.0.76",
+      "sourceZipUrl": "https://github.com/kaew957/PhotoOrganizerAI/archive/refs/heads/main.zip"
+    },
+    "android": {
+      "fileName": "PhotoOrganizerAI-v1.8.0.76.apk",
+      "downloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.8.0.76/PhotoOrganizerAI-v1.8.0.76.apk",
+      "sha256": "f5159527c8aba5d514656c0731594b5db86aa91c2b4f45b65d8061c73ad34cb8",
+      "sizeBytes": 55456827,
+      "releaseUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/tag/v1.8.0.76",
+      "requires_reinstall": true,
+      "min_compatible_version_code": 50
+    },
+    "macos": {
+      "downloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/archive/refs/heads/main.zip",
+      "releaseUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/tag/v1.8.0.76",
+      "installMode": "source_zip"
+    },
+    "ios": {
+      "downloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/tag/v1.8.0.76",
+      "releaseUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/tag/v1.8.0.76",
+      "installMode": "xcode_or_pwa"
+    }
+  }
 }
