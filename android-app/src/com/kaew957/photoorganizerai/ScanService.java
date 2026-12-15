@@ -436,6 +436,14 @@ public class ScanService extends Service {
             sendJson(out, 200, engine.getResumeJson(qs.get("input_dir")));
             return;
         }
+        if ("/api/resume/latest".equals(path)) {
+            sendJson(out, 200, new JSONObject().put("ok", true).put("checkpoint", JSONObject.NULL));
+            return;
+        }
+        if ("/api/wishlist".equals(path)) {
+            sendJson(out, 200, getWishlistJson());
+            return;
+        }
         if ("/api/gallery".equals(path)) {
             String cat = qs.containsKey("category") ? qs.get("category") : PhotoEngine.CAT_BLUR;
             int page = parseInt(qs.get("page"), 1);
@@ -751,7 +759,28 @@ public class ScanService extends Service {
             String q = body.has("query") ? body.optString("query", "") : body.optString("q", "");
             String lang = body.optString("lang", "th");
             boolean useAi = body.optBoolean("use_ai_api", true);
-            sendJson(out, 200, guideHelper.searchGuideJson(q, lang, useAi));
+            JSONObject gRes = guideHelper.searchGuideJson(q, lang, useAi);
+            if ("feature_request".equals(gRes.optString("response_case")) && !q.trim().isEmpty()) {
+                addWishlistItem(q.trim(), lang);
+                gRes.put("wishlist_saved", true);
+            }
+            sendJson(out, 200, gRes);
+            return;
+        }
+        if ("/api/wishlist".equals(path)) {
+            String q = body.optString("query", "").trim();
+            String lang = body.optString("lang", "th");
+            if (!q.isEmpty()) addWishlistItem(q, lang);
+            sendJson(out, 200, getWishlistJson());
+            return;
+        }
+        if ("/api/wishlist/delete".equals(path)) {
+            deleteWishlistItem(body.optLong("id", -1L), body.optBoolean("clear_all", false));
+            sendJson(out, 200, getWishlistJson());
+            return;
+        }
+        if ("/api/resume/dismiss".equals(path)) {
+            sendJson(out, 200, new JSONObject().put("ok", true));
             return;
         }
         if ("/api/scan/start".equals(path)) {
@@ -916,6 +945,53 @@ public class ScanService extends Service {
             }
         }
         return map;
+    }
+
+    private JSONObject getWishlistJson() throws Exception {
+        android.content.SharedPreferences sp = getSharedPreferences("poai_wishlist", MODE_PRIVATE);
+        org.json.JSONArray arr;
+        try {
+            arr = new org.json.JSONArray(sp.getString("items", "[]"));
+        } catch (Exception e) {
+            arr = new org.json.JSONArray();
+        }
+        return new JSONObject().put("ok", true).put("items", arr);
+    }
+
+    private void addWishlistItem(String query, String lang) {
+        try {
+            android.content.SharedPreferences sp = getSharedPreferences("poai_wishlist", MODE_PRIVATE);
+            org.json.JSONArray arr = new org.json.JSONArray(sp.getString("items", "[]"));
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject it = arr.optJSONObject(i);
+                if (it != null && query.equalsIgnoreCase(it.optString("query", ""))) return;
+            }
+            org.json.JSONArray next = new org.json.JSONArray();
+            next.put(new JSONObject()
+                .put("id", System.currentTimeMillis())
+                .put("query", query)
+                .put("lang", lang)
+                .put("created_at", new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", java.util.Locale.US).format(new java.util.Date())));
+            for (int i = 0; i < Math.min(99, arr.length()); i++) next.put(arr.get(i));
+            sp.edit().putString("items", next.toString()).apply();
+        } catch (Exception ignored) {}
+    }
+
+    private void deleteWishlistItem(long id, boolean clearAll) {
+        try {
+            android.content.SharedPreferences sp = getSharedPreferences("poai_wishlist", MODE_PRIVATE);
+            if (clearAll) {
+                sp.edit().putString("items", "[]").apply();
+                return;
+            }
+            org.json.JSONArray arr = new org.json.JSONArray(sp.getString("items", "[]"));
+            org.json.JSONArray next = new org.json.JSONArray();
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject it = arr.optJSONObject(i);
+                if (it != null && it.optLong("id", -1L) != id) next.put(it);
+            }
+            sp.edit().putString("items", next.toString()).apply();
+        } catch (Exception ignored) {}
     }
 
     private static int parseInt(String s, int def) {

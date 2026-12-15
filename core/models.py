@@ -235,6 +235,9 @@ class PipelineResult:
     cache_hits_embedding: int = 0
     session_id: Optional[int] = None
     tasks_executed: Optional[TaskSelection] = None
+    storage_saved_bytes: int = 0
+    duplicate_saved_bytes: int = 0
+    blurry_saved_bytes: int = 0
     cancelled: bool = False
     paused: bool = False
     errors: list[str] = field(default_factory=list)

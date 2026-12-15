@@ -192,6 +192,16 @@ class CacheManager:
                 ON trash_items (status);
                 """
             )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS feature_wishlist (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    query TEXT NOT NULL,
+                    lang TEXT NOT NULL DEFAULT 'th',
+                    created_at TEXT NOT NULL
+                );
+                """
+            )
             # Safe schema migration for existing cache.db files (v1.8.0: musiq_score)
             existing_cols = {
                 row[1]
@@ -764,6 +774,108 @@ class CacheManager:
             output_dir=output_dir,
             updated_at=updated_at,
         )
+
+    def get_latest_unfinished_checkpoint(self) -> Optional[dict]:
+        """Return the most recent interrupted (running/paused/stopped) job checkpoint, if any."""
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT * FROM job_checkpoints
+                WHERE status IN ('running', 'paused', 'stopped')
+                ORDER BY updated_at DESC
+                LIMIT 1
+                """
+            ).fetchone()
+            if row is None:
+                return None
+            in_dir = str(row["input_dir"] or "")
+            if not in_dir or not Path(in_dir).exists():
+                return None
+            summary = self.get_resume_summary(in_dir)
+            if not summary.is_unfinished:
+                return None
+            return {
+                "input_dir": in_dir,
+                "output_dir": str(row["output_dir"] or ""),
+                "blur_threshold": float(row["blur_threshold"] or config.DEFAULT_BLUR_THRESHOLD),
+                "mode": str(row["mode"] or config.DEFAULT_FILE_MODE),
+                "status": summary.status,
+                "last_stage": summary.last_stage,
+                "total_files": summary.total_files,
+                "processed_files": int(row["processed_files"] or summary.cached_count),
+                "cached_count": summary.cached_count,
+                "updated_at": summary.updated_at,
+                "is_unfinished": True,
+            }
+
+    def dismiss_checkpoint(self, input_dir: Path | str) -> int:
+        """Mark an unfinished checkpoint as dismissed/completed so it won't prompt again."""
+        if not input_dir:
+            return 0
+        try:
+            in_key = normalize_path_key(input_dir)
+        except Exception:
+            return 0
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE job_checkpoints SET status = 'dismissed', updated_at = ? WHERE input_dir = ?",
+                (_now_iso(), in_key),
+            )
+            self._conn.commit()
+            return cur.rowcount
+
+    # ------------------------------------------------------------------
+    # Feature Wishlist (AI Secretary 2-Way Guide Case 3)
+    # ------------------------------------------------------------------
+    def add_wishlist_item(self, query: str, lang: str = "th") -> dict:
+        """Save an unimplemented feature request to the local SQLite wishlist."""
+        q_clean = (query or "").strip()
+        if not q_clean:
+            raise ValueError("Wishlist query cannot be empty")
+        now = _now_iso()
+        lang_clean = (lang or "th").strip().lower()[:8]
+        with self._lock:
+            # Avoid exact duplicate consecutive entries
+            existing = self._conn.execute(
+                "SELECT id, query, lang, created_at FROM feature_wishlist WHERE LOWER(TRIM(query)) = LOWER(?) ORDER BY id DESC LIMIT 1",
+                (q_clean,),
+            ).fetchone()
+            if existing is not None:
+                return dict(existing)
+            cur = self._conn.execute(
+                "INSERT INTO feature_wishlist (query, lang, created_at) VALUES (?, ?, ?)",
+                (q_clean, lang_clean, now),
+            )
+            self._conn.commit()
+            return {
+                "id": int(cur.lastrowid),
+                "query": q_clean,
+                "lang": lang_clean,
+                "created_at": now,
+            }
+
+    def list_wishlist_items(self, limit: int = 100) -> list[dict]:
+        """Return saved feature wishlist items, newest first."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, query, lang, created_at FROM feature_wishlist ORDER BY id DESC LIMIT ?",
+                (max(1, int(limit)),),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def delete_wishlist_item(self, item_id: int) -> int:
+        """Delete a single feature wishlist item by ID."""
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM feature_wishlist WHERE id = ?", (int(item_id),))
+            self._conn.commit()
+            return cur.rowcount
+
+    def clear_wishlist(self) -> int:
+        """Clear all feature wishlist items."""
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM feature_wishlist")
+            self._conn.commit()
+            return cur.rowcount
 
     def clear_cache(self, input_dir: Optional[Path | str] = None) -> int:
         """Clear cached photos and checkpoints for a specific input_dir, or all if None.

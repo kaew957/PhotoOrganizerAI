@@ -43,14 +43,21 @@ from PIL import Image, ImageOps
 import config
 from core.cache_manager import CacheManager, normalize_path_key
 from core.cloud_manager import CLOUD_PROVIDERS, CloudStorageManager
+from core.file_manager import normalize_grouping_mode
 from core.image_loader import LIVE_PHOTO_VIDEO_EXTENSIONS, open_pil_image
 from core.models import PhotoRecord, PipelineResult, TaskSelection
 from core.pipeline import PhotoPipeline
 from core.scanner import is_excluded_video_file, is_supported_image_file, is_video_mime
 from core.set_grouper import SigLIPSetGrouper
-from core.trash_manager import TrashManager, estimate_records_total_bytes, format_bytes
+from core.trash_manager import (
+    TrashManager,
+    estimate_records_total_bytes,
+    estimate_storage_saved,
+    format_bytes,
+)
 from core.user_guide import (
     GUIDE_SYNONYMS,
+    SECRETARY_GUIDE_SCRIPTS,
     get_guide_content,
     get_guide_topbar_labels,
     search_guide,
@@ -1097,6 +1104,18 @@ class MobileAppState:
                 f"{self.startup_purge.succeeded_count} ไฟล์ ({format_bytes(self.startup_purge.bytes_affected)})"
             )
         self.counts = {"best": 0, "set": 0, "dup": 0, "blurry": 0}
+        self.storage_saved: dict[str, Any] = {
+            "duplicate_bytes": 0,
+            "blurry_bytes": 0,
+            "total_bytes": 0,
+            "duplicate_human": "0 B",
+            "blurry_human": "0 B",
+            "total_human": "0 B",
+            "duplicate_count": 0,
+            "blurry_count": 0,
+            "total_count": 0,
+        }
+        self._review_undo_stack: list[dict[str, Any]] = []
         self.last_error = ""
         self.current_input_dir = ""
         self.current_output_dir = ""
@@ -2361,7 +2380,159 @@ class MobileAppState:
         lang: str = "th",
         use_ai_api: bool = True,
     ) -> dict[str, Any]:
-        return search_guide(query=query, lang=lang, use_ai_api=use_ai_api)
+        res = search_guide(query=query, lang=lang, use_ai_api=use_ai_api)
+        if res.get("response_case") == "feature_request" and (query or "").strip():
+            try:
+                item = self.cache_manager.add_wishlist_item(query=query, lang=lang)
+                res["wishlist_saved"] = True
+                res["wishlist_item"] = item
+            except Exception:
+                res["wishlist_saved"] = False
+        return res
+
+    def _compute_live_storage_saved(self) -> dict[str, Any]:
+        dups = list(self.gallery_items.get(config.FOLDER_DUPLICATES, OrderedDict()).values())
+        blurs = list(self.gallery_items.get(config.FOLDER_BLURRY_OR_CLOSED_EYES, OrderedDict()).values())
+        est = estimate_storage_saved(dups, blurs)
+        self.storage_saved = est
+        return est
+
+    def get_wishlist_payload(self) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "items": self.cache_manager.list_wishlist_items(limit=100),
+        }
+
+    def add_wishlist_payload(self, query: str, lang: str = "th") -> dict[str, Any]:
+        q_clean = (query or "").strip()
+        if not q_clean:
+            return {"ok": False, "message": "Empty query"}
+        item = self.cache_manager.add_wishlist_item(q_clean, lang=lang)
+        return {"ok": True, "item": item, "items": self.cache_manager.list_wishlist_items(limit=100)}
+
+    def delete_wishlist_payload(self, item_id: int = -1, clear_all: bool = False) -> dict[str, Any]:
+        if clear_all:
+            deleted = self.cache_manager.clear_wishlist()
+        else:
+            deleted = self.cache_manager.delete_wishlist_item(item_id)
+        return {"ok": True, "deleted": deleted, "items": self.cache_manager.list_wishlist_items(limit=100)}
+
+    def get_latest_unfinished_checkpoint_payload(self) -> dict[str, Any]:
+        cp = self.cache_manager.get_latest_unfinished_checkpoint()
+        return {"ok": True, "checkpoint": cp}
+
+    def dismiss_checkpoint_payload(self, input_dir: str) -> dict[str, Any]:
+        n = self.cache_manager.dismiss_checkpoint(input_dir)
+        return {"ok": True, "updated": n}
+
+    def perform_speed_review_action(self, body: dict[str, Any]) -> dict[str, Any]:
+        """One-Handed Speed Review actions: toggle_best (Space), trash_one (Delete), undo (Ctrl+Z / Z)."""
+        action = str(body.get("action", "")).strip().lower()
+        category = str(body.get("category", "")).strip()
+        key = str(body.get("key", "")).strip()
+        with self.lock:
+            if action == "toggle_best":
+                if not key:
+                    return {"ok": False, "message": "Missing photo key"}
+                best_od = self.gallery_items[config.FOLDER_BEST_PICKS]
+                if category == config.FOLDER_BEST_PICKS and key in best_od:
+                    rec = best_od.pop(key)
+                    prev_cat = getattr(rec, "_prev_speed_cat", config.FOLDER_REVIEW_SETS)
+                    if prev_cat not in self.gallery_items or prev_cat == config.FOLDER_BEST_PICKS:
+                        prev_cat = config.FOLDER_REVIEW_SETS
+                    rec.category = prev_cat
+                    self.gallery_items[prev_cat][key] = rec
+                    self._review_undo_stack.append({"type": "toggle_best", "key": key, "from_cat": config.FOLDER_BEST_PICKS, "to_cat": prev_cat})
+                    self.gallery_ver += 1
+                    self._compute_live_storage_saved()
+                    return {"ok": True, "action": "demoted_from_best", "key": key, "to_category": prev_cat, "can_undo": True}
+                src_cat = category if (category in self.gallery_items and key in self.gallery_items[category]) else None
+                if src_cat is None:
+                    for c_key, od in self.gallery_items.items():
+                        if key in od:
+                            src_cat = c_key
+                            break
+                if src_cat is None:
+                    return {"ok": False, "message": "Photo not found in gallery"}
+                rec = self.gallery_items[src_cat].pop(key)
+                self.checked_keys[src_cat].discard(key)
+                setattr(rec, "_prev_speed_cat", src_cat)
+                rec.category = config.FOLDER_BEST_PICKS
+                best_od[key] = rec
+                self._review_undo_stack.append({"type": "toggle_best", "key": key, "from_cat": src_cat, "to_cat": config.FOLDER_BEST_PICKS})
+                self.gallery_ver += 1
+                self._compute_live_storage_saved()
+                return {"ok": True, "action": "promoted_to_best", "key": key, "from_category": src_cat, "to_category": config.FOLDER_BEST_PICKS, "can_undo": True}
+
+            if action == "trash_one":
+                if not key:
+                    return {"ok": False, "message": "Missing photo key"}
+                src_cat = category if (category in self.gallery_items and key in self.gallery_items[category]) else None
+                if src_cat is None:
+                    for c_key, od in self.gallery_items.items():
+                        if key in od:
+                            src_cat = c_key
+                            break
+                if src_cat is None:
+                    return {"ok": False, "message": "Photo not found in gallery"}
+                rec = self.gallery_items[src_cat][key]
+                search_roots = self._collect_output_roots()
+                before_ids = {int(r["trash_id"]) for r in self.cache_manager.get_active_trash_rows()}
+                res = self.trash_manager.move_to_trash([rec], extra_search_roots=search_roots)
+                after_rows = self.cache_manager.get_active_trash_rows()
+                new_ids = [int(r["trash_id"]) for r in after_rows if int(r["trash_id"]) not in before_ids]
+                trash_id = new_ids[0] if new_ids else None
+                for c_key in self.gallery_items:
+                    self.gallery_items[c_key].pop(key, None)
+                    self.checked_keys[c_key].discard(key)
+                self._review_undo_stack.append({
+                    "type": "trash_one",
+                    "key": key,
+                    "src_cat": src_cat,
+                    "record": rec,
+                    "trash_id": trash_id,
+                })
+                self.gallery_ver += 1
+                self.trash_ver += 1
+                self._compute_live_storage_saved()
+                return {
+                    "ok": True,
+                    "action": "trashed",
+                    "key": key,
+                    "trash_id": trash_id,
+                    "bytes_fmt": format_bytes(res.bytes_affected),
+                    "can_undo": True,
+                }
+
+            if action == "undo":
+                if not self._review_undo_stack:
+                    return {"ok": False, "message": "Nothing to undo", "can_undo": False}
+                last = self._review_undo_stack.pop()
+                if last["type"] == "toggle_best":
+                    k = last["key"]
+                    to_cat = last["to_cat"]
+                    from_cat = last["from_cat"]
+                    if k in self.gallery_items.get(to_cat, {}):
+                        rec = self.gallery_items[to_cat].pop(k)
+                        rec.category = from_cat
+                        self.gallery_items[from_cat][k] = rec
+                        self.gallery_ver += 1
+                        self._compute_live_storage_saved()
+                        return {"ok": True, "action": "undone_best", "key": k, "restored_category": from_cat, "can_undo": bool(self._review_undo_stack)}
+                    return {"ok": False, "message": "Item no longer available to undo", "can_undo": bool(self._review_undo_stack)}
+                if last["type"] == "trash_one":
+                    tid = last.get("trash_id")
+                    if tid is not None:
+                        self.trash_manager.restore_items([int(tid)])
+                    rec = last["record"]
+                    src_cat = last["src_cat"]
+                    rec.category = src_cat
+                    self.gallery_items[src_cat][last["key"]] = rec
+                    self.gallery_ver += 1
+                    self.trash_ver += 1
+                    self._compute_live_storage_saved()
+                    return {"ok": True, "action": "undone_trash", "key": last["key"], "restored_category": src_cat, "can_undo": bool(self._review_undo_stack)}
+            return {"ok": False, "message": "Invalid speed review action"}
 
     def get_status_payload(self) -> dict[str, Any]:
         with self.lock:
@@ -2373,12 +2544,21 @@ class MobileAppState:
             )
             recent_sessions = self.cache_manager.list_scan_sessions(limit=1)
             latest_sess = recent_sessions[0] if recent_sessions else None
+            unfinished_cp = (
+                None
+                if self.run_state in ("running", "paused")
+                else self.cache_manager.get_latest_unfinished_checkpoint()
+            )
+            storage_saved = self._compute_live_storage_saved()
             return {
                 "run_state": self.run_state,
                 "progress": round(self.progress, 4),
                 "status_message": self.status_message,
                 "last_error": self.last_error,
                 "counts": dict(self.counts),
+                "storage_saved": storage_saved,
+                "unfinished_checkpoint": unfinished_cp,
+                "can_undo_review": bool(self._review_undo_stack),
                 "gallery_counts": {k: len(v) for k, v in self.gallery_items.items()},
                 "checked_counts": {k: len(v) for k, v in self.checked_keys.items()},
                 "telemetry": self.pipeline.telemetry.snapshot(),
@@ -2451,6 +2631,7 @@ class MobileAppState:
             mode = str(params.get("mode", "inplace")).strip().lower()
             if mode not in ("inplace", "copy", "move"):
                 mode = "inplace"
+            grouping_mode = normalize_grouping_mode(str(params.get("grouping_mode", "flat")))
 
             tasks = TaskSelection(
                 run_blur=bool(params.get("run_blur", True)),
@@ -2520,6 +2701,7 @@ class MobileAppState:
                         item_callback=on_item,
                         blur_mode=blur_mode,
                         bokeh_sensitivity=bokeh_sensitivity,
+                        grouping_mode=grouping_mode,
                     )
                     with self.lock:
                         self.run_state = "idle"
@@ -4078,6 +4260,148 @@ MOBILE_HTML = r"""<!doctype html>
       margin-top: 12px; padding-top: 8px; border-top: 1px solid #cbd5e1;
     }
   }
+  /* ===== AI Secretary Avatar, Storage Saved, Speed Review & Voice Ask (v1.8.0.78) ===== */
+  .storage-saved-card {
+    margin-top: 10px; padding: 10px 12px; border-radius: 13px;
+    background: linear-gradient(135deg, rgba(16,185,129,0.16), rgba(59,130,246,0.12));
+    border: 1px solid rgba(52,211,153,0.42);
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  }
+  .storage-saved-val { font-size: 1.05rem; font-weight: 800; color: #34d399; letter-spacing: -0.01em; }
+  .storage-saved-sub { font-size: 0.72rem; color: var(--muted); margin-top: 2px; }
+  .speed-review-hud {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+    background: rgba(15,23,42,0.58); border: 1px solid var(--border); border-radius: 12px;
+    padding: 7px 10px; margin-bottom: 10px; font-size: 0.72rem; color: var(--muted);
+  }
+  .speed-keys { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+  .kbd-chip {
+    display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 7px;
+    background: var(--surface2); border: 1px solid var(--border); color: var(--text); font-weight: 600;
+  }
+  .pcard.kbd-focus {
+    outline: 3px solid #38bdf8; outline-offset: 2px;
+    box-shadow: 0 0 0 5px rgba(56,189,248,0.22);
+    transform: translateY(-2px);
+  }
+  .mic-listening {
+    background: linear-gradient(135deg, #ef4444, #f97316) !important;
+    color: #fff !important; border-color: #fb7185 !important;
+    animation: secMicPulse 1.1s infinite ease-in-out;
+  }
+  @keyframes secMicPulse {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(239,68,68,0.55); }
+    50% { box-shadow: 0 0 0 8px rgba(239,68,68,0); }
+  }
+  .guide-wishlist-box {
+    margin-top: 12px; border-radius: 13px; padding: 10px 12px;
+    background: rgba(15,23,42,0.48); border: 1px solid rgba(148,163,184,0.28);
+  }
+  .guide-wishlist-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 6px 8px; margin-top: 6px; border-radius: 9px;
+    background: var(--surface2); border: 1px solid var(--border); font-size: 0.76rem;
+  }
+
+  /* AI Secretary Floating Widget (bottom-right, minimalist SVG + CSS) */
+  .ai-sec-widget {
+    position: fixed; right: 14px; bottom: 76px; z-index: 9400;
+    display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
+    pointer-events: none; transition: opacity 0.25s ease, transform 0.3s ease;
+  }
+  @media (min-width: 900px) {
+    .ai-sec-widget { bottom: 16px; right: 18px; }
+  }
+  .ai-sec-widget.sec-hidden { opacity: 0; pointer-events: none !important; transform: translateY(40px) scale(0.8); }
+  .sec-bubble {
+    pointer-events: auto; max-width: min(320px, calc(100vw - 32px));
+    background: var(--surface); color: var(--text);
+    border: 1.5px solid rgba(96,165,250,0.55);
+    border-radius: 16px 16px 4px 16px;
+    padding: 10px 13px; box-shadow: 0 12px 32px rgba(2,6,23,0.42);
+    font-size: 0.8rem; line-height: 1.48;
+    opacity: 0; transform: translateY(10px) scale(0.95);
+    transition: opacity 0.25s ease, transform 0.28s cubic-bezier(.22,1,.36,1);
+    display: none;
+  }
+  .sec-bubble.show { display: block; opacity: 1; transform: translateY(0) scale(1); }
+  .sec-bubble-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    margin-bottom: 4px; font-size: 0.7rem; font-weight: 800; color: #60a5fa;
+  }
+  .sec-bubble-actions {
+    display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px;
+  }
+  .sec-avatar-dock {
+    pointer-events: auto; position: relative; display: flex; align-items: flex-end; gap: 6px;
+    cursor: pointer; user-select: none;
+    transition: transform 0.35s cubic-bezier(.22,1,.36,1), opacity 0.25s ease;
+  }
+  .ai-sec-widget.sec-idle .sec-avatar-dock {
+    transform: translateY(22px) scale(0.88); opacity: 0.86;
+  }
+  .ai-sec-widget.sec-idle .sec-avatar-dock:hover {
+    transform: translateY(0) scale(0.98); opacity: 1;
+  }
+  .ai-sec-widget.sec-welcome .sec-avatar-dock,
+  .ai-sec-widget.sec-speaking .sec-avatar-dock,
+  .ai-sec-widget.sec-celebrate .sec-avatar-dock {
+    transform: translateY(0) scale(1); opacity: 1;
+  }
+  .sec-svg-wrap {
+    width: 74px; height: 74px; border-radius: 50%;
+    background: radial-gradient(circle at 35% 25%, #eff6ff, #dbeafe 65%, #bfdbfe);
+    border: 2.5px solid #60a5fa;
+    box-shadow: 0 8px 24px rgba(37,99,235,0.32);
+    display: flex; align-items: center; justify-content: center; overflow: visible;
+    position: relative;
+  }
+  .sec-mic-fab {
+    width: 34px; height: 34px; border-radius: 50%; border: 1.5px solid rgba(96,165,250,0.55);
+    background: var(--surface); color: var(--text); font-size: 0.9rem;
+    display: flex; align-items: center; justify-content: center; cursor: pointer;
+    box-shadow: 0 4px 12px rgba(2,6,23,0.3); transition: transform 0.18s ease;
+  }
+  .sec-mic-fab:hover { transform: scale(1.1); }
+  .sec-eyes { transform-origin: 50% 48%; animation: secBlink 4.6s infinite; }
+  @keyframes secBlink {
+    0%, 92%, 100% { transform: scaleY(1); }
+    95%, 97% { transform: scaleY(0.12); }
+  }
+  .sec-hand { transform-origin: 78px 66px; opacity: 0; transition: opacity 0.2s ease; }
+  .ai-sec-widget.sec-welcome .sec-hand,
+  .ai-sec-widget.sec-celebrate .sec-hand {
+    opacity: 1; animation: secWave 0.65s infinite ease-in-out;
+  }
+  @keyframes secWave {
+    0%, 100% { transform: rotate(0deg); }
+    50% { transform: rotate(-22deg); }
+  }
+  .sec-head-group { transform-origin: 50px 55px; }
+  .ai-sec-widget.sec-speaking .sec-head-group { animation: secNod 0.9s infinite ease-in-out; }
+  @keyframes secNod {
+    0%, 100% { transform: rotate(0deg) translateY(0); }
+    50% { transform: rotate(2.5deg) translateY(1.5px); }
+  }
+  .sec-mouth-open { opacity: 0; transform-origin: 50px 60px; }
+  .ai-sec-widget.sec-speaking .sec-mouth-idle { opacity: 0; }
+  .ai-sec-widget.sec-speaking .sec-mouth-open { opacity: 1; animation: secTalk 0.26s infinite alternate; }
+  @keyframes secTalk {
+    0% { transform: scaleY(0.45); }
+    100% { transform: scaleY(1.18); }
+  }
+  .sec-sparkles { opacity: 0; }
+  .ai-sec-widget.sec-celebrate .sec-sparkles { opacity: 1; animation: secSparkle 0.9s infinite ease-in-out; }
+  .ai-sec-widget.sec-celebrate .sec-svg-wrap { animation: secBounce 0.7s infinite ease-in-out; border-color: #34d399; }
+  @keyframes secBounce {
+    0%, 100% { transform: translateY(0); }
+    50% { transform: translateY(-6px); }
+  }
+  @keyframes secSparkle {
+    0%, 100% { transform: scale(0.85); opacity: 0.7; }
+    50% { transform: scale(1.18); opacity: 1; }
+  }
+  body.printing-guide .ai-sec-widget { display: none !important; }
 </style>
 </head>
 <body>
@@ -4105,6 +4429,7 @@ MOBILE_HTML = r"""<!doctype html>
     </div>
     <button class="btn btn-soft" style="padding:0.42rem 0.7rem;font-size:0.76rem;border-radius:10px;flex:1 1 auto;" onclick="openInstallModal()" id="btnTopInstall">📲 Install / Update</button>
     <button class="btn btn-soft" style="padding:0.42rem 0.65rem;font-size:0.76rem;border-radius:10px;flex:0 0 auto;border-color:rgba(96,165,250,0.42);" onclick="toggleUserGuide()" id="btnTopGuide" title="Interactive Visual User Guide">📖 คู่มือ / Guide</button>
+    <button class="btn btn-soft" style="padding:0.42rem 0.65rem;font-size:0.75rem;border-radius:10px;flex:0 0 auto;border-color:rgba(52,211,153,0.45);color:#6ee7b7;" onclick="toggleAiSecretary()" id="btnSecToggle" title="AI Secretary ON/OFF">👩‍💼 เลขา AI: ON</button>
     <select id="langSelect" onchange="setLanguage(this.value)" style="width:auto;background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:0.42rem 0.6rem;font-size:0.76rem;font-weight:600;outline:none;flex:0 0 auto;">
       <option value="en">🇺🇸 English</option>
       <option value="th">🇹🇭 ภาษาไทย</option>
@@ -4246,6 +4571,16 @@ MOBILE_HTML = r"""<!doctype html>
           ✨ Recommended: "In-Place" saves 100% disk space — delete bad shots and keep good photos right in your original folder.
         </div>
       </div>
+
+      <div class="field" id="exportGroupingField">
+        <label id="lblExportGrouping">🗂️ Smart Trip &amp; Event Grouping (Export Subfolders)</label>
+        <select id="exportGroupingSelect" style="width:100%;font-size:0.82rem;font-weight:600;">
+          <option value="flat">📁 Standard (Category Folders Only)</option>
+          <option value="date">📅 Group by Date (YYYY-MM-DD)</option>
+          <option value="month">🗓️ Group by Month (YYYY-MM)</option>
+          <option value="trip">✈️ Smart Trip &amp; Event Grouping (EXIF Time Gaps)</option>
+        </select>
+      </div>
     </div>
     </div>
 
@@ -4320,6 +4655,14 @@ MOBILE_HTML = r"""<!doctype html>
           <div class="stat-lbl" data-i18n="stat_best">Best Picks</div>
         </div>
       </div>
+
+      <div class="storage-saved-card" id="storageSavedCard">
+        <div>
+          <div style="font-size:0.76rem;font-weight:700;color:var(--text);" id="lblStorageSavedTitle">💾 พื้นที่จัดเก็บที่ประหยัดได้ (Storage Saved)</div>
+          <div class="storage-saved-sub" id="storageSavedBreakdown">เบลอ/หลับตา 0 B • ภาพซ้ำ 0 B</div>
+        </div>
+        <div class="storage-saved-val" id="storageSavedTotal">0 B</div>
+      </div>
     </div>
 
     <div class="guide-card">
@@ -4344,6 +4687,16 @@ MOBILE_HTML = r"""<!doctype html>
         <button class="btn btn-soft" style="padding:7px 11px;font-size:0.76rem;" onclick="selectAllGal(true)" data-i18n="gal_sel_all">Select All</button>
         <button class="btn btn-soft" style="padding:7px 11px;font-size:0.76rem;" onclick="selectAllGal(false)" data-i18n="gal_sel_none">Clear Selection</button>
       </div>
+    </div>
+    <div class="speed-review-hud" id="speedReviewHud">
+      <div class="speed-keys">
+        <span style="font-weight:700;color:var(--text);" id="lblSpeedReview">⚡ Speed Review:</span>
+        <span class="kbd-chip">← / →</span>
+        <span class="kbd-chip">Space ⭐ Best</span>
+        <span class="kbd-chip">Del 🗑 Trash</span>
+        <span class="kbd-chip">Z / Ctrl+Z ↩ Undo</span>
+      </div>
+      <button type="button" class="btn btn-soft" id="btnSpeedUndo" style="padding:5px 10px;font-size:0.72rem;" onclick="speedReviewUndo()" disabled>↩ Undo</button>
     </div>
     <button class="btn btn-soft" id="btnFinalizeOutput" style="width:100%;margin-bottom:10px;padding:9px 12px;font-size:0.78rem;border-color:rgba(34,197,94,0.45);color:#86efac;" onclick="finalizeOutputToSource()" data-i18n="gal_finalize">🧹 Finalize: Return remaining photos to source &amp; clean output copies</button>
     <div class="photo-grid" id="photoGrid"></div>
@@ -4665,6 +5018,7 @@ MOBILE_HTML = r"""<!doctype html>
       <div>
         <div style="font-weight:700;font-size:0.95rem;" data-i18n="trash_title">🗑 30-Day Trash</div>
         <div style="font-size:0.76rem;color:var(--muted);margin-top:2px;" id="trashSummaryTxt" data-i18n="trash_empty_short">Empty</div>
+        <div style="font-size:0.74rem;color:#34d399;font-weight:700;margin-top:3px;" id="trashStorageSavedHint">💾 ประหยัดพื้นที่ได้เพิ่มจากรูปเบลอ/ซ้ำ: 0 B</div>
       </div>
       <button class="btn btn-danger" style="padding:9px 13px;font-size:0.78rem;" id="btnEmptyTrash" onclick="emptyTrash()" data-i18n="trash_empty_btn">Empty Trash</button>
     </div>
@@ -4750,6 +5104,13 @@ MOBILE_HTML = r"""<!doctype html>
     <div class="guide-body" id="guideBody">
       <div class="guide-toc" id="guideTocBar"></div>
       <div id="guideSectionsWrap" style="display:flex;flex-direction:column;gap:14px;"></div>
+      <div class="guide-wishlist-box" id="guideWishlistBox">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <strong style="font-size:0.82rem;color:#93c5fd;" id="guideWishlistTitle">📝 รายการคำขอฟีเจอร์ที่จดบันทึกไว้ (Feature Wishlist)</strong>
+          <button type="button" class="btn btn-soft" style="padding:4px 9px;font-size:0.7rem;" onclick="loadFeatureWishlist()">🔄</button>
+        </div>
+        <div id="guideWishlistList" style="margin-top:6px;font-size:0.76rem;color:var(--muted);"></div>
+      </div>
       <div class="guide-print-footer" id="guidePrintFooter">PhotoOrganizerAI — คู่มือการใช้งานฉบับสมบูรณ์ (พร้อมภาพประกอบ)</div>
     </div>
 
@@ -4768,6 +5129,7 @@ MOBILE_HTML = r"""<!doctype html>
 
       <div class="guide-search-row">
         <input type="search" id="guideSearchInput" placeholder="ถาม AI เช่น &quot;ลบรูปถาวร&quot;, &quot;ลบรูป iPhone&quot;, &quot;เชื่อม Google Drive&quot;..." onkeydown="onGuideSearchKeydown(event)" oninput="onGuideSearchInput()">
+        <button type="button" class="btn btn-soft" id="btnGuideVoiceAsk" style="padding:8px 10px;font-size:0.82rem;white-space:nowrap;" onclick="startVoiceAsk('guide')" title="Voice Ask">🎙️</button>
         <button type="button" class="btn btn-primary" id="btnGuideSearch" style="width:auto;padding:8px 12px;font-size:0.76rem;white-space:nowrap;" onclick="runGuideAiSearch()">✨ ค้นหา AI</button>
         <button type="button" class="btn btn-soft" id="btnGuideSearchClear" style="display:none;padding:8px 9px;font-size:0.74rem;" onclick="clearGuideSearch()">ล้าง</button>
       </div>
@@ -5021,6 +5383,68 @@ MOBILE_HTML = r"""<!doctype html>
         💡 หลังลบสำเร็จ เข้าแอป <b>รูปภาพ → เพิ่งลบล่าสุด (Recently Deleted) → ลบทั้งหมด</b> เพื่อคืนพื้นที่ทันที
       </div>
     </details>
+  </div>
+</div>
+
+<!-- AI Secretary Minimalist SVG + CSS Animated Widget (Bottom-Right) -->
+<div class="ai-sec-widget sec-idle" id="aiSecWidget" aria-live="polite">
+  <div class="sec-bubble" id="aiSecBubble">
+    <div class="sec-bubble-head">
+      <span id="aiSecName">👩‍💼 เลขา AI (Mina)</span>
+      <div style="display:flex;gap:5px;align-items:center;">
+        <button type="button" style="background:none;border:none;color:var(--muted);cursor:pointer;font-size:0.78rem;padding:0 3px;" onclick="AiSecretary.stopSpeech()" title="Mute">🔇</button>
+        <button type="button" style="background:none;border:none;color:var(--muted);cursor:pointer;font-size:0.78rem;padding:0 3px;" onclick="AiSecretary.hideBubble()" title="Close">✕</button>
+      </div>
+    </div>
+    <div id="aiSecText"></div>
+    <div class="sec-bubble-actions" id="aiSecActions"></div>
+  </div>
+  <div class="sec-avatar-dock">
+    <button type="button" class="sec-mic-fab" id="btnSecMic" onclick="event.stopPropagation();startVoiceAsk('secretary')" title="Voice Ask">🎙️</button>
+    <div class="sec-svg-wrap" id="aiSecAvatarBtn" onclick="AiSecretary.onAvatarClick()" title="AI Secretary">
+      <svg viewBox="0 0 100 100" width="68" height="68" aria-hidden="true">
+        <g class="sec-sparkles" fill="#fbbf24">
+          <path d="M16 20 L18 14 L20 20 L26 22 L20 24 L18 30 L16 24 L10 22 Z"/>
+          <path d="M82 14 L84 9 L86 14 L91 16 L86 18 L84 23 L82 18 L77 16 Z"/>
+        </g>
+        <!-- Shoulders / Blazer -->
+        <path d="M22 96 C24 76 34 70 50 70 C66 70 76 76 78 96 Z" fill="#2563eb"/>
+        <path d="M41 71 L50 86 L59 71 Z" fill="#ffffff"/>
+        <path d="M48 76 L52 76 L51 86 L49 86 Z" fill="#f43f5e"/>
+        <!-- Waving Hand -->
+        <g class="sec-hand">
+          <circle cx="84" cy="56" r="7" fill="#fde2c8" stroke="#f5b895" stroke-width="1.2"/>
+          <path d="M77 65 Q82 61 84 57" stroke="#2563eb" stroke-width="6" stroke-linecap="round" fill="none"/>
+        </g>
+        <!-- Head Group -->
+        <g class="sec-head-group">
+          <!-- Back Hair -->
+          <path d="M25 46 C23 26 36 16 50 16 C64 16 77 26 75 46 L76 66 C70 69 65 68 62 64 L38 64 C35 68 30 69 24 66 Z" fill="#1e293b"/>
+          <!-- Face -->
+          <ellipse cx="50" cy="48" rx="20" ry="21" fill="#fde2c8"/>
+          <!-- Cheek Blush -->
+          <ellipse cx="37" cy="54" rx="4" ry="2.2" fill="#fda4af" opacity="0.65"/>
+          <ellipse cx="63" cy="54" rx="4" ry="2.2" fill="#fda4af" opacity="0.65"/>
+          <!-- Front Bangs -->
+          <path d="M29 44 C31 27 42 22 50 22 C60 22 70 28 71 44 C64 36 58 34 52 38 C46 33 38 35 29 44 Z" fill="#1e293b"/>
+          <!-- Cute Headset Mic -->
+          <path d="M29 46 C27 32 37 19 50 19 C63 19 73 32 71 46" fill="none" stroke="#38bdf8" stroke-width="2.4"/>
+          <rect x="25" y="43" width="5" height="10" rx="2.5" fill="#0284c7"/>
+          <path d="M28 52 Q32 61 42 61" fill="none" stroke="#38bdf8" stroke-width="1.8" stroke-linecap="round"/>
+          <!-- Eyes -->
+          <g class="sec-eyes">
+            <circle cx="42" cy="47" r="3.1" fill="#0f172a"/>
+            <circle cx="58" cy="47" r="3.1" fill="#0f172a"/>
+            <circle cx="43" cy="45.8" r="1.1" fill="#ffffff"/>
+            <circle cx="59" cy="45.8" r="1.1" fill="#ffffff"/>
+          </g>
+          <!-- Idle Smile -->
+          <path class="sec-mouth-idle" d="M44 57 Q50 63 56 57" fill="none" stroke="#be123c" stroke-width="2.2" stroke-linecap="round"/>
+          <!-- Speaking Mouth -->
+          <ellipse class="sec-mouth-open" cx="50" cy="59" rx="4.2" ry="3.4" fill="#e11d48"/>
+        </g>
+      </svg>
+    </div>
   </div>
 </div>
 
@@ -8164,6 +8588,12 @@ async function pollStatus() {
     document.getElementById('cntSet').textContent = Math.max(cObj.set || 0, gCounts['2_Review_Sets'] || 0);
     document.getElementById('cntBest').textContent = Math.max(cObj.best || 0, gCounts['1_Best_Picks'] || 0);
     renderScanTelemetry(s.telemetry || null, s.run_state);
+    updateStorageSavedUi(s.storage_saved || null);
+    const btnUndo = document.getElementById('btnSpeedUndo');
+    if (btnUndo) btnUndo.disabled = !s.can_undo_review;
+    if (window.AiSecretary) {
+      AiSecretary.onStatusPoll(s, lastRunState);
+    }
 
     const isRunning = s.run_state === 'running';
     const isPaused = s.run_state === 'paused';
@@ -8246,6 +8676,7 @@ function buildScanPayload() {
     blur_mode: (document.getElementById('blurModeSelect') || {}).value || 'protect_bokeh',
     bokeh_sensitivity: (document.getElementById('bokehSensSelect') || {}).value || 'medium',
     mode: currentMode,
+    grouping_mode: (document.getElementById('exportGroupingSelect') || {}).value || 'flat',
     run_blur: document.getElementById('chkBlur').checked,
     run_duplicates: document.getElementById('chkDup').checked,
     run_grouping: document.getElementById('chkGroup').checked,
@@ -8253,16 +8684,21 @@ function buildScanPayload() {
 }
 
 async function startScan() {
+  const payload = buildScanPayload();
   const r = await api('/api/scan/start', {
-    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(buildScanPayload())
+    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload)
   });
   toast(r.message || (r.ok ? 'เริ่มสแกนแล้ว' : 'ไม่สามารถเริ่มได้'));
+  if (r.ok && window.AiSecretary) {
+    AiSecretary.announceCommandStart(payload.mode || 'inplace');
+  }
   pollStatus();
 }
 
 async function pauseScan() {
   await api('/api/scan/pause', {method:'POST'});
   toast('กำลังหยุดชั่วคราว...');
+  if (window.AiSecretary) AiSecretary.announcePause();
   pollStatus();
 }
 
@@ -8313,6 +8749,7 @@ async function loadSessionById(sessionId, openGallery) {
 async function stopScan() {
   await api('/api/scan/stop', {method:'POST'});
   toast('กำลังหยุดและบันทึกความคืบหน้า...');
+  if (window.AiSecretary) AiSecretary.announceStop();
   pollStatus();
 }
 
@@ -8503,6 +8940,9 @@ async function doGalAction(action) {
   if (bTr) bTr.disabled = true;
   if (bDel) bDel.disabled = true;
   try {
+    if (window.AiSecretary && action === 'trash') {
+      AiSecretary.announceCommandStart('trash');
+    }
     const r = await api('/api/gallery/action', {
       method: 'POST', headers: {'Content-Type':'application/json'},
       body: JSON.stringify({category: activeCat, action})
@@ -9082,13 +9522,24 @@ function pickBrowserFolder() {
 }
 
 document.addEventListener('keydown', (ev) => {
+  const tag = (document.activeElement && document.activeElement.tagName || '').toUpperCase();
+  const isTypingField = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
   const zoomOpen = document.getElementById('zoomModal').classList.contains('open');
   if (zoomOpen) {
     if (ev.key === 'ArrowLeft') { ev.preventDefault(); stepZoom(-1); }
     else if (ev.key === 'ArrowRight') { ev.preventDefault(); stepZoom(1); }
-    else if (ev.key === ' ' && document.activeElement.tagName !== 'BUTTON') { ev.preventDefault(); toggleZoomCheck(); }
+    else if (ev.key === ' ' && tag !== 'BUTTON') { ev.preventDefault(); speedReviewToggleBest(zoomIndex); }
+    else if (ev.key === 'Delete') { ev.preventDefault(); speedReviewTrash(zoomIndex, true); }
+    else if ((ev.key === 'z' || ev.key === 'Z') && !isTypingField) { ev.preventDefault(); speedReviewUndo(); }
     else if (ev.key === 'Escape') { ev.preventDefault(); closeZoom(); }
     return;
+  }
+  if (currentView === 'gallery' && !isTypingField && !document.querySelector('.modal.open')) {
+    if (ev.key === 'ArrowLeft') { ev.preventDefault(); moveGalFocus(-1); return; }
+    if (ev.key === 'ArrowRight') { ev.preventDefault(); moveGalFocus(1); return; }
+    if (ev.key === ' ' && tag !== 'BUTTON') { ev.preventDefault(); speedReviewToggleBest(galFocusIdx); return; }
+    if (ev.key === 'Delete') { ev.preventDefault(); speedReviewTrash(galFocusIdx, false); return; }
+    if ((ev.key === 'z' || ev.key === 'Z')) { ev.preventDefault(); speedReviewUndo(); return; }
   }
   if (ev.key === 'Escape') {
     const floatPanel = document.getElementById('floatingGuideSearch');
@@ -9601,7 +10052,8 @@ function clearGuideSearch() {
   noteGuideSearchInteraction(false);
 }
 
-async function runGuideAiSearch() {
+async function runGuideAiSearch(opts) {
+  const isVoice = !!(opts && opts.fromVoice);
   const inp = document.getElementById('guideSearchInput');
   const q = inp ? inp.value.trim() : '';
   const clearBtn = document.getElementById('btnGuideSearchClear');
@@ -9625,9 +10077,9 @@ async function runGuideAiSearch() {
     if (aiBox) aiBox.classList.add('show');
     if (aiTxt) aiTxt.textContent = res.answer || ui.no_results || '';
     if (aiSrc) {
-      aiSrc.textContent = res.source === 'ai_api'
-        ? (ui.ai_source_api || 'AI API')
-        : (ui.ai_source_offline || 'Smart Intent');
+      aiSrc.textContent = res.response_case === 'feature_request'
+        ? '📝 Feature Wishlist'
+        : (res.source === 'ai_api' ? (ui.ai_source_api || 'AI API') : (ui.ai_source_offline || 'Smart Intent'));
     }
     if (aiAct) {
       aiAct.innerHTML = '';
@@ -9640,13 +10092,31 @@ async function runGuideAiSearch() {
         b.onclick = () => jumpToGuideTarget(act.target_view, act.target_element || '');
         aiAct.appendChild(b);
       });
+      if (res.response_case === 'no_exact_match' && res.closest_topic && res.closest_topic.title) {
+        const sugBtn = document.createElement('button');
+        sugBtn.type = 'button';
+        sugBtn.className = 'btn btn-amber';
+        sugBtn.style.cssText = 'width:auto;padding:6px 11px;font-size:0.74rem;';
+        sugBtn.textContent = '💡 ' + res.closest_topic.title;
+        sugBtn.onclick = () => {
+          if (inp) inp.value = res.closest_topic.query || res.closest_topic.title;
+          runGuideAiSearch({fromVoice: isVoice});
+        };
+        aiAct.appendChild(sugBtn);
+      }
+    }
+    if (res.response_case === 'feature_request') {
+      saveLocalWishlistFallback(q, currentLang);
+      loadFeatureWishlist();
     }
     const matchedList = res.results || [];
     const matchedIds = matchedList.map(r => r.id);
     renderFloatingSearchResults(matchedList, ui, true);
     renderGuideSections(data.sections || [], ui, matchedIds);
+    if (window.AiSecretary && (isVoice || AiSecretary.enabled)) {
+      AiSecretary.respondToGuideResult(res, inp);
+    }
   } catch (e) {
-    // Graceful client-side offline cross-language fallback
     const local = clientSearchGuideOffline(q, data);
     if (aiBox) aiBox.classList.add('show');
     if (aiSrc) aiSrc.textContent = ui.ai_source_offline || 'Offline Search';
@@ -9692,7 +10162,766 @@ function exportGuidePdf() {
   }, 60);
 }
 
+// =========================================================================
+// v1.8.0.78: AI Secretary (SVG + Locale-Aware Female Voice), 2-Way Voice Ask,
+// Feature Wishlist, Storage Saved Estimator & One-Handed Speed Review Mode
+// =========================================================================
+const SEC_LOCALE_MAP = {
+  th: 'th-TH', en: 'en-US', zh: 'zh-CN', ja: 'ja-JP',
+  ko: 'ko-KR', es: 'es-ES', fr: 'fr-FR', de: 'de-DE',
+};
+const SEC_FEMALE_VOICE_HINTS = [
+  'premwadee', 'kanya', 'narisa', 'achara', 'google ภาษาไทย', 'female', 'woman',
+  'samantha', 'zira', 'jenny', 'aria', 'ava', 'sara', 'victoria', 'karen', 'moira',
+  'xiaoxiao', 'yaoyao', 'tingting', 'meijia', 'nanami', 'haruka', 'kyoko', 'o-ren',
+  'sunhi', 'yuna', 'helena', 'laura', 'monica', 'denise', 'amelie', 'katja', 'anna',
+];
+const SEC_MALE_AVOID = ['niwat', 'david', 'mark', 'guy', 'yunxi', 'keita', 'injoon', 'pablo', 'henri', 'conrad', 'male'];
+
+const SEC_SCRIPTS = {
+  th: {
+    name: '👩‍💼 เลขา AI (Mina)',
+    toggleOn: '👩‍💼 เลขา AI: ON',
+    toggleOff: '👩‍💼 เลขา AI: OFF',
+    welcome: 'สวัสดีค่ะ! PhotoOrganizerAI พร้อมให้บริการแล้วค่ะ วันนี้ให้หนูช่วยจัดระเบียบรูปภาพโฟลเดอร์ไหนดีคะ ยินดีรับใช้เสมอค่ะ!',
+    start_inplace: 'รับทราบคำสั่งค่ะ! กำลังเริ่มสแกนวิเคราะห์รูปภาพในโฟลเดอร์ให้ทันทีเลยนะคะ',
+    start_copy: 'รับทราบค่ะ! กำลังเริ่มสแกนและคัดลอกจัดระเบียบรูปภาพไปยังโฟลเดอร์ปลายทางให้นะคะ',
+    start_move: 'รับทราบค่ะ! กำลังเริ่มสแกนและย้ายจัดระเบียบรูปภาพให้อย่างปลอดภัยนะคะ',
+    start_trash: 'รับทราบค่ะ! กำลังย้ายรูปที่เลือกลงถังขยะ 30 วันให้นะคะ สามารถกู้คืนได้ตลอดเวลาค่ะ',
+    progress: (pct, sorted, eta) => `อัปเดตความคืบหน้าค่ะ! ตอนนี้เสร็จไปแล้ว ${pct}% คัดแยกได้แล้ว ${sorted} รูป${eta ? ' เหลือเวลาประมาณ ' + eta : ''} ค่ะ`,
+    pause: 'พักการสแกนชั่วคราวให้เรียบร้อยแล้วค่ะ บันทึกความคืบหน้าไว้ปลอดภัยแล้วนะคะ',
+    stop: 'หยุดการทำงานและบันทึกความคืบหน้าไว้ให้เรียบร้อยแล้วค่ะ',
+    complete: (total, best, dup, blur, saved) => `จัดระเบียบเสร็จสมบูรณ์ 100% แล้วค่ะ! สแกนทั้งหมด ${total} รูป ได้ภาพสวยแนะนำ ${best} รูป พบภาพซ้ำ ${dup} รูป และภาพเบลอ ${blur} รูป ประหยัดพื้นที่จัดเก็บได้ถึง ${saved} เลยค่ะ ขอบคุณที่ใช้บริการนะคะ!`,
+    resumePrompt: (folder, done, total) => `เอ๊ะ! หนูพบงานสแกนที่ค้างไว้ของโฟลเดอร์ "${folder}" (ทำไปแล้ว ${done}/${total || '?'} รูป) ให้หนูสแกนต่อจากจุดเดิมเลยไหมคะ?`,
+    btnResumeNow: '▶ สแกนต่อจากจุดเดิม',
+    btnStartFresh: 'เริ่มใหม่',
+    listening: 'กำลังฟังอยู่ค่ะ... พูดคำถามได้เลยนะคะ 🎙️',
+    voiceUnsupported: 'เบราว์เซอร์นี้ยังไม่รองรับการรับเสียงพูดค่ะ พิมพ์คำถามในช่องค้นหาได้เลยนะคะ',
+    savedTitle: '💾 พื้นที่จัดเก็บที่ประหยัดได้ (Storage Saved)',
+    savedSub: (b, d) => `เบลอ/หลับตา ${b} • ภาพซ้ำ ${d}`,
+    trashSaved: (s) => `💾 ประหยัดพื้นที่ได้เพิ่มจากรูปเบลอ/ซ้ำ: ${s}`,
+    groupingLbl: '🗂️ จัดกลุ่มอัลบั้มอัตโนมัติตามช่วงเวลาและทริป (Export Subfolders)',
+  },
+  en: {
+    name: '👩‍💼 AI Secretary (Mina)',
+    toggleOn: '👩‍💼 Secretary: ON',
+    toggleOff: '👩‍💼 Secretary: OFF',
+    welcome: 'Hello! PhotoOrganizerAI is ready to assist you! Which photo folder would you like me to organize today? Always happy to help!',
+    start_inplace: 'Got it! Starting smart photo scan right away.',
+    start_copy: 'Got it! Starting scan and copying organized photos to your output folder.',
+    start_move: 'Got it! Starting scan and safely moving organized photos for you.',
+    start_trash: 'On it! Moving selected photos to the 30-day Trash. You can restore them anytime.',
+    progress: (pct, sorted, eta) => `Progress update! ${pct}% complete, ${sorted} photos sorted so far${eta ? ', about ' + eta + ' remaining' : ''}.`,
+    pause: 'Paused politely! Your progress is safely saved to disk.',
+    stop: 'Stopped and saved your checkpoint safely.',
+    complete: (total, best, dup, blur, saved) => `All done, 100% complete! Scanned ${total} photos: ${best} Best Picks, ${dup} Duplicates, and ${blur} Blurry shots, saving up to ${saved} of storage! Thank you for using PhotoOrganizerAI!`,
+    resumePrompt: (folder, done, total) => `I found an unfinished scan for "${folder}" (${done}/${total || '?'} photos). Would you like me to resume right where we left off?`,
+    btnResumeNow: '▶ Resume Scan',
+    btnStartFresh: 'Dismiss',
+    listening: 'Listening... go ahead and ask your question! 🎙️',
+    voiceUnsupported: 'Speech recognition is not supported in this browser. You can type your question in the Guide search box!',
+    savedTitle: '💾 Estimated Storage Saved',
+    savedSub: (b, d) => `Blurry/Eyes ${b} • Duplicates ${d}`,
+    trashSaved: (s) => `💾 Additional space reclaimable from blurry/duplicates: ${s}`,
+    groupingLbl: '🗂️ Smart Trip & Event Grouping (Export Subfolders)',
+  },
+  zh: {
+    name: '👩‍💼 AI 秘书 (Mina)',
+    toggleOn: '👩‍💼 AI 秘书: 开',
+    toggleOff: '👩‍💼 AI 秘书: 关',
+    welcome: '您好！PhotoOrganizerAI 已准备就绪！今天想让我帮您整理哪个照片文件夹呢？随时为您效劳！',
+    start_inplace: '收到指令！马上开始为您智能扫描照片。',
+    start_copy: '收到！正在开始扫描并复制整理照片到目标文件夹。',
+    start_move: '收到！正在开始扫描并安全移动整理照片。',
+    start_trash: '好的！正在将选中的照片移入30天回收站，随时可以恢复哦。',
+    progress: (pct, sorted, eta) => `进度汇报！已完成 ${pct}%，已分类 ${sorted} 张照片${eta ? '，预计还需 ' + eta : ''}。`,
+    pause: '已为您暂停扫描，进度已安全保存。',
+    stop: '已停止扫描并保存当前进度。',
+    complete: (total, best, dup, blur, saved) => `整理 100% 完成啦！共扫描 ${total} 张照片，精选 ${best} 张、重复 ${dup} 张、模糊 ${blur} 张，最多可节省 ${saved} 存储空间！感谢您的使用！`,
+    resumePrompt: (folder, done, total) => `发现文件夹「${folder}」有未完成的扫描进度（已完成 ${done}/${total || '?'} 张），要从上次的位置继续吗？`,
+    btnResumeNow: '▶ 继续扫描',
+    btnStartFresh: '忽略',
+    listening: '正在聆听……请说出您的问题！🎙️',
+    voiceUnsupported: '当前浏览器不支持语音输入，请直接在指南搜索框输入问题哦。',
+    savedTitle: '💾 预计可节省空间 (Storage Saved)',
+    savedSub: (b, d) => `模糊/闭眼 ${b} • 重复照片 ${d}`,
+    trashSaved: (s) => `💾 模糊与重复照片可额外释放：${s}`,
+    groupingLbl: '🗂️ 智能行程与日期分组 (导出子文件夹)',
+  },
+  ja: {
+    name: '👩‍💼 AI秘書 (Mina)',
+    toggleOn: '👩‍💼 AI秘書: ON',
+    toggleOff: '👩‍💼 AI秘書: OFF',
+    welcome: 'こんにちは！PhotoOrganizerAIの準備ができました！今日はどの写真フォルダを整理しましょうか？いつでもお手伝いしますね！',
+    start_inplace: 'かしこまりました！写真のスマートスキャンを開始しますね。',
+    start_copy: 'かしこまりました！スキャンして出力フォルダへコピー整理しますね。',
+    start_move: 'かしこまりました！スキャンして安全に移動整理しますね。',
+    start_trash: '了解です！選択した写真を30日間ゴミ箱へ移動しますね。いつでも復元できますよ。',
+    progress: (pct, sorted, eta) => `進捗報告です！現在 ${pct}% 完了、${sorted} 枚を分類済み${eta ? '、残り約 ' + eta : ''}です。`,
+    pause: '一時停止しました。進捗は安全に保存されていますよ。',
+    stop: 'スキャンを停止し、進捗を保存しました。',
+    complete: (total, best, dup, blur, saved) => `100% 完了しました！全 ${total} 枚をスキャンし、ベスト ${best} 枚、重複 ${dup} 枚、ピンボケ ${blur} 枚を検出。最大 ${saved} の容量を節約できます！ご利用ありがとうございます！`,
+    resumePrompt: (folder, done, total) => `フォルダ「${folder}」の途中スキャン（${done}/${total || '?'} 枚）が見つかりました。続きから再開しますか？`,
+    btnResumeNow: '▶ 続きから再開',
+    btnStartFresh: '閉じる',
+    listening: '聞き取り中です…質問してくださいね！🎙️',
+    voiceUnsupported: 'このブラウザは音声入力に対応していません。ガイド検索欄に入力してください。',
+    savedTitle: '💾 節約できるストレージ容量',
+    savedSub: (b, d) => `ピンボケ ${b} • 重複 ${d}`,
+    trashSaved: (s) => `💾 ピンボケ・重複からさらに節約可能: ${s}`,
+    groupingLbl: '🗂️ 旅行・日付ごとの自動フォルダ分け (エクスポート)',
+  },
+  ko: {
+    name: '👩‍💼 AI 비서 (Mina)',
+    toggleOn: '👩‍💼 AI 비서: ON',
+    toggleOff: '👩‍💼 AI 비서: OFF',
+    welcome: '안녕하세요! PhotoOrganizerAI가 준비되었습니다! 오늘은 어떤 사진 폴더를 정리해 드릴까요? 언제든 도와드릴게요!',
+    start_inplace: '알겠습니다! 지금 바로 스마트 사진 스캔을 시작할게요.',
+    start_copy: '알겠습니다! 스캔 후 결과 폴더로 복사 정리를 시작합니다.',
+    start_move: '알겠습니다! 스캔 후 안전하게 이동 정리를 시작합니다.',
+    start_trash: '네! 선택한 사진을 30일 휴지통으로 옮길게요. 언제든 복원할 수 있어요.',
+    progress: (pct, sorted, eta) => `진행 상황이에요! 현재 ${pct}% 완료, ${sorted}장 분류됨${eta ? ', 예상 남은 시간 ' + eta : ''}.`,
+    pause: '잠시 일시정지했어요. 진행 상태는 안전하게 저장되었습니다.',
+    stop: '작업을 중지하고 현재 진행 상태를 저장했습니다.',
+    complete: (total, best, dup, blur, saved) => `정리가 100% 완료되었어요! 총 ${total}장 스캔, 베스트 ${best}장, 중복 ${dup}장, 흐림 ${blur}장, 최대 ${saved} 공간을 절약할 수 있어요! 이용해 주셔서 감사합니다!`,
+    resumePrompt: (folder, done, total) => `"${folder}" 폴더의 중단된 스캔(${done}/${total || '?'}장)이 있어요. 이어서 바로 진행할까요?`,
+    btnResumeNow: '▶ 이어서 스캔',
+    btnStartFresh: '닫기',
+    listening: '듣고 있어요... 질문해 주세요! 🎙️',
+    voiceUnsupported: '이 브라우저는 음성 인식을 지원하지 않아요. 가이드 검색창에 입력해 주세요.',
+    savedTitle: '💾 절약 가능한 저장 공간',
+    savedSub: (b, d) => `흐림/눈감음 ${b} • 중복 ${d}`,
+    trashSaved: (s) => `💾 흐림/중복 사진으로 추가 절약 가능: ${s}`,
+    groupingLbl: '🗂️ 날짜 및 여행별 자동 폴더 분류 (내보내기)',
+  },
+  es: {
+    name: '👩‍💼 Secretaria IA (Mina)',
+    toggleOn: '👩‍💼 Secretaria: ON',
+    toggleOff: '👩‍💼 Secretaria: OFF',
+    welcome: '¡Hola! ¡PhotoOrganizerAI está listo para ayudarte! ¿Qué carpeta de fotos organizamos hoy? ¡Siempre a tu servicio!',
+    start_inplace: '¡Entendido! Iniciando el escaneo inteligente ahora mismo.',
+    start_copy: '¡Entendido! Escaneando y copiando las fotos organizadas.',
+    start_move: '¡Entendido! Escaneando y moviendo tus fotos de forma segura.',
+    start_trash: '¡Listo! Moviendo las fotos seleccionadas a la papelera de 30 días.',
+    progress: (pct, sorted, eta) => `¡Actualización! ${pct}% completado, ${sorted} fotos clasificadas${eta ? ', aprox. ' + eta + ' restantes' : ''}.`,
+    pause: 'Pausado con seguridad. Tu progreso quedó guardado.',
+    stop: 'Escaneo detenido y punto de control guardado.',
+    complete: (total, best, dup, blur, saved) => `¡100% completado! ${total} fotos analizadas: ${best} mejores, ${dup} duplicadas y ${blur} borrosas. ¡Ahorras hasta ${saved} de espacio! ¡Gracias!`,
+    resumePrompt: (folder, done, total) => `Encontré un escaneo pendiente de "${folder}" (${done}/${total || '?'} fotos). ¿Continuamos donde lo dejaste?`,
+    btnResumeNow: '▶ Reanudar',
+    btnStartFresh: 'Descartar',
+    listening: 'Escuchando... ¡haz tu pregunta! 🎙️',
+    voiceUnsupported: 'Este navegador no admite voz. Escribe tu pregunta en la guía.',
+    savedTitle: '💾 Espacio Ahorrado Estimado',
+    savedSub: (b, d) => `Borrosas ${b} • Duplicadas ${d}`,
+    trashSaved: (s) => `💾 Espacio adicional recuperable: ${s}`,
+    groupingLbl: '🗂️ Agrupación por Fecha o Viaje (Subcarpetas)',
+  },
+  fr: {
+    name: '👩‍💼 Secrétaire IA (Mina)',
+    toggleOn: '👩‍💼 Secrétaire : ON',
+    toggleOff: '👩‍💼 Secrétaire : OFF',
+    welcome: 'Bonjour ! PhotoOrganizerAI est prêt ! Quel dossier photo souhaitez-vous organiser aujourd\'hui ? Toujours ravie de vous aider !',
+    start_inplace: 'Compris ! Je lance l\'analyse intelligente tout de suite.',
+    start_copy: 'Compris ! Analyse et copie des photos organisées en cours.',
+    start_move: 'Compris ! Analyse et déplacement sécurisé des photos en cours.',
+    start_trash: 'C\'est noté ! Déplacement vers la corbeille 30 jours.',
+    progress: (pct, sorted, eta) => `Mise à jour : ${pct}% terminé, ${sorted} photos triées${eta ? ', environ ' + eta + ' restantes' : ''}.`,
+    pause: 'Mise en pause effectuée. Votre progression est sauvegardée.',
+    stop: 'Analyse arrêtée et point de reprise enregistré.',
+    complete: (total, best, dup, blur, saved) => `Terminé à 100% ! ${total} photos analysées : ${best} meilleures, ${dup} doublons et ${blur} floues, économisant jusqu'à ${saved} ! Merci !`,
+    resumePrompt: (folder, done, total) => `J'ai trouvé une analyse inachevée pour « ${folder} » (${done}/${total || '?'}). Voulez-vous reprendre ?`,
+    btnResumeNow: '▶ Reprendre',
+    btnStartFresh: 'Ignorer',
+    listening: 'J\'écoute... posez votre question ! 🎙️',
+    voiceUnsupported: 'La reconnaissance vocale n\'est pas disponible ici. Tapez votre question dans le guide.',
+    savedTitle: '💾 Espace Économisé Estimé',
+    savedSub: (b, d) => `Floues ${b} • Doublons ${d}`,
+    trashSaved: (s) => `💾 Espace supplémentaire récupérable : ${s}`,
+    groupingLbl: '🗂️ Regroupement par Date / Voyage (Sous-dossiers)',
+  },
+  de: {
+    name: '👩‍💼 KI-Assistentin (Mina)',
+    toggleOn: '👩‍💼 Assistentin: AN',
+    toggleOff: '👩‍💼 Assistentin: AUS',
+    welcome: 'Hallo! PhotoOrganizerAI ist bereit! Welchen Fotoordner soll ich heute für dich ordnen? Immer gern zu Diensten!',
+    start_inplace: 'Verstanden! Ich starte sofort den intelligenten Scan.',
+    start_copy: 'Verstanden! Scanne und kopiere die sortierten Fotos.',
+    start_move: 'Verstanden! Scanne und verschiebe die Fotos sicher.',
+    start_trash: 'Wird erledigt! Verschiebe die Auswahl in den 30-Tage-Papierkorb.',
+    progress: (pct, sorted, eta) => `Fortschritt: ${pct}% fertig, ${sorted} Fotos sortiert${eta ? ', noch ca. ' + eta : ''}.`,
+    pause: 'Sicher pausiert! Dein Fortschritt wurde gespeichert.',
+    stop: 'Gestoppt und Fortschritt sicher gespeichert.',
+    complete: (total, best, dup, blur, saved) => `100% fertig! ${total} Fotos geprüft: ${best} Beste, ${dup} Duplikate, ${blur} unscharf – bis zu ${saved} Speicherplatz gespart! Vielen Dank!`,
+    resumePrompt: (folder, done, total) => `Ich habe einen unvollständigen Scan für „${folder}“ gefunden (${done}/${total || '?'}). Direkt fortsetzen?`,
+    btnResumeNow: '▶ Fortsetzen',
+    btnStartFresh: 'Verwerfen',
+    listening: 'Ich höre zu... stell deine Frage! 🎙️',
+    voiceUnsupported: 'Spracherkennung wird hier nicht unterstützt. Tippe deine Frage im Handbuch ein.',
+    savedTitle: '💾 Geschätzter Speicherplatz gespart',
+    savedSub: (b, d) => `Unscharf ${b} • Duplikate ${d}`,
+    trashSaved: (s) => `💾 Zusätzlich freigebbar durch Unscharf/Duplikate: ${s}`,
+    groupingLbl: '🗂️ Intelligente Reise- & Datums-Gruppierung',
+  },
+};
+
+function getSecPack(lang) {
+  const code = String(lang || currentLang || 'th').slice(0, 2).toLowerCase();
+  return SEC_SCRIPTS[code] || SEC_SCRIPTS.en;
+}
+
+window.AiSecretary = {
+  enabled: localStorage.getItem('photoai_sec_enabled') !== '0',
+  _queue: [],
+  _speaking: false,
+  _pendingAutoplayText: null,
+  _autoplayUnlocked: false,
+  _lastMilestone: 0,
+  _lastProgressSpeakAt: 0,
+  _promptedCheckpointKey: '',
+  _bubbleTimer: null,
+
+  init() {
+    this.syncUiLabels();
+    this._applyEnabledClass();
+    if (window.speechSynthesis && window.speechSynthesis.onvoiceschanged !== undefined) {
+      window.speechSynthesis.onvoiceschanged = () => {};
+    }
+    const unlock = () => {
+      this._autoplayUnlocked = true;
+      if (this._pendingAutoplayText && this.enabled) {
+        const pending = this._pendingAutoplayText;
+        this._pendingAutoplayText = null;
+        this.speakNow(pending, 'welcome');
+      }
+      document.removeEventListener('pointerdown', unlock);
+      document.removeEventListener('keydown', unlock);
+    };
+    document.addEventListener('pointerdown', unlock, { passive: true });
+    document.addEventListener('keydown', unlock, { passive: true });
+
+    if (this.enabled) {
+      setTimeout(() => this.welcome(), 450);
+    }
+  },
+
+  syncUiLabels() {
+    const p = getSecPack(currentLang);
+    const btn = document.getElementById('btnSecToggle');
+    if (btn) {
+      btn.textContent = this.enabled ? p.toggleOn : p.toggleOff;
+      btn.style.color = this.enabled ? '#6ee7b7' : 'var(--muted)';
+    }
+    const nm = document.getElementById('aiSecName');
+    if (nm) nm.textContent = p.name;
+    const stTitle = document.getElementById('lblStorageSavedTitle');
+    if (stTitle) stTitle.textContent = p.savedTitle;
+    const grpLbl = document.getElementById('lblExportGrouping');
+    if (grpLbl) grpLbl.textContent = p.groupingLbl;
+  },
+
+  _applyEnabledClass() {
+    const w = document.getElementById('aiSecWidget');
+    if (!w) return;
+    w.classList.toggle('sec-hidden', !this.enabled);
+  },
+
+  setEnabled(on) {
+    this.enabled = !!on;
+    localStorage.setItem('photoai_sec_enabled', this.enabled ? '1' : '0');
+    this.syncUiLabels();
+    this._applyEnabledClass();
+    if (!this.enabled) {
+      this.stopSpeech();
+      this.hideBubble();
+    } else {
+      this.welcome();
+    }
+  },
+
+  setState(stateName) {
+    const w = document.getElementById('aiSecWidget');
+    if (!w) return;
+    w.classList.remove('sec-idle', 'sec-welcome', 'sec-speaking', 'sec-celebrate');
+    w.classList.add('sec-' + (stateName || 'idle'));
+  },
+
+  showBubble(text, actionsHtml, autoHideMs) {
+    const b = document.getElementById('aiSecBubble');
+    const t = document.getElementById('aiSecText');
+    const a = document.getElementById('aiSecActions');
+    if (!b || !t) return;
+    t.textContent = text || '';
+    if (a) a.innerHTML = actionsHtml || '';
+    b.classList.add('show');
+    if (this._bubbleTimer) { clearTimeout(this._bubbleTimer); this._bubbleTimer = null; }
+    if (autoHideMs && autoHideMs > 0) {
+      this._bubbleTimer = setTimeout(() => {
+        if (!this._speaking) {
+          this.hideBubble();
+          this.setState('idle');
+        }
+      }, autoHideMs);
+    }
+  },
+
+  hideBubble() {
+    const b = document.getElementById('aiSecBubble');
+    if (b) b.classList.remove('show');
+  },
+
+  pickFemaleVoice(langCode) {
+    if (!window.speechSynthesis) return null;
+    const voices = window.speechSynthesis.getVoices() || [];
+    if (!voices.length) return null;
+    const shortLang = String(langCode || 'th').slice(0, 2).toLowerCase();
+    const matching = voices.filter(v => (v.lang || '').toLowerCase().startsWith(shortLang));
+    const pool = matching.length ? matching : voices;
+    let best = pool[0];
+    let bestScore = -999;
+    pool.forEach(v => {
+      const nl = (v.name || '').toLowerCase();
+      let sc = 0;
+      if ((v.lang || '').toLowerCase() === (SEC_LOCALE_MAP[shortLang] || '').toLowerCase()) sc += 4;
+      if (SEC_FEMALE_VOICE_HINTS.some(h => nl.includes(h))) sc += 12;
+      if (SEC_MALE_AVOID.some(m => nl.includes(m))) sc -= 10;
+      if (nl.includes('natural') || nl.includes('neural') || nl.includes('google')) sc += 3;
+      if (sc > bestScore) { bestScore = sc; best = v; }
+    });
+    return best;
+  },
+
+  stopSpeech() {
+    this._queue = [];
+    this._speaking = false;
+    try { if (window.speechSynthesis) window.speechSynthesis.cancel(); } catch (e) {}
+    try { if (window.AndroidBridge && window.AndroidBridge.stopSpeaking) window.AndroidBridge.stopSpeaking(); } catch (e) {}
+    this.setState('idle');
+  },
+
+  enqueue(text, stateName, opts) {
+    if (!this.enabled || !text) return;
+    this._queue.push({ text: String(text), state: stateName || 'speaking', opts: opts || {} });
+    if (!this._speaking) this._drainQueue();
+  },
+
+  speakNow(text, stateName, opts) {
+    if (!this.enabled || !text) return;
+    this._queue = [];
+    this._speaking = false;
+    try { if (window.speechSynthesis) window.speechSynthesis.cancel(); } catch (e) {}
+    try { if (window.AndroidBridge && window.AndroidBridge.stopSpeaking) window.AndroidBridge.stopSpeaking(); } catch (e) {}
+    this.enqueue(text, stateName, opts);
+  },
+
+  _drainQueue() {
+    if (!this._queue.length || !this.enabled) {
+      this._speaking = false;
+      setTimeout(() => { if (!this._speaking) this.setState('idle'); }, 1800);
+      return;
+    }
+    const item = this._queue.shift();
+    this._speaking = true;
+    this.setState(item.state || 'speaking');
+    this.showBubble(item.text, item.opts.actionsHtml || '', item.opts.keepOpen ? 0 : 12000);
+
+    const locale = SEC_LOCALE_MAP[String(currentLang || 'th').slice(0, 2).toLowerCase()] || 'en-US';
+    const doneCb = () => {
+      this._speaking = false;
+      if (item.state === 'celebrate') {
+        setTimeout(() => { if (!this._speaking) { this.setState('idle'); } }, 2800);
+      }
+      this._drainQueue();
+    };
+
+    // Native Android TTS Bridge (guarantees locale-aware female speech inside Android WebView)
+    if (window.AndroidBridge && typeof window.AndroidBridge.speakText === 'function') {
+      try {
+        window.AndroidBridge.speakText(item.text, locale, 1.12, 1.02);
+        const estMs = Math.max(2400, Math.min(12000, item.text.length * 75));
+        setTimeout(doneCb, estMs);
+        return;
+      } catch (e) {}
+    }
+
+    if (!window.speechSynthesis || typeof SpeechSynthesisUtterance === 'undefined') {
+      setTimeout(doneCb, 3500);
+      return;
+    }
+
+    const utt = new SpeechSynthesisUtterance(item.text);
+    utt.lang = locale;
+    utt.pitch = 1.12;
+    utt.rate = 1.02;
+    const voice = this.pickFemaleVoice(currentLang);
+    if (voice) utt.voice = voice;
+
+    let started = false;
+    utt.onstart = () => { started = true; this._autoplayUnlocked = true; };
+    utt.onend = doneCb;
+    utt.onerror = () => {
+      if (!started && item.opts.isWelcome && !this._autoplayUnlocked) {
+        this._pendingAutoplayText = item.text;
+      }
+      doneCb();
+    };
+    try {
+      window.speechSynthesis.speak(utt);
+      if (item.opts.isWelcome && !this._autoplayUnlocked) {
+        setTimeout(() => {
+          if (!started && !this._autoplayUnlocked) {
+            this._pendingAutoplayText = item.text;
+          }
+        }, 480);
+      }
+    } catch (e) {
+      if (item.opts.isWelcome) this._pendingAutoplayText = item.text;
+      doneCb();
+    }
+  },
+
+  welcome() {
+    const p = getSecPack(currentLang);
+    this.speakNow(p.welcome, 'welcome', { isWelcome: true });
+  },
+
+  onAvatarClick() {
+    if (!this.enabled) return;
+    const b = document.getElementById('aiSecBubble');
+    if (b && b.classList.contains('show')) {
+      this.hideBubble();
+      this.setState('idle');
+    } else {
+      this.welcome();
+    }
+  },
+
+  announceCommandStart(mode) {
+    const p = getSecPack(currentLang);
+    this._lastMilestone = 0;
+    this._lastProgressSpeakAt = Date.now();
+    const key = mode === 'copy' ? 'start_copy' : (mode === 'move' ? 'start_move' : (mode === 'trash' ? 'start_trash' : 'start_inplace'));
+    this.speakNow(p[key] || p.start_inplace, 'speaking');
+  },
+
+  announcePause() {
+    this.speakNow(getSecPack(currentLang).pause, 'speaking');
+  },
+
+  announceStop() {
+    this.speakNow(getSecPack(currentLang).stop, 'speaking');
+  },
+
+  onStatusPoll(s, prevRunState) {
+    if (!this.enabled || !s) return;
+    const p = getSecPack(currentLang);
+
+    // 1. Smart Resume startup prompt if unfinished checkpoint exists on disk
+    if (s.run_state === 'idle' && s.unfinished_checkpoint && s.unfinished_checkpoint.input_dir) {
+      const cp = s.unfinished_checkpoint;
+      const cpKey = cp.input_dir + '|' + (cp.updated_at || '');
+      if (this._promptedCheckpointKey !== cpKey) {
+        this._promptedCheckpointKey = cpKey;
+        const folderName = cp.input_dir.split(/[\\/]/).filter(Boolean).pop() || cp.input_dir;
+        const msg = p.resumePrompt(folderName, cp.processed_files || cp.cached_count || 0, cp.total_files || 0);
+        const safeDir = cp.input_dir.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+        const acts = `<button type="button" class="btn btn-green" style="padding:5px 10px;font-size:0.74rem;" onclick="resumeUnfinishedCheckpoint('${safeDir}')">${p.btnResumeNow}</button>`
+          + `<button type="button" class="btn btn-soft" style="padding:5px 10px;font-size:0.74rem;" onclick="dismissUnfinishedCheckpoint('${safeDir}')">${p.btnStartFresh}</button>`;
+        this.speakNow(msg, 'welcome', { actionsHtml: acts, keepOpen: true });
+      }
+    }
+
+    // 2. Progress reporting every 25% (25/50/75) OR every 2.5 minutes (150s)
+    if (s.run_state === 'running') {
+      const pct = Math.round((s.progress || 0) * 100);
+      const c = s.counts || {};
+      const sorted = (c.best || 0) + (c.set || 0) + (c.dup || 0) + (c.blurry || 0);
+      const eta = (s.telemetry && s.telemetry.remaining_human) ? s.telemetry.remaining_human : '';
+      const milestone = pct >= 75 ? 75 : (pct >= 50 ? 50 : (pct >= 25 ? 25 : 0));
+      const elapsedSinceLast = Date.now() - (this._lastProgressSpeakAt || 0);
+      if ((milestone > this._lastMilestone && milestone < 100) || (pct > 5 && pct < 98 && elapsedSinceLast >= 150000)) {
+        if (milestone > this._lastMilestone) this._lastMilestone = milestone;
+        this._lastProgressSpeakAt = Date.now();
+        this.enqueue(p.progress(pct, sorted, eta), 'speaking');
+      }
+    }
+
+    // 3. Celebrate at 100% completion with Storage Saved summary
+    if (prevRunState === 'running' && s.run_state === 'idle' && !s.last_error && (s.progress || 0) >= 0.99) {
+      const c = s.counts || {};
+      const total = (c.best || 0) + (c.set || 0) + (c.dup || 0) + (c.blurry || 0);
+      const savedHuman = (s.storage_saved && s.storage_saved.total_human) ? s.storage_saved.total_human : '0 B';
+      this.speakNow(p.complete(total, c.best || 0, c.dup || 0, c.blurry || 0, savedHuman), 'celebrate');
+    }
+  },
+
+  respondToGuideResult(res, inpEl) {
+    if (!res) return;
+    const speech = res.secretary_speech || res.answer || '';
+    if (!speech) return;
+    let acts = '';
+    if (res.response_case === 'no_exact_match' && res.closest_topic && res.closest_topic.title) {
+      const safeQ = String(res.closest_topic.query || res.closest_topic.title).replace(/'/g, "\\'");
+      acts = `<button type="button" class="btn btn-amber" style="padding:5px 10px;font-size:0.73rem;" onclick="askGuideTopic('${safeQ}')">💡 ${res.closest_topic.title}</button>`;
+    }
+    this.speakNow(speech, res.response_case === 'match_found' ? 'speaking' : 'welcome', { actionsHtml: acts });
+  },
+};
+
+function toggleAiSecretary() {
+  AiSecretary.setEnabled(!AiSecretary.enabled);
+}
+
+function askGuideTopic(topicQuery) {
+  const inp = document.getElementById('guideSearchInput');
+  if (inp) inp.value = topicQuery;
+  openUserGuide();
+  openFloatingGuideSearch();
+  runGuideAiSearch({ fromVoice: true });
+}
+
+async function resumeUnfinishedCheckpoint(inputDir) {
+  const inp = document.getElementById('inputDir');
+  if (inp && inputDir) inp.value = inputDir;
+  AiSecretary.hideBubble();
+  await checkFolderResume();
+  await startScan();
+}
+
+async function dismissUnfinishedCheckpoint(inputDir) {
+  AiSecretary.hideBubble();
+  AiSecretary.setState('idle');
+  try {
+    await api('/api/resume/dismiss', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ input_dir: inputDir })
+    });
+  } catch (e) {}
+}
+
+// Storage Saved Estimator UI updater
+function updateStorageSavedUi(est) {
+  if (!est) return;
+  const p = getSecPack(currentLang);
+  const totEl = document.getElementById('storageSavedTotal');
+  const subEl = document.getElementById('storageSavedBreakdown');
+  const trEl = document.getElementById('trashStorageSavedHint');
+  if (totEl) totEl.textContent = est.total_human || '0 B';
+  if (subEl) subEl.textContent = p.savedSub(est.blurry_human || '0 B', est.duplicate_human || '0 B');
+  if (trEl) trEl.textContent = p.trashSaved(est.total_human || '0 B');
+}
+
+// 2-Way Voice Ask (Native Web SpeechRecognition + Android Native RecognizerIntent fallback)
+let _activeRecognition = null;
+function _setMicListeningUi(on) {
+  ['btnGuideVoiceAsk', 'btnSecMic'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.classList.toggle('mic-listening', !!on);
+  });
+}
+
+window.__onAndroidVoiceResult = function(transcript) {
+  _setMicListeningUi(false);
+  const q = String(transcript || '').trim();
+  if (!q) return;
+  const inp = document.getElementById('guideSearchInput');
+  if (inp) inp.value = q;
+  const modal = document.getElementById('guideModal');
+  if (modal && !modal.classList.contains('open')) openUserGuide();
+  openFloatingGuideSearch();
+  runGuideAiSearch({ fromVoice: true });
+};
+
+function startVoiceAsk(origin) {
+  const p = getSecPack(currentLang);
+  const locale = SEC_LOCALE_MAP[String(currentLang || 'th').slice(0, 2).toLowerCase()] || 'en-US';
+
+  // Native Android RecognizerIntent bridge
+  if (window.AndroidBridge && typeof window.AndroidBridge.startVoiceInput === 'function') {
+    _setMicListeningUi(true);
+    AiSecretary.showBubble(p.listening, '', 8000);
+    try { window.AndroidBridge.startVoiceInput(locale); return; } catch (e) { _setMicListeningUi(false); }
+  }
+
+  const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SpeechRec) {
+    toast(p.voiceUnsupported);
+    AiSecretary.speakNow(p.voiceUnsupported, 'speaking');
+    return;
+  }
+  if (_activeRecognition) {
+    try { _activeRecognition.stop(); } catch (e) {}
+    _activeRecognition = null;
+    _setMicListeningUi(false);
+    return;
+  }
+  const rec = new SpeechRec();
+  rec.lang = locale;
+  rec.interimResults = false;
+  rec.maxAlternatives = 1;
+  _activeRecognition = rec;
+  _setMicListeningUi(true);
+  AiSecretary.showBubble(p.listening, '', 9000);
+
+  rec.onresult = (ev) => {
+    const transcript = (ev.results && ev.results[0] && ev.results[0][0] && ev.results[0][0].transcript) || '';
+    _setMicListeningUi(false);
+    _activeRecognition = null;
+    if (transcript.trim()) {
+      window.__onAndroidVoiceResult(transcript.trim());
+    }
+  };
+  rec.onerror = () => {
+    _setMicListeningUi(false);
+    _activeRecognition = null;
+  };
+  rec.onend = () => {
+    _setMicListeningUi(false);
+    _activeRecognition = null;
+  };
+  try { rec.start(); } catch (e) {
+    _setMicListeningUi(false);
+    _activeRecognition = null;
+  }
+}
+
+// Feature Wishlist helpers
+function saveLocalWishlistFallback(query, lang) {
+  try {
+    const list = JSON.parse(localStorage.getItem('photoai_wishlist') || '[]');
+    if (!list.some(x => (x.query || '').toLowerCase() === query.toLowerCase())) {
+      list.unshift({ id: Date.now(), query, lang, created_at: new Date().toISOString().slice(0, 19) });
+      localStorage.setItem('photoai_wishlist', JSON.stringify(list.slice(0, 100)));
+    }
+  } catch (e) {}
+}
+
+async function loadFeatureWishlist() {
+  const wrap = document.getElementById('guideWishlistList');
+  if (!wrap) return;
+  let items = [];
+  try {
+    const r = await api('/api/wishlist');
+    if (r && r.ok && Array.isArray(r.items)) items = r.items;
+  } catch (e) {
+    try { items = JSON.parse(localStorage.getItem('photoai_wishlist') || '[]'); } catch (_) {}
+  }
+  if (!items.length) {
+    wrap.innerHTML = `<div style="opacity:0.75;">${currentLang === 'th' ? 'ยังไม่มีรายการคำขอฟีเจอร์ที่บันทึกไว้ค่ะ' : 'No feature requests saved yet.'}</div>`;
+    return;
+  }
+  wrap.innerHTML = items.map(it => `
+    <div class="guide-wishlist-item">
+      <div><strong>${escapeHtml(it.query || '')}</strong> <span style="opacity:0.65;font-size:0.68rem;">(${escapeHtml(it.created_at || '')})</span></div>
+      <button type="button" class="btn btn-soft" style="padding:3px 7px;font-size:0.68rem;" onclick="deleteWishlistItem(${Number(it.id)})">✕</button>
+    </div>
+  `).join('');
+}
+
+async function deleteWishlistItem(id) {
+  try {
+    await api('/api/wishlist/delete', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ id })
+    });
+  } catch (e) {}
+  try {
+    const list = JSON.parse(localStorage.getItem('photoai_wishlist') || '[]').filter(x => x.id !== id);
+    localStorage.setItem('photoai_wishlist', JSON.stringify(list));
+  } catch (e) {}
+  loadFeatureWishlist();
+}
+
+// One-Handed Speed Review Mode in Gallery
+let galFocusIdx = 0;
+function highlightGalFocus() {
+  const cards = document.querySelectorAll('#photoGrid .pcard');
+  if (!cards.length) return;
+  galFocusIdx = Math.max(0, Math.min(cards.length - 1, galFocusIdx));
+  cards.forEach((c, idx) => c.classList.toggle('kbd-focus', idx === galFocusIdx));
+  const target = cards[galFocusIdx];
+  if (target) target.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+}
+
+function moveGalFocus(delta) {
+  if (!galItems.length) return;
+  galFocusIdx = Math.max(0, Math.min(galItems.length - 1, galFocusIdx + delta));
+  highlightGalFocus();
+}
+
+async function speedReviewToggleBest(idx) {
+  const it = galItems[idx];
+  if (!it) return;
+  const r = await api('/api/gallery/speed-review', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ action: 'toggle_best', category: activeCat, key: it.key })
+  });
+  if (r && r.ok) {
+    toast(r.action === 'promoted_to_best' ? '⭐ เลือกเก็บเป็น Best Pick แล้ว (กด Z เพื่อย้อนกลับ)' : '↩ ย้ายออกจาก Best Pick แล้ว');
+    const btnUndo = document.getElementById('btnSpeedUndo');
+    if (btnUndo) btnUndo.disabled = !r.can_undo;
+    await loadGallery();
+    highlightGalFocus();
+    pollStatus();
+  }
+}
+
+async function speedReviewTrash(idx, fromZoom) {
+  const it = galItems[idx];
+  if (!it) return;
+  const r = await api('/api/gallery/speed-review', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ action: 'trash_one', category: activeCat, key: it.key })
+  });
+  if (r && r.ok) {
+    toast(`🗑 ย้ายลงถังขยะ 30 วันแล้ว (${r.bytes_fmt || ''}) • กด Z / Ctrl+Z เพื่อย้อนกลับ`);
+    const btnUndo = document.getElementById('btnSpeedUndo');
+    if (btnUndo) btnUndo.disabled = !r.can_undo;
+    await loadGallery();
+    if (fromZoom) {
+      if (galItems.length) {
+        zoomIndex = Math.min(idx, galItems.length - 1);
+        openZoom(zoomIndex);
+      } else {
+        closeZoom();
+      }
+    } else {
+      highlightGalFocus();
+    }
+    pollStatus();
+  }
+}
+
+async function speedReviewUndo() {
+  const r = await api('/api/gallery/speed-review', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ action: 'undo' })
+  });
+  if (r && r.ok) {
+    toast('↩ ย้อนกลับเรียบร้อยแล้ว!');
+    const btnUndo = document.getElementById('btnSpeedUndo');
+    if (btnUndo) btnUndo.disabled = !r.can_undo;
+    await loadGallery();
+    pollStatus();
+  } else {
+    toast('ไม่มีรายการให้ย้อนกลับ');
+  }
+}
+
+// Keep AI Secretary labels & Feature Wishlist synced when language changes or Guide opens
+const _origSetLanguage = setLanguage;
+setLanguage = function(lang, silent) {
+  _origSetLanguage(lang, silent);
+  if (window.AiSecretary) AiSecretary.syncUiLabels();
+};
+const _origOpenUserGuide = openUserGuide;
+openUserGuide = function() {
+  _origOpenUserGuide();
+  loadFeatureWishlist();
+};
+
 init();
+AiSecretary.init();
 </script>
 </body>
 </html>
@@ -9913,6 +11142,12 @@ def make_handler(state: MobileAppState):
             if path == "/api/resume":
                 req_dir = unquote(qs.get("input_dir", [""])[0])
                 self._send_json(state.get_resume_payload(req_dir))
+                return
+            if path == "/api/resume/latest":
+                self._send_json(state.get_latest_unfinished_checkpoint_payload())
+                return
+            if path == "/api/wishlist":
+                self._send_json(state.get_wishlist_payload())
                 return
             if path == "/api/gallery":
                 cat = qs.get("category", [config.FOLDER_BLURRY_OR_CLOSED_EYES])[0]
@@ -10195,6 +11430,27 @@ def make_handler(state: MobileAppState):
                 use_ai = bool(body.get("use_ai_api", True))
                 res = state.search_user_guide(query=q, lang=lang, use_ai_api=use_ai)
                 self._send_json(res, status=200)
+                return
+            if path == "/api/wishlist":
+                q = str(body.get("query", "") or "")
+                lang = str(body.get("lang", "th") or "th")
+                res = state.add_wishlist_payload(query=q, lang=lang)
+                self._send_json(res, status=200 if res.get("ok") else 400)
+                return
+            if path == "/api/wishlist/delete":
+                res = state.delete_wishlist_payload(
+                    item_id=int(body.get("id", -1)),
+                    clear_all=bool(body.get("clear_all", False)),
+                )
+                self._send_json(res, status=200)
+                return
+            if path == "/api/resume/dismiss":
+                res = state.dismiss_checkpoint_payload(str(body.get("input_dir", "") or ""))
+                self._send_json(res, status=200)
+                return
+            if path == "/api/gallery/speed-review":
+                res = state.perform_speed_review_action(body)
+                self._send_json(res, status=200 if res.get("ok") else 400)
                 return
 
             if path == "/api/external/lan-toggle":

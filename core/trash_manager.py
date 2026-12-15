@@ -103,6 +103,51 @@ def estimate_records_total_bytes(records: list[PhotoRecord]) -> int:
     return total
 
 
+def estimate_storage_saved(
+    duplicates: list[PhotoRecord],
+    blurry_or_closed: list[PhotoRecord],
+) -> dict[str, object]:
+    """Estimate total disk space (bytes & human-readable MB/GB) reclaimable from duplicates & blurry photos."""
+    seen: set[str] = set()
+
+    def _sum_group(recs: list[PhotoRecord]) -> tuple[int, int]:
+        total_b = 0
+        count = 0
+        for rec in recs:
+            try:
+                key = os.path.normcase(str(rec.path.resolve()))
+            except Exception:
+                key = os.path.normcase(str(rec.path))
+            if key in seen:
+                continue
+            seen.add(key)
+            size = int(getattr(rec, "file_size", 0) or 0)
+            if size <= 0:
+                try:
+                    if rec.path and rec.path.exists():
+                        size = int(rec.path.stat().st_size)
+                except OSError:
+                    size = 0
+            total_b += max(0, size)
+            count += 1
+        return total_b, count
+
+    dup_bytes, dup_count = _sum_group(duplicates or [])
+    blur_bytes, blur_count = _sum_group(blurry_or_closed or [])
+    total_bytes = dup_bytes + blur_bytes
+    return {
+        "duplicate_bytes": dup_bytes,
+        "blurry_bytes": blur_bytes,
+        "total_bytes": total_bytes,
+        "duplicate_human": format_bytes(dup_bytes),
+        "blurry_human": format_bytes(blur_bytes),
+        "total_human": format_bytes(total_bytes),
+        "duplicate_count": dup_count,
+        "blurry_count": blur_count,
+        "total_count": dup_count + blur_count,
+    }
+
+
 def _build_output_subfolder_index(search_roots: Optional[list[Path]]) -> dict[str, list[Path]]:
     """Build a single-pass O(M) index of files inside organized output subfolders keyed by lowercase stem."""
     index: dict[str, list[Path]] = {}

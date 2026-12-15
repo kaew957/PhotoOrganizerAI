@@ -431,9 +431,11 @@ public class GuideHelper {
         }
 
         // 5. Optional AI API enhancement if key is configured
+        double topScore = matchedResults.length() > 0 ? matchedResults.getJSONObject(0).optDouble("score", 0.0) : 0.0;
+        boolean hasStrongMatch = (topIntent != null) || (topScore >= 4.0);
         String finalAnswer = offlineAnswer;
         String source = "offline_semantic";
-        if (useAiApi && (matchedResults.length() > 0 || topIntent != null)) {
+        if (useAiApi && hasStrongMatch) {
             StringBuilder ctx = new StringBuilder(offlineAnswer);
             int ctxLimit = Math.min(2, matchedResults.length());
             for (int i = 0; i < ctxLimit; i++) {
@@ -456,6 +458,55 @@ public class GuideHelper {
             }
         }
 
+        // 6. Classify into 3 interactive AI Secretary cases
+        JSONObject secScriptsAll = getBundle().optJSONObject("secretary_scripts");
+        JSONObject secScripts = secScriptsAll != null ? secScriptsAll.optJSONObject(code) : null;
+        if (secScripts == null && secScriptsAll != null) secScripts = secScriptsAll.optJSONObject("en");
+        String foundPrefix = secScripts != null ? secScripts.optString("found_prefix", "") : "";
+        String noMatchTpl = secScripts != null ? secScripts.optString("no_match_tpl", "No exact match. Related: '{topic}'") : "No exact match. Related: '{topic}'";
+        String featReqMsg = secScripts != null ? secScripts.optString("feature_request", "Not available yet, noted in your Feature Wishlist!") : "Not available yet, noted in your Feature Wishlist!";
+
+        String responseCase;
+        String secretarySpeech;
+        JSONObject closestTopic = null;
+        boolean wishlistSuggested = false;
+
+        if (isExplicitUnimplementedFeature(qLow) || (!hasStrongMatch && isFeatureRequestQuery(qLow))) {
+            responseCase = "feature_request";
+            wishlistSuggested = true;
+            finalAnswer = featReqMsg;
+            secretarySpeech = featReqMsg;
+            matchedResults = new JSONArray();
+            quickActions = new JSONArray();
+        } else if (hasStrongMatch) {
+            responseCase = "match_found";
+            String shortAns = finalAnswer.length() > 220 ? (finalAnswer.substring(0, 220) + "...") : finalAnswer;
+            secretarySpeech = foundPrefix + shortAns;
+        } else {
+            responseCase = "no_exact_match";
+            String topicTitle = "Quick Start";
+            String topicId = "";
+            if (matchedResults.length() > 0) {
+                JSONObject topSec = matchedResults.getJSONObject(0);
+                topicTitle = topSec.optString("title", topicTitle);
+                topicId = topSec.optString("id", "");
+            } else if (sections.length() > 0) {
+                JSONArray sugArr = ui.optJSONArray("suggested_queries");
+                if (sugArr != null && sugArr.length() > 0) {
+                    topicTitle = sugArr.optString(0, topicTitle);
+                } else {
+                    topicTitle = sections.getJSONObject(0).optString("title", topicTitle);
+                }
+                topicId = sections.getJSONObject(0).optString("id", "");
+            }
+            closestTopic = new JSONObject()
+                .put("title", topicTitle)
+                .put("section_id", topicId)
+                .put("query", topicTitle);
+            secretarySpeech = noMatchTpl.replace("{topic}", topicTitle);
+            finalAnswer = secretarySpeech;
+        }
+
         JSONArray matchedIntents = new JSONArray();
         for (int i = 0; i < Math.min(3, scoredIntents.size()); i++) {
             matchedIntents.put(scoredIntents.get(i).obj.optString("id", ""));
@@ -471,13 +522,43 @@ public class GuideHelper {
             .put("query", qClean)
             .put("lang", code)
             .put("source", source)
+            .put("response_case", responseCase)
             .put("answer", finalAnswer)
+            .put("secretary_speech", secretarySpeech)
+            .put("closest_topic", closestTopic != null ? closestTopic : JSONObject.NULL)
+            .put("wishlist_suggested", wishlistSuggested)
             .put("matched_intents", matchedIntents)
             .put("results", matchedResults)
             .put("total_matches", matchedResults.length())
             .put("expanded_terms", expandedTermsArr)
             .put("quick_actions", quickActions)
             .put("suggested_queries", ui.optJSONArray("suggested_queries") != null ? ui.optJSONArray("suggested_queries") : new JSONArray());
+    }
+
+    private static boolean isExplicitUnimplementedFeature(String qLow) {
+        if (qLow == null || qLow.isEmpty()) return false;
+        String[] kws = new String[]{
+            "ตัดต่อวิดีโอ", "แต่งวิดีโอ", "edit video", "video editor",
+            "แต่งรูป", "รีทัช", "ลบพื้นหลัง", "ใส่ลายน้ำ", "ลายน้ำ", "ฟิลเตอร์", "คอลลาจ", "สไลด์โชว์",
+            "remove background", "watermark", "upscale", "retouch", "collage", "slideshow", "magic eraser",
+            "แท็กชื่อคน", "แผนที่ gps", "ซ่อนรูป", "ล็อครหัสผ่าน", "face recognition", "password vault"
+        };
+        for (String kw : kws) {
+            if (qLow.contains(kw)) return true;
+        }
+        return false;
+    }
+
+    private static boolean isFeatureRequestQuery(String qLow) {
+        if (isExplicitUnimplementedFeature(qLow)) return true;
+        if (qLow == null || qLow.isEmpty()) return false;
+        String[] phrases = new String[]{
+            "อยากให้เพิ่ม", "ช่วยเพิ่ม", "ขอฟีเจอร์", "อยากได้ฟีเจอร์", "เพิ่มฟังก์ชัน", "feature request", "please add", "can you add"
+        };
+        for (String p : phrases) {
+            if (qLow.contains(p)) return true;
+        }
+        return false;
     }
 
     private List<String> getAllSupportedLangs() {

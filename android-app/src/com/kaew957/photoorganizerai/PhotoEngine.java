@@ -938,6 +938,24 @@ public class PhotoEngine {
             out.put("checked_counts", cCounts);
             out.put("trash_summary", buildTrashSummaryJson());
 
+            long dupBytes = 0L;
+            long blurBytes = 0L;
+            for (PhotoItem it : galleryItems.get(CAT_DUP).values()) {
+                if (it != null) dupBytes += Math.max(0L, it.fileSize);
+            }
+            for (PhotoItem it : galleryItems.get(CAT_BLUR).values()) {
+                if (it != null) blurBytes += Math.max(0L, it.fileSize);
+            }
+            long savedTotal = dupBytes + blurBytes;
+            JSONObject savedObj = new JSONObject();
+            savedObj.put("duplicate_bytes", dupBytes);
+            savedObj.put("blurry_bytes", blurBytes);
+            savedObj.put("total_bytes", savedTotal);
+            savedObj.put("duplicate_human", formatBytes(dupBytes));
+            savedObj.put("blurry_human", formatBytes(blurBytes));
+            savedObj.put("total_human", formatBytes(savedTotal));
+            out.put("storage_saved", savedObj);
+
             JSONObject bulk = new JSONObject();
             bulk.put("active", bulkActive);
             bulk.put("processed", bulkProcessed);

@@ -1450,16 +1450,153 @@ def _try_external_ai_answer(
     return None
 
 
+# ---------------------------------------------------------------------------
+# 2-Way Interactive Secretary Guide: 3-Case Classification & 8-Language Scripts
+# ---------------------------------------------------------------------------
+SECRETARY_GUIDE_SCRIPTS: dict[str, dict[str, str]] = {
+    "th": {
+        "found_prefix": "ค้นพบคำตอบดังนี้ค่ะ! ",
+        "no_match_tpl": "เอ๊ะ... หนูค้นหาคำตอบเรื่องนี้ในคู่มือไม่พบค่ะ แต่มีหัวข้อใกล้เคียงอย่าง '{topic}' ใช่เรื่องที่ต้องการไหมคะ?",
+        "feature_request": "สำหรับฟังก์ชันนี้ตอนนี้โปรแกรมของเรายังไม่มีให้บริการค่ะ แต่หนูจดบันทึกไว้ให้แล้วนะคะ เดี๋ยวทีมพัฒนาจะนำไปพิจารณาเพิ่มให้ในอนาคตแน่นอนค่ะ!",
+        "wishlist_title": "📝 รายการคำขอฟีเจอร์ที่จดบันทึกไว้ (Feature Wishlist)",
+        "wishlist_empty": "ยังไม่มีรายการคำขอฟีเจอร์ที่บันทึกไว้ค่ะ",
+        "voice_btn": "🎙️ ถามด้วยเสียง",
+        "voice_listening": "กำลังฟังอยู่ค่ะ... พูดคำถามได้เลยนะคะ",
+    },
+    "en": {
+        "found_prefix": "Here is what I found! ",
+        "no_match_tpl": "Hmm... I couldn't find an exact answer in the guide, but there's a close topic '{topic}'. Is that what you're looking for?",
+        "feature_request": "This feature isn't available in our app yet, but I've noted it down in your Feature Wishlist! Our dev team will definitely consider adding it in the future!",
+        "wishlist_title": "📝 Saved Feature Wishlist",
+        "wishlist_empty": "No feature requests saved yet.",
+        "voice_btn": "🎙️ Voice Ask",
+        "voice_listening": "Listening... go ahead and ask your question!",
+    },
+    "zh": {
+        "found_prefix": "为您找到以下解答啦！",
+        "no_match_tpl": "哎呀……我在指南里没找到完全匹配的答案，不过有个相近的主题「{topic}」，是您想了解的吗？",
+        "feature_request": "这个功能目前软件里还没有提供呢，不过我已经帮您记在愿望清单里啦！开发团队以后一定会认真考虑加入的！",
+        "wishlist_title": "📝 已记录的功能愿望清单",
+        "wishlist_empty": "暂时还没有记录的功能建议。",
+        "voice_btn": "🎙️ 语音提问",
+        "voice_listening": "正在聆听……请说出您的问题！",
+    },
+    "ja": {
+        "found_prefix": "こちらの回答が見つかりましたよ！",
+        "no_match_tpl": "あれれ…ガイドにぴったりの答えが見つかりませんでした。近いトピックに「{topic}」がありますが、こちらでしょうか？",
+        "feature_request": "この機能はまだアプリに搭載されていませんが、しっかりメモしておきましたよ！開発チームに伝えて今後のアップデートで検討してもらいますね！",
+        "wishlist_title": "📝 保存された機能リクエスト",
+        "wishlist_empty": "保存された機能リクエストはまだありません。",
+        "voice_btn": "🎙️ 音声で質問",
+        "voice_listening": "聞き取り中です…そのまま質問してくださいね！",
+    },
+    "ko": {
+        "found_prefix": "찾으신 답변이에요! ",
+        "no_match_tpl": "어라... 가이드에서 정확한 답을 못 찾았어요. 대신 비슷한 주제인 '{topic}'이 있는데, 찾으시던 내용인가요?",
+        "feature_request": "이 기능은 아직 앱에 없지만 제가 위시리스트에 꼼꼼히 메모해 두었어요! 개발팀에서 앞으로 추가할 수 있도록 꼭 검토할게요!",
+        "wishlist_title": "📝 저장된 기능 위시리스트",
+        "wishlist_empty": "아직 저장된 기능 요청이 없어요.",
+        "voice_btn": "🎙️ 음성 질문",
+        "voice_listening": "듣고 있어요... 편하게 질문해 주세요!",
+    },
+    "es": {
+        "found_prefix": "¡Encontré esta respuesta para ti! ",
+        "no_match_tpl": "Mmm... no encontré una respuesta exacta en la guía, pero hay un tema cercano llamado '{topic}'. ¿Es lo que buscas?",
+        "feature_request": "Esta función aún no está disponible en la app, ¡pero ya la anoté en tu lista de deseos! Nuestro equipo de desarrollo la tendrá muy en cuenta para futuras versiones.",
+        "wishlist_title": "📝 Lista de deseos de funciones",
+        "wishlist_empty": "Aún no hay solicitudes guardadas.",
+        "voice_btn": "🎙️ Preguntar por voz",
+        "voice_listening": "Escuchando... ¡haz tu pregunta!",
+    },
+    "fr": {
+        "found_prefix": "Voici la réponse que j'ai trouvée ! ",
+        "no_match_tpl": "Oh... je n'ai pas trouvé de réponse exacte dans le guide, mais il y a un sujet proche « {topic} ». Est-ce ce que vous cherchez ?",
+        "feature_request": "Cette fonctionnalité n'est pas encore disponible dans l'application, mais je l'ai bien notée dans votre liste d'envies ! Notre équipe l'étudiera pour une prochaine mise à jour.",
+        "wishlist_title": "📝 Liste d'envies de fonctionnalités",
+        "wishlist_empty": "Aucune demande enregistrée pour le moment.",
+        "voice_btn": "🎙️ Question vocale",
+        "voice_listening": "J'écoute... posez votre question !",
+    },
+    "de": {
+        "found_prefix": "Hier ist die Antwort, die ich gefunden habe! ",
+        "no_match_tpl": "Hmm... ich habe keine genaue Antwort im Handbuch gefunden, aber es gibt ein ähnliches Thema „{topic}“. Meinst du das?",
+        "feature_request": "Diese Funktion gibt es in unserer App noch nicht, aber ich habe sie auf deiner Wunschliste notiert! Unser Entwicklerteam wird sie für zukünftige Updates definitiv berücksichtigen.",
+        "wishlist_title": "📝 Gespeicherte Funktionswünsche",
+        "wishlist_empty": "Noch keine Funktionswünsche gespeichert.",
+        "voice_btn": "🎙️ Sprachfrage",
+        "voice_listening": "Ich höre zu... stell einfach deine Frage!",
+    },
+}
+
+UNIMPLEMENTED_FEATURE_KEYWORDS: tuple[str, ...] = (
+    # Video editing / media conversion (excluding plain 'video' which is answered by image-only guide)
+    "ตัดต่อวิดีโอ", "แต่งวิดีโอ", "บีบอัดวิดีโอ", "แปลงวิดีโอ", "edit video", "trim video", "compress video",
+    "video editor", "video editing", "動画編集", "视频剪辑", "비디오 편집",
+    # Photo editing / retouch / AI generation / background removal / watermark
+    "แต่งรูป", "รีทัช", "ลบพื้นหลัง", "ตัดพื้นหลัง", "ใส่ลายน้ำ", "ลายน้ำ", "ใส่ฟิลเตอร์", "ฟิลเตอร์",
+    "ปรับแสง", "ครอปรูป", "ตัดรูป", "ทำคอลลาจ", "สไลด์โชว์", "เพิ่มความชัด", "ขยายภาพ", "สร้างภาพ",
+    "remove background", "background removal", "watermark", "upscale", "super resolution", "retouch",
+    "photo editor", "filter", "lut", "collage", "slideshow", "crop photo", "color grading", "hdr merge",
+    "remove object", "magic eraser", "ลบคน", "ลบวัตถุ", "背景透過", "透かし", "去背景", "水印", "배경 제거",
+    # Face recognition / naming / GPS map / Vault / Social upload
+    "แท็กชื่อคน", "จดจำใบหน้าแยกคน", "แยกตามชื่อคน", "แผนที่ gps", "ดูแผนที่", "ซ่อนรูป", "ล็อครหัสผ่าน",
+    "โพสต์ลง", "อัปโหลดลงเฟส", "อัปโหลดลงไอจี", "ส่งเข้าไลน์",
+    "face recognition", "tag people", "person album", "gps map", "map view", "password vault", "encrypt photos",
+    "post to instagram", "upload to facebook", "tiktok", "line album", "print photobook", "พิมพ์อัลบั้ม",
+)
+
+FEATURE_REQUEST_PHRASES: tuple[str, ...] = (
+    "อยากให้เพิ่ม", "ช่วยเพิ่ม", "ขอฟีเจอร์", "อยากได้ฟีเจอร์", "อยากได้ฟังก์ชัน", "เพิ่มฟังก์ชัน",
+    "มีฟีเจอร์", "มีฟังก์ชัน", "รองรับไหม", "ทำได้ไหม", "สามารถทำ",
+    "feature request", "please add", "add feature", "wish it had", "can you add", "does it have",
+    "can it edit", "can it remove", "support for",
+    "機能を追加", "してほしい", "功能建议", "希望增加", "기능 추가",
+)
+
+
+def _is_explicit_unimplemented_feature(q_low: str) -> bool:
+    """Return True if the query explicitly asks for a known unimplemented capability."""
+    if not q_low:
+        return False
+    return any(kw in q_low for kw in UNIMPLEMENTED_FEATURE_KEYWORDS)
+
+
+def _is_feature_request_query(q_low: str) -> bool:
+    """Return True if the unmatched query asks for an unimplemented/future feature."""
+    if not q_low:
+        return False
+    if _is_explicit_unimplemented_feature(q_low):
+        return True
+    for phrase in FEATURE_REQUEST_PHRASES:
+        if phrase in q_low:
+            return True
+    return False
+
+
+def _short_spoken_summary(text: str, max_len: int = 220) -> str:
+    """Trim markdown/symbols for clean natural TTS reading."""
+    clean = re.sub(r"[*_`#\[\]()]+", " ", text or "")
+    clean = re.sub(r"\s+", " ", clean).strip()
+    if len(clean) <= max_len:
+        return clean
+    cut = clean[:max_len]
+    last_sp = max(cut.rfind(" "), cut.rfind("।"), cut.rfind("。"), cut.rfind("."), cut.rfind("!"))
+    if last_sp > max_len // 2:
+        cut = cut[:last_sp]
+    return cut.strip() + "..."
+
+
 def search_guide(
     query: str,
     lang: str = "th",
     use_ai_api: bool = True,
 ) -> dict[str, Any]:
-    """Search the multilingual user guide using Smart Intent & Synonym Ranking + optional AI API summary."""
+    """Search the multilingual user guide using Smart Intent & Synonym Ranking + 3-case AI Secretary response."""
     code = normalize_guide_lang(lang)
     guide = get_guide_content(code)
     ui = guide["ui"]
     sections = guide["sections"]
+    scripts = SECRETARY_GUIDE_SCRIPTS.get(code, SECRETARY_GUIDE_SCRIPTS["en"])
     q_clean = (query or "").strip()
 
     if not q_clean:
@@ -1468,7 +1605,11 @@ def search_guide(
             "query": "",
             "lang": code,
             "source": "offline_semantic",
+            "response_case": "empty",
             "answer": "",
+            "secretary_speech": "",
+            "closest_topic": None,
+            "wishlist_suggested": False,
             "matched_intents": [],
             "results": sections,
             "total_matches": len(sections),
@@ -1580,9 +1721,12 @@ def search_guide(
             seen_targets.add(key)
 
     # 5. Optional AI API enhancement (only if API key configured in environment)
+    top_section_score = float(matched_results[0].get("score", 0.0)) if matched_results else 0.0
+    has_strong_match = (top_intent is not None) or (top_section_score >= 4.0)
+
     final_answer = offline_answer
     source = "offline_semantic"
-    if use_ai_api and (matched_results or top_intent is not None):
+    if use_ai_api and has_strong_match:
         ctx_lines = [offline_answer]
         for r in matched_results[:2]:
             ctx_lines.append(f"- {r['title']}: {r['summary']}")
@@ -1593,12 +1737,50 @@ def search_guide(
             final_answer = ai_txt
             source = "ai_api"
 
+    # 6. Classify into 3 interactive AI Secretary response cases
+    closest_topic: Optional[dict[str, str]] = None
+    wishlist_suggested = False
+    if _is_explicit_unimplemented_feature(q_low) or (not has_strong_match and _is_feature_request_query(q_low)):
+        response_case = "feature_request"
+        wishlist_suggested = True
+        final_answer = scripts["feature_request"]
+        secretary_speech = scripts["feature_request"]
+        matched_results = []
+        quick_actions = []
+    elif has_strong_match:
+        response_case = "match_found"
+        secretary_speech = f"{scripts['found_prefix']}{_short_spoken_summary(final_answer)}"
+    else:
+        response_case = "no_exact_match"
+        if matched_results:
+            top_sec = matched_results[0]
+            closest_topic = {
+                "title": str(top_sec.get("title", "")),
+                "section_id": str(top_sec.get("id", "")),
+                "query": str(top_sec.get("title", "")),
+            }
+        elif sections:
+            sug = ui.get("suggested_queries") or []
+            fallback_title = str(sug[0]) if sug else str(sections[0].get("title", ""))
+            closest_topic = {
+                "title": fallback_title,
+                "section_id": str(sections[0].get("id", "")),
+                "query": fallback_title,
+            }
+        topic_label = (closest_topic or {}).get("title") or "Quick Start"
+        secretary_speech = scripts["no_match_tpl"].format(topic=topic_label)
+        final_answer = secretary_speech
+
     return {
         "ok": True,
         "query": q_clean,
         "lang": code,
         "source": source,
+        "response_case": response_case,
         "answer": final_answer,
+        "secretary_speech": secretary_speech,
+        "closest_topic": closest_topic,
+        "wishlist_suggested": wishlist_suggested,
         "matched_intents": [it["id"] for _, it in scored_intents[:3]],
         "results": matched_results,
         "total_matches": len(matched_results),

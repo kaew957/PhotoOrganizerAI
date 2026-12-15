@@ -18,6 +18,9 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
+import android.speech.RecognizerIntent;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.Voice;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
@@ -44,16 +47,90 @@ public class MainActivity extends Activity {
 
     private static final int REQ_SAF_TREE = 301;
     private static final int REQ_FILE_CHOOSER = 302;
+    private static final int REQ_VOICE_ASK = 303;
 
     private WebView webView;
     private boolean pageLoaded = false;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private ValueCallback<Uri[]> fileChooserCallback;
+    private TextToSpeech tts;
+    private volatile boolean ttsReady = false;
 
     public class AndroidJsBridge {
         @JavascriptInterface
         public boolean isAndroidApp() {
             return true;
+        }
+
+        @JavascriptInterface
+        public void speakText(final String text, final String localeTag, final float pitch, final float rate) {
+            if (text == null || text.trim().isEmpty()) return;
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    if (tts == null || !ttsReady) return;
+                    try {
+                        Locale loc = (localeTag != null && !localeTag.trim().isEmpty())
+                            ? Locale.forLanguageTag(localeTag.trim())
+                            : Locale.getDefault();
+                        tts.setLanguage(loc);
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                            try {
+                                String langPrefix = loc.getLanguage().toLowerCase(Locale.US);
+                                for (Voice v : tts.getVoices()) {
+                                    if (v == null || v.getLocale() == null) continue;
+                                    if (!v.getLocale().getLanguage().toLowerCase(Locale.US).equals(langPrefix)) continue;
+                                    String vn = v.getName() != null ? v.getName().toLowerCase(Locale.US) : "";
+                                    if (vn.contains("female") || vn.contains("thf") || vn.contains("sfg") || vn.contains("kanya") || vn.contains("premwadee")) {
+                                        tts.setVoice(v);
+                                        break;
+                                    }
+                                }
+                            } catch (Exception ignored) {}
+                        }
+                        tts.setPitch(pitch > 0.5f ? pitch : 1.12f);
+                        tts.setSpeechRate(rate > 0.5f ? rate : 1.02f);
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                            tts.speak(text.trim(), TextToSpeech.QUEUE_FLUSH, null, "poai_sec");
+                        } else {
+                            tts.speak(text.trim(), TextToSpeech.QUEUE_FLUSH, null);
+                        }
+                    } catch (Exception ignored) {}
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void stopSpeaking() {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        if (tts != null) tts.stop();
+                    } catch (Exception ignored) {}
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void startVoiceInput(final String localeTag) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+                        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+                        String loc = (localeTag != null && !localeTag.trim().isEmpty()) ? localeTag.trim() : "th-TH";
+                        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, loc);
+                        intent.putExtra(RecognizerIntent.EXTRA_PROMPT, "PhotoOrganizerAI Voice Ask");
+                        startActivityForResult(intent, REQ_VOICE_ASK);
+                    } catch (Exception ignored) {
+                        if (webView != null) {
+                            webView.evaluateJavascript("if(window.__onAndroidVoiceResult){window.__onAndroidVoiceResult('');}", null);
+                        }
+                    }
+                }
+            });
         }
 
         @JavascriptInterface
@@ -226,6 +303,14 @@ public class MainActivity extends Activity {
             CookieManager.getInstance().flush();
         } catch (Exception ignored) {}
         initWebView();
+        try {
+            tts = new TextToSpeech(this, new TextToSpeech.OnInitListener() {
+                @Override
+                public void onInit(int status) {
+                    ttsReady = (status == TextToSpeech.SUCCESS);
+                }
+            });
+        } catch (Exception ignored) {}
         try { webView.clearCache(false); } catch (Exception ignored) {}
         requestRequiredPermissions();
         loadAppWhenReady(0);
@@ -463,6 +548,25 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_VOICE_ASK) {
+            String spoken = "";
+            if (resultCode == RESULT_OK && data != null) {
+                ArrayList<String> matches = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
+                if (matches != null && !matches.isEmpty() && matches.get(0) != null) {
+                    spoken = matches.get(0).trim();
+                }
+            }
+            final String finalSpoken = spoken;
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    if (webView != null) {
+                        webView.evaluateJavascript("if(window.__onAndroidVoiceResult){window.__onAndroidVoiceResult(" + JSONObject.quote(finalSpoken) + ");}", null);
+                    }
+                }
+            });
+            return;
+        }
         if (requestCode == REQ_FILE_CHOOSER) {
             if (fileChooserCallback != null) {
                 Uri[] results = null;
@@ -586,6 +690,19 @@ public class MainActivity extends Activity {
                 }, 202);
             }
         }
+    }
+
+    @Override
+    protected void onDestroy() {
+        try {
+            if (tts != null) {
+                tts.stop();
+                tts.shutdown();
+                tts = null;
+                ttsReady = false;
+            }
+        } catch (Exception ignored) {}
+        super.onDestroy();
     }
 
     @Override

@@ -21,6 +21,7 @@ from core.models import ComparisonPair, PhotoRecord, PhotoSet, PipelineResult, T
 from core.scanner import scan_photos
 from core.set_grouper import SigLIPSetGrouper, find_duplicates_phash
 from core.telemetry import ScanTelemetry
+from core.trash_manager import estimate_storage_saved
 
 
 class PhotoPipeline:
@@ -185,6 +186,7 @@ class PhotoPipeline:
         item_callback: Optional[Callable[[PhotoRecord], None]] = None,
         blur_mode: str = "protect_bokeh",
         bokeh_sensitivity: Optional[str] = None,
+        grouping_mode: str = "flat",
     ) -> PipelineResult:
         """Run selected tasks (modular or all-in-one) with Pause/Resume/Stop & SQLite checkpointing."""
         active_tasks = tasks if tasks is not None else TaskSelection()
@@ -216,14 +218,25 @@ class PhotoPipeline:
         )
 
         ranges = self._compute_stage_ranges(active_tasks)
+        last_checkpoint_ts = time.monotonic()
 
         def emit_stage_progress(stage_key: str, i: int, n: int, msg: str) -> None:
+            nonlocal last_checkpoint_ts
             lo, hi = ranges[stage_key]
             frac = max(0.0, min(1.0, lo + (hi - lo) * (i / max(1, n))))
             if stage_key == "scan" and n > 0 and self._total_files == 0:
                 self.telemetry.update(progress=frac, total_items=n)
             else:
                 self.telemetry.update(progress=frac, total_items=self._total_files if self._total_files > 0 else None)
+            if i > 0:
+                self._processed_files = max(self._processed_files, min(i, self._total_files or i))
+                now_mono = time.monotonic()
+                if (i % 20 == 0) or (now_mono - last_checkpoint_ts >= 15.0):
+                    last_checkpoint_ts = now_mono
+                    try:
+                        self._save_checkpoint("running")
+                    except Exception:
+                        pass
             if progress_callback:
                 progress_callback(frac, msg)
 
@@ -522,6 +535,7 @@ class PhotoPipeline:
             if active_tasks.run_blur and blurry_or_closed:
                 comparison_pairs.extend(build_blurry_comparison_pairs(candidates, blurry_or_closed))
 
+        storage_est = estimate_storage_saved(duplicates, blurry_or_closed)
         result = PipelineResult(
             total_scanned=len(records),
             best_picks=best_picks,
@@ -535,6 +549,9 @@ class PhotoPipeline:
             cache_hits_embedding=cache_hits_embedding,
             session_id=self._current_session_id,
             tasks_executed=active_tasks,
+            storage_saved_bytes=int(storage_est["total_bytes"]),
+            duplicate_saved_bytes=int(storage_est["duplicate_bytes"]),
+            blurry_saved_bytes=int(storage_est["blurry_bytes"]),
         )
 
         if self.stop_event.is_set():
@@ -560,6 +577,7 @@ class PhotoPipeline:
                 input_dir=in_path,
                 target_folders=target_folders,
                 on_item_updated=emit_item,
+                grouping_mode=grouping_mode,
             )
 
         # Persist final per-file history (including destination_path, category, set_group_id)
