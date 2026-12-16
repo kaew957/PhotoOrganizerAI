@@ -220,7 +220,7 @@ jobs:
           path: ci-error-logs
 
       - name: Create GitHub Issue with failure details
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         env:
           LOG_DIRECTORY: ci-error-logs
           RUN_ID: ${{ github.run_id }}
@@ -475,7 +475,7 @@ jobs:
       issues: write
     steps:
       - name: Close open bug-ci issues
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         env:
           RUN_ID: ${{ github.run_id }}
           COMMIT_SHA: ${{ github.sha }}
