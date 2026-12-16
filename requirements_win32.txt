@@ -1,7 +1,7 @@
 # PhotoOrganizerAI — Windows 32-bit Lite Mode Dependencies (Win7 / Win8 / Win10 / Win11 32-bit)
 # Lightweight OpenCV + NumPy + Pillow + ImageHash (zero SciPy/PyTorch/Transformers bloat).
 opencv-python>=4.5.5
-ImageHash>=4.3.1
-Pillow>=9.5.0
-numpy>=1.21.0
+ImageHash>=5.0.3
+Pillow>=12.3.0
+numpy>=2.2.6
 certifi>=2026.11.20
