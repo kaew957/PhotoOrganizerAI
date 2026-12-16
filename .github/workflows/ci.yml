@@ -172,6 +172,17 @@ jobs:
             bash android-app/build_apk.sh 2>&1 | tee error.log
           fi
 
+      - name: Upload built APK artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: PhotoOrganizerAI-debug-apk
+          path: |
+            android-app/dist/PhotoOrganizerAI-v*.apk
+            android-app/**/build/outputs/apk/debug/*.apk
+          retention-days: 14
+          if-no-files-found: error
+
       - name: Record Android failure metadata
         if: failure()
         shell: bash
@@ -452,4 +463,57 @@ jobs:
               } else {
                 throw err;
               }
+            }
+
+  auto-close-ci-issues:
+    name: Auto-close Resolved CI Issues
+    needs: [test, android-test]
+    if: ${{ success() && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Close open bug-ci issues
+        uses: actions/github-script@v7
+        env:
+          RUN_ID: ${{ github.run_id }}
+          COMMIT_SHA: ${{ github.sha }}
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const runId = process.env.RUN_ID;
+            const sha = process.env.COMMIT_SHA;
+            const shortSha = sha.slice(0, 7);
+            const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${runId}`;
+
+            const openIssues = await github.rest.issues.listForRepo({
+              owner,
+              repo,
+              state: 'open',
+              labels: 'bug-ci',
+              per_page: 100,
+            });
+
+            const targets = openIssues.data.filter((issue) => !issue.pull_request);
+            if (targets.length === 0) {
+              core.info('No open bug-ci issues to close.');
+              return;
+            }
+
+            for (const issue of targets) {
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number: issue.number,
+                body: `CI is now passing on \`main\` in [workflow run #${runId}](${runUrl}) (commit \`${shortSha}\`). Closing this issue automatically.`,
+              });
+              await github.rest.issues.update({
+                owner,
+                repo,
+                issue_number: issue.number,
+                state: 'closed',
+                state_reason: 'completed',
+              });
+              core.info(`Closed bug-ci issue #${issue.number}.`);
             }
