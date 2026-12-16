@@ -67,6 +67,7 @@ jobs:
               tests/test_v1_8_0_80_fixes_and_security.py \
               tests/test_v1_8_0_82_nav_bokeh_cleanup_update_tts.py \
               tests/test_v1_8_0_83_cache_roundtrip_and_ci.py \
+              tests/test_v1_8_0_84_perf_count_safety.py \
               2>&1 | tee error.log
           else
             python -m pytest -v --tb=short \
@@ -85,6 +86,7 @@ jobs:
               tests/test_v1_8_0_81_ai_and_ui_upgrades.py \
               tests/test_v1_8_0_82_nav_bokeh_cleanup_update_tts.py \
               tests/test_v1_8_0_83_cache_roundtrip_and_ci.py \
+              tests/test_v1_8_0_84_perf_count_safety.py \
               2>&1 | tee error.log
           fi
 

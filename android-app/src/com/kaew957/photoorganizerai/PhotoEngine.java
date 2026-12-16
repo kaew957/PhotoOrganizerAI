@@ -169,6 +169,10 @@ public class PhotoEngine {
 
     private final Map<String, LinkedHashMap<String, PhotoItem>> galleryItems = new HashMap<>();
     private final Map<String, Set<String>> checkedKeys = new HashMap<>();
+    private String lastUndoType = "";
+    private String lastUndoLabel = "";
+    private final List<Long> lastUndoTrashIds = new ArrayList<>();
+    private final List<String[]> lastUndoMoves = new ArrayList<>();
     // Only folders imported during the CURRENT app session show up as quick chips on Scan screen;
     // automatically cleared whenever MainActivity opens fresh (past scans remain in History!).
     private static final Set<String> sessionImportedPaths = Collections.synchronizedSet(new HashSet<String>());
@@ -424,26 +428,62 @@ public class PhotoEngine {
         f.delete();
     }
 
-    private static int countImagesQuick(File dir, int depth) {
-        if (depth > 6) return 0;
+    private static final class CountResult {
+        int count;
+        boolean approx;
+    }
+
+    private static String formatPhotoCountLabel(int count, boolean approx) {
+        String num = String.format(Locale.US, "%,d", Math.max(0, count));
+        return approx ? ("~" + num + "+ รูป") : (num + " รูป");
+    }
+
+    private static CountResult countImagesWithBudget(File dir, int depth, int maxDepth, long deadlineMs, int maxCount) {
+        CountResult res = new CountResult();
+        countImagesRecursive(dir, depth, maxDepth, deadlineMs, maxCount, res);
+        return res;
+    }
+
+    private static void countImagesRecursive(File dir, int depth, int maxDepth, long deadlineMs, int maxCount, CountResult res) {
+        if (dir == null || !dir.isDirectory()) return;
+        if (deadlineMs > 0 && System.currentTimeMillis() > deadlineMs) {
+            res.approx = true;
+            return;
+        }
         File[] children = dir.listFiles();
-        if (children == null) return 0;
-        int cnt = 0;
+        if (children == null) return;
         for (File c : children) {
+            if (deadlineMs > 0 && (res.count & 63) == 63 && System.currentTimeMillis() > deadlineMs) {
+                res.approx = true;
+                return;
+            }
             String n = c.getName();
             if (n.startsWith(".")) continue;
             String nl = n.toLowerCase(Locale.US);
             if ("_photoorganizer_output".equals(nl) || "_trash_30days".equals(nl)
                 || "photoorganizerai_output".equals(nl) || "photoorganizerai_trash".equals(nl)) continue;
             if (c.isFile() && isSupportedImage(c)) {
-                cnt++;
-                if (cnt >= 99999) return cnt;
-            } else if (c.isDirectory() && depth < 6) {
-                cnt += countImagesQuick(c, depth + 1);
-                if (cnt >= 99999) return 99999;
+                res.count++;
+                if (res.count >= maxCount) {
+                    res.approx = true;
+                    return;
+                }
+            } else if (c.isDirectory()) {
+                if (depth < maxDepth) {
+                    countImagesRecursive(c, depth + 1, maxDepth, deadlineMs, maxCount, res);
+                    if (res.count >= maxCount || (deadlineMs > 0 && System.currentTimeMillis() > deadlineMs)) {
+                        res.approx = true;
+                        return;
+                    }
+                } else {
+                    res.approx = true;
+                }
             }
         }
-        return cnt;
+    }
+
+    private static int countImagesQuick(File dir, int depth) {
+        return countImagesWithBudget(dir, depth, 6, System.currentTimeMillis() + 200L, 99999).count;
     }
 
     public static String resolveDirectPathFromTreeUri(Uri treeUri) {
@@ -840,8 +880,10 @@ public class PhotoEngine {
         Map<String, Integer> nameFreq = new HashMap<>();
         List<File> keptDirs = new ArrayList<>();
         final Map<String, Integer> counts = new HashMap<>();
+        final Map<String, Boolean> approxMap = new HashMap<>();
         for (File dir : discovered.values()) {
-            int deepCnt = countImagesQuick(dir, 0);
+            CountResult cr = countImagesWithBudget(dir, 0, 6, System.currentTimeMillis() + 200L, 99999);
+            int deepCnt = cr.count;
             String rel = dir.getAbsolutePath().startsWith(extAbs + "/")
                 ? dir.getAbsolutePath().substring(extAbs.length() + 1)
                 : dir.getName();
@@ -851,6 +893,7 @@ public class PhotoEngine {
             if (!isCore && deepCnt == 0) continue;
             keptDirs.add(dir);
             counts.put(dir.getAbsolutePath(), deepCnt);
+            approxMap.put(dir.getAbsolutePath(), cr.approx);
             String bn = dir.getName().toLowerCase(Locale.US);
             nameFreq.put(bn, (nameFreq.containsKey(bn) ? nameFreq.get(bn) : 0) + 1);
         }
@@ -889,6 +932,7 @@ public class PhotoEngine {
             o.put("label", label);
             o.put("path", abs);
             o.put("photo_count", counts.containsKey(abs) ? counts.get(abs) : 0);
+            o.put("photo_count_approx", Boolean.TRUE.equals(approxMap.get(abs)));
             arr.put(o);
         }
         JSONObject out = new JSONObject();
@@ -922,23 +966,57 @@ public class PhotoEngine {
         return 4;
     }
 
+    public JSONObject getFullFolderCountJson(String reqPath) throws Exception {
+        JSONObject out = new JSONObject();
+        if (reqPath == null || reqPath.trim().isEmpty()) {
+            out.put("ok", false);
+            out.put("error", "ไม่พบโฟลเดอร์ที่ระบุ");
+            return out;
+        }
+        File dir = new File(reqPath.trim());
+        if (!dir.isDirectory()) {
+            out.put("ok", false);
+            out.put("error", "ไม่พบโฟลเดอร์ที่ระบุ");
+            return out;
+        }
+        long t0 = System.currentTimeMillis();
+        int directCnt = countDirectImages(dir);
+        CountResult fullRes = countImagesWithBudget(dir, 0, 32, 0L, Integer.MAX_VALUE);
+        long elapsedMs = Math.max(0L, System.currentTimeMillis() - t0);
+        out.put("ok", true);
+        out.put("path", dir.getAbsolutePath());
+        out.put("photo_count", directCnt);
+        out.put("recursive_photo_count", Math.max(directCnt, fullRes.count));
+        out.put("recursive_count_approx", false);
+        out.put("elapsed_ms", elapsedMs);
+        return out;
+    }
+
     public JSONObject browseJson(String reqPath) throws Exception {
+        return browseJson(reqPath, false);
+    }
+
+    public JSONObject browseJson(String reqPath, boolean fullCount) throws Exception {
         if (reqPath == null || reqPath.isEmpty() || "__ROOT__".equals(reqPath) || "__ALBUMS__".equals(reqPath)) {
             JSONObject qf = getQuickFoldersJson();
             JSONArray folders = qf.optJSONArray("folders");
             JSONArray arr = new JSONArray();
             int totalAlbumsPhotos = 0;
+            boolean anyApprox = false;
             if (folders != null) {
                 for (int i = 0; i < folders.length(); i++) {
                     JSONObject f = folders.getJSONObject(i);
                     int cnt = f.optInt("photo_count", 0);
+                    boolean approx = f.optBoolean("photo_count_approx", false);
+                    if (approx) anyApprox = true;
                     totalAlbumsPhotos += cnt;
                     JSONObject o = new JSONObject();
                     o.put("name", f.optString("label", ""));
                     o.put("path", f.optString("path", ""));
                     o.put("icon", "🖼");
-                    o.put("sub", cnt + " รูป");
+                    o.put("sub", formatPhotoCountLabel(cnt, approx));
                     o.put("photo_count", cnt);
+                    o.put("photo_count_approx", approx);
                     arr.put(o);
                 }
             }
@@ -956,6 +1034,7 @@ public class PhotoEngine {
             out.put("subdirs", arr);
             out.put("photo_count", 0);
             out.put("recursive_photo_count", totalAlbumsPhotos);
+            out.put("recursive_count_approx", anyApprox);
             out.put("is_desktop", false);
             return out;
         }
@@ -988,21 +1067,28 @@ public class PhotoEngine {
         });
         JSONArray arr = new JSONArray();
         for (File s : subdirs) {
-            int subCnt = countImagesQuick(s, 0);
+            CountResult subRes = countImagesWithBudget(s, 0, 6, System.currentTimeMillis() + 120L, 99999);
             JSONObject o = new JSONObject();
             o.put("name", s.getName());
             o.put("path", s.getAbsolutePath());
             o.put("icon", "📁");
-            if (subCnt > 0) o.put("sub", subCnt + " รูป");
-            o.put("photo_count", subCnt);
+            if (subRes.count > 0 || subRes.approx) {
+                o.put("sub", formatPhotoCountLabel(subRes.count, subRes.approx));
+            }
+            o.put("photo_count", subRes.count);
+            o.put("photo_count_approx", subRes.approx);
             arr.put(o);
         }
-        int recCount = Math.max(photoCount, countImagesQuick(dir, 0));
+        CountResult recRes = fullCount
+            ? countImagesWithBudget(dir, 0, 32, 0L, Integer.MAX_VALUE)
+            : countImagesWithBudget(dir, 0, 6, System.currentTimeMillis() + 300L, 99999);
+        int recCount = Math.max(photoCount, recRes.count);
         JSONObject out = new JSONObject();
         out.put("path", dir.getAbsolutePath());
         out.put("subdirs", arr);
         out.put("photo_count", photoCount);
         out.put("recursive_photo_count", recCount);
+        out.put("recursive_count_approx", !fullCount && recRes.approx);
         out.put("sample_photos", samplePhotos);
         out.put("is_desktop", false);
         return out;
@@ -1592,7 +1678,7 @@ public class PhotoEngine {
                     }
                 }
                 // Keep best (highest sharpness or largest file) among strict duplicates:
-                // Exact SHA-256 match OR (tight dHash <= 3 + aspect ratio <= 6% + visual similarity >= 0.96)
+                // O(1) Size-Indexed Lazy SHA-256 + 4-band 16-bit pHash/Aspect-Ratio Bucketing (100% exact recall)
                 List<PhotoItem> ordered = new ArrayList<>(survivors);
                 Collections.sort(ordered, new Comparator<PhotoItem>() {
                     @Override
@@ -1605,28 +1691,65 @@ public class PhotoEngine {
                 List<Long> keptHashes = new ArrayList<>();
                 List<String> keptSha256 = new ArrayList<>();
                 List<PhotoItem> keptItems = new ArrayList<>();
+                Map<Long, List<Integer>> sizeBuckets = new HashMap<>();
+                Map<String, Integer> shaToIdx = new HashMap<>();
+                // Pigeonhole 4-band (16-bit each) + Aspect-Ratio bucket index for PHASH_MAX_DISTANCE = 3
+                final int numBands = PHASH_MAX_DISTANCE + 1; // 4 bands x 16 bits = 64 bits
+                Map<Long, List<Integer>> bandBuckets = new HashMap<>();
+                Set<Integer> seenArBins = new HashSet<>();
                 Map<Integer, List<PhotoItem>> dupGroupsMap = new HashMap<>();
                 int nextDupGroupId = 1;
                 for (PhotoItem it : ordered) {
-                    String sha = computeFileSha256(it.path);
                     long h = (it.phash != null && !it.phash.isEmpty()) ? parseHex64(it.phash) : 0L;
                     boolean hasHash = (it.phash != null && !it.phash.isEmpty());
+                    int arBin = computeAspectRatioBin(it);
+                    String sha = "";
                     int matchedIdx = -1;
-                    // 1) Exact SHA-256 match
-                    if (!sha.isEmpty()) {
-                        for (int k = 0; k < keptSha256.size(); k++) {
-                            if (sha.equals(keptSha256.get(k))) {
-                                matchedIdx = k;
-                                break;
+                    int matchedDist = PHASH_MAX_DISTANCE + 1;
+
+                    // 1) O(1) Size-indexed lazy Exact SHA-256 match (avoids reading unique-sized files)
+                    List<Integer> sameSizeList = (it.fileSize > 0) ? sizeBuckets.get(it.fileSize) : null;
+                    if (sameSizeList != null && !sameSizeList.isEmpty()) {
+                        for (int prevIdx : sameSizeList) {
+                            String prevSha = keptSha256.get(prevIdx);
+                            if (prevSha.isEmpty()) {
+                                prevSha = computeFileSha256(keptItems.get(prevIdx).path);
+                                keptSha256.set(prevIdx, prevSha);
+                                if (!prevSha.isEmpty() && !shaToIdx.containsKey(prevSha)) {
+                                    shaToIdx.put(prevSha, prevIdx);
+                                }
                             }
                         }
+                        sha = computeFileSha256(it.path);
+                        if (!sha.isEmpty() && shaToIdx.containsKey(sha)) {
+                            matchedIdx = shaToIdx.get(sha);
+                            matchedDist = 0;
+                        }
                     }
-                    // 2) Strict Perceptual Hash + Aspect Ratio + Visual Similarity >= 0.96
+
+                    // 2) Multi-Band pHash + Aspect-Ratio Bucketed Perceptual Match (100% exact recall)
                     if (matchedIdx < 0 && hasHash) {
-                        for (int k = 0; k < keptHashes.size(); k++) {
+                        Set<Integer> candidates = new HashSet<>();
+                        int[] queryArBins;
+                        if (arBin == UNKNOWN_AR_BIN) {
+                            queryArBins = new int[seenArBins.size()];
+                            int qi = 0;
+                            for (Integer b : seenArBins) queryArBins[qi++] = b;
+                        } else {
+                            queryArBins = new int[]{arBin - 1, arBin, arBin + 1, UNKNOWN_AR_BIN};
+                        }
+                        for (int b = 0; b < numBands; b++) {
+                            int seg = (int) ((h >>> (b * 16)) & 0xFFFFL);
+                            for (int qAr : queryArBins) {
+                                List<Integer> bucket = bandBuckets.get(packBandKey(b, seg, qAr));
+                                if (bucket != null) candidates.addAll(bucket);
+                            }
+                        }
+                        for (int k : candidates) {
                             PhotoItem kept = keptItems.get(k);
                             if (kept.phash == null || kept.phash.isEmpty()) continue;
-                            if (Long.bitCount(h ^ keptHashes.get(k)) <= PHASH_MAX_DISTANCE) {
+                            int dist = Long.bitCount(h ^ keptHashes.get(k));
+                            if (dist <= PHASH_MAX_DISTANCE && dist < matchedDist) {
                                 if (!aspectRatiosClose(it, kept)) continue;
                                 if (it.embedding == null || it.embedding.length == 0) {
                                     it.embedding = computeVisualEmbedding(it.path);
@@ -1636,8 +1759,8 @@ public class PhotoEngine {
                                 }
                                 double sim = cosineSim(it.embedding, kept.embedding);
                                 if (sim >= DUP_SIMILARITY_THRESHOLD) {
+                                    matchedDist = dist;
                                     matchedIdx = k;
-                                    break;
                                 }
                             }
                         }
@@ -1659,10 +1782,35 @@ public class PhotoEngine {
                         it.rejectReason = "ภาพซ้ำ (ชุด #" + gid + ")";
                         addGalleryItem(it);
                     } else {
+                        int newIdx = keptItems.size();
                         keptHashes.add(h);
                         keptSha256.add(sha);
                         keptItems.add(it);
                         nonDups.add(it);
+                        seenArBins.add(arBin);
+                        if (it.fileSize > 0) {
+                            List<Integer> sb = sizeBuckets.get(it.fileSize);
+                            if (sb == null) {
+                                sb = new ArrayList<>();
+                                sizeBuckets.put(it.fileSize, sb);
+                            }
+                            sb.add(newIdx);
+                        }
+                        if (!sha.isEmpty() && !shaToIdx.containsKey(sha)) {
+                            shaToIdx.put(sha, newIdx);
+                        }
+                        if (hasHash) {
+                            for (int b = 0; b < numBands; b++) {
+                                int seg = (int) ((h >>> (b * 16)) & 0xFFFFL);
+                                long bKey = packBandKey(b, seg, arBin);
+                                List<Integer> bucket = bandBuckets.get(bKey);
+                                if (bucket == null) {
+                                    bucket = new ArrayList<>();
+                                    bandBuckets.put(bKey, bucket);
+                                }
+                                bucket.add(newIdx);
+                            }
+                        }
                     }
                 }
                 for (List<PhotoItem> grp : dupGroupsMap.values()) {
@@ -1705,33 +1853,72 @@ public class PhotoEngine {
                     }
                 }
 
-                // Sort chronologically and group shots taken within MAX_TIME_GAP_MS with cosine sim >= 0.90
+                // Sort chronologically and partition into EXIF Time-Indexed Windows before similarity comparison
                 Collections.sort(nonDups, new Comparator<PhotoItem>() {
                     @Override
                     public int compare(PhotoItem a, PhotoItem b) {
                         return Long.compare(a.capturedMs, b.capturedMs);
                     }
                 });
-                int nextSetId = 1;
-                List<List<PhotoItem>> sets = new ArrayList<>();
+                List<List<PhotoItem>> timeWindows = new ArrayList<>();
                 for (PhotoItem it : nonDups) {
-                    if (sets.isEmpty()) {
-                        List<PhotoItem> g = new ArrayList<>();
-                        g.add(it);
-                        sets.add(g);
+                    if (timeWindows.isEmpty()) {
+                        List<PhotoItem> w = new ArrayList<>();
+                        w.add(it);
+                        timeWindows.add(w);
                     } else {
-                        List<PhotoItem> lastGroup = sets.get(sets.size() - 1);
-                        PhotoItem prev = lastGroup.get(lastGroup.size() - 1);
-                        long gap = Math.abs(it.capturedMs - prev.capturedMs);
-                        double sim = cosineSim(prev.embedding, it.embedding);
-                        if (gap <= maxTimeGapMs && sim >= SIMILARITY_THRESHOLD) {
-                            lastGroup.add(it);
+                        List<PhotoItem> lastW = timeWindows.get(timeWindows.size() - 1);
+                        PhotoItem prev = lastW.get(lastW.size() - 1);
+                        if (Math.abs(it.capturedMs - prev.capturedMs) <= maxTimeGapMs) {
+                            lastW.add(it);
                         } else {
-                            List<PhotoItem> g = new ArrayList<>();
-                            g.add(it);
-                            sets.add(g);
+                            List<PhotoItem> w = new ArrayList<>();
+                            w.add(it);
+                            timeWindows.add(w);
                         }
                     }
+                }
+                int nextSetId = 1;
+                List<List<PhotoItem>> sets = new ArrayList<>();
+                for (List<PhotoItem> window : timeWindows) {
+                    if (window.size() == 1) {
+                        sets.add(window);
+                        continue;
+                    }
+                    PhotoItem first = window.get(0);
+                    List<PhotoItem> curGroup = new ArrayList<>();
+                    curGroup.add(first);
+                    float[] lastEmb = first.embedding;
+                    float[] runningSum = (lastEmb != null && lastEmb.length > 0) ? Arrays.copyOf(lastEmb, lastEmb.length) : null;
+                    for (int wi = 1; wi < window.size(); wi++) {
+                        PhotoItem it = window.get(wi);
+                        double prevSim = cosineSim(lastEmb, it.embedding);
+                        double meanSim = prevSim;
+                        if (runningSum != null && it.embedding != null && runningSum.length == it.embedding.length) {
+                            double normSq = 0.0;
+                            double dot = 0.0;
+                            for (int d = 0; d < runningSum.length; d++) {
+                                normSq += (double) runningSum[d] * runningSum[d];
+                                dot += (double) runningSum[d] * it.embedding[d];
+                            }
+                            if (normSq > 1e-12) meanSim = dot / Math.sqrt(normSq);
+                        }
+                        double sim = Math.max(prevSim, meanSim);
+                        if (sim >= SIMILARITY_THRESHOLD) {
+                            curGroup.add(it);
+                            lastEmb = it.embedding;
+                            if (runningSum != null && it.embedding != null && runningSum.length == it.embedding.length) {
+                                for (int d = 0; d < runningSum.length; d++) runningSum[d] += it.embedding[d];
+                            }
+                        } else {
+                            sets.add(curGroup);
+                            curGroup = new ArrayList<>();
+                            curGroup.add(it);
+                            lastEmb = it.embedding;
+                            runningSum = (lastEmb != null && lastEmb.length > 0) ? Arrays.copyOf(lastEmb, lastEmb.length) : null;
+                        }
+                    }
+                    if (!curGroup.isEmpty()) sets.add(curGroup);
                 }
                 for (List<PhotoItem> group : sets) {
                     int sid = nextSetId++;
@@ -2272,6 +2459,22 @@ public class PhotoEngine {
         }
     }
 
+    private static final int UNKNOWN_AR_BIN = Integer.MIN_VALUE;
+
+    private static int computeAspectRatioBin(PhotoItem item) {
+        if (item.width > 0 && item.height > 0) {
+            double ar = (double) item.width / (double) item.height;
+            double step = Math.log(1.0 + Math.max(DUP_MAX_AR_DIFF, 1e-4));
+            return (int) Math.floor(Math.log(Math.max(ar, 1e-6)) / step);
+        }
+        return UNKNOWN_AR_BIN;
+    }
+
+    private static long packBandKey(int bandIdx, int seg16, int arBin) {
+        long arPart = (arBin == UNKNOWN_AR_BIN) ? 0x7FFFFFL : ((long) (arBin + 0x400000) & 0x7FFFFFL);
+        return (((long) bandIdx & 0xFL) << 40) | (((long) seg16 & 0xFFFFL) << 24) | arPart;
+    }
+
     private static boolean aspectRatiosClose(PhotoItem a, PhotoItem b) {
         if (a.width > 0 && a.height > 0 && b.width > 0 && b.height > 0) {
             double ar1 = (double) a.width / (double) a.height;
@@ -2685,6 +2888,78 @@ public class PhotoEngine {
         }
     }
 
+    public JSONObject previewGalleryActionJson(final String category, final String action) throws Exception {
+        JSONObject resp = new JSONObject();
+        if (!"trash".equals(action) && !"delete".equals(action)) {
+            resp.put("ok", false);
+            resp.put("message", "คำสั่งไม่ถูกต้อง");
+            return resp;
+        }
+        List<PhotoItem> selected = new ArrayList<>();
+        synchronized (stateLock) {
+            LinkedHashMap<String, PhotoItem> map = galleryItems.get(category);
+            LinkedHashMap<String, PhotoItem> bestMap = galleryItems.get(CAT_BEST);
+            Set<String> ch = checkedKeys.get(category);
+            if (map == null || ch == null || ch.isEmpty()) {
+                resp.put("ok", false);
+                resp.put("message", "ยังไม่ได้เลือกรูปภาพ");
+                return resp;
+            }
+            for (String k : ch) {
+                PhotoItem pi = map.get(k);
+                if (pi == null && CAT_SET.equals(category) && bestMap != null) pi = bestMap.get(k);
+                if (pi != null) selected.add(pi);
+            }
+        }
+        if (selected.isEmpty()) {
+            resp.put("ok", false);
+            resp.put("message", "ยังไม่ได้เลือกรูปภาพ");
+            return resp;
+        }
+        long totalBytes = 0;
+        int skippedPreview = 0;
+        JSONArray permWarnings = new JSONArray();
+        JSONArray samples = new JSONArray();
+        for (PhotoItem rec : selected) {
+            File orig = new File(rec.path);
+            File dest = (rec.destinationPath != null && !rec.destinationPath.isEmpty()) ? new File(rec.destinationPath) : null;
+            File primary = orig.isFile() ? orig : (dest != null && dest.isFile() ? dest : null);
+            String warn = "";
+            long sz = rec.fileSize;
+            if (primary == null) {
+                warn = "ไม่พบไฟล์บนดิสก์ (จะถูกข้าม)";
+                permWarnings.put(rec.filename + ": " + warn);
+                skippedPreview++;
+            } else {
+                sz = primary.length();
+                if (!primary.canWrite()) {
+                    warn = "ติดสิทธิ์การเข้าถึง (Permission Error)";
+                    permWarnings.put(rec.filename + ": " + warn);
+                }
+            }
+            totalBytes += Math.max(0L, sz);
+            if (samples.length() < 12) {
+                JSONObject s = new JSONObject();
+                s.put("name", rec.filename);
+                s.put("path", primary != null ? primary.getAbsolutePath() : rec.path);
+                s.put("size_fmt", formatBytes(sz));
+                s.put("warning", warn);
+                samples.put(s);
+            }
+        }
+        resp.put("ok", true);
+        resp.put("action", action);
+        resp.put("category", category);
+        resp.put("file_count", selected.size());
+        resp.put("total_bytes", totalBytes);
+        resp.put("bytes_fmt", formatBytes(totalBytes));
+        resp.put("skipped_count", skippedPreview);
+        resp.put("permission_warnings", permWarnings);
+        resp.put("sample_files", samples);
+        resp.put("can_undo", "trash".equals(action));
+        return resp;
+    }
+
     public JSONObject performGalleryAction(final String category, final String action) throws Exception {
         final JSONObject resp = new JSONObject();
         final List<PhotoItem> snapshot = new ArrayList<>();
@@ -2755,7 +3030,11 @@ public class PhotoEngine {
         int okCount = 0;
         int extraCopiesCleaned = 0;
         int cloudAffected = 0;
+        int skippedCount = 0;
         JSONArray cloudErrors = new JSONArray();
+        JSONArray permErrors = new JSONArray();
+        JSONArray allErrors = new JSONArray();
+        Set<String> createdTrashPaths = new HashSet<>();
         long totalBytes = 0;
         long expiresAtMs = System.currentTimeMillis() + TRASH_RETENTION_MS;
         String tsPrefix = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
@@ -2784,6 +3063,8 @@ public class PhotoEngine {
                 File primary = orig.isFile() ? orig : ((dest != null && dest.isFile()) ? dest : null);
 
                 if (primary == null) {
+                    skippedCount++;
+                    allErrors.put("ไม่พบไฟล์บนดิสก์: " + rec.filename);
                     extraCopiesCleaned += purgeIndexedCopies(rec.filename, rec.fileSize, subfolderIndex, null);
                     chunkRemovedKeys.add(rec.path);
                 } else {
@@ -2816,6 +3097,7 @@ public class PhotoEngine {
                             ti.fileSize = sz;
                             ti.expiresAtMs = expiresAtMs;
                             chunkTrash.add(ti);
+                            createdTrashPaths.add(ti.trashPath);
                             chunkDbPaths.add(rec.path);
                             chunkRemovedKeys.add(rec.path);
                             okCount++;
@@ -2859,9 +3141,24 @@ public class PhotoEngine {
                                         }
                                     }
                                 }
+                            } else {
+                                skippedCount++;
+                                String pe = "ติดสิทธิ์การเข้าถึง (Permission Error): " + rec.filename;
+                                permErrors.put(pe);
+                                allErrors.put(pe);
                             }
                         }
-                    } catch (Exception ignored) {}
+                    } catch (SecurityException se) {
+                        skippedCount++;
+                        String pe = "ติดสิทธิ์การเข้าถึง (Permission Error) (" + rec.filename + "): " + se.getMessage();
+                        permErrors.put(pe);
+                        allErrors.put(pe);
+                    } catch (Exception ex) {
+                        skippedCount++;
+                        String em = verb + "ไม่สำเร็จ (" + rec.filename + "): " + ex.getMessage();
+                        if (!primary.canWrite()) permErrors.put(em);
+                        allErrors.put(em);
+                    }
                 }
 
                 bulkProcessed = idx + 1;
@@ -2894,23 +3191,51 @@ public class PhotoEngine {
             cleanupEmptySetSubfolders(outputRoots);
 
             String extraMsg = extraCopiesCleaned > 0 ? (" • ลบสำเนาในโฟลเดอร์ย่อยอื่นอีก " + extraCopiesCleaned + " ไฟล์") : "";
+            String skipMsg = (skippedCount > 0 || permErrors.length() > 0) ? (" • ⚠️ ข้าม/ติดสิทธิ์ " + skippedCount + " ไฟล์") : "";
             String cloudMsg = "";
             if (cloudAffected > 0) {
                 String cVerb = "trash".equals(action) ? "ย้ายลงถังขยะบนคลาวด์" : "ลบไฟล์จริงบนคลาวด์";
                 cloudMsg = " • ☁️ " + cVerb + "แล้ว " + cloudAffected + " ไฟล์";
             }
-            String finalMsg = verb + "สำเร็จ " + okCount + " ไฟล์ (" + formatBytes(totalBytes) + ")" + extraMsg + cloudMsg;
+            String finalMsg = verb + "สำเร็จ " + okCount + " ไฟล์ (" + formatBytes(totalBytes) + ")" + skipMsg + extraMsg + cloudMsg;
             if (total > 20) {
                 notifyService(finalMsg, 1.0, false);
+            }
+
+            boolean undoAvailable = false;
+            String undoLabel = "";
+            if ("trash".equals(action) && !createdTrashPaths.isEmpty()) {
+                List<Long> newTrashIds = new ArrayList<>();
+                for (CacheDb.TrashRow tr : db.getActiveTrashRows()) {
+                    if (tr.trashPath != null && createdTrashPaths.contains(tr.trashPath)) {
+                        newTrashIds.add(tr.trashId);
+                    }
+                }
+                if (!newTrashIds.isEmpty()) {
+                    synchronized (stateLock) {
+                        lastUndoType = "trash";
+                        lastUndoLabel = "ย้ายลงถังขยะ " + newTrashIds.size() + " ไฟล์";
+                        lastUndoTrashIds.clear();
+                        lastUndoTrashIds.addAll(newTrashIds);
+                        lastUndoMoves.clear();
+                        undoAvailable = true;
+                        undoLabel = lastUndoLabel;
+                    }
+                }
             }
 
             JSONObject resp = new JSONObject();
             resp.put("ok", true);
             resp.put("async", false);
             resp.put("succeeded", okCount);
+            resp.put("skipped_count", skippedCount);
+            resp.put("permission_errors", permErrors);
+            resp.put("errors", allErrors);
             resp.put("extra_copies_cleaned", extraCopiesCleaned);
             resp.put("cloud_affected", cloudAffected);
             resp.put("cloud_errors", cloudErrors);
+            resp.put("undo_available", undoAvailable);
+            resp.put("undo_label", undoLabel);
             resp.put("bytes_fmt", formatBytes(totalBytes));
             resp.put("message", finalMsg);
             bulkDoneMessage = finalMsg;
@@ -3036,6 +3361,180 @@ public class PhotoEngine {
      * Return remaining photos back to original source folder and purge redundant Output copies
      * so users never waste duplicate storage space after reviewing/deleting photos.
      */
+    public JSONObject previewFinalizeOutputJson(String reqInputDir, String reqOutputDir) throws Exception {
+        String outRootStr;
+        String inRootStr;
+        synchronized (stateLock) {
+            String inCand = (reqInputDir != null && !reqInputDir.trim().isEmpty()) ? reqInputDir.trim() : currentInputDir;
+            String outCand = (reqOutputDir != null && !reqOutputDir.trim().isEmpty()) ? reqOutputDir.trim() : currentOutputDir;
+            if ((outCand == null || outCand.isEmpty()) && inCand != null && !inCand.isEmpty()) {
+                outCand = new File(inCand, "_PhotoOrganizer_Output").getAbsolutePath();
+            }
+            inRootStr = inCand != null ? inCand : "";
+            outRootStr = outCand != null ? outCand : "";
+        }
+        JSONObject resp = new JSONObject();
+        if (outRootStr.isEmpty()) {
+            resp.put("ok", false);
+            resp.put("message", "กรุณาเลือกโฟลเดอร์ที่ใช้งานอยู่ก่อนกดเก็บงาน");
+            return resp;
+        }
+        List<File> outFiles = new ArrayList<>();
+        File activeRoot = new File(outRootStr);
+        if (activeRoot.isDirectory()) {
+            for (String cat : ALL_CATS) {
+                File catDir = new File(activeRoot, cat);
+                if (catDir.isDirectory()) collectAllFilesRecursive(catDir, outFiles);
+            }
+        }
+        Map<String, String> destToOrig = new HashMap<>();
+        synchronized (stateLock) {
+            for (String cat : ALL_CATS) {
+                for (PhotoItem pi : galleryItems.get(cat).values()) {
+                    if (pi.destinationPath != null && !pi.destinationPath.isEmpty()
+                        && (pi.destinationPath.equals(outRootStr) || pi.destinationPath.startsWith(outRootStr + File.separator))) {
+                        destToOrig.put(pi.destinationPath, pi.path);
+                    }
+                }
+            }
+        }
+        int movedBackCnt = 0;
+        int redundantDelCnt = 0;
+        long bytesFreed = 0;
+        int skippedCnt = 0;
+        JSONArray permWarns = new JSONArray();
+        JSONArray samples = new JSONArray();
+        File fallbackDir = (!inRootStr.isEmpty()) ? new File(inRootStr) : null;
+        for (File f : outFiles) {
+            if (!f.isFile()) continue;
+            long sz = f.length();
+            String origStr = destToOrig.get(f.getAbsolutePath());
+            File origFile = (origStr != null && !origStr.isEmpty()) ? new File(origStr) : null;
+            if (origFile == null && fallbackDir != null && fallbackDir.isDirectory()) {
+                origFile = new File(fallbackDir, f.getName());
+            }
+            String warn = "";
+            if (!f.canWrite()) {
+                warn = "ติดสิทธิ์การเข้าถึง (Permission Error)";
+                permWarns.put(f.getName() + ": " + warn);
+            }
+            if (origFile != null && origFile.isFile()) {
+                redundantDelCnt++;
+                bytesFreed += sz;
+                if (samples.length() < 12) {
+                    JSONObject s = new JSONObject();
+                    s.put("name", f.getName());
+                    s.put("path", f.getAbsolutePath());
+                    s.put("action_type", "delete_copy");
+                    s.put("size_fmt", formatBytes(sz));
+                    s.put("warning", warn);
+                    samples.put(s);
+                }
+            } else if (origFile != null) {
+                movedBackCnt++;
+                if (samples.length() < 12) {
+                    JSONObject s = new JSONObject();
+                    s.put("name", f.getName());
+                    s.put("path", origFile.getAbsolutePath());
+                    s.put("action_type", "move_back");
+                    s.put("size_fmt", formatBytes(sz));
+                    s.put("warning", warn);
+                    samples.put(s);
+                }
+            } else {
+                skippedCnt++;
+            }
+        }
+        resp.put("ok", true);
+        resp.put("action", "finalize");
+        resp.put("file_count", movedBackCnt + redundantDelCnt);
+        resp.put("moved_back_count", movedBackCnt);
+        resp.put("redundant_delete_count", redundantDelCnt);
+        resp.put("bytes_freed", bytesFreed);
+        resp.put("bytes_fmt", formatBytes(bytesFreed));
+        resp.put("skipped_count", skippedCnt);
+        resp.put("permission_warnings", permWarns);
+        resp.put("sample_files", samples);
+        resp.put("can_undo", movedBackCnt > 0);
+        resp.put("input_dir", inRootStr);
+        resp.put("output_dir", outRootStr);
+        return resp;
+    }
+
+    public JSONObject undoLastActionJson() throws Exception {
+        String uType;
+        List<Long> trashIds;
+        List<String[]> moves;
+        synchronized (stateLock) {
+            uType = lastUndoType;
+            trashIds = new ArrayList<>(lastUndoTrashIds);
+            moves = new ArrayList<>(lastUndoMoves);
+        }
+        JSONObject resp = new JSONObject();
+        if (uType == null || uType.isEmpty()) {
+            resp.put("ok", false);
+            resp.put("message", "ไม่มีรายการล่าสุดที่สามารถเลิกทำ (Undo) ได้");
+            return resp;
+        }
+        if ("trash".equals(uType)) {
+            JSONArray arr = new JSONArray();
+            for (Long id : trashIds) arr.put(id);
+            JSONObject r = restoreTrash(arr);
+            synchronized (stateLock) {
+                lastUndoType = "";
+                lastUndoLabel = "";
+                lastUndoTrashIds.clear();
+            }
+            r.put("message", "↩️ เลิกทำสำเร็จ! " + r.optString("message", ""));
+            return r;
+        } else if ("finalize".equals(uType)) {
+            int restored = 0;
+            int skipped = 0;
+            JSONArray permErrs = new JSONArray();
+            JSONArray errs = new JSONArray();
+            for (String[] pair : moves) {
+                File src = new File(pair[0]);
+                File dst = new File(pair[1]);
+                if (!src.isFile()) {
+                    skipped++;
+                    errs.put("ไม่พบไฟล์ต้นทางเพื่อย้อนกลับ: " + src.getName());
+                    continue;
+                }
+                try {
+                    File parent = dst.getParentFile();
+                    if (parent != null && !parent.exists()) parent.mkdirs();
+                    moveFile(src, dst);
+                    restored++;
+                } catch (SecurityException se) {
+                    skipped++;
+                    String pe = "ติดสิทธิ์การเข้าถึง (Permission Error) (" + src.getName() + "): " + se.getMessage();
+                    permErrs.put(pe);
+                    errs.put(pe);
+                } catch (Exception ex) {
+                    skipped++;
+                    errs.put("ย้อนกลับไม่สำเร็จ (" + src.getName() + "): " + ex.getMessage());
+                }
+            }
+            synchronized (stateLock) {
+                lastUndoType = "";
+                lastUndoLabel = "";
+                lastUndoMoves.clear();
+            }
+            String msg = "↩️ เลิกทำการเก็บงานสำเร็จ! ย้ายไฟล์กลับโฟลเดอร์ Output " + restored + " ไฟล์"
+                + (skipped > 0 ? (" • ⚠️ ข้าม/ติดสิทธิ์ " + skipped + " ไฟล์") : "");
+            resp.put("ok", true);
+            resp.put("restored", restored);
+            resp.put("skipped_count", skipped);
+            resp.put("permission_errors", permErrs);
+            resp.put("errors", errs);
+            resp.put("message", msg);
+            return resp;
+        }
+        resp.put("ok", false);
+        resp.put("message", "ไม่รองรับการเลิกทำสำหรับคำสั่งนี้");
+        return resp;
+    }
+
     public JSONObject finalizeOutputToSource() throws Exception {
         return finalizeOutputToSource("", "");
     }
@@ -3130,7 +3629,11 @@ public class PhotoEngine {
                                              String fallbackInputDir, Set<String> roots) throws Exception {
         int movedBack = 0;
         int redundantDeleted = 0;
+        int skippedCount = 0;
         long bytesFreed = 0;
+        JSONArray permErrors = new JSONArray();
+        JSONArray allErrors = new JSONArray();
+        List<String[]> movedPairs = new ArrayList<>();
         try {
             int total = outFiles.size();
             File fallbackDir = (fallbackInputDir != null && !fallbackInputDir.isEmpty()) ? new File(fallbackInputDir) : null;
@@ -3148,6 +3651,11 @@ public class PhotoEngine {
                     if (f.delete()) {
                         redundantDeleted++;
                         bytesFreed += sz;
+                    } else {
+                        skippedCount++;
+                        String pe = "ติดสิทธิ์การเข้าถึง (Permission Error): " + f.getName();
+                        permErrors.put(pe);
+                        allErrors.put(pe);
                     }
                 } else if (origFile != null) {
                     // Original was moved out (Move mode) -> move remaining good photo BACK to original source folder!
@@ -3156,7 +3664,16 @@ public class PhotoEngine {
                         if (parent != null && !parent.exists()) parent.mkdirs();
                         moveFile(f, origFile);
                         movedBack++;
-                    } catch (Exception ignored) {}
+                        movedPairs.add(new String[]{origFile.getAbsolutePath(), f.getAbsolutePath()});
+                    } catch (SecurityException se) {
+                        skippedCount++;
+                        String pe = "ติดสิทธิ์การเข้าถึง (Permission Error) (" + f.getName() + "): " + se.getMessage();
+                        permErrors.put(pe);
+                        allErrors.put(pe);
+                    } catch (Exception ex) {
+                        skippedCount++;
+                        allErrors.put("ย้ายไฟล์กลับไม่สำเร็จ (" + f.getName() + "): " + ex.getMessage());
+                    }
                 }
                 bulkProcessed = i + 1;
                 if ((i + 1) % 20 == 0 || i == total - 1) {
@@ -3208,8 +3725,23 @@ public class PhotoEngine {
                 deleteEmptyDirsRecursive(root);
             }
 
+            boolean undoAvailable = false;
+            String undoLabel = "";
+            if (!movedPairs.isEmpty()) {
+                synchronized (stateLock) {
+                    lastUndoType = "finalize";
+                    lastUndoLabel = "เก็บงานคืนต้นทาง " + movedPairs.size() + " ไฟล์";
+                    lastUndoMoves.clear();
+                    lastUndoMoves.addAll(movedPairs);
+                    lastUndoTrashIds.clear();
+                    undoAvailable = true;
+                    undoLabel = lastUndoLabel;
+                }
+            }
+
             String msg = "เก็บงานเสร็จแล้ว! คืนไฟล์กลับต้นทาง " + movedBack + " ไฟล์ • ลบสำเนาซ้ำซ้อน "
-                + redundantDeleted + " ไฟล์ (ประหยัดพื้นที่ " + formatBytes(bytesFreed) + ")";
+                + redundantDeleted + " ไฟล์ (ประหยัดพื้นที่ " + formatBytes(bytesFreed) + ")"
+                + (skippedCount > 0 ? (" • ⚠️ ข้าม/ติดสิทธิ์ " + skippedCount + " ไฟล์") : "");
             bulkDoneMessage = msg;
             bulkDoneId++;
             JSONObject resp = new JSONObject();
@@ -3217,6 +3749,11 @@ public class PhotoEngine {
             resp.put("async", false);
             resp.put("moved_back", movedBack);
             resp.put("redundant_deleted", redundantDeleted);
+            resp.put("skipped_count", skippedCount);
+            resp.put("permission_errors", permErrors);
+            resp.put("errors", allErrors);
+            resp.put("undo_available", undoAvailable);
+            resp.put("undo_label", undoLabel);
             resp.put("bytes_freed_fmt", formatBytes(bytesFreed));
             resp.put("gallery_counts", galCounts);
             resp.put("message", msg);

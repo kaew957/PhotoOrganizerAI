@@ -223,6 +223,9 @@ class TrashActionResult:
     bytes_affected: int = 0
     processed_paths: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    skipped_count: int = 0
+    permission_errors: list[str] = field(default_factory=list)
+    created_trash_ids: list[int] = field(default_factory=list)
 
 
 @dataclass

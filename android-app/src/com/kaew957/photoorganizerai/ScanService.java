@@ -424,8 +424,15 @@ public class ScanService extends Service {
             sendJson(out, 200, engine.getQuickFoldersJson());
             return;
         }
+        if ("/api/folder/full-count".equals(path)) {
+            JSONObject res = engine.getFullFolderCountJson(qs.get("path"));
+            sendJson(out, res.optBoolean("ok", false) ? 200 : 404, res);
+            return;
+        }
         if ("/api/browse".equals(path)) {
-            sendJson(out, 200, engine.browseJson(qs.get("path")));
+            String fc = qs.get("full_count");
+            boolean fullCount = "1".equals(fc) || "true".equalsIgnoreCase(fc) || "yes".equalsIgnoreCase(fc);
+            sendJson(out, 200, engine.browseJson(qs.get("path"), fullCount));
             return;
         }
         if ("/api/status".equals(path)) {
@@ -832,8 +839,21 @@ public class ScanService extends Service {
             sendJson(out, 200, r);
             return;
         }
+        if ("/api/gallery/action-preview".equals(path)) {
+            JSONObject r = engine.previewGalleryActionJson(body.optString("category", ""), body.optString("action", ""));
+            sendJson(out, r.optBoolean("ok") ? 200 : 400, r);
+            return;
+        }
         if ("/api/gallery/action".equals(path)) {
             JSONObject r = engine.performGalleryAction(body.optString("category", ""), body.optString("action", ""));
+            sendJson(out, r.optBoolean("ok") ? 200 : 400, r);
+            return;
+        }
+        if ("/api/organize/finalize-preview".equals(path)) {
+            JSONObject r = engine.previewFinalizeOutputJson(
+                body.optString("input_dir", ""),
+                body.optString("output_dir", "")
+            );
             sendJson(out, r.optBoolean("ok") ? 200 : 400, r);
             return;
         }
@@ -842,6 +862,11 @@ public class ScanService extends Service {
                 body.optString("input_dir", ""),
                 body.optString("output_dir", "")
             );
+            sendJson(out, r.optBoolean("ok") ? 200 : 400, r);
+            return;
+        }
+        if ("/api/action/undo".equals(path)) {
+            JSONObject r = engine.undoLastActionJson();
             sendJson(out, r.optBoolean("ok") ? 200 : 400, r);
             return;
         }

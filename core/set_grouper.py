@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gc
 import hashlib
+import math
 import urllib.request
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Optional
@@ -98,6 +99,66 @@ def _aspect_ratios_close(
     return True
 
 
+_HAS_INT_BIT_COUNT = hasattr(int, "bit_count")
+
+
+def _bit_count(x: int) -> int:
+    """Fast Hamming weight compatible with Python 3.8+ (uses C-level int.bit_count on 3.10+)."""
+    return x.bit_count() if _HAS_INT_BIT_COUNT else bin(x).count("1")
+
+
+def _phash_to_int(phash_obj: imagehash.ImageHash) -> int:
+    """Convert an ImageHash to an integer for fast C-level XOR + bit_count() Hamming distance."""
+    return int(str(phash_obj), 16)
+
+
+def _phash_band_keys(hash_int: int, total_bits: int, num_bands: int) -> list[tuple[int, int]]:
+    """Split a perceptual hash into `num_bands` disjoint bit slices (Pigeonhole Principle).
+
+    When `num_bands == max_distance + 1`, any two hashes with Hamming distance <= max_distance
+    are mathematically guaranteed to share at least one (band_idx, band_value) key.
+    """
+    keys: list[tuple[int, int]] = []
+    base_width = total_bits // num_bands
+    rem = total_bits % num_bands
+    shift = 0
+    for b in range(num_bands):
+        width = base_width + (1 if b < rem else 0)
+        mask = (1 << width) - 1
+        keys.append((b, (hash_int >> shift) & mask))
+        shift += width
+    return keys
+
+
+def _aspect_ratio_bucket(
+    rec: PhotoRecord,
+    max_diff: float = config.DUPLICATE_MAX_ASPECT_RATIO_DIFF,
+) -> Optional[int]:
+    """Quantize aspect ratio into log-spaced buckets so close ratios always fall in bin-1..bin+1."""
+    if rec.width > 0 and rec.height > 0:
+        ar = float(rec.width) / float(rec.height)
+        step = math.log(1.0 + max(float(max_diff), 1e-4))
+        return int(math.floor(math.log(max(ar, 1e-6)) / step))
+    return None
+
+
+def _partition_time_windows(
+    ordered: list[PhotoRecord],
+    max_time_gap_seconds: float,
+) -> list[list[int]]:
+    """Index chronologically sorted photos into contiguous EXIF time windows in O(N)."""
+    if not ordered:
+        return []
+    windows: list[list[int]] = [[0]]
+    for i in range(1, len(ordered)):
+        gap = abs((ordered[i].captured_at - ordered[i - 1].captured_at).total_seconds())
+        if gap <= max_time_gap_seconds:
+            windows[-1].append(i)
+        else:
+            windows.append([i])
+    return windows
+
+
 def find_duplicates_phash(
     records: list[PhotoRecord],
     max_distance: int = config.PHASH_MAX_DISTANCE,
@@ -110,17 +171,46 @@ def find_duplicates_phash(
     input_dir: Optional[Path | str] = None,
     on_item_classified: Optional[Callable[[PhotoRecord], None]] = None,
 ) -> tuple[list[PhotoRecord], list[PhotoRecord]]:
-    """Detect duplicate/near-duplicate photos using Exact SHA-256 + strict pHash + >=0.96 visual similarity + aspect ratio.
+    """Detect duplicate/near-duplicate photos using Size-Indexed SHA-256 + Multi-Band pHash/Aspect-Ratio Bucketing.
 
+    Uses Pigeonhole multi-band pHash prefix indexing + aspect-ratio bucketing to reduce O(N^2)
+    pairwise comparisons to near-O(N) on 10,000+ photo libraries while preserving 100% exact recall.
     Assigns a shared `dup_group_id` (>= 2 photos per group) to both the kept original and its duplicates.
     """
     unique_records: list[PhotoRecord] = []
-    unique_hashes: list[imagehash.ImageHash] = []
+    unique_hash_ints: list[Optional[int]] = []
     unique_sha256: list[str] = []
     unique_visual_vecs: list[Optional[np.ndarray]] = []
+    unique_ar_bins: list[Optional[int]] = []
     duplicates: list[PhotoRecord] = []
     next_dup_group_id = 1
     group_members: dict[int, list[PhotoRecord]] = {}
+
+    # O(1) exact-duplicate indexes: file_size bucket -> lazy SHA-256 map
+    size_to_indices: dict[int, list[int]] = {}
+    sha_to_idx: dict[str, int] = {}
+
+    # Pigeonhole multi-band pHash + aspect-ratio bucket index
+    total_bits = max(1, int(hash_size) * int(hash_size))
+    use_band_bucketing = max_distance >= 0 and (total_bits // (max_distance + 1)) >= 4
+    num_bands = (max_distance + 1) if use_band_bucketing else 1
+    band_buckets: dict[tuple[int, int, Optional[int]], list[int]] = {}
+    seen_ar_bins: set[Optional[int]] = set()
+
+    def _index_unique_phash(u_idx: int, h_int: Optional[int], ar_bin: Optional[int]) -> None:
+        seen_ar_bins.add(ar_bin)
+        if not use_band_bucketing or h_int is None:
+            return
+        for b_idx, b_val in _phash_band_keys(h_int, total_bits, num_bands):
+            band_buckets.setdefault((b_idx, b_val, ar_bin), []).append(u_idx)
+
+    def _effective_size(r: PhotoRecord) -> int:
+        if r.file_size and r.file_size > 0:
+            return int(r.file_size)
+        try:
+            return int(r.path.stat().st_size)
+        except OSError:
+            return 0
 
     total = len(records)
     for idx, rec in enumerate(records, start=1):
@@ -149,41 +239,78 @@ def find_duplicates_phash(
         if phash_obj is None:
             img = _open_rgb_image(rec.path)
             if img is None:
+                u_idx = len(unique_records)
                 unique_records.append(rec)
-                unique_hashes.append(imagehash.ImageHash(np.zeros((hash_size, hash_size), dtype=bool)))
+                unique_hash_ints.append(None)
                 unique_sha256.append("")
                 unique_visual_vecs.append(None)
+                unique_ar_bins.append(_aspect_ratio_bucket(rec))
+                sz = _effective_size(rec)
+                if sz > 0:
+                    size_to_indices.setdefault(sz, []).append(u_idx)
                 continue
             try:
                 phash_obj = _compute_phash_obj(img, hash_size=hash_size)
             except Exception:
+                u_idx = len(unique_records)
                 unique_records.append(rec)
-                unique_hashes.append(imagehash.ImageHash(np.zeros((hash_size, hash_size), dtype=bool)))
+                unique_hash_ints.append(None)
                 unique_sha256.append("")
                 unique_visual_vecs.append(None)
+                unique_ar_bins.append(_aspect_ratio_bucket(rec))
+                sz = _effective_size(rec)
+                if sz > 0:
+                    size_to_indices.setdefault(sz, []).append(u_idx)
                 continue
             rec.phash = str(phash_obj)
             rec.phash_cached = False
             if cache_manager is not None and input_dir is not None:
                 cache_manager.save_phash(input_dir, rec)
 
-        rec_sha = _compute_file_sha256(rec.path)
+        h_int = _phash_to_int(phash_obj)
+        ar_bin = _aspect_ratio_bucket(rec)
+        rec_size = _effective_size(rec)
+        rec_sha = ""
         rec_vec: Optional[np.ndarray] = None
         matched_index: Optional[int] = None
         matched_dist: int = max_distance + 1
 
-        # 1. Exact SHA-256 byte-for-byte match first
-        if rec_sha:
-            for u_idx, existing_sha in enumerate(unique_sha256):
-                if existing_sha and existing_sha == rec_sha:
-                    matched_index = u_idx
-                    matched_dist = 0
-                    break
+        # 1. O(1) Size-bucketed Exact SHA-256 byte-for-byte match first
+        same_size_indices = size_to_indices.get(rec_size) if rec_size > 0 else None
+        if same_size_indices:
+            for prev_idx in same_size_indices:
+                if not unique_sha256[prev_idx]:
+                    prev_sha = _compute_file_sha256(unique_records[prev_idx].path)
+                    unique_sha256[prev_idx] = prev_sha
+                    if prev_sha and prev_sha not in sha_to_idx:
+                        sha_to_idx[prev_sha] = prev_idx
+            rec_sha = _compute_file_sha256(rec.path)
+            if rec_sha and rec_sha in sha_to_idx:
+                matched_index = sha_to_idx[rec_sha]
+                matched_dist = 0
 
-        # 2. Strict Perceptual Hash + Aspect Ratio + High Visual Similarity (>= 0.96)
+        # 2. Multi-Band pHash + Aspect-Ratio Bucketed Perceptual Match (100% exact recall)
         if matched_index is None:
-            for u_idx, existing_hash in enumerate(unique_hashes):
-                dist = int(phash_obj - existing_hash)
+            if use_band_bucketing:
+                if ar_bin is None:
+                    query_ar_bins = tuple(seen_ar_bins) if seen_ar_bins else (None,)
+                else:
+                    query_ar_bins = (ar_bin - 1, ar_bin, ar_bin + 1, None)
+                candidate_indices: set[int] = set()
+                for b_idx, b_val in _phash_band_keys(h_int, total_bits, num_bands):
+                    for q_ar in query_ar_bins:
+                        bucket = band_buckets.get((b_idx, b_val, q_ar))
+                        if bucket:
+                            candidate_indices.update(bucket)
+                candidates_iter = sorted(candidate_indices)
+            else:
+                candidates_iter = range(len(unique_hash_ints))
+
+            for u_idx in candidates_iter:
+                existing_h_int = unique_hash_ints[u_idx]
+                if existing_h_int is None:
+                    continue
+                dist = _bit_count(h_int ^ existing_h_int)
                 if dist <= max_distance and dist < matched_dist:
                     existing_rec = unique_records[u_idx]
                     if not _aspect_ratios_close(rec, existing_rec):
@@ -212,10 +339,19 @@ def find_duplicates_phash(
             existing_rank = (existing_rec.effective_sharpness, existing_rec.width * existing_rec.height, existing_rec.file_size)
 
             if rec_rank > existing_rank:
+                old_h_int = unique_hash_ints[matched_index]
+                old_ar_bin = unique_ar_bins[matched_index]
                 unique_records[matched_index] = rec
-                unique_hashes[matched_index] = phash_obj
+                unique_hash_ints[matched_index] = h_int
                 unique_sha256[matched_index] = rec_sha
                 unique_visual_vecs[matched_index] = rec_vec
+                unique_ar_bins[matched_index] = ar_bin
+                if rec_sha:
+                    sha_to_idx[rec_sha] = matched_index
+                if rec_size > 0 and matched_index not in size_to_indices.get(rec_size, ()):
+                    size_to_indices.setdefault(rec_size, []).append(matched_index)
+                if h_int != old_h_int or ar_bin != old_ar_bin:
+                    _index_unique_phash(matched_index, h_int, ar_bin)
                 existing_rec.is_duplicate = True
                 existing_rec.duplicate_of = rec.path
                 existing_rec.phash_distance = matched_dist
@@ -232,10 +368,17 @@ def find_duplicates_phash(
                 if on_item_classified:
                     on_item_classified(rec)
         else:
+            u_idx = len(unique_records)
             unique_records.append(rec)
-            unique_hashes.append(phash_obj)
+            unique_hash_ints.append(h_int)
             unique_sha256.append(rec_sha)
             unique_visual_vecs.append(rec_vec)
+            unique_ar_bins.append(ar_bin)
+            if rec_size > 0:
+                size_to_indices.setdefault(rec_size, []).append(u_idx)
+            if rec_sha:
+                sha_to_idx[rec_sha] = u_idx
+            _index_unique_phash(u_idx, h_int, ar_bin)
 
         if progress_callback:
             progress_callback(
@@ -617,53 +760,75 @@ class SigLIPSetGrouper:
         if embeddings is None or len(embeddings) != len(ordered):
             return []
 
-        sets: list[PhotoSet] = []
-        current_photos: list[PhotoRecord] = [ordered[0]]
-        current_embs: list[np.ndarray] = [embeddings[0]]
-        current_sims: list[float] = [1.0]
-        ordered[0].similarity_to_best = 1.0
+        # Partition into EXIF time-indexed windows first so isolated shots skip similarity math
+        time_windows = _partition_time_windows(ordered, self.max_time_gap_seconds)
 
-        def _finalize_set(set_idx: int) -> PhotoSet:
+        sets: list[PhotoSet] = []
+        set_counter = 1
+
+        def _finalize_set(set_idx: int, photos: list[PhotoRecord], sims: list[float]) -> PhotoSet:
             pset = PhotoSet(
                 set_id=set_idx,
-                photos=list(current_photos),
-                avg_similarity=float(np.mean(current_sims)) if current_sims else 1.0,
+                photos=list(photos),
+                avg_similarity=float(np.mean(sims)) if sims else 1.0,
             )
             for p in pset.photos:
                 p.set_id = set_idx
             return pset
 
-        set_counter = 1
-        for i in range(1, len(ordered)):
+        for window in time_windows:
             if pause_check and pause_check():
                 return []
             if cancel_check and cancel_check():
                 return []
 
-            prev_photo = current_photos[-1]
-            curr_photo = ordered[i]
-            time_gap = abs((curr_photo.captured_at - prev_photo.captured_at).total_seconds())
+            first_idx = window[0]
+            first_photo = ordered[first_idx]
+            first_photo.similarity_to_best = 1.0
 
-            prev_sim = float(np.dot(embeddings[i], current_embs[-1]))
-            mean_emb = np.mean(current_embs, axis=0)
-            mean_norm = float(np.linalg.norm(mean_emb))
-            mean_sim = float(np.dot(embeddings[i], mean_emb / mean_norm)) if mean_norm > 0 else prev_sim
-            similarity = max(prev_sim, mean_sim)
-
-            if time_gap <= self.max_time_gap_seconds and similarity >= self.similarity_threshold:
-                curr_photo.similarity_to_best = round(similarity, 4)
-                current_photos.append(curr_photo)
-                current_embs.append(embeddings[i])
-                current_sims.append(similarity)
-            else:
-                sets.append(_finalize_set(set_counter))
+            if len(window) == 1:
+                sets.append(_finalize_set(set_counter, [first_photo], [1.0]))
                 set_counter += 1
-                curr_photo.similarity_to_best = 1.0
-                current_photos = [curr_photo]
-                current_embs = [embeddings[i]]
-                current_sims = [1.0]
+                continue
 
-        if current_photos:
-            sets.append(_finalize_set(set_counter))
+            current_photos: list[PhotoRecord] = [first_photo]
+            last_emb: np.ndarray = embeddings[first_idx]
+            # O(1) running embedding sum avoids O(K^2) np.mean() inside large burst sets
+            running_emb_sum: np.ndarray = last_emb.astype(np.float32, copy=True)
+            current_sims: list[float] = [1.0]
+
+            for pos in range(1, len(window)):
+                if pause_check and pause_check():
+                    return []
+                if cancel_check and cancel_check():
+                    return []
+
+                i = window[pos]
+                curr_photo = ordered[i]
+                curr_emb = embeddings[i]
+
+                prev_sim = float(np.dot(curr_emb, last_emb))
+                mean_norm = float(np.linalg.norm(running_emb_sum))
+                mean_sim = float(np.dot(curr_emb, running_emb_sum / mean_norm)) if mean_norm > 0 else prev_sim
+                similarity = max(prev_sim, mean_sim)
+
+                if similarity >= self.similarity_threshold:
+                    curr_photo.similarity_to_best = round(similarity, 4)
+                    current_photos.append(curr_photo)
+                    last_emb = curr_emb
+                    running_emb_sum += curr_emb
+                    current_sims.append(similarity)
+                else:
+                    sets.append(_finalize_set(set_counter, current_photos, current_sims))
+                    set_counter += 1
+                    curr_photo.similarity_to_best = 1.0
+                    current_photos = [curr_photo]
+                    last_emb = curr_emb
+                    running_emb_sum = curr_emb.astype(np.float32, copy=True)
+                    current_sims = [1.0]
+
+            if current_photos:
+                sets.append(_finalize_set(set_counter, current_photos, current_sims))
+                set_counter += 1
 
         return sets

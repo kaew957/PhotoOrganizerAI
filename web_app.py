@@ -846,6 +846,64 @@ _SKIP_SCAN_DIR_NAMES = frozenset({
 })
 
 
+def _format_photo_count(count: int, is_approx: bool = False) -> str:
+    """Format photo count clearly: '~1,500+ รูป' when approximate, '1,500 รูป' when exact."""
+    n = max(0, int(count))
+    return f"~{n:,}+ รูป" if is_approx else f"{n:,} รูป"
+
+
+def _count_images_with_status(
+    path: Path,
+    depth: int = 0,
+    max_depth: Optional[int] = None,
+    time_budget_sec: float = 0.6,
+    max_count: int = 99999,
+) -> tuple[int, bool]:
+    """Count supported image files recursively and return (count, is_approximate).
+
+    `is_approximate` is True whenever counting stopped early due to time_budget_sec,
+    max_count, or max_depth pruning non-empty subdirectories.
+    """
+    if not path.is_dir():
+        return 0, False
+    if max_depth is not None and depth > max_depth:
+        return 0, True
+    cnt = 0
+    is_approx = False
+    root_depth = len(path.parts)
+    deadline = time.monotonic() + max(0.05, float(time_budget_sec)) if time_budget_sec > 0 else 0.0
+    try:
+        for dirpath, dirnames, filenames in os.walk(path, followlinks=False):
+            if deadline and time.monotonic() > deadline:
+                is_approx = True
+                break
+            cur = Path(dirpath)
+            cur_rel_depth = len(cur.parts) - root_depth + depth
+            filtered_dirs = [
+                d for d in dirnames
+                if not d.startswith(".") and d.lower() not in _SKIP_SCAN_DIR_NAMES
+            ]
+            if max_depth is not None and cur_rel_depth >= max_depth:
+                if filtered_dirs:
+                    is_approx = True
+                dirnames[:] = []
+            else:
+                dirnames[:] = filtered_dirs
+            for fn in filenames:
+                if deadline and (cnt & 63) == 63 and time.monotonic() > deadline:
+                    is_approx = True
+                    return cnt, True
+                if fn.startswith("."):
+                    continue
+                if is_supported_image_file(fn):
+                    cnt += 1
+                    if cnt >= max_count:
+                        return max_count, True
+    except OSError:
+        pass
+    return cnt, is_approx
+
+
 def _count_images_quick(
     path: Path,
     depth: int = 0,
@@ -854,35 +912,13 @@ def _count_images_quick(
     max_count: int = 99999,
 ) -> int:
     """Count supported image files recursively (all nested subfolders) with a safety time budget."""
-    if not path.is_dir():
-        return 0
-    if max_depth is not None and depth > max_depth:
-        return 0
-    cnt = 0
-    root_depth = len(path.parts)
-    deadline = time.monotonic() + max(0.05, float(time_budget_sec)) if time_budget_sec > 0 else 0.0
-    try:
-        for dirpath, dirnames, filenames in os.walk(path, followlinks=False):
-            if deadline and time.monotonic() > deadline:
-                break
-            cur = Path(dirpath)
-            cur_rel_depth = len(cur.parts) - root_depth + depth
-            if max_depth is not None and cur_rel_depth >= max_depth:
-                dirnames[:] = []
-            else:
-                dirnames[:] = [
-                    d for d in dirnames
-                    if not d.startswith(".") and d.lower() not in _SKIP_SCAN_DIR_NAMES
-                ]
-            for fn in filenames:
-                if fn.startswith("."):
-                    continue
-                if is_supported_image_file(fn):
-                    cnt += 1
-                    if cnt >= max_count:
-                        return max_count
-    except OSError:
-        pass
+    cnt, _ = _count_images_with_status(
+        path,
+        depth=depth,
+        max_depth=max_depth,
+        time_budget_sec=time_budget_sec,
+        max_count=max_count,
+    )
     return cnt
 
 
@@ -930,10 +966,11 @@ def _list_windows_drives_and_standard_folders() -> list[dict[str, Any]]:
             except OSError:
                 pass
             p_cnt = 0
+            p_approx = False
             if f"{letter}:" != sys_drive:
-                p_cnt = _count_images_quick(dp, 0, max_depth=4, time_budget_sec=0.18)
+                p_cnt, p_approx = _count_images_with_status(dp, 0, max_depth=4, time_budget_sec=0.18)
                 if p_cnt > 0:
-                    sub_parts.append(f"{p_cnt:,} รูป")
+                    sub_parts.append(_format_photo_count(p_cnt, p_approx))
             items.append({
                 "name": label_base,
                 "label": label_base,
@@ -941,6 +978,7 @@ def _list_windows_drives_and_standard_folders() -> list[dict[str, Any]]:
                 "icon": icon,
                 "sub": " • ".join(sub_parts),
                 "photo_count": p_cnt,
+                "photo_count_approx": p_approx,
                 "is_drive": True,
                 "removable": is_removable,
             })
@@ -978,14 +1016,15 @@ def _list_windows_drives_and_standard_folders() -> list[dict[str, Any]]:
                 if key in seen:
                     continue
                 seen.add(key)
-                qcnt = _count_images_quick(cand, 0, max_depth=None, time_budget_sec=0.25)
+                qcnt, qapprox = _count_images_with_status(cand, 0, max_depth=None, time_budget_sec=0.25)
                 items.append({
                     "name": label,
                     "label": label,
                     "path": resolved,
                     "icon": icon,
-                    "sub": f"{qcnt:,} รูป (รวมโฟลเดอร์ย่อย)",
+                    "sub": f"{_format_photo_count(qcnt, qapprox)} (รวมโฟลเดอร์ย่อย)",
                     "photo_count": qcnt,
+                    "photo_count_approx": qapprox,
                     "is_drive": False,
                 })
                 break
@@ -1020,6 +1059,7 @@ def _discover_quick_folders(base_root: Optional[Path] = None) -> list[dict[str, 
                 "label": f"{it.get('icon', '📁')} {it['label']}",
                 "path": it["path"],
                 "photo_count": int(it.get("photo_count", 0)),
+                "photo_count_approx": bool(it.get("photo_count_approx", False)),
                 "sub": it.get("sub", ""),
                 "is_drive": bool(it.get("is_drive", False)),
             })
@@ -1081,7 +1121,7 @@ def _discover_quick_folders(base_root: Optional[Path] = None) -> list[dict[str, 
                     break
 
     root_resolved = root.resolve()
-    kept: list[tuple[Path, str, int]] = []
+    kept: list[tuple[Path, str, int, bool]] = []
     name_freq: dict[str, int] = {}
     core_rels = {"dcim/camera", "pictures", "download", "movies", "documents"}
     for _key, p in discovered.items():
@@ -1089,15 +1129,15 @@ def _discover_quick_folders(base_root: Optional[Path] = None) -> list[dict[str, 
             rel = p.resolve().relative_to(root_resolved).as_posix()
         except Exception:
             rel = p.name
-        cnt = _count_images_quick(p, 0, max_depth=None, time_budget_sec=0.2)
+        cnt, is_approx = _count_images_with_status(p, 0, max_depth=None, time_budget_sec=0.2)
         if is_android and rel.lower() not in core_rels and cnt == 0:
             continue
-        kept.append((p, rel, cnt))
+        kept.append((p, rel, cnt, is_approx))
         bn = p.name.lower()
         name_freq[bn] = name_freq.get(bn, 0) + 1
 
-    def _prio(item: tuple[Path, str, int]) -> tuple[int, int, str]:
-        _p, rel, cnt = item
+    def _prio(item: tuple[Path, str, int, bool]) -> tuple[int, int, str]:
+        _p, rel, cnt, _approx = item
         rl = rel.lower()
         if rl == "dcim/camera":
             pr = 0
@@ -1113,7 +1153,7 @@ def _discover_quick_folders(base_root: Optional[Path] = None) -> list[dict[str, 
 
     kept.sort(key=_prio)
     results = []
-    for p, rel, cnt in kept:
+    for p, rel, cnt, is_approx in kept:
         bn = p.name
         is_dup = name_freq.get(bn.lower(), 0) > 1
         if rel.lower() == "dcim/camera":
@@ -1124,7 +1164,12 @@ def _discover_quick_folders(base_root: Optional[Path] = None) -> list[dict[str, 
             label = f"{bn} ({rel})"
         else:
             label = bn
-        results.append({"label": label, "path": str(p.resolve()), "photo_count": cnt})
+        results.append({
+            "label": label,
+            "path": str(p.resolve()),
+            "photo_count": cnt,
+            "photo_count_approx": is_approx,
+        })
     return results
 
 
@@ -1335,6 +1380,7 @@ class MobileAppState:
         self._browsed_dirs: set[str] = set()
         self.sync_ver: int = 0
         self.gallery_ver: int = 0
+        self.last_undo_batch: Optional[dict[str, Any]] = None
         self.trash_ver: int = 0
         self._sse_lock = threading.Lock()
         self._sse_clients: list[queue.Queue] = []
@@ -3264,6 +3310,71 @@ class MobileAppState:
         self.broadcast_sync("selection", "selection")
         return payload
 
+    def preview_gallery_action(self, category: str, action: str) -> dict[str, Any]:
+        """Dry-run preview summary before moving to trash or permanently deleting."""
+        with self.lock:
+            if category not in self.gallery_items:
+                return {"ok": False, "message": "หมวดหมู่ไม่ถูกต้อง"}
+            if action not in ("trash", "delete"):
+                return {"ok": False, "message": "คำสั่งไม่ถูกต้อง"}
+            items_od = self.gallery_items[category]
+            best_od = self.gallery_items.get(config.FOLDER_BEST_PICKS, OrderedDict())
+            selected_recs: list[PhotoRecord] = []
+            for k in list(self.checked_keys[category]):
+                rec = items_od.get(k)
+                if rec is None and category == config.FOLDER_REVIEW_SETS:
+                    rec = best_od.get(k)
+                if rec is not None:
+                    selected_recs.append(rec)
+            if not selected_recs:
+                return {"ok": False, "message": "ยังไม่ได้เลือกรูปภาพ"}
+
+            total_bytes = 0
+            sample_files: list[dict[str, Any]] = []
+            permission_warnings: list[str] = []
+            skipped_preview = 0
+            for rec in selected_recs:
+                p = rec.path if (rec.path and rec.path.exists()) else rec.destination_path
+                warn = ""
+                sz = int(getattr(rec, "file_size", 0) or 0)
+                if p is None or not p.exists():
+                    warn = "ไม่พบไฟล์บนดิสก์ (จะถูกข้าม)"
+                    permission_warnings.append(f"{rec.path.name}: {warn}")
+                    skipped_preview += 1
+                elif p.is_symlink():
+                    warn = "ไฟล์ symlink (จะถูกข้ามเพื่อความปลอดภัย)"
+                    permission_warnings.append(f"{rec.path.name}: {warn}")
+                    skipped_preview += 1
+                else:
+                    try:
+                        sz = int(p.stat().st_size)
+                    except OSError:
+                        pass
+                    if not os.access(str(p), os.W_OK):
+                        warn = "ไฟล์อ่านอย่างเดียวหรือติดสิทธิ์การเข้าถึง (Permission Error)"
+                        permission_warnings.append(f"{rec.path.name}: {warn}")
+                total_bytes += max(0, sz)
+                if len(sample_files) < 12:
+                    sample_files.append({
+                        "name": rec.path.name,
+                        "path": str(p or rec.path),
+                        "size_fmt": format_bytes(sz),
+                        "warning": warn,
+                    })
+
+            return {
+                "ok": True,
+                "action": action,
+                "category": category,
+                "file_count": len(selected_recs),
+                "total_bytes": total_bytes,
+                "bytes_fmt": format_bytes(total_bytes),
+                "skipped_count": skipped_preview,
+                "permission_warnings": permission_warnings,
+                "sample_files": sample_files,
+                "can_undo": (action == "trash"),
+            }
+
     def perform_gallery_action(self, category: str, action: str) -> dict[str, Any]:
         with self.lock:
             if category not in self.gallery_items:
@@ -3309,20 +3420,210 @@ class MobileAppState:
                         self.gallery_items[c_key].pop(k, None)
                         self.checked_keys[c_key].discard(k)
 
+            undo_available = False
+            undo_label = ""
+            if action == "trash" and res.created_trash_ids:
+                self.last_undo_batch = {
+                    "type": "trash",
+                    "trash_ids": list(res.created_trash_ids),
+                    "count": len(res.created_trash_ids),
+                    "label": f"ย้ายลงถังขยะ {len(res.created_trash_ids)} ไฟล์",
+                }
+                undo_available = True
+                undo_label = self.last_undo_batch["label"]
+
             verb = "ย้ายลงถังขยะ 30 วัน" if action == "trash" else "ลบถาวร"
             msg = f"{verb}สำเร็จ {res.succeeded_count} ไฟล์ ({format_bytes(res.bytes_affected)})"
+            if res.skipped_count > 0 or res.permission_errors:
+                msg += f" • ⚠️ ข้าม/ติดสิทธิ์ {res.skipped_count} ไฟล์"
             if cloud_affected > 0:
                 cloud_verb = "ย้ายลงถังขยะบนคลาวด์" if action == "trash" else "ลบไฟล์จริงบนคลาวด์"
                 msg += f" • ☁️ {cloud_verb}แล้ว {cloud_affected} ไฟล์"
             out = {
                 "ok": True,
                 "succeeded": res.succeeded_count,
+                "skipped_count": res.skipped_count,
+                "permission_errors": list(res.permission_errors),
                 "bytes_fmt": format_bytes(res.bytes_affected),
                 "cloud_affected": cloud_affected,
                 "cloud_errors": cloud_errors,
                 "errors": list(res.errors) + cloud_errors,
+                "undo_available": undo_available,
+                "undo_label": undo_label,
                 "message": msg,
             }
+        self.broadcast_sync("gallery_action", "all", msg)
+        return out
+
+    def preview_finalize_output(
+        self,
+        input_dir: Optional[str] = None,
+        output_dir: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Dry-run preview summary before returning Output files back to source folder."""
+        with self.lock:
+            active_in_str = (input_dir or "").strip() or (self.current_input_dir or "").strip()
+            active_out_str = (output_dir or "").strip() or (self.current_output_dir or "").strip()
+            if not active_out_str and active_in_str:
+                active_out_str = str(Path(active_in_str) / config.OUTPUT_SUBDIR_NAME)
+
+            active_in = Path(active_in_str) if active_in_str else None
+            active_out = Path(active_out_str) if active_out_str else None
+            if active_out is None:
+                return {"ok": False, "message": "กรุณาเลือกโฟลเดอร์ที่ใช้งานอยู่ก่อนกดเก็บงาน"}
+
+            active_out_norm = os.path.normcase(os.path.abspath(str(active_out)))
+
+            def _is_under(path_obj: Optional[Path], base_norm: str) -> bool:
+                if not path_obj or not base_norm:
+                    return False
+                p_norm = os.path.normcase(os.path.abspath(str(path_obj)))
+                return p_norm == base_norm or p_norm.startswith(base_norm + os.sep)
+
+            dest_to_orig: dict[str, Path] = {}
+            for od_map in self.gallery_items.values():
+                for rec in od_map.values():
+                    if rec.destination_path and _is_under(rec.destination_path, active_out_norm):
+                        dest_to_orig[os.path.normcase(os.path.abspath(str(rec.destination_path)))] = rec.path
+
+            moved_back_count = 0
+            redundant_delete_count = 0
+            bytes_freed = 0
+            skipped_count = 0
+            permission_warnings: list[str] = []
+            sample_files: list[dict[str, Any]] = []
+
+            if active_out.is_dir():
+                for cat in config.OUTPUT_FOLDERS:
+                    cat_dir = active_out / cat
+                    if not cat_dir.is_dir():
+                        continue
+                    for dirpath, _dnames, fnames in os.walk(cat_dir, topdown=False):
+                        for fn in fnames:
+                            fp = Path(dirpath) / fn
+                            if not fp.is_file() or fp.is_symlink():
+                                continue
+                            try:
+                                sz = fp.stat().st_size
+                            except OSError as exc:
+                                skipped_count += 1
+                                permission_warnings.append(f"{fn}: อ่านไฟล์ไม่ได้ ({exc})")
+                                continue
+                            fp_norm = os.path.normcase(os.path.abspath(str(fp)))
+                            orig = dest_to_orig.get(fp_norm)
+                            from_fallback = False
+                            if orig is None and active_in is not None and active_in.is_dir():
+                                orig = active_in / fn
+                                from_fallback = True
+                            warn = ""
+                            if not os.access(str(fp), os.W_OK):
+                                warn = "ติดสิทธิ์การเข้าถึง (Permission Error)"
+                                permission_warnings.append(f"{fn}: {warn}")
+                            if orig is not None and orig.is_file():
+                                try:
+                                    if from_fallback and orig.stat().st_size != sz:
+                                        skipped_count += 1
+                                        continue
+                                except OSError:
+                                    skipped_count += 1
+                                    continue
+                                redundant_delete_count += 1
+                                bytes_freed += sz
+                                if len(sample_files) < 12:
+                                    sample_files.append({
+                                        "name": fn,
+                                        "path": str(fp),
+                                        "action_type": "delete_copy",
+                                        "size_fmt": format_bytes(sz),
+                                        "warning": warn,
+                                    })
+                            elif orig is not None:
+                                moved_back_count += 1
+                                if len(sample_files) < 12:
+                                    sample_files.append({
+                                        "name": fn,
+                                        "path": str(orig),
+                                        "action_type": "move_back",
+                                        "size_fmt": format_bytes(sz),
+                                        "warning": warn,
+                                    })
+
+            return {
+                "ok": True,
+                "action": "finalize",
+                "file_count": moved_back_count + redundant_delete_count,
+                "moved_back_count": moved_back_count,
+                "redundant_delete_count": redundant_delete_count,
+                "bytes_freed": bytes_freed,
+                "bytes_fmt": format_bytes(bytes_freed),
+                "skipped_count": skipped_count,
+                "permission_warnings": permission_warnings,
+                "sample_files": sample_files,
+                "can_undo": moved_back_count > 0,
+                "input_dir": active_in_str,
+                "output_dir": active_out_str,
+            }
+
+    def undo_last_action(self) -> dict[str, Any]:
+        """Undo the most recent reversible action (30-Day Trash batch or Finalize move-back)."""
+        with self.lock:
+            batch = self.last_undo_batch
+            if not batch:
+                return {"ok": False, "message": "ไม่มีรายการล่าสุดที่สามารถเลิกทำ (Undo) ได้"}
+
+            btype = batch.get("type")
+            if btype == "trash":
+                trash_ids = list(batch.get("trash_ids") or [])
+                res = self.trash_manager.restore_items(trash_ids)
+                self.last_undo_batch = None
+                msg = f"↩️ เลิกทำสำเร็จ! กู้คืนไฟล์จากถังขยะ {res.succeeded_count} ไฟล์ ({format_bytes(res.bytes_affected)})"
+                if res.errors:
+                    msg += f" • ⚠️ ข้าม/ผิดพลาด {len(res.errors)} รายการ"
+                out = {
+                    "ok": True,
+                    "restored": res.succeeded_count,
+                    "errors": list(res.errors),
+                    "message": msg,
+                }
+            elif btype == "finalize":
+                moves = list(batch.get("moves") or [])
+                restored = 0
+                skipped = 0
+                perm_errors: list[str] = []
+                errors: list[str] = []
+                for orig_str, out_str in moves:
+                    src_p = Path(orig_str)
+                    dst_p = Path(out_str)
+                    if not src_p.is_file():
+                        skipped += 1
+                        errors.append(f"ไม่พบไฟล์ต้นทางเพื่อย้อนกลับ: {src_p.name}")
+                        continue
+                    try:
+                        dst_p.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.move(str(src_p), str(dst_p))
+                        restored += 1
+                    except PermissionError as exc:
+                        skipped += 1
+                        pe = f"ติดสิทธิ์การเข้าถึง (Permission Error) ({src_p.name}): {exc}"
+                        perm_errors.append(pe)
+                        errors.append(pe)
+                    except OSError as exc:
+                        skipped += 1
+                        errors.append(f"ย้อนกลับไม่สำเร็จ ({src_p.name}): {exc}")
+                self.last_undo_batch = None
+                msg = f"↩️ เลิกทำการเก็บงานสำเร็จ! ย้ายไฟล์กลับโฟลเดอร์ Output {restored} ไฟล์"
+                if skipped > 0:
+                    msg += f" • ⚠️ ข้าม/ติดสิทธิ์ {skipped} ไฟล์"
+                out = {
+                    "ok": True,
+                    "restored": restored,
+                    "skipped_count": skipped,
+                    "permission_errors": perm_errors,
+                    "errors": errors,
+                    "message": msg,
+                }
+            else:
+                return {"ok": False, "message": "ไม่รองรับการเลิกทำสำหรับคำสั่งนี้"}
         self.broadcast_sync("gallery_action", "all", msg)
         return out
 
@@ -3371,6 +3672,10 @@ class MobileAppState:
             moved_back = 0
             redundant_deleted = 0
             bytes_freed = 0
+            skipped_count = 0
+            permission_errors: list[str] = []
+            errors: list[str] = []
+            moved_pairs: list[tuple[str, str]] = []
             affected_orig_paths: list[Path] = []
 
             if active_out.is_dir():
@@ -3383,7 +3688,12 @@ class MobileAppState:
                             fp = Path(dirpath) / fn
                             if not fp.is_file():
                                 continue
-                            sz = fp.stat().st_size
+                            try:
+                                sz = fp.stat().st_size
+                            except OSError as exc:
+                                skipped_count += 1
+                                errors.append(f"อ่านไฟล์ไม่สำเร็จ ({fn}): {exc}")
+                                continue
                             fp_norm = os.path.normcase(os.path.abspath(str(fp)))
                             orig = dest_to_orig.get(fp_norm)
                             from_fallback = False
@@ -3394,21 +3704,35 @@ class MobileAppState:
                                 try:
                                     # Name-only matches must also match file size before deleting the copy
                                     if from_fallback and orig.stat().st_size != sz:
+                                        skipped_count += 1
                                         continue
                                     os.remove(str(fp))
                                     redundant_deleted += 1
                                     bytes_freed += sz
                                     affected_orig_paths.append(orig)
-                                except OSError:
-                                    pass
+                                except PermissionError as exc:
+                                    skipped_count += 1
+                                    pe = f"ติดสิทธิ์การเข้าถึง (Permission Error) ({fn}): {exc}"
+                                    permission_errors.append(pe)
+                                    errors.append(pe)
+                                except OSError as exc:
+                                    skipped_count += 1
+                                    errors.append(f"ลบสำเนาไม่สำเร็จ ({fn}): {exc}")
                             elif orig is not None:
                                 try:
                                     orig.parent.mkdir(parents=True, exist_ok=True)
                                     shutil.move(str(fp), str(orig))
                                     moved_back += 1
+                                    moved_pairs.append((str(orig), str(fp)))
                                     affected_orig_paths.append(orig)
-                                except OSError:
-                                    pass
+                                except PermissionError as exc:
+                                    skipped_count += 1
+                                    pe = f"ติดสิทธิ์การเข้าถึง (Permission Error) ({fn}): {exc}"
+                                    permission_errors.append(pe)
+                                    errors.append(pe)
+                                except OSError as exc:
+                                    skipped_count += 1
+                                    errors.append(f"ย้ายไฟล์กลับไม่สำเร็จ ({fn}): {exc}")
                         try:
                             if not any(Path(dirpath).iterdir()):
                                 Path(dirpath).rmdir()
@@ -3419,6 +3743,18 @@ class MobileAppState:
                         active_out.rmdir()
                 except OSError:
                     pass
+
+            undo_available = False
+            undo_label = ""
+            if moved_pairs:
+                self.last_undo_batch = {
+                    "type": "finalize",
+                    "moves": moved_pairs,
+                    "count": len(moved_pairs),
+                    "label": f"เก็บงานคืนต้นทาง {len(moved_pairs)} ไฟล์",
+                }
+                undo_available = True
+                undo_label = self.last_undo_batch["label"]
 
             # Remove ONLY items belonging to the finalized active folder from gallery & counts in real time
             for cat_key in list(self.gallery_items.keys()):
@@ -3454,10 +3790,17 @@ class MobileAppState:
                 f"เก็บงานเสร็จแล้ว! คืนไฟล์กลับต้นทาง {moved_back} ไฟล์ • "
                 f"ลบสำเนาซ้ำซ้อน {redundant_deleted} ไฟล์ (ประหยัดพื้นที่ {format_bytes(bytes_freed)})"
             )
+            if skipped_count > 0 or permission_errors:
+                msg += f" • ⚠️ ข้าม/ติดสิทธิ์ {skipped_count} ไฟล์"
             out = {
                 "ok": True,
                 "moved_back": moved_back,
                 "redundant_deleted": redundant_deleted,
+                "skipped_count": skipped_count,
+                "permission_errors": permission_errors,
+                "errors": errors,
+                "undo_available": undo_available,
+                "undo_label": undo_label,
                 "bytes_freed_fmt": format_bytes(bytes_freed),
                 "gallery_counts": dict(self.counts),
                 "message": msg,
@@ -5915,6 +6258,37 @@ MOBILE_HTML = r"""<!doctype html>
   </div>
 </div>
 
+<!-- Action Preview Summary & Safety Confirmation Modal (Trash / Permanent Delete / Finalize) -->
+<div class="modal" id="actionPreviewModal">
+  <div class="browser-shell" style="max-width:560px;">
+    <div class="modal-head">
+      <div style="min-width:0;padding-right:10px;">
+        <div style="font-weight:700;font-size:0.98rem;" id="apModalTitle">📋 สรุปรายการก่อนดำเนินการ</div>
+        <div style="font-size:0.75rem;color:var(--muted);margin-top:2px;" id="apModalSubtitle">ตรวจสอบรายการและสิทธิ์การเข้าถึงก่อนย้าย/ลบไฟล์จริง</div>
+      </div>
+      <button class="btn btn-soft" style="padding:7px 12px;" onclick="closeActionPreviewModal()">✕</button>
+    </div>
+    <div class="modal-body" style="display:block;padding:14px 16px;max-height:66vh;overflow-y:auto;">
+      <div id="apSafetyBadge" style="border-radius:10px;padding:10px 12px;font-size:0.8rem;line-height:1.45;margin-bottom:12px;"></div>
+      <div id="apStatsGrid" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:12px;"></div>
+      <div id="apWarnBox" style="display:none;background:rgba(245,158,11,0.14);border:1px solid rgba(251,191,36,0.5);border-radius:10px;padding:10px 12px;font-size:0.78rem;color:#fde68a;margin-bottom:12px;line-height:1.45;"></div>
+      <div style="font-size:0.76rem;color:var(--muted);font-weight:700;margin-bottom:6px;" id="apSampleTitle">📄 ตัวอย่างรายการที่จะดำเนินการ</div>
+      <div id="apSampleList" style="display:flex;flex-direction:column;gap:5px;font-size:0.78rem;"></div>
+    </div>
+    <div class="modal-foot" style="justify-content:space-between;gap:10px;">
+      <button class="btn btn-soft" onclick="closeActionPreviewModal()">ยกเลิก</button>
+      <button class="btn btn-primary" id="btnApConfirm" style="width:auto;padding:10px 20px;" onclick="confirmPendingPreviewAction()">✓ ยืนยันดำเนินการ</button>
+    </div>
+  </div>
+</div>
+
+<!-- Floating Undo Action Bar -->
+<div id="undoActionBar" style="display:none;position:fixed;left:50%;bottom:74px;transform:translateX(-50%);z-index:9999;background:rgba(15,23,42,0.96);border:1px solid rgba(56,189,248,0.55);color:#f8fafc;border-radius:14px;padding:10px 14px;box-shadow:0 12px 30px rgba(0,0,0,0.45);align-items:center;gap:12px;max-width:92vw;">
+  <span id="undoActionText" style="font-size:0.82rem;line-height:1.35;"></span>
+  <button class="btn btn-primary" id="btnUndoAction" style="padding:6px 12px;font-size:0.78rem;white-space:nowrap;" onclick="executeUndoLastAction()">↩️ เลิกทำ (Undo)</button>
+  <button class="btn btn-soft" style="padding:5px 9px;font-size:0.74rem;" onclick="hideUndoBar()">✕</button>
+</div>
+
 <!-- Visual Folder Browser Modal (shows drives, subfolders & live photo thumbnails) -->
 <div class="modal" id="browserModal">
   <div class="browser-shell">
@@ -5928,6 +6302,7 @@ MOBILE_HTML = r"""<!doctype html>
     <div class="browser-bar">
       <button class="btn btn-soft" id="btnBrowserRoot" style="padding:7px 12px;font-size:0.78rem;" onclick="openBrowser('__ROOT__', browserTargetField)" data-i18n="br_this_pc">💻 This PC (All Drives)</button>
       <button class="btn btn-soft" style="padding:7px 12px;font-size:0.78rem;" onclick="browseUp()" data-i18n="br_up">⬆ Up One Level</button>
+      <button class="btn btn-soft" id="btnBrowserFullCount" style="padding:7px 12px;font-size:0.78rem;display:none;" onclick="runFullFolderCount()">🔢 นับจำนวนจริงทั้งหมด (Full Count)</button>
       <button class="btn btn-soft" id="btnNativeWinPick" style="padding:7px 12px;font-size:0.78rem;margin-left:auto;" onclick="pickFolderNativeDirect()" data-i18n="br_win_dlg">🖥 Windows Dialog</button>
     </div>
     <div class="modal-body" style="display:block;padding:14px 16px;" id="browserList"></div>
@@ -6383,24 +6758,38 @@ async function finalizeOutputToSource() {
   const outEl = document.getElementById('outputDir');
   const curIn = inEl ? (inEl.value || '').trim() : '';
   const curOut = outEl ? (outEl.value || '').trim() : '';
-  if (!confirm('ยืนยันเก็บงาน (เฉพาะโฟลเดอร์ปัจจุบัน)?\n• รูปที่เหลือจากโหมด Move จะถูกย้ายกลับไปที่โฟลเดอร์ต้นทางปัจจุบัน\n• ไฟล์สำเนาซ้ำซ้อนในโฟลเดอร์ Output ปัจจุบันจะถูกลบทิ้ง และอัปเดตแกลเลอรีทันที')) return;
-  const r = await api('/api/organize/finalize', {
-    method: 'POST',
-    headers: {'Content-Type':'application/json'},
-    body: JSON.stringify({ input_dir: curIn, output_dir: curOut }),
-  });
-  toast(r.message || 'เก็บงานเสร็จแล้ว');
-  if (r && r.async) {
-    bulkOpActive = true;
-    pollStatus();
-  } else {
-    // Real-time UI sync: immediately update counts & gallery items so finalized photos vanish at once
-    if (r && r.gallery_counts && typeof renderCatChips === 'function') {
-      renderCatChips(r.gallery_counts);
+  try {
+    const preview = await api('/api/organize/finalize-preview', {
+      method: 'POST',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ input_dir: curIn, output_dir: curOut }),
+    });
+    if (!preview || !preview.ok) {
+      toast((preview && preview.message) || 'ไม่สามารถแสดงตัวอย่างก่อนเก็บงานได้');
+      return;
     }
-    galPage = 1;
-    await loadGallery();
-    pollStatus();
+    openActionPreviewModal(preview, async () => {
+      const r = await api('/api/organize/finalize', {
+        method: 'POST',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({ input_dir: curIn, output_dir: curOut }),
+      });
+      toast(r.message || 'เก็บงานเสร็จแล้ว');
+      handleActionPostResult(r);
+      if (r && r.async) {
+        bulkOpActive = true;
+        pollStatus();
+      } else {
+        if (r && r.gallery_counts && typeof renderCatChips === 'function') {
+          renderCatChips(r.gallery_counts);
+        }
+        galPage = 1;
+        await loadGallery();
+        pollStatus();
+      }
+    });
+  } catch (e) {
+    toast('เกิดข้อผิดพลาด: ' + e.message);
   }
 }
 
@@ -6437,7 +6826,8 @@ async function init() {
   data.folders.forEach((f, idx) => {
     const btn = document.createElement('button');
     btn.className = 'chip' + (idx === 0 ? ' active' : '');
-    btn.innerHTML = `<span>${f.label}</span><span class="cnt">${f.photo_count}</span>`;
+    const cntTxt = f.photo_count_approx ? `~${Number(f.photo_count || 0).toLocaleString()}+` : Number(f.photo_count || 0).toLocaleString();
+    btn.innerHTML = `<span>${f.label}</span><span class="cnt" title="${f.photo_count_approx ? 'จำนวนโดยประมาณ (หยุดนับตาม time budget เพื่อไม่ให้แอปค้าง)' : 'จำนวนรูปจริงทั้งหมด'}">${cntTxt}</span>`;
     btn.onclick = () => {
       clearActiveFolderChips();
       btn.classList.add('active');
@@ -10043,49 +10433,224 @@ function stepGalPage(delta) {
   window.scrollTo({top: 0, behavior: 'smooth'});
 }
 
+let _pendingPreviewConfirmFn = null;
+let _undoBarTimer = null;
+
+function closeActionPreviewModal() {
+  _pendingPreviewConfirmFn = null;
+  const m = document.getElementById('actionPreviewModal');
+  if (m) m.classList.remove('open');
+}
+
+function hideUndoBar() {
+  if (_undoBarTimer) { clearTimeout(_undoBarTimer); _undoBarTimer = null; }
+  const bar = document.getElementById('undoActionBar');
+  if (bar) bar.style.display = 'none';
+}
+
+function showUndoBar(label) {
+  const bar = document.getElementById('undoActionBar');
+  const txt = document.getElementById('undoActionText');
+  const btn = document.getElementById('btnUndoAction');
+  if (!bar || !txt) return;
+  txt.textContent = `ดำเนินการแล้ว: ${label || 'รายการล่าสุด'}`;
+  if (btn) { btn.disabled = false; btn.textContent = '↩️ เลิกทำ (Undo)'; }
+  bar.style.display = 'flex';
+  if (_undoBarTimer) clearTimeout(_undoBarTimer);
+  _undoBarTimer = setTimeout(hideUndoBar, 25000);
+}
+
+async function executeUndoLastAction() {
+  const btn = document.getElementById('btnUndoAction');
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ กำลังเลิกทำ...'; }
+  try {
+    const r = await api('/api/action/undo', { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' });
+    toast((r && r.message) || 'เลิกทำรายการล่าสุดแล้ว');
+    hideUndoBar();
+    handleActionPostResult(r);
+    if (typeof loadGallery === 'function') loadGallery();
+    if (typeof loadTrash === 'function') loadTrash();
+    if (typeof pollStatus === 'function') pollStatus();
+  } catch (e) {
+    toast('ไม่สามารถเลิกทำได้: ' + e.message);
+    if (btn) { btn.disabled = false; btn.textContent = '↩️ เลิกทำ (Undo)'; }
+  }
+}
+
+function handleActionPostResult(r) {
+  if (!r) return;
+  if (r.undo_available) {
+    showUndoBar(r.undo_label || r.message || 'รายการล่าสุด');
+  }
+  const permErrs = Array.isArray(r.permission_errors) ? r.permission_errors : [];
+  const allErrs = Array.isArray(r.errors) ? r.errors : [];
+  const skipped = Number(r.skipped_count || 0);
+  if (permErrs.length > 0 || allErrs.length > 0 || skipped > 0) {
+    const details = (permErrs.length > 0 ? permErrs : allErrs).slice(0, 8).join('\n• ');
+    const header = permErrs.length > 0
+      ? `⚠️ พบไฟล์ติดสิทธิ์การเข้าถึง (Permission Error) ${permErrs.length} รายการ (ข้ามทั้งหมด ${skipped} ไฟล์):`
+      : `⚠️ มีรายการที่ถูกข้าม/ไม่สำเร็จ (${skipped || allErrs.length} รายการ):`;
+    alert(`${header}\n\n• ${details}${allErrs.length > 8 ? `\n... และอีก ${allErrs.length - 8} รายการ` : ''}`);
+  }
+}
+
+function openActionPreviewModal(preview, onConfirmFn) {
+  _pendingPreviewConfirmFn = onConfirmFn;
+  const act = preview.action || 'trash';
+  const titleEl = document.getElementById('apModalTitle');
+  const subEl = document.getElementById('apModalSubtitle');
+  const badgeEl = document.getElementById('apSafetyBadge');
+  const statsEl = document.getElementById('apStatsGrid');
+  const warnEl = document.getElementById('apWarnBox');
+  const listEl = document.getElementById('apSampleList');
+  const confirmBtn = document.getElementById('btnApConfirm');
+
+  if (act === 'delete') {
+    titleEl.textContent = '🗑️ ยืนยันลบไฟล์ถาวร (Preview Summary)';
+    subEl.textContent = galHasImported
+      ? 'ลบไฟล์สำเนาบนเครื่องหลักแบบถาวร (ต้นฉบับ iPhone ยังอยู่)'
+      : 'ไฟล์จะถูกลบออกจากดิสก์ทันทีและไม่สามารถกู้คืนได้';
+    badgeEl.style.background = 'rgba(239,68,68,0.16)';
+    badgeEl.style.border = '1px solid rgba(248,113,113,0.5)';
+    badgeEl.style.color = '#fecaca';
+    badgeEl.innerHTML = '🔴 <b>ลบถาวร (ไม่สามารถ Undo ได้):</b> กรุณาตรวจสอบรายการด้านล่างให้แน่ใจก่อนยืนยัน';
+    confirmBtn.className = 'btn btn-danger';
+    confirmBtn.textContent = `🗑️ ยืนยันลบถาวร (${Number(preview.file_count || 0).toLocaleString()} ไฟล์)`;
+  } else if (act === 'finalize') {
+    titleEl.textContent = '📦 สรุปการเก็บงานคืนโฟลเดอร์ต้นทาง (Preview Summary)';
+    subEl.textContent = preview.output_dir || 'เฉพาะโฟลเดอร์ที่ใช้งานอยู่ปัจจุบัน';
+    badgeEl.style.background = 'rgba(34,197,94,0.14)';
+    badgeEl.style.border = '1px solid rgba(74,222,128,0.45)';
+    badgeEl.style.color = '#bbf7d0';
+    badgeEl.innerHTML = preview.can_undo
+      ? '🟢 <b>ปลอดภัย & รองรับ Undo:</b> คืนไฟล์จากโหมด Move กลับโฟลเดอร์ต้นทาง และลบเฉพาะสำเนาซ้ำซ้อนที่ต้นฉบับยังอยู่ครบ'
+      : '🟢 <b>ปลอดภัย:</b> ลบเฉพาะไฟล์สำเนาซ้ำซ้อนในโฟลเดอร์ Output ที่ต้นฉบับยังอยู่ครบในโฟลเดอร์หลัก';
+    confirmBtn.className = 'btn btn-primary';
+    confirmBtn.textContent = '✓ ยืนยันเก็บงาน';
+  } else {
+    titleEl.textContent = '♻️ ยืนยันย้ายลงถังขยะ 30 วัน (Preview Summary)';
+    subEl.textContent = 'ย้ายเข้า _Trash_30Days สามารถกด Undo หรือกู้คืนได้ภายใน 30 วัน';
+    badgeEl.style.background = 'rgba(14,165,233,0.14)';
+    badgeEl.style.border = '1px solid rgba(56,189,248,0.45)';
+    badgeEl.style.color = '#bae6fd';
+    badgeEl.innerHTML = '🟢 <b>ปลอดภัย & รองรับ Undo ทันที:</b> ไฟล์จะถูกย้ายไปเก็บไว้ในถังขยะ 30 วัน ไม่ถูกลบทิ้งทันที';
+    confirmBtn.className = 'btn btn-primary';
+    confirmBtn.textContent = `♻️ ยืนยันย้ายลงถังขยะ (${Number(preview.file_count || 0).toLocaleString()} ไฟล์)`;
+  }
+
+  const statBox = (lbl, val, col) => `<div style="background:rgba(15,23,42,0.55);border:1px solid rgba(148,163,184,0.2);border-radius:10px;padding:8px 10px;text-align:center;"><div style="font-size:0.7rem;color:var(--muted);">${lbl}</div><div style="font-size:0.95rem;font-weight:700;color:${col};margin-top:2px;">${val}</div></div>`;
+  if (act === 'finalize') {
+    statsEl.innerHTML =
+      statBox('คืนต้นทาง', `${Number(preview.moved_back_count || 0).toLocaleString()} ไฟล์`, '#38bdf8') +
+      statBox('ลบสำเนาซ้ำ', `${Number(preview.redundant_delete_count || 0).toLocaleString()} ไฟล์`, '#4ade80') +
+      statBox('พื้นที่ที่ได้คืน', preview.bytes_fmt || '0 B', '#fbbf24');
+  } else {
+    const warnCnt = (preview.permission_warnings || []).length + Number(preview.skipped_count || 0);
+    statsEl.innerHTML =
+      statBox('จำนวนไฟล์', `${Number(preview.file_count || 0).toLocaleString()} ไฟล์`, '#f8fafc') +
+      statBox('ขนาดรวม', preview.bytes_fmt || '0 B', '#38bdf8') +
+      statBox('คำเตือน/ติดสิทธิ์', warnCnt > 0 ? `${warnCnt} รายการ` : '0 (ปกติ)', warnCnt > 0 ? '#fbbf24' : '#4ade80');
+  }
+
+  const pWarns = preview.permission_warnings || [];
+  if (pWarns.length > 0) {
+    warnEl.style.display = 'block';
+    warnEl.innerHTML = `<b>⚠️ แจ้งเตือนไฟล์ที่อาจถูกข้ามหรือติดสิทธิ์การเข้าถึง (${pWarns.length} รายการ):</b><br>` +
+      pWarns.slice(0, 6).map(w => `• ${String(w).replace(/</g, '&lt;')}`).join('<br>') +
+      (pWarns.length > 6 ? `<br>... และอีก ${pWarns.length - 6} รายการ` : '');
+  } else {
+    warnEl.style.display = 'none';
+    warnEl.innerHTML = '';
+  }
+
+  const samples = preview.sample_files || [];
+  listEl.innerHTML = '';
+  if (samples.length === 0) {
+    listEl.innerHTML = '<div style="color:var(--muted);padding:6px 0;">ไม่มีไฟล์ในโฟลเดอร์ Output ที่ต้องย้าย/ลบ (จะล้างเฉพาะสถานะหน้าจอให้เป็นปัจจุบัน)</div>';
+  } else {
+    samples.forEach(s => {
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 9px;background:rgba(15,23,42,0.45);border-radius:8px;border:1px solid rgba(148,163,184,0.14);';
+      const badge = s.action_type === 'move_back' ? '↩️ คืนต้นทาง' : (s.action_type === 'delete_copy' ? '🧹 ลบสำเนา' : (s.size_fmt || ''));
+      const warnTxt = s.warning ? ` <span style="color:#fbbf24;">⚠️</span>` : '';
+      row.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${String(s.name || '').replace(/</g, '&lt;')}${warnTxt}</span><span style="color:var(--muted);font-size:0.72rem;white-space:nowrap;">${badge}</span>`;
+      listEl.appendChild(row);
+    });
+    const extra = Number(preview.file_count || 0) - samples.length;
+    if (extra > 0) {
+      const more = document.createElement('div');
+      more.style.cssText = 'text-align:center;font-size:0.74rem;color:var(--muted);padding:4px 0;';
+      more.textContent = `... และอีก ${extra.toLocaleString()} ไฟล์`;
+      listEl.appendChild(more);
+    }
+  }
+
+  confirmBtn.disabled = false;
+  document.getElementById('actionPreviewModal').classList.add('open');
+}
+
+async function confirmPendingPreviewAction() {
+  const fn = _pendingPreviewConfirmFn;
+  closeActionPreviewModal();
+  if (typeof fn === 'function') {
+    await fn();
+  }
+}
+
 async function doGalAction(action) {
   if (bulkOpActive) {
     toast('กำลังลบไฟล์ชุดก่อนหน้าอยู่ กรุณารอสักครู่...');
     return;
   }
-  if (action === 'delete') {
-    const msg = galHasImported
-      ? 'หมายเหตุ: ปุ่มนี้จะลบเฉพาะไฟล์สำเนาบนเครื่อง Android เท่านั้น (ถ้าต้องการลบรูปต้นฉบับออกจาก iPhone ให้กดปุ่ม "🍎 ลบออกจากไลบรารี iPhone" ด้านล่าง)\n\nยืนยันลบไฟล์สำเนาที่เลือกแบบถาวรหรือไม่?'
-      : 'ยืนยันลบไฟล์ที่เลือกแบบถาวร? (ไม่สามารถกู้คืนได้)';
-    if (!confirm(msg)) return;
-  }
-  const bTr = document.getElementById('btnGalTrash');
-  const bDel = document.getElementById('btnGalDelete');
-  if (bTr) bTr.disabled = true;
-  if (bDel) bDel.disabled = true;
+  let preview = null;
   try {
-    const r = await api('/api/gallery/action', {
+    preview = await api('/api/gallery/action-preview', {
       method: 'POST', headers: {'Content-Type':'application/json'},
       body: JSON.stringify({category: activeCat, action})
     });
-    toast(r.message || 'ดำเนินการแล้ว');
-    if (r && r.ok && !r.async && window.AiSecretary) {
-      const cnt = Number(r.succeeded || 0);
-      const sz = r.bytes_fmt || '0 B';
-      if (action === 'trash') {
-        AiSecretary.announceTrashMoved(cnt, sz);
-      } else if (action === 'delete') {
-        AiSecretary.announceDeletedPerm(cnt, sz);
+  } catch (e) {
+    toast('ไม่สามารถโหลดสรุปรายการก่อนดำเนินการได้: ' + e.message);
+    return;
+  }
+  if (!preview || !preview.ok) {
+    toast((preview && preview.message) || 'ยังไม่ได้เลือกรูปภาพ');
+    return;
+  }
+  openActionPreviewModal(preview, async () => {
+    const bTr = document.getElementById('btnGalTrash');
+    const bDel = document.getElementById('btnGalDelete');
+    if (bTr) bTr.disabled = true;
+    if (bDel) bDel.disabled = true;
+    try {
+      const r = await api('/api/gallery/action', {
+        method: 'POST', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({category: activeCat, action})
+      });
+      toast(r.message || 'ดำเนินการแล้ว');
+      handleActionPostResult(r);
+      if (r && r.ok && !r.async && window.AiSecretary) {
+        const cnt = Number(r.succeeded || 0);
+        const sz = r.bytes_fmt || '0 B';
+        if (action === 'trash') {
+          AiSecretary.announceTrashMoved(cnt, sz);
+        } else if (action === 'delete') {
+          AiSecretary.announceDeletedPerm(cnt, sz);
+        }
+      }
+      if (r && r.async) {
+        bulkOpActive = true;
+        pollStatus();
+      } else {
+        loadGallery();
+        pollStatus();
+      }
+    } finally {
+      if (!bulkOpActive) {
+        if (bTr) bTr.disabled = false;
+        if (bDel) bDel.disabled = false;
       }
     }
-    if (r && r.async) {
-      bulkOpActive = true;
-      pollStatus();
-    } else {
-      loadGallery();
-      pollStatus();
-    }
-  } finally {
-    if (!bulkOpActive) {
-      if (bTr) bTr.disabled = false;
-      if (bDel) bDel.disabled = false;
-    }
-  }
+  });
 }
 
 const DEFAULT_ICLOUD_SHORTCUT_URL = 'https://www.icloud.com/shortcuts/c5119f2f3482411c9b3508e022c21bbd';
@@ -10511,6 +11076,66 @@ async function clearAllHistory() {
   pollStatus();
 }
 
+function formatCountLabel(count, isApprox) {
+  const n = Math.max(0, Number(count || 0));
+  return isApprox ? `~${n.toLocaleString()}+ รูป` : `${n.toLocaleString()} รูป`;
+}
+
+async function runFullFolderCount(targetPath, rowSubEl, rowBtnEl) {
+  const pathToCount = targetPath || browserCurPath;
+  if (!pathToCount || pathToCount === '__ROOT__' || pathToCount === '__ALBUMS__') return;
+  const barBtn = !targetPath ? document.getElementById('btnBrowserFullCount') : null;
+  const activeBtn = rowBtnEl || barBtn;
+  const origLabel = activeBtn ? activeBtn.textContent : '';
+  if (activeBtn) {
+    activeBtn.disabled = true;
+    activeBtn.textContent = '⏳ กำลังนับ...';
+  }
+  try {
+    const res = await api('/api/folder/full-count?path=' + encodeURIComponent(pathToCount));
+    if (!res || !res.ok) {
+      toast((res && res.error) || 'ไม่สามารถนับจำนวนรูปได้');
+      return;
+    }
+    const directCnt = Number(res.photo_count || 0);
+    const exactRec = Math.max(directCnt, Number(res.recursive_photo_count || 0));
+    const ms = Number(res.elapsed_ms || 0);
+    if (rowSubEl) {
+      rowSubEl.textContent = `${exactRec.toLocaleString()} รูป (นับจริงครบแล้ว • ${ms} ms)`;
+      if (rowBtnEl) rowBtnEl.remove();
+      toast(`นับจริงครบแล้ว: ${exactRec.toLocaleString()} รูป`);
+      return;
+    }
+    // Update current open folder header, banner, and OK button
+    const pathEl = document.getElementById('browserPath');
+    if (pathEl) {
+      pathEl.textContent = pathToCount + (exactRec > directCnt
+        ? ` (พบ ${directCnt.toLocaleString()} รูปในชั้นนี้ • รวมโฟลเดอร์ย่อยทั้งหมด ${exactRec.toLocaleString()} รูป ✓ นับจริงครบแล้ว)`
+        : ` (พบ ${directCnt.toLocaleString()} รูปในโฟลเดอร์นี้ ✓ นับจริงครบแล้ว)`);
+    }
+    const okBtn = document.getElementById('btnPickBrowserOk');
+    if (okBtn) {
+      okBtn.textContent = exactRec > 0 ? `✓ ใช้โฟลเดอร์นี้ (${exactRec.toLocaleString()} รูป)` : '✓ ใช้โฟลเดอร์นี้';
+    }
+    const bannerEl = document.getElementById('browserCountBanner');
+    if (bannerEl) {
+      const subNote = exactRec > directCnt ? ` (รวมโฟลเดอร์ย่อยทุกชั้นทั้งหมด ${exactRec.toLocaleString()} รูป)` : '';
+      bannerEl.innerHTML = `<span>✅ นับจำนวนจริงครบแล้ว: <b>${exactRec.toLocaleString()} รูป</b>${subNote} (${ms} ms) — กด "✓ ใช้โฟลเดอร์นี้" เพื่อเริ่มสแกนได้ทันที</span>`;
+    }
+    if (barBtn) {
+      barBtn.textContent = `✓ นับจริงครบแล้ว (${exactRec.toLocaleString()} รูป)`;
+      barBtn.disabled = false;
+    }
+    toast(`นับจริงครบแล้ว: ${exactRec.toLocaleString()} รูป (${ms} ms)`);
+  } catch (e) {
+    toast('เกิดข้อผิดพลาดขณะนับจำนวนรูป: ' + e.message);
+    if (activeBtn) {
+      activeBtn.disabled = false;
+      activeBtn.textContent = origLabel || '🔢 นับจำนวนจริงทั้งหมด (Full Count)';
+    }
+  }
+}
+
 async function openBrowser(path, targetField) {
   if (targetField) browserTargetField = targetField;
   const start = (path !== undefined && path !== null && path !== '')
@@ -10522,6 +11147,8 @@ async function openBrowser(path, targetField) {
   const isDesk = (typeof data.is_desktop === 'boolean') ? data.is_desktop : isDesktopHost;
   const photoCnt = Number(data.photo_count || 0);
   const recPhotoCnt = Math.max(photoCnt, Number(data.recursive_photo_count || 0));
+  const recApprox = Boolean(data.recursive_count_approx);
+  const recLabel = formatCountLabel(recPhotoCnt, recApprox);
   const otherCnt = Number(data.other_files_count || 0);
   const samplePhotos = data.sample_photos || [];
 
@@ -10531,13 +11158,21 @@ async function openBrowser(path, targetField) {
       ? (currentLang === 'th' ? '💻 This PC (ทุกไดรฟ์)' : '💻 This PC (All Drives)')
       : (currentLang === 'th' ? '📱 อัลบั้มทั้งหมดในเครื่อง (All Device Albums)' : '📱 All Device Albums');
   }
+  const fullCntBtn = document.getElementById('btnBrowserFullCount');
+  if (fullCntBtn) {
+    fullCntBtn.style.display = isRoot ? 'none' : 'inline-flex';
+    fullCntBtn.disabled = false;
+    fullCntBtn.textContent = recApprox
+      ? '🔢 นับจำนวนจริงทั้งหมด (Full Count)'
+      : '🔢 นับจำนวนจริงอีกครั้ง (Full Count)';
+  }
 
   document.getElementById('browserPath').textContent = isRoot
     ? (isDesk
         ? 'This PC — เลือกไดรฟ์หรือโฟลเดอร์ที่เก็บรูปภาพ (C:, D:, E:, USB, Pictures, OneDrive, iCloud)'
         : '📱 อัลบั้มทั้งหมดในเครื่อง (All Device Albums) — เลือกอัลบั้มหรือโฟลเดอร์รูปภาพ')
-    : (data.path + (recPhotoCnt > photoCnt
-        ? ` (พบ ${photoCnt.toLocaleString()} รูปในชั้นนี้ • รวมโฟลเดอร์ย่อยทั้งหมด ${recPhotoCnt.toLocaleString()} รูป)`
+    : (data.path + (recPhotoCnt > photoCnt || recApprox
+        ? ` (พบ ${photoCnt.toLocaleString()} รูปในชั้นนี้ • รวมโฟลเดอร์ย่อย ${recLabel}${recApprox ? ' — ประมาณการ' : ''})`
         : ` (พบ ${photoCnt.toLocaleString()} รูปในโฟลเดอร์นี้)`));
 
   const okBtn = document.getElementById('btnPickBrowserOk');
@@ -10545,7 +11180,7 @@ async function openBrowser(path, targetField) {
     okBtn.disabled = isRoot;
     okBtn.textContent = isRoot
       ? '✓ กรุณาเข้าโฟลเดอร์ก่อน'
-      : (recPhotoCnt > 0 ? `✓ ใช้โฟลเดอร์นี้ (${recPhotoCnt.toLocaleString()} รูป)` : '✓ ใช้โฟลเดอร์นี้');
+      : (recPhotoCnt > 0 ? `✓ ใช้โฟลเดอร์นี้ (${recLabel})` : '✓ ใช้โฟลเดอร์นี้');
   }
   const winBtn = document.getElementById('btnNativeWinPick');
   if (winBtn) {
@@ -10556,11 +11191,21 @@ async function openBrowser(path, targetField) {
   const list = document.getElementById('browserList');
   list.innerHTML = '';
 
-  if (!isRoot && recPhotoCnt > 0) {
+  if (!isRoot && (recPhotoCnt > 0 || recApprox)) {
     const banner = document.createElement('div');
+    banner.id = 'browserCountBanner';
     banner.className = 'browser-banner';
-    const subNote = recPhotoCnt > photoCnt ? ` (รวมโฟลเดอร์ย่อยทุกชั้นทั้งหมด ${recPhotoCnt.toLocaleString()} รูป)` : '';
-    banner.innerHTML = `<span>✅ พบ ${recPhotoCnt.toLocaleString()} รูปภาพ${subNote} — กดปุ่ม "✓ ใช้โฟลเดอร์นี้" เพื่อเริ่มสแกนได้ทันที</span>`;
+    if (recApprox) {
+      banner.style.display = 'flex';
+      banner.style.alignItems = 'center';
+      banner.style.justifyContent = 'space-between';
+      banner.style.gap = '10px';
+      banner.style.flexWrap = 'wrap';
+      banner.innerHTML = `<span>⚡ พบโดยประมาณ <b>${recLabel}</b> (หยุดนับตาม time budget เพื่อไม่ให้แอปค้าง)</span><button class="btn btn-soft" style="padding:5px 10px;font-size:0.74rem;" onclick="runFullFolderCount()">🔢 นับจำนวนจริงทั้งหมด (Full Count)</button>`;
+    } else {
+      const subNote = recPhotoCnt > photoCnt ? ` (รวมโฟลเดอร์ย่อยทุกชั้นทั้งหมด ${recPhotoCnt.toLocaleString()} รูป)` : '';
+      banner.innerHTML = `<span>✅ พบ ${recPhotoCnt.toLocaleString()} รูปภาพ${subNote} — กดปุ่ม "✓ ใช้โฟลเดอร์นี้" เพื่อเริ่มสแกนได้ทันที</span>`;
+    }
     list.appendChild(banner);
   }
 
@@ -10583,9 +11228,20 @@ async function openBrowser(path, targetField) {
       row.style.cursor = 'pointer';
       const ico = d.icon || '📁';
       const subTxt = d.sub ? `<div class="list-sub"></div>` : '';
-      row.innerHTML = `<span style="font-size:1.35rem;">${ico}</span><div class="list-body"><div class="list-title"></div>${subTxt}</div><span style="color:var(--muted);font-weight:700;">›</span>`;
+      const approxBtnHtml = d.photo_count_approx
+        ? `<button type="button" class="btn btn-soft row-fullcount-btn" style="padding:4px 8px;font-size:0.7rem;white-space:nowrap;" title="นับจำนวนรูปจริงทั้งหมดในโฟลเดอร์นี้">🔢 นับจริง</button>`
+        : '';
+      row.innerHTML = `<span style="font-size:1.35rem;">${ico}</span><div class="list-body"><div class="list-title"></div>${subTxt}</div>${approxBtnHtml}<span style="color:var(--muted);font-weight:700;">›</span>`;
       row.querySelector('.list-title').textContent = d.name;
-      if (d.sub) row.querySelector('.list-sub').textContent = d.sub;
+      const subEl = row.querySelector('.list-sub');
+      if (d.sub && subEl) subEl.textContent = d.sub;
+      const fcBtn = row.querySelector('.row-fullcount-btn');
+      if (fcBtn) {
+        fcBtn.onclick = (ev) => {
+          ev.stopPropagation();
+          runFullFolderCount(d.path, subEl, fcBtn);
+        };
+      }
       row.onclick = () => openBrowser(d.path, browserTargetField);
       dirGrid.appendChild(row);
     });
@@ -12918,8 +13574,36 @@ def make_handler(state: MobileAppState):
                     "is_desktop": state.is_desktop,
                 })
                 return
+            if path == "/api/folder/full-count":
+                req_path = unquote(qs.get("path", [""])[0]).strip()
+                p = Path(req_path) if req_path else None
+                if p is None or not p.exists() or not p.is_dir():
+                    self._send_json({"ok": False, "error": "ไม่พบโฟลเดอร์ที่ระบุ"}, status=404)
+                    return
+                t0 = time.monotonic()
+                direct_cnt = 0
+                try:
+                    for entry in p.iterdir():
+                        if not entry.name.startswith(".") and entry.is_file() and is_supported_image_file(entry):
+                            direct_cnt += 1
+                except OSError:
+                    pass
+                rec_cnt, _ = _count_images_with_status(
+                    p, 0, max_depth=None, time_budget_sec=0.0, max_count=10_000_000
+                )
+                elapsed_ms = int(round((time.monotonic() - t0) * 1000.0))
+                self._send_json({
+                    "ok": True,
+                    "path": str(p),
+                    "photo_count": direct_cnt,
+                    "recursive_photo_count": max(direct_cnt, rec_cnt),
+                    "recursive_count_approx": False,
+                    "elapsed_ms": elapsed_ms,
+                })
+                return
             if path == "/api/browse":
                 req_path = unquote(qs.get("path", ["__ROOT__" if os.name == "nt" else "__ROOT__"])[0])
+                full_count_req = qs.get("full_count", ["0"])[0] in ("1", "true", "yes")
                 if req_path in ("__ROOT__", "__ALBUMS__"):
                     if os.name == "nt":
                         subdirs = _list_windows_drives_and_standard_folders()
@@ -12928,6 +13612,7 @@ def make_handler(state: MobileAppState):
                             "subdirs": subdirs,
                             "photo_count": 0,
                             "recursive_photo_count": 0,
+                            "recursive_count_approx": False,
                             "sample_photos": [],
                             "other_files_count": 0,
                             "is_desktop": True,
@@ -12935,13 +13620,15 @@ def make_handler(state: MobileAppState):
                         return
                     else:
                         albums = _discover_quick_folders()
+                        any_approx = any(bool(a.get("photo_count_approx")) for a in albums)
                         subdirs = [
                             {
                                 "name": a.get("label") or Path(a["path"]).name,
                                 "path": a["path"],
                                 "icon": "🖼",
-                                "sub": f"{int(a.get('photo_count', 0)):,} รูป",
+                                "sub": _format_photo_count(int(a.get("photo_count", 0)), bool(a.get("photo_count_approx"))),
                                 "photo_count": int(a.get("photo_count", 0)),
+                                "photo_count_approx": bool(a.get("photo_count_approx")),
                             }
                             for a in albums
                         ]
@@ -12950,6 +13637,7 @@ def make_handler(state: MobileAppState):
                             "subdirs": subdirs,
                             "photo_count": 0,
                             "recursive_photo_count": sum(int(a.get("photo_count", 0)) for a in albums),
+                            "recursive_count_approx": any_approx,
                             "sample_photos": [],
                             "other_files_count": 0,
                             "is_desktop": False,
@@ -12959,7 +13647,7 @@ def make_handler(state: MobileAppState):
                 if not p.exists() or not p.is_dir():
                     if os.name == "nt":
                         subdirs = _list_windows_drives_and_standard_folders()
-                        self._send_json({"path": "__ROOT__", "subdirs": subdirs, "photo_count": 0, "recursive_photo_count": 0, "sample_photos": [], "other_files_count": 0, "is_desktop": True})
+                        self._send_json({"path": "__ROOT__", "subdirs": subdirs, "photo_count": 0, "recursive_photo_count": 0, "recursive_count_approx": False, "sample_photos": [], "other_files_count": 0, "is_desktop": True})
                         return
                     p = Path("/storage/emulated/0") if Path("/storage/emulated/0").exists() else Path.home()
                 subdirs = []
@@ -12984,12 +13672,20 @@ def make_handler(state: MobileAppState):
                                 other_files_count += 1
                 except OSError:
                     pass
-                recursive_photo_count = max(photo_count, _count_images_quick(p, 0, max_depth=None, time_budget_sec=0.35))
+                rec_cnt, rec_approx = _count_images_with_status(
+                    p,
+                    0,
+                    max_depth=None,
+                    time_budget_sec=0.0 if full_count_req else 0.35,
+                    max_count=10_000_000 if full_count_req else 99999,
+                )
+                recursive_photo_count = max(photo_count, rec_cnt)
                 self._send_json({
                     "path": str(p),
                     "subdirs": subdirs,
                     "photo_count": photo_count,
                     "recursive_photo_count": recursive_photo_count,
+                    "recursive_count_approx": False if full_count_req else bool(rec_approx),
                     "sample_photos": sample_photos,
                     "other_files_count": other_files_count,
                     "is_desktop": state.is_desktop,
@@ -13377,10 +14073,24 @@ def make_handler(state: MobileAppState):
                 )
                 self._send_json(res)
                 return
+            if path == "/api/gallery/action-preview":
+                res = state.preview_gallery_action(
+                    str(body.get("category", "")),
+                    str(body.get("action", "")),
+                )
+                self._send_json(res, status=200 if res.get("ok") else 400)
+                return
             if path == "/api/gallery/action":
                 res = state.perform_gallery_action(
                     str(body.get("category", "")),
                     str(body.get("action", "")),
+                )
+                self._send_json(res, status=200 if res.get("ok") else 400)
+                return
+            if path == "/api/organize/finalize-preview":
+                res = state.preview_finalize_output(
+                    input_dir=str(body.get("input_dir", "") or ""),
+                    output_dir=str(body.get("output_dir", "") or ""),
                 )
                 self._send_json(res, status=200 if res.get("ok") else 400)
                 return
@@ -13389,6 +14099,10 @@ def make_handler(state: MobileAppState):
                     input_dir=str(body.get("input_dir", "") or ""),
                     output_dir=str(body.get("output_dir", "") or ""),
                 )
+                self._send_json(res, status=200 if res.get("ok") else 400)
+                return
+            if path == "/api/action/undo":
+                res = state.undo_last_action()
                 self._send_json(res, status=200 if res.get("ok") else 400)
                 return
             if path == "/api/external/clear-imports":

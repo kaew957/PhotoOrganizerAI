@@ -333,9 +333,11 @@ class TrashManager:
         for idx, rec in enumerate(records, start=1):
             primary, extra_copy = _resolve_active_paths(rec)
             if primary is None:
+                result.skipped_count += 1
                 result.errors.append(f"ไม่พบไฟล์บนดิสก์: {rec.path.name}")
                 continue
             if primary.is_symlink():
+                result.skipped_count += 1
                 result.errors.append(f"ข้ามไฟล์ symlink เพื่อความปลอดภัย: {rec.path.name}")
                 continue
 
@@ -383,7 +385,7 @@ class TrashManager:
                     except OSError:
                         pass
 
-                self.cache_manager.insert_trash_item(
+                trash_id = self.cache_manager.insert_trash_item(
                     original_filename=rec.path.name,
                     original_path=str(rec.path.resolve()),
                     trash_path=str(trash_dest.resolve()),
@@ -397,7 +399,15 @@ class TrashManager:
                 result.succeeded_count += 1
                 result.bytes_affected += file_size
                 result.processed_paths.append(str(rec.path))
+                if trash_id:
+                    result.created_trash_ids.append(int(trash_id))
+            except PermissionError as exc:
+                result.skipped_count += 1
+                msg = f"ติดสิทธิ์การเข้าถึง (Permission Error) ({rec.path.name}): {exc}"
+                result.permission_errors.append(msg)
+                result.errors.append(msg)
             except Exception as exc:
+                result.skipped_count += 1
                 result.errors.append(f"ย้ายลงถังขยะไม่สำเร็จ ({rec.path.name}): {exc}")
 
         _cleanup_empty_set_dirs(extra_search_roots)
@@ -415,9 +425,11 @@ class TrashManager:
         for rec in records:
             primary, extra_copy = _resolve_active_paths(rec)
             if primary is None:
+                result.skipped_count += 1
                 result.errors.append(f"ไม่พบไฟล์บนดิสก์: {rec.path.name}")
                 continue
             if primary.is_symlink():
+                result.skipped_count += 1
                 result.errors.append(f"ข้ามไฟล์ symlink เพื่อความปลอดภัย: {rec.path.name}")
                 continue
 
@@ -469,7 +481,13 @@ class TrashManager:
                 result.succeeded_count += 1
                 result.bytes_affected += freed
                 result.processed_paths.append(str(rec.path))
+            except PermissionError as exc:
+                result.skipped_count += 1
+                msg = f"ติดสิทธิ์การเข้าถึง (Permission Error) ({rec.path.name}): {exc}"
+                result.permission_errors.append(msg)
+                result.errors.append(msg)
             except Exception as exc:
+                result.skipped_count += 1
                 result.errors.append(f"ลบถาวรไม่สำเร็จ ({rec.path.name}): {exc}")
 
         _cleanup_empty_set_dirs(extra_search_roots)
