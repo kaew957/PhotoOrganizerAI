@@ -47,18 +47,18 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          python -m pip install --upgrade pip "pytest<9" 2>&1 | tee pytest-error.log
+          python -m pip install --upgrade pip "pytest<9" 2>&1 | tee error.log
           if [[ "${{ matrix.arch }}" == "x86" ]]; then
-            python -m pip install --no-deps -r "${{ matrix.requirements }}" 2>&1 | tee -a pytest-error.log
+            python -m pip install --no-deps -r "${{ matrix.requirements }}" 2>&1 | tee -a error.log
           else
-            python -m pip install -r "${{ matrix.requirements }}" 2>&1 | tee -a pytest-error.log
+            python -m pip install -r "${{ matrix.requirements }}" 2>&1 | tee -a error.log
           fi
 
       - name: Run pytest
         shell: bash
         run: |
           set -o pipefail
-          python -m pytest -v --tb=short tests/test_platform_fallback.py 2>&1 | tee pytest-error.log
+          python -m pytest -v --tb=short tests/test_platform_fallback.py 2>&1 | tee error.log
 
       - name: Record failure metadata
         if: failure()
@@ -66,26 +66,97 @@ jobs:
         env:
           MATRIX_OS: ${{ matrix.os }}
           MATRIX_ARCH: ${{ matrix.arch }}
-          MATRIX_PYTHON: ${{ matrix.python-version }}
-          RUNNER_OS: ${{ runner.os }}
+          RUNTIME_INFO: Python ${{ matrix.python-version }}
+          JOB_LABEL: Tests (${{ matrix.os }}, ${{ matrix.arch }})
         run: |
-          printf '{"os":"%s","arch":"%s","python_version":"%s","runner_os":"%s"}\n' \
-            "$MATRIX_OS" "$MATRIX_ARCH" "$MATRIX_PYTHON" "$RUNNER_OS" > failure-meta.json
+          printf '{"os":"%s","arch":"%s","runtime":"%s","job":"%s"}\n' \
+            "$MATRIX_OS" "$MATRIX_ARCH" "$RUNTIME_INFO" "$JOB_LABEL" > failure-meta.json
 
-      - name: Upload pytest error log
+      - name: Upload failure log
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: pytest-error-${{ matrix.os }}-${{ matrix.arch }}
+          name: ci-error-${{ matrix.os }}-${{ matrix.arch }}
           path: |
-            pytest-error.log
+            error.log
+            failure-meta.json
+          if-no-files-found: ignore
+
+  android-test:
+    name: Android Test & Build (ubuntu-latest, JDK 17)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK platform and build-tools
+        shell: bash
+        run: |
+          set -o pipefail
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0" 2>&1 | tee error.log
+          echo "${ANDROID_HOME}/build-tools/34.0.0" >> "$GITHUB_PATH"
+          echo "ANDROID_JAR=${ANDROID_HOME}/platforms/android-34/android.jar" >> "$GITHUB_ENV"
+
+      - name: Set up Python for Android asset sync (SDK CLI mode)
+        if: ${{ hashFiles('android-app/gradlew') == '' }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install lightweight Python dependencies for asset sync
+        if: ${{ hashFiles('android-app/gradlew') == '' }}
+        shell: bash
+        run: |
+          set -o pipefail
+          python3 -m pip install --upgrade pip 2>&1 | tee error.log
+          python3 -m pip install -r requirements_win64.txt 2>&1 | tee -a error.log
+
+      - name: Run Android unit tests and debug build
+        shell: bash
+        run: |
+          set -o pipefail
+          if [[ -f "android-app/gradlew" ]]; then
+            echo "Running Gradle unit tests and debug assembly in android-app/..."
+            chmod +x android-app/gradlew
+            (cd android-app && ./gradlew testDebugUnitTest --stacktrace) 2>&1 | tee error.log
+            (cd android-app && ./gradlew assembleDebug --stacktrace) 2>&1 | tee -a error.log
+          else
+            echo "No gradlew found in android-app/; running Android SDK CLI build (android-app/build_apk.sh)..."
+            bash android-app/build_apk.sh 2>&1 | tee error.log
+          fi
+
+      - name: Record Android failure metadata
+        if: failure()
+        shell: bash
+        run: |
+          printf '{"os":"ubuntu-latest","arch":"android","runtime":"JDK 17 / Android SDK 34","job":"Android Test & Build (ubuntu-latest, JDK 17)"}\n' > failure-meta.json
+
+      - name: Upload Android failure log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-error-ubuntu-latest-android
+          path: |
+            error.log
             failure-meta.json
           if-no-files-found: ignore
 
   report-failure:
     name: Create CI Failure Issue
-    needs: test
-    if: failure()
+    needs: [test, android-test]
+    if: ${{ always() && (needs.test.result == 'failure' || needs.android-test.result == 'failure') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -94,17 +165,17 @@ jobs:
       group: ci-failure-report-${{ github.sha }}
       cancel-in-progress: false
     steps:
-      - name: Download pytest error logs
+      - name: Download CI failure logs
         uses: actions/download-artifact@v4
         continue-on-error: true
         with:
-          pattern: pytest-error-*
-          path: pytest-error-logs
+          pattern: ci-error-*
+          path: ci-error-logs
 
       - name: Create GitHub Issue with failure details
         uses: actions/github-script@v7
         env:
-          LOG_DIRECTORY: pytest-error-logs
+          LOG_DIRECTORY: ci-error-logs
           RUN_ID: ${{ github.run_id }}
           COMMIT_SHA: ${{ github.sha }}
           REF_NAME: ${{ github.ref_name }}
@@ -128,7 +199,7 @@ jobs:
               const lines = logText.split(/\r?\n/);
 
               for (const line of lines) {
-                // Capture failing test files from pytest summary or traceback
+                // Python / pytest file patterns
                 const summaryMatch = line.match(/^(?:FAILED|ERROR)\s+([^\s:]+)(?:::\S+)?/);
                 if (summaryMatch) {
                   files.add(summaryMatch[1]);
@@ -142,12 +213,20 @@ jobs:
                   files.add(`${pyFileMatch[1]}:${pyFileMatch[2]}`);
                 }
 
-                // Capture key error/failure lines
+                // Android / Java / Kotlin / XML / Gradle file patterns
+                const javaMatch = line.match(/([^\s:]+\.(?:java|kt|xml)):(\d+):/);
+                if (javaMatch) {
+                  files.add(`${javaMatch[1]}:${javaMatch[2]}`);
+                }
+
+                // Capture key error/failure lines across pytest, javac, aapt2, and Gradle
                 if (
                   /^(?:FAILED|ERROR)\s+/.test(line) ||
                   /^E\s+/.test(line) ||
                   /^>\s+/.test(line) ||
                   /^[^\s:]+\.py:\d+:/.test(line) ||
+                  /[^\s:]+\.(?:java|kt|xml):\d+:\s*error:/i.test(line) ||
+                  /^(?:FAILURE:|Execution failed for task|> Task :.*FAILED|ERROR:)/.test(line) ||
                   /^(?:Traceback \(most recent call last\):|.*(?:Error|Exception):)/.test(line)
                 ) {
                   errorLines.push(line);
@@ -166,9 +245,9 @@ jobs:
                 if (!entry.isDirectory()) continue;
                 const dirPath = path.join(root, entry.name);
                 const metaPath = path.join(dirPath, 'failure-meta.json');
-                const logPath = path.join(dirPath, 'pytest-error.log');
+                const logPath = path.join(dirPath, 'error.log');
 
-                let meta = { os: 'unknown', arch: 'unknown', python_version: 'unknown', runner_os: 'unknown' };
+                let meta = { os: 'unknown', arch: 'unknown', runtime: 'unknown', job: entry.name };
                 if (fs.existsSync(metaPath)) {
                   try {
                     meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
@@ -176,7 +255,7 @@ jobs:
                     core.warning(`Failed to parse ${metaPath}: ${e.message}`);
                   }
                 } else {
-                  const nameMatch = entry.name.match(/^pytest-error-(.+)-(x64|x86)$/);
+                  const nameMatch = entry.name.match(/^ci-error-(.+)-(x64|x86|android)$/);
                   if (nameMatch) {
                     meta.os = nameMatch[1];
                     meta.arch = nameMatch[2];
@@ -185,7 +264,7 @@ jobs:
 
                 const content = fs.existsSync(logPath)
                   ? fs.readFileSync(logPath, 'utf8')
-                  : 'No pytest-error.log captured for this job.';
+                  : 'No error.log captured for this job.';
 
                 const details = extractFailureDetails(content);
                 reports.push({
@@ -254,7 +333,8 @@ jobs:
                   : logExcerpt.split(/\r?\n/).slice(-30).join('\n');
 
               return [
-                `### OS: \`${label}\` (Python ${meta.python_version})`,
+                `### OS: \`${label}\` (${meta.runtime || 'unknown'})`,
+                `- **Job:** ${meta.job || label}`,
                 `- **Affected Files / Locations:** ${filesText}`,
                 '',
                 '**Error Log (Failing Lines):**',
@@ -263,7 +343,7 @@ jobs:
                 '```',
                 '',
                 '<details>',
-                '<summary>Full pytest log</summary>',
+                '<summary>Full error log</summary>',
                 '',
                 '```text',
                 logExcerpt,
@@ -273,7 +353,7 @@ jobs:
             });
 
             if (sections.length === 0) {
-              sections.push('No pytest error log artifact was uploaded. Please inspect the failed workflow run directly.');
+              sections.push('No CI error log artifact was uploaded. Please inspect the failed workflow run directly.');
             }
 
             let body = [
@@ -282,7 +362,7 @@ jobs:
               `- **Workflow Run:** [#${runId}](${runUrl})`,
               `- **Commit:** \`${sha}\` (\`${refName}\`)`,
               `- **Trigger Event:** \`${eventName}\``,
-              `- **Failed OS / Architecture:** ${osList.map((o) => `\`${o}\``).join(', ')}`,
+              `- **Failed OS / Target:** ${osList.map((o) => `\`${o}\``).join(', ')}`,
               `- **Affected Files:** ${allFiles.length > 0 ? allFiles.map((f) => `\`${f}\``).join(', ') : '_See error logs below_'}`,
               '',
               '---',
@@ -298,7 +378,7 @@ jobs:
               const created = await github.rest.issues.create({
                 owner,
                 repo,
-                title: `[CI Failure] pytest failed on ${osList.join(', ')} (${shortSha})`,
+                title: `[CI Failure] CI failed on ${osList.join(', ')} (${shortSha})`,
                 labels: ['bug-ci'],
                 body,
               });
