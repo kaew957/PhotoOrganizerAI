@@ -177,8 +177,12 @@ class TestV180HybridBestShotAndArch(unittest.TestCase):
             self.assertTrue(fp.is_file(), f"Missing required build file: {fname}")
         req64_pkgs = [ln.strip().lower() for ln in (base / "requirements_win64.txt").read_text(encoding="utf-8").splitlines() if ln.strip() and not ln.strip().startswith("#")]
         req32_pkgs = [ln.strip().lower() for ln in (base / "requirements_win32.txt").read_text(encoding="utf-8").splitlines() if ln.strip() and not ln.strip().startswith("#")]
-        self.assertTrue(any(p.startswith("pyiqa") for p in req64_pkgs))
-        self.assertTrue(any(p.startswith("torch") for p in req64_pkgs))
+        self.assertTrue(any(p.startswith("opencv-python") for p in req64_pkgs))
+        self.assertTrue(any(p.startswith("onnxruntime") for p in req64_pkgs))
+        self.assertTrue(any(p.startswith("pillow-heif") for p in req64_pkgs))
+        self.assertTrue(any(p.startswith("certifi") for p in req64_pkgs))
+        self.assertFalse(any(p.startswith("torch") for p in req64_pkgs))
+        self.assertFalse(any(p.startswith("pyiqa") for p in req64_pkgs))
         self.assertFalse(any(p.startswith("torch") for p in req32_pkgs))
         self.assertFalse(any(p.startswith("pyiqa") for p in req32_pkgs))
         self.assertIn(config.ARCH_BITS, ("64bit", "32bit"))

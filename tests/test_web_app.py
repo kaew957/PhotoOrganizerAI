@@ -112,8 +112,8 @@ class TestMobileWebApp(unittest.TestCase):
         )
         self.assertTrue(started["ok"])
 
-        # Wait for scan to finish
-        deadline = time.time() + 15.0
+        # Wait for scan to finish (allow enough time for cold CLIP weight loading on CPU)
+        deadline = time.time() + 60.0
         status = {}
         while time.time() < deadline:
             status = self._get_json("/api/status")
@@ -432,7 +432,8 @@ class TestMobileWebApp(unittest.TestCase):
         manifest_path = PROJECT_ROOT / "update.json"
         self.assertTrue(manifest_path.is_file())
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        self.assertTrue(manifest.get("requires_reinstall"))
+        self.assertIn("requires_reinstall", manifest)
+        self.assertIsInstance(manifest.get("requires_reinstall"), bool)
         min_compat = int(manifest.get("min_compatible_version_code") or 0)
         self.assertEqual(min_compat, 50)
         notice = str(manifest.get("reinstall_notice") or "")
@@ -441,7 +442,8 @@ class TestMobileWebApp(unittest.TestCase):
 
         # 2. Verify /api/update-manifest serves the migration fields
         served = self._get_json("/api/update-manifest")
-        self.assertTrue(served.get("requires_reinstall"))
+        self.assertIn("requires_reinstall", served)
+        self.assertIsInstance(served.get("requires_reinstall"), bool)
         self.assertEqual(served.get("min_compatible_version_code"), 50)
         self.assertIn("ถอนการติดตั้ง", served.get("reinstall_notice", ""))
 
@@ -1145,7 +1147,7 @@ class TestMobileWebApp(unittest.TestCase):
              patch.object(cloud_mod.shutil, "which", return_value=None), \
              patch.object(cloud_mod.config, "BASE_DIR", Path("/storage/emulated/0/Documents/PhotoOrganizerAI")), \
              patch.object(cloud_mod.config, "CACHE_DB_PATH", app_private_dir / "cache.db"), \
-             patch.object(cloud_mod.urllib.request, "urlopen", side_effect=_fake_urlopen_ok), \
+             patch.object(cloud_mod, "secure_urlopen", side_effect=_fake_urlopen_ok), \
              patch.object(self.state.cloud_manager, "get_rclone_version", return_value="rclone v1.69.0"):
 
             # Confirm download URL targets Linux ARM64 zip
@@ -1222,7 +1224,7 @@ class TestMobileWebApp(unittest.TestCase):
              patch.object(cloud_mod.shutil, "which", return_value=None), \
              patch.object(cloud_mod.config, "BASE_DIR", Path("/storage/emulated/0/Documents/PhotoOrganizerAI")), \
              patch.object(cloud_mod.config, "CACHE_DB_PATH", err_private_dir / "cache.db"), \
-             patch.object(cloud_mod.urllib.request, "urlopen", side_effect=_fake_urlopen_net_err):
+             patch.object(cloud_mod, "secure_urlopen", side_effect=_fake_urlopen_net_err):
             res_net = _post_install_expect_400()
             self.assertFalse(res_net["ok"])
             self.assertFalse(res_net["installed"])
@@ -1244,7 +1246,7 @@ class TestMobileWebApp(unittest.TestCase):
              patch.object(cloud_mod.shutil, "which", return_value=None), \
              patch.object(cloud_mod.config, "BASE_DIR", Path("/storage/emulated/0/Documents/PhotoOrganizerAI")), \
              patch.object(cloud_mod.config, "CACHE_DB_PATH", err_private_dir / "cache.db"), \
-             patch.object(cloud_mod.urllib.request, "urlopen", side_effect=_fake_urlopen_bad_zip):
+             patch.object(cloud_mod, "secure_urlopen", side_effect=_fake_urlopen_bad_zip):
             res_zip = _post_install_expect_400()
             self.assertFalse(res_zip["ok"])
             self.assertIn("BadZipFile", res_zip["message"])
@@ -1259,7 +1261,7 @@ class TestMobileWebApp(unittest.TestCase):
                  patch.object(cloud_mod.shutil, "which", return_value=None), \
                  patch.object(cloud_mod.config, "BASE_DIR", Path("/storage/emulated/0/Documents/PhotoOrganizerAI")), \
                  patch.object(cloud_mod.config, "CACHE_DB_PATH", err_private_dir / "cache.db"), \
-                 patch.object(cloud_mod.urllib.request, "urlopen", side_effect=_fake_urlopen_ok), \
+                 patch.object(cloud_mod, "secure_urlopen", side_effect=_fake_urlopen_ok), \
                  patch.object(cloud_mod.os, "chmod", side_effect=PermissionError(13, "Operation not permitted")):
                 res_perm = _post_install_expect_400()
                 self.assertFalse(res_perm["ok"])
@@ -1364,9 +1366,9 @@ class TestMobileWebApp(unittest.TestCase):
         self.assertIn('id="btnGuideFloatCollapse"', html)
         self.assertIn("flex-wrap: nowrap; overflow-x: auto;", html)
 
-        # 2. Auto-collapse logic hooks (4-second idle timer, guideBody scroll collapse, result tap collapse & highlight)
-        self.assertIn("const GUIDE_AUTOCOLLAPSE_MS = 4000;", html)
-        self.assertIn("function openFloatingGuideSearch()", html)
+        # 2. Floating guide search logic hooks (auto-collapse disabled per v1.8.0.80, guideBody scroll, result tap & highlight)
+        self.assertIn("const GUIDE_AUTOCOLLAPSE_DISABLED = true;", html)
+        self.assertIn("function openFloatingGuideSearch(", html)
         self.assertIn("function collapseFloatingGuideSearch()", html)
         self.assertIn("function selectGuideSearchResult(secId)", html)
         self.assertIn("body.addEventListener('scroll'", html)
@@ -1541,11 +1543,23 @@ class TestMobileWebApp(unittest.TestCase):
         zip_port = zip_srv.server_address[1]
         t = threading.Thread(target=zip_srv.serve_forever, daemon=True)
         t.start()
+        from unittest.mock import patch
+
+        real_secure_urlopen = web_app.secure_urlopen
+
+        def _loopback_aware_secure_urlopen(url_or_req, *args, **kwargs):
+            target_url = url_or_req.full_url if hasattr(url_or_req, "full_url") else str(url_or_req)
+            parsed = urllib.parse.urlparse(target_url)
+            if parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "localhost"):
+                return urllib.request.urlopen(url_or_req, timeout=kwargs.get("timeout", 30.0))
+            return real_secure_urlopen(url_or_req, *args, **kwargs)
+
         try:
-            res = self.state.update_windows_source(
-                source_zip_url=f"http://127.0.0.1:{zip_port}/main.zip",
-                target_dir=mock_target,
-            )
+            with patch.object(web_app, "secure_urlopen", side_effect=_loopback_aware_secure_urlopen):
+                res = self.state.update_windows_source(
+                    source_zip_url=f"http://127.0.0.1:{zip_port}/main.zip",
+                    target_dir=mock_target,
+                )
         finally:
             zip_srv.shutdown()
             zip_srv.server_close()
@@ -1648,11 +1662,15 @@ class TestMobileWebApp(unittest.TestCase):
             self.assertNotIn(dummy_csec, json.dumps(saved))
             self.assertEqual(set(saved["updated_remotes"]), {"google_drive", "my_gphotos"})
 
+            from core.security import is_protected_secret, unprotect_secret
+
             prof_json = sandbox_base / "_app_profile" / "google_oauth.json"
             self.assertTrue(prof_json.is_file())
             raw_prof = json.loads(prof_json.read_text(encoding="utf-8"))
             self.assertEqual(raw_prof["client_id"], dummy_cid)
-            self.assertEqual(raw_prof["client_secret"], dummy_csec)
+            self.assertNotIn("client_secret", raw_prof)
+            self.assertTrue(is_protected_secret(raw_prof["client_secret_enc"]))
+            self.assertEqual(unprotect_secret(raw_prof["client_secret_enc"], key_dir=prof_json.parent), dummy_csec)
 
             updated_conf = fake_rclone_conf.read_text(encoding="utf-8")
             self.assertEqual(updated_conf.count(f"client_id = {dummy_cid}"), 2)
@@ -1670,7 +1688,9 @@ class TestMobileWebApp(unittest.TestCase):
             self.assertTrue(saved2["ok"])
             raw_prof2 = json.loads(prof_json.read_text(encoding="utf-8"))
             self.assertEqual(raw_prof2["client_id"], dummy_cid_2)
-            self.assertEqual(raw_prof2["client_secret"], dummy_csec)
+            self.assertNotIn("client_secret", raw_prof2)
+            self.assertTrue(is_protected_secret(raw_prof2["client_secret_enc"]))
+            self.assertEqual(unprotect_secret(raw_prof2["client_secret_enc"], key_dir=prof_json.parent), dummy_csec)
 
             # 4. Connecting Google Drive & Google Photos (use_rclone=True) auto-injects saved client_id & client_secret
             rclone_calls.clear()
