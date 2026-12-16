@@ -55,8 +55,8 @@ TRASH_DIR = BASE_DIR / "_Trash_30Days"
 TRASH_RETENTION_DAYS = 30
 
 # App version & auto-update sources
-APP_VERSION_NAME = "1.8.0.80"
-APP_VERSION_CODE = 80
+APP_VERSION_NAME = "1.8.0.81"
+APP_VERSION_CODE = 81
 MIN_COMPATIBLE_VERSION_CODE = 50
 REINSTALL_NOTICE = (
     "เวอร์ชันนี้เปลี่ยนมาใช้ลายเซ็นดิจิทัล (Keystore) มาตรฐานใหม่ร่วมกันทั้งมือถือและ Windows — "
@@ -150,9 +150,12 @@ FACE_LANDMARKER_MODEL_URL = (
 
 # Duplicate & Burst/Set grouping defaults
 PHASH_HASH_SIZE = 8
-PHASH_MAX_DISTANCE = 5                # Max Hamming distance for duplicate detection
+PHASH_MAX_DISTANCE = 3                # Strict Hamming distance for near-duplicate detection
+DUPLICATE_SIMILARITY_THRESHOLD = 0.96 # High visual/embedding cosine similarity for duplicates
+DUPLICATE_MAX_ASPECT_RATIO_DIFF = 0.06 # Max 6% aspect ratio difference for duplicates
 SIMILARITY_THRESHOLD = 0.90           # 90% cosine similarity for SigLIP set grouping
-MAX_TIME_GAP_SECONDS = 10.0           # Max 10 seconds between consecutive shots in a set
+DEFAULT_SET_TIME_GAP_MINUTES = 20     # Default 20 minutes (15-30 min) between shots in a set
+MAX_TIME_GAP_SECONDS = 1200.0         # Default 20 minutes (configurable) between consecutive shots in a set
 
 # SigLIP model for semantic/visual grouping
 SIGLIP_MODEL_NAME = "google/siglip-base-patch16-224"

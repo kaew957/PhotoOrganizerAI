@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gc
+import hashlib
 import urllib.request
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Optional
@@ -68,10 +69,40 @@ def _open_rgb_image(image_path: Path) -> Optional[Image.Image]:
         return None
 
 
+def _compute_file_sha256(image_path: Path) -> str:
+    """Compute exact SHA-256 hex digest of a file for 100% certain exact-duplicate detection."""
+    try:
+        h = hashlib.sha256()
+        with open(image_path, "rb") as fp:
+            while True:
+                chunk = fp.read(131072)
+                if not chunk:
+                    break
+                h.update(chunk)
+        return h.hexdigest()
+    except OSError:
+        return ""
+
+
+def _aspect_ratios_close(
+    a: PhotoRecord,
+    b: PhotoRecord,
+    max_diff: float = config.DUPLICATE_MAX_ASPECT_RATIO_DIFF,
+) -> bool:
+    """Return True if both images have close aspect ratios (or dimensions are unavailable)."""
+    if a.width > 0 and a.height > 0 and b.width > 0 and b.height > 0:
+        ar1 = float(a.width) / float(a.height)
+        ar2 = float(b.width) / float(b.height)
+        denom = max(ar1, ar2, 1e-6)
+        return (abs(ar1 - ar2) / denom) <= max_diff
+    return True
+
+
 def find_duplicates_phash(
     records: list[PhotoRecord],
     max_distance: int = config.PHASH_MAX_DISTANCE,
     hash_size: int = config.PHASH_HASH_SIZE,
+    similarity_threshold: float = config.DUPLICATE_SIMILARITY_THRESHOLD,
     progress_callback: Optional[Callable[[int, int, str], None]] = None,
     cancel_check: Optional[Callable[[], bool]] = None,
     pause_check: Optional[Callable[[], bool]] = None,
@@ -79,10 +110,17 @@ def find_duplicates_phash(
     input_dir: Optional[Path | str] = None,
     on_item_classified: Optional[Callable[[PhotoRecord], None]] = None,
 ) -> tuple[list[PhotoRecord], list[PhotoRecord]]:
-    """Detect duplicate/near-duplicate photos using perceptual hashing (pHash)."""
+    """Detect duplicate/near-duplicate photos using Exact SHA-256 + strict pHash + >=0.96 visual similarity + aspect ratio.
+
+    Assigns a shared `dup_group_id` (>= 2 photos per group) to both the kept original and its duplicates.
+    """
     unique_records: list[PhotoRecord] = []
     unique_hashes: list[imagehash.ImageHash] = []
+    unique_sha256: list[str] = []
+    unique_visual_vecs: list[Optional[np.ndarray]] = []
     duplicates: list[PhotoRecord] = []
+    next_dup_group_id = 1
+    group_members: dict[int, list[PhotoRecord]] = {}
 
     total = len(records)
     for idx, rec in enumerate(records, start=1):
@@ -113,35 +151,71 @@ def find_duplicates_phash(
             if img is None:
                 unique_records.append(rec)
                 unique_hashes.append(imagehash.ImageHash(np.zeros((hash_size, hash_size), dtype=bool)))
+                unique_sha256.append("")
+                unique_visual_vecs.append(None)
                 continue
             try:
                 phash_obj = _compute_phash_obj(img, hash_size=hash_size)
             except Exception:
                 unique_records.append(rec)
                 unique_hashes.append(imagehash.ImageHash(np.zeros((hash_size, hash_size), dtype=bool)))
+                unique_sha256.append("")
+                unique_visual_vecs.append(None)
                 continue
             rec.phash = str(phash_obj)
             rec.phash_cached = False
             if cache_manager is not None and input_dir is not None:
                 cache_manager.save_phash(input_dir, rec)
 
+        rec_sha = _compute_file_sha256(rec.path)
+        rec_vec: Optional[np.ndarray] = None
         matched_index: Optional[int] = None
         matched_dist: int = max_distance + 1
 
-        for u_idx, existing_hash in enumerate(unique_hashes):
-            dist = int(phash_obj - existing_hash)
-            if dist <= max_distance and dist < matched_dist:
-                matched_dist = dist
-                matched_index = u_idx
+        # 1. Exact SHA-256 byte-for-byte match first
+        if rec_sha:
+            for u_idx, existing_sha in enumerate(unique_sha256):
+                if existing_sha and existing_sha == rec_sha:
+                    matched_index = u_idx
+                    matched_dist = 0
+                    break
+
+        # 2. Strict Perceptual Hash + Aspect Ratio + High Visual Similarity (>= 0.96)
+        if matched_index is None:
+            for u_idx, existing_hash in enumerate(unique_hashes):
+                dist = int(phash_obj - existing_hash)
+                if dist <= max_distance and dist < matched_dist:
+                    existing_rec = unique_records[u_idx]
+                    if not _aspect_ratios_close(rec, existing_rec):
+                        continue
+                    if rec_vec is None:
+                        rec_vec = _extract_lite_visual_embedding(rec.path)
+                    if unique_visual_vecs[u_idx] is None:
+                        unique_visual_vecs[u_idx] = _extract_lite_visual_embedding(existing_rec.path)
+                    sim = float(np.dot(rec_vec, unique_visual_vecs[u_idx]))
+                    if sim >= similarity_threshold:
+                        matched_dist = dist
+                        matched_index = u_idx
 
         if matched_index is not None:
             existing_rec = unique_records[matched_index]
-            rec_rank = (rec.effective_sharpness, rec.width * rec.height)
-            existing_rank = (existing_rec.effective_sharpness, existing_rec.width * existing_rec.height)
+            gid = existing_rec.dup_group_id
+            if gid is None:
+                gid = next_dup_group_id
+                next_dup_group_id += 1
+                existing_rec.dup_group_id = gid
+                group_members[gid] = [existing_rec]
+            rec.dup_group_id = gid
+            group_members[gid].append(rec)
+
+            rec_rank = (rec.effective_sharpness, rec.width * rec.height, rec.file_size)
+            existing_rank = (existing_rec.effective_sharpness, existing_rec.width * existing_rec.height, existing_rec.file_size)
 
             if rec_rank > existing_rank:
                 unique_records[matched_index] = rec
                 unique_hashes[matched_index] = phash_obj
+                unique_sha256[matched_index] = rec_sha
+                unique_visual_vecs[matched_index] = rec_vec
                 existing_rec.is_duplicate = True
                 existing_rec.duplicate_of = rec.path
                 existing_rec.phash_distance = matched_dist
@@ -160,6 +234,8 @@ def find_duplicates_phash(
         else:
             unique_records.append(rec)
             unique_hashes.append(phash_obj)
+            unique_sha256.append(rec_sha)
+            unique_visual_vecs.append(rec_vec)
 
         if progress_callback:
             progress_callback(
@@ -172,6 +248,12 @@ def find_duplicates_phash(
             break
         if cancel_check and cancel_check():
             break
+
+    # Finalize dup_group_size on every member of every valid duplicate group (>= 2 photos)
+    for gid, members in group_members.items():
+        sz = len(members)
+        for m in members:
+            m.dup_group_size = sz
 
     unique_records.sort(key=lambda r: (r.captured_at, r.path.name.lower()))
     return unique_records, duplicates

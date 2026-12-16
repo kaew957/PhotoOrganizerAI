@@ -187,6 +187,7 @@ class PhotoPipeline:
         blur_mode: str = "protect_bokeh",
         bokeh_sensitivity: Optional[str] = None,
         grouping_mode: str = "flat",
+        max_time_gap_seconds: Optional[float] = None,
     ) -> PipelineResult:
         """Run selected tasks (modular or all-in-one) with Pause/Resume/Stop & SQLite checkpointing."""
         active_tasks = tasks if tasks is not None else TaskSelection()
@@ -487,6 +488,8 @@ class PhotoPipeline:
         # ------------------------------------------------------------------
         if active_tasks.run_grouping:
             self._current_stage = "siglip_grouping"
+            if max_time_gap_seconds is not None and max_time_gap_seconds > 0:
+                self.grouper.max_time_gap_seconds = float(max_time_gap_seconds)
             emit_stage_progress("siglip", 0, 1, "ขั้นที่ 3: จัดกลุ่มรูปถ่ายต่อเนื่องด้วย SigLIP...")
             sets = self.grouper.group_into_sets(
                 candidates,

@@ -826,35 +826,177 @@ def _lightweight_visual_embed(items: list[Any]) -> np.ndarray:
     return np.vstack(vecs) if vecs else np.zeros((0, 80), dtype=np.float32)
 
 
-def _count_images_quick(path: Path, depth: int = 0, max_depth: Optional[int] = 2) -> int:
+_SKIP_SCAN_DIR_NAMES = frozenset({
+    "$recycle.bin",
+    "system volume information",
+    "windows",
+    "program files",
+    "program files (x86)",
+    "programdata",
+    "appdata",
+    "node_modules",
+    ".git",
+    ".thumbnails",
+    ".trash",
+    "_trash_30days",
+    config.OUTPUT_SUBDIR_NAME.lower(),
+    "photoorganizerai_output",
+    "photoorganizerai_external",
+    "photoorganizerai_imports",
+})
+
+
+def _count_images_quick(
+    path: Path,
+    depth: int = 0,
+    max_depth: Optional[int] = None,
+    time_budget_sec: float = 0.6,
+    max_count: int = 99999,
+) -> int:
+    """Count supported image files recursively (all nested subfolders) with a safety time budget."""
     if not path.is_dir():
         return 0
     if max_depth is not None and depth > max_depth:
         return 0
     cnt = 0
     root_depth = len(path.parts)
+    deadline = time.monotonic() + max(0.05, float(time_budget_sec)) if time_budget_sec > 0 else 0.0
     try:
         for dirpath, dirnames, filenames in os.walk(path, followlinks=False):
+            if deadline and time.monotonic() > deadline:
+                break
             cur = Path(dirpath)
             cur_rel_depth = len(cur.parts) - root_depth + depth
             if max_depth is not None and cur_rel_depth >= max_depth:
                 dirnames[:] = []
             else:
-                dirnames[:] = [d for d in dirnames if not d.startswith(".") and d.lower() != config.OUTPUT_SUBDIR_NAME.lower()]
+                dirnames[:] = [
+                    d for d in dirnames
+                    if not d.startswith(".") and d.lower() not in _SKIP_SCAN_DIR_NAMES
+                ]
             for fn in filenames:
                 if fn.startswith("."):
                     continue
                 if is_supported_image_file(fn):
                     cnt += 1
-                    if cnt >= 9999:
-                        return 9999
+                    if cnt >= max_count:
+                        return max_count
     except OSError:
         pass
     return cnt
 
 
+def _get_windows_drive_type(drive_root: str) -> int:
+    """Return Win32 GetDriveTypeW code (2=REMOVABLE/USB, 3=FIXED, 4=REMOTE, 5=CDROM)."""
+    if os.name != "nt":
+        return 0
+    try:
+        import ctypes
+        return int(ctypes.windll.kernel32.GetDriveTypeW(drive_root))
+    except Exception:
+        return 3
+
+
+def _list_windows_drives_and_standard_folders() -> list[dict[str, Any]]:
+    """Return all Windows drives (C:, D:, E:, USB/External) + standard folders (Pictures, Desktop, Downloads, OneDrive, iCloud Photos)."""
+    items: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    sys_drive = (os.environ.get("SystemDrive") or "C:").rstrip("\\").upper()
+
+    # 1. All mounted drives A:..Z:
+    if os.name == "nt":
+        for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+            drive_str = f"{letter}:\\"
+            dp = Path(drive_str)
+            if not dp.exists():
+                continue
+            key = str(dp).lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            dtype = _get_windows_drive_type(drive_str)
+            is_removable = (dtype == 2)
+            is_remote = (dtype == 4)
+            icon = "🔌" if is_removable else ("🌐" if is_remote else "💾")
+            label_base = (
+                f"USB / External Drive ({letter}:)"
+                if is_removable
+                else (f"Network Drive ({letter}:)" if is_remote else f"Local Disk ({letter}:)")
+            )
+            sub_parts: list[str] = []
+            try:
+                u = shutil.disk_usage(dp)
+                sub_parts.append(f"ว่าง {format_bytes(u.free)} / {format_bytes(u.total)}")
+            except OSError:
+                pass
+            p_cnt = 0
+            if f"{letter}:" != sys_drive:
+                p_cnt = _count_images_quick(dp, 0, max_depth=4, time_budget_sec=0.18)
+                if p_cnt > 0:
+                    sub_parts.append(f"{p_cnt:,} รูป")
+            items.append({
+                "name": label_base,
+                "label": label_base,
+                "path": str(dp),
+                "icon": icon,
+                "sub": " • ".join(sub_parts),
+                "photo_count": p_cnt,
+                "is_drive": True,
+                "removable": is_removable,
+            })
+
+    # 2. Standard Windows folders: Pictures, Desktop, Downloads, Documents, OneDrive, iCloud Photos
+    home = Path.home()
+    onedrive_candidates: list[Path] = []
+    for env_key in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial"):
+        val = (os.environ.get(env_key) or "").strip()
+        if val:
+            onedrive_candidates.append(Path(val))
+    onedrive_candidates.append(home / "OneDrive")
+
+    std_specs: list[tuple[str, str, list[Path]]] = [
+        ("Pictures", "🖼", [home / "Pictures"]),
+        ("Desktop", "🖥", [home / "Desktop"]),
+        ("Downloads", "⬇", [home / "Downloads"]),
+        ("Documents", "📄", [home / "Documents"]),
+        ("OneDrive", "☁️", onedrive_candidates),
+        ("OneDrive / Pictures", "☁️", [od / "Pictures" for od in onedrive_candidates]),
+        ("iCloud Photos", "🍎", [
+            home / "Pictures" / "iCloud Photos" / "Photos",
+            home / "Pictures" / "iCloud Photos",
+            home / "iCloudDrive" / "Photos",
+            home / "iCloud Photos",
+        ]),
+    ]
+    for label, icon, cands in std_specs:
+        for cand in cands:
+            try:
+                if not cand.is_dir():
+                    continue
+                resolved = str(cand.resolve())
+                key = resolved.lower()
+                if key in seen:
+                    continue
+                seen.add(key)
+                qcnt = _count_images_quick(cand, 0, max_depth=None, time_budget_sec=0.25)
+                items.append({
+                    "name": label,
+                    "label": label,
+                    "path": resolved,
+                    "icon": icon,
+                    "sub": f"{qcnt:,} รูป (รวมโฟลเดอร์ย่อย)",
+                    "photo_count": qcnt,
+                    "is_drive": False,
+                })
+                break
+            except OSError:
+                continue
+
+    return items
+
+
 def _discover_quick_folders(base_root: Optional[Path] = None) -> list[dict[str, Any]]:
-    """Dynamically discover all photo folders, disambiguating duplicate names (e.g. DCIM/Facebook & Pictures/Facebook)."""
+    """Dynamically discover all photo folders & albums on Windows (drives + standard folders) and Android (all albums)."""
     skip_names = {
         "photoorganizerai_output",
         "photoorganizerai_external",
@@ -867,14 +1009,39 @@ def _discover_quick_folders(base_root: Optional[Path] = None) -> list[dict[str, 
     root = base_root if base_root is not None else (Path("/storage/emulated/0") if Path("/storage/emulated/0").exists() else Path.home())
     is_android = (base_root is not None) or (str(root) == "/storage/emulated/0")
 
+    if not is_android and os.name == "nt":
+        win_items = _list_windows_drives_and_standard_folders()
+        # Sort: standard folders with photos first, then other standard folders, then drives (C:, D:, E:, USB)
+        std_only = [it for it in win_items if not it.get("is_drive")]
+        drv_only = [it for it in win_items if it.get("is_drive")]
+        results: list[dict[str, Any]] = []
+        for it in std_only + drv_only:
+            results.append({
+                "label": f"{it.get('icon', '📁')} {it['label']}",
+                "path": it["path"],
+                "photo_count": int(it.get("photo_count", 0)),
+                "sub": it.get("sub", ""),
+                "is_drive": bool(it.get("is_drive", False)),
+            })
+        return results
+
     discovered: dict[str, Path] = {}
     if is_android:
-        priority_rels = ("DCIM/Camera", "DCIM/Screenshots", "Pictures/Screenshots", "Pictures", "DCIM", "Download", "Documents")
+        priority_rels = (
+            "DCIM/Camera",
+            "DCIM/Screenshots",
+            "Pictures/Screenshots",
+            "Pictures",
+            "DCIM",
+            "Download",
+            "Movies",
+            "Documents",
+        )
         for rel in priority_rels:
             p = root / rel
             if p.is_dir():
                 discovered[str(p.resolve())] = p
-        for scan_root_name in ("DCIM", "Pictures", "Download", "Documents"):
+        for scan_root_name in ("DCIM", "Pictures", "Download", "Movies", "Documents"):
             sr = root / scan_root_name
             if not sr.is_dir():
                 continue
@@ -885,8 +1052,25 @@ def _discover_quick_folders(base_root: Optional[Path] = None) -> list[dict[str, 
                     nl = sub.name.lower()
                     if nl.startswith(".") or nl in skip_names:
                         continue
-                    if _count_images_quick(sub, 0) > 0:
+                    if _count_images_quick(sub, 0, max_depth=4, time_budget_sec=0.15) > 0:
                         discovered[str(sub.resolve())] = sub
+            except OSError:
+                pass
+        # Also discover media albums inside Android/media (e.g. WhatsApp Images, Telegram, LINE)
+        android_media = root / "Android" / "media"
+        if android_media.is_dir():
+            try:
+                base_depth = len(android_media.parts)
+                for dirpath, dirnames, filenames in os.walk(android_media, followlinks=False):
+                    cur = Path(dirpath)
+                    rel_d = len(cur.parts) - base_depth
+                    if rel_d >= 4:
+                        dirnames[:] = []
+                    else:
+                        dirnames[:] = [d for d in dirnames if not d.startswith(".") and d.lower() not in skip_names]
+                    has_img = any(not fn.startswith(".") and is_supported_image_file(fn) for fn in filenames)
+                    if has_img:
+                        discovered[str(cur.resolve())] = cur
             except OSError:
                 pass
     else:
@@ -899,13 +1083,13 @@ def _discover_quick_folders(base_root: Optional[Path] = None) -> list[dict[str, 
     root_resolved = root.resolve()
     kept: list[tuple[Path, str, int]] = []
     name_freq: dict[str, int] = {}
-    core_rels = {"dcim/camera", "pictures", "download", "documents"}
+    core_rels = {"dcim/camera", "pictures", "download", "movies", "documents"}
     for _key, p in discovered.items():
         try:
             rel = p.resolve().relative_to(root_resolved).as_posix()
         except Exception:
             rel = p.name
-        cnt = _count_images_quick(p, 0)
+        cnt = _count_images_quick(p, 0, max_depth=None, time_budget_sec=0.2)
         if is_android and rel.lower() not in core_rels and cnt == 0:
             continue
         kept.append((p, rel, cnt))
@@ -928,7 +1112,7 @@ def _discover_quick_folders(base_root: Optional[Path] = None) -> list[dict[str, 
         return (pr, -cnt, rl)
 
     kept.sort(key=_prio)
-    results: list[dict[str, Any]] = []
+    results = []
     for p, rel, cnt in kept:
         bn = p.name
         is_dup = name_freq.get(bn.lower(), 0) > 1
@@ -1077,6 +1261,9 @@ def _record_to_dict(rec: PhotoRecord, checked: bool = False) -> dict[str, Any]:
         "set_id": rec.set_id,
         "set_rank": int(rec.set_rank or 0),
         "set_size": int(rec.set_size or 0),
+        "dup_group_id": rec.dup_group_id,
+        "dup_group_size": int(rec.dup_group_size or 0),
+        "duplicate_of": str(rec.duplicate_of) if rec.duplicate_of else "",
         "star_rating": int(rec.star_rating or 0),
         "recommend_note": rec.recommend_note or "",
         "best_in_set_name": rec.best_in_set_name or "",
@@ -2675,6 +2862,12 @@ class MobileAppState:
             if mode not in ("inplace", "copy", "move"):
                 mode = "inplace"
             grouping_mode = normalize_grouping_mode(str(params.get("grouping_mode", "flat")))
+            try:
+                set_time_gap_minutes = float(params.get("set_time_gap_minutes", config.DEFAULT_SET_TIME_GAP_MINUTES))
+            except (TypeError, ValueError):
+                set_time_gap_minutes = float(config.DEFAULT_SET_TIME_GAP_MINUTES)
+            set_time_gap_minutes = max(1.0, min(1440.0, set_time_gap_minutes))
+            max_time_gap_seconds = set_time_gap_minutes * 60.0
 
             tasks = TaskSelection(
                 run_blur=bool(params.get("run_blur", True)),
@@ -2745,6 +2938,7 @@ class MobileAppState:
                         blur_mode=blur_mode,
                         bokeh_sensitivity=bokeh_sensitivity,
                         grouping_mode=grouping_mode,
+                        max_time_gap_seconds=max_time_gap_seconds,
                     )
                     with self.lock:
                         self.run_state = "idle"
@@ -2859,11 +3053,64 @@ class MobileAppState:
 
             # In Review Sets, ALSO include #1 Best Pick for every multi-photo set right beside #2..#N
             best_od = self.gallery_items.get(config.FOLDER_BEST_PICKS, OrderedDict())
+            set_od = self.gallery_items.get(config.FOLDER_REVIEW_SETS, OrderedDict())
             if category == config.FOLDER_REVIEW_SETS and raw_records:
                 active_sids = {r.set_id for r in raw_records if r.set_id is not None}
                 for bk, brec in best_od.items():
                     if brec.set_id is not None and brec.set_id in active_sids and bk not in items_od:
                         raw_records.append(brec)
+
+            # In Duplicates, group each duplicate with its kept original so users can compare >= 2 photos per group!
+            dup_orig_keys: set[str] = set()
+            if category == config.FOLDER_DUPLICATES and raw_records:
+                all_non_dup_lookup: dict[str, PhotoRecord] = {}
+                for src_od in (best_od, set_od):
+                    for sk, srec in src_od.items():
+                        all_non_dup_lookup[sk] = srec
+                # Map each dup item to a group key (dup_group_id or duplicate_of path key)
+                dup_groups: dict[str, list[PhotoRecord]] = {}
+                orig_added: set[str] = set()
+                for drec in raw_records:
+                    gkey = (
+                        f"g:{drec.dup_group_id}"
+                        if drec.dup_group_id is not None
+                        else (f"p:{normalize_path_key(drec.duplicate_of)}" if drec.duplicate_of else f"s:{normalize_path_key(drec.path)}")
+                    )
+                    dup_groups.setdefault(gkey, []).append(drec)
+                    # Pull in the matched kept original if available
+                    orig_rec: Optional[PhotoRecord] = None
+                    if drec.duplicate_of:
+                        okey = normalize_path_key(drec.duplicate_of)
+                        orig_rec = all_non_dup_lookup.get(okey)
+                    if orig_rec is None and drec.dup_group_id is not None:
+                        for sk, srec in all_non_dup_lookup.items():
+                            if srec.dup_group_id == drec.dup_group_id:
+                                orig_rec = srec
+                                break
+                    if orig_rec is not None:
+                        ok = normalize_path_key(orig_rec.path)
+                        if ok not in items_od and ok not in orig_added:
+                            orig_added.add(ok)
+                            dup_orig_keys.add(ok)
+                            dup_groups[gkey].insert(0, orig_rec)
+
+                # Strictly enforce >= 2 photos per duplicate group; hide any singleton group!
+                grouped_dups: list[PhotoRecord] = []
+                seq_gid = 1
+                for _gkey, members in dup_groups.items():
+                    if len(members) < 2:
+                        continue
+                    gid_val = next((m.dup_group_id for m in members if m.dup_group_id is not None), None)
+                    if gid_val is None:
+                        gid_val = seq_gid
+                    seq_gid += 1
+                    members.sort(key=lambda r: (0 if normalize_path_key(r.path) in dup_orig_keys else 1, -float(r.effective_sharpness or 0.0)))
+                    for m in members:
+                        if m.dup_group_id is None:
+                            m.dup_group_id = gid_val
+                        m.dup_group_size = len(members)
+                        grouped_dups.append(m)
+                raw_records = grouped_dups
 
             blur_counts: dict[str, int] = {}
             for r in raw_records:
@@ -2876,7 +3123,23 @@ class MobileAppState:
                 all_records = list(raw_records)
 
             if category == config.FOLDER_REVIEW_SETS:
+                # Hide any set that has < 2 remaining photos in the Sets tab
+                sid_counts: dict[int, int] = {}
+                for r in all_records:
+                    if r.set_id is not None:
+                        sid_counts[r.set_id] = sid_counts.get(r.set_id, 0) + 1
+                all_records = [r for r in all_records if r.set_id is not None and sid_counts.get(r.set_id, 0) >= 2]
+                for r in all_records:
+                    r.set_size = sid_counts.get(r.set_id, r.set_size)
                 all_records.sort(key=lambda r: (r.set_id if r.set_id is not None else 999999, r.set_rank or 999))
+            elif category == config.FOLDER_DUPLICATES:
+                # Re-verify >= 2 per duplicate group after any blur filter
+                dg_counts: dict[int, int] = {}
+                for r in all_records:
+                    if r.dup_group_id is not None:
+                        dg_counts[r.dup_group_id] = dg_counts.get(r.dup_group_id, 0) + 1
+                all_records = [r for r in all_records if r.dup_group_id is not None and dg_counts.get(r.dup_group_id, 0) >= 2]
+                all_records.sort(key=lambda r: (r.dup_group_id if r.dup_group_id is not None else 999999, 0 if normalize_path_key(r.path) in dup_orig_keys else 1))
 
             total = len(all_records)
             page = max(1, page)
@@ -2887,8 +3150,8 @@ class MobileAppState:
             checked_recs = []
             for k in checked:
                 rec = items_od.get(k)
-                if rec is None and category == config.FOLDER_REVIEW_SETS:
-                    rec = best_od.get(k)
+                if rec is None and category in (config.FOLDER_REVIEW_SETS, config.FOLDER_DUPLICATES):
+                    rec = best_od.get(k) or set_od.get(k)
                 if rec is not None:
                     checked_recs.append(rec)
             est_bytes = estimate_records_total_bytes(checked_recs) if checked_recs else 0
@@ -2896,8 +3159,10 @@ class MobileAppState:
 
             items_out = []
             for r in slice_recs:
-                d = _record_to_dict(r, checked=(normalize_path_key(r.path) in checked))
+                rk = normalize_path_key(r.path)
+                d = _record_to_dict(r, checked=(rk in checked))
                 d["is_set_best"] = (category == config.FOLDER_REVIEW_SETS and r.category == config.FOLDER_BEST_PICKS)
+                d["is_dup_original"] = (category == config.FOLDER_DUPLICATES and rk in dup_orig_keys)
                 items_out.append(d)
 
             return {
@@ -2948,8 +3213,9 @@ class MobileAppState:
             if category not in self.gallery_items:
                 return {"ok": False}
             valid = set(self.gallery_items[category].keys())
-            if category == config.FOLDER_REVIEW_SETS:
+            if category in (config.FOLDER_REVIEW_SETS, config.FOLDER_DUPLICATES):
                 valid |= set(self.gallery_items.get(config.FOLDER_BEST_PICKS, {}).keys())
+                valid |= set(self.gallery_items.get(config.FOLDER_REVIEW_SETS, {}).keys())
             if checked:
                 self.checked_keys[category].update(k for k in keys if k in valid)
             else:
@@ -3778,10 +4044,11 @@ MOBILE_HTML = r"""<!doctype html>
   .pcard-chk:hover { transform: scale(1.1); }
   .pcard.checked .pcard-chk { background: var(--red); border-color: #fff; }
   .pcard-badge {
-    position: absolute; top: 7px; right: 6px;
-    background: rgba(15,23,42,0.88); border: 1px solid rgba(148,163,184,0.35);
-    border-radius: 999px; padding: 3px 7px; font-size: 0.62rem; font-weight: 700;
-    color: #fde68a; max-width: calc(100% - 40px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    position: absolute; top: 6px; right: 6px;
+    background: rgba(15,23,42,0.92); border: 1px solid rgba(148,163,184,0.45);
+    border-radius: 10px; padding: 3px 8px; font-size: 0.68rem; font-weight: 700; line-height: 1.25;
+    color: #fde68a; max-width: calc(100% - 38px); white-space: normal; word-break: keep-all;
+    text-align: right; box-shadow: 0 2px 8px rgba(0,0,0,0.45);
   }
   .pcard-badge.stars { color: #fbbf24; border-color: rgba(251,191,36,0.5); letter-spacing: -0.4px; }
   .pcard-badge.best-one { background: linear-gradient(135deg,rgba(22,163,74,0.95),rgba(202,138,4,0.95)); color: #fff; border-color: #fde047; letter-spacing: -0.4px; }
@@ -3844,7 +4111,7 @@ MOBILE_HTML = r"""<!doctype html>
   .sidebar-brand { display: none; }
   .sidebar-footer { display: none; }
   .bottom-nav {
-    position: fixed; left: 0; right: 0; bottom: 0; z-index: 40;
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 65;
     background: var(--nav-bg); backdrop-filter: blur(18px);
     border-top: 1px solid var(--border);
     padding: 6px 4px calc(8px + var(--safe-bottom));
@@ -4022,19 +4289,45 @@ MOBILE_HTML = r"""<!doctype html>
   }
 
   /* ==================== INTERACTIVE VISUAL USER GUIDE & PRINT PDF ==================== */
-  #guideModal { padding: 0; align-items: stretch; justify-content: flex-end; }
+  #guideModal {
+    padding: 0; align-items: stretch; justify-content: flex-end;
+    z-index: 55;
+    bottom: calc(4.4rem + var(--safe-bottom));
+  }
   .guide-shell {
     position: relative;
     display: flex; flex-direction: column; width: 100%; height: 100%;
     background: var(--bg); overflow: hidden;
   }
-  @media (min-width: 760px) {
-    #guideModal { padding: 18px; align-items: center; justify-content: center; }
+  @media (min-width: 900px) {
+    #guideModal {
+      left: var(--sidebar-w);
+      bottom: 0;
+      padding: 18px; align-items: center; justify-content: center;
+    }
     .guide-shell {
-      width: min(980px, 95vw); height: min(90vh, 840px);
+      width: min(980px, calc(100vw - var(--sidebar-w) - 36px)); height: min(90vh, 840px);
       border-radius: 20px; border: 1px solid var(--border-strong);
       box-shadow: 0 28px 72px rgba(0,0,0,0.65);
     }
+  }
+  .nav-hist-group {
+    display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto;
+    margin-right: 4px;
+  }
+  .nav-hist-btn {
+    width: 30px; height: 30px; border-radius: 9px;
+    border: 1px solid var(--border); background: var(--surface2); color: var(--text);
+    display: inline-flex; align-items: center; justify-content: center;
+    font-size: 0.92rem; font-weight: 800; cursor: pointer;
+    transition: opacity 0.16s ease, background-color 0.16s ease, transform 0.12s ease;
+  }
+  .nav-hist-btn:hover:not(:disabled) {
+    border-color: var(--primary); background: rgba(59,130,246,0.16); color: #93c5fd;
+  }
+  .nav-hist-btn:active:not(:disabled) { transform: scale(0.94); }
+  .nav-hist-btn:disabled {
+    opacity: 0.34; cursor: not-allowed; pointer-events: none;
   }
   .guide-head {
     padding: 9px 12px; display: flex; align-items: center; justify-content: space-between;
@@ -4065,7 +4358,7 @@ MOBILE_HTML = r"""<!doctype html>
     overflow-wrap: break-word; word-break: normal;
   }
   .guide-fab-search {
-    position: absolute; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+    position: absolute; right: 86px; bottom: 14px;
     z-index: 30;
     display: inline-flex; align-items: center; gap: 6px;
     padding: 0.62rem 1.02rem; border-radius: 999px;
@@ -4379,7 +4672,7 @@ MOBILE_HTML = r"""<!doctype html>
 
   /* AI Secretary Floating Widget (bottom-right, minimalist SVG + CSS) */
   .ai-sec-widget {
-    position: fixed; right: 14px; bottom: 76px; z-index: 9400;
+    position: fixed; right: 12px; bottom: calc(4.85rem + var(--safe-bottom)); z-index: 9400;
     display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
     pointer-events: none; transition: opacity 0.25s ease, transform 0.3s ease;
   }
@@ -4388,15 +4681,23 @@ MOBILE_HTML = r"""<!doctype html>
   }
   .ai-sec-widget.sec-hidden { opacity: 0; pointer-events: none !important; transform: translateY(40px) scale(0.8); }
   .sec-bubble {
-    pointer-events: auto; max-width: min(320px, calc(100vw - 32px));
-    background: var(--surface); color: var(--text);
-    border: 1.5px solid rgba(96,165,250,0.55);
+    pointer-events: auto; max-width: min(330px, calc(100vw - 28px));
+    background: rgba(15, 23, 42, 0.96);
+    backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+    color: #f8fafc;
+    border: 1.5px solid rgba(96,165,250,0.62);
     border-radius: 16px 16px 4px 16px;
-    padding: 10px 13px; box-shadow: 0 12px 32px rgba(2,6,23,0.42);
-    font-size: 0.8rem; line-height: 1.48;
+    padding: 11px 14px; box-shadow: 0 16px 40px rgba(2,6,23,0.72);
+    font-size: 0.82rem; line-height: 1.5;
     opacity: 0; transform: translateY(10px) scale(0.95);
     transition: opacity 0.25s ease, transform 0.28s cubic-bezier(.22,1,.36,1);
     display: none;
+  }
+  body.theme-light .sec-bubble {
+    background: rgba(255, 255, 255, 0.97);
+    color: #0f172a;
+    border-color: rgba(37,99,235,0.45);
+    box-shadow: 0 14px 36px rgba(15,23,42,0.22);
   }
   .sec-bubble.show { display: block; opacity: 1; transform: translateY(0) scale(1); }
   .sec-bubble-head {
@@ -4533,7 +4834,12 @@ MOBILE_HTML = r"""<!doctype html>
 
 <header class="topbar">
   <div class="topbar-row1">
-    <div class="brand">
+    <div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1 1 auto;">
+      <div class="nav-hist-group" role="group" aria-label="Navigation History">
+        <button type="button" class="nav-hist-btn" id="btnNavBack" onclick="navHistoryBack()" title="ย้อนหลัง (Back)" aria-label="Back" disabled>←</button>
+        <button type="button" class="nav-hist-btn" id="btnNavForward" onclick="navHistoryForward()" title="ถัดไป (Forward)" aria-label="Forward" disabled>→</button>
+      </div>
+      <div class="brand">
       <div class="brand-icon">📸</div>
       <div class="brand-text">
         <div class="brand-title" style="display:flex;align-items:center;gap:6px;flex-wrap:nowrap;">
@@ -4542,6 +4848,7 @@ MOBILE_HTML = r"""<!doctype html>
         </div>
         <div class="brand-sub" id="engineSub">Loading...</div>
       </div>
+    </div>
     </div>
     <span class="pill-badge" id="runStatePill">Ready</span>
   </div>
@@ -4698,6 +5005,17 @@ MOBILE_HTML = r"""<!doctype html>
           <option value="low" data-i18n="bokeh_sens_low">Low (lenient)</option>
           <option value="medium" selected data-i18n="bokeh_sens_medium">Medium (default)</option>
           <option value="high" data-i18n="bokeh_sens_high">High (strict)</option>
+        </select>
+      </div>
+
+      <div class="field">
+        <label data-i18n="lbl_set_time_gap">⏱ ช่วงเวลาห่างสูงสุดในการจัดชุด (Set Capture Time Window)</label>
+        <select id="setTimeGapSelect" style="width:100%;font-size:0.84rem;font-weight:600;">
+          <option value="5">⚡ 5 นาที (ถ่ายรัว/ต่อเนื่องทันที)</option>
+          <option value="15">🕒 15 นาที (กิจกรรมเดียวกัน)</option>
+          <option value="20" selected>✨ 20 นาที (ค่าเริ่มต้นแนะนำ)</option>
+          <option value="30">🕓 30 นาที (สถานที่เดียวกัน)</option>
+          <option value="60">🕐 60 นาที (ช่วงเวลาเดียวกัน)</option>
         </select>
       </div>
 
@@ -5222,6 +5540,11 @@ MOBILE_HTML = r"""<!doctype html>
         <div style="font-size:0.7rem;color:var(--muted);margin-top:2px;line-height:1.3;" id="guideModalSub">คู่มือแบบภาพประกอบครบทุกขั้นตอน • รองรับทุกภาษา • บันทึก PDF และค้นหาด้วย AI</div>
       </div>
       <div class="guide-head-actions">
+        <div class="nav-hist-group" role="group" aria-label="Guide Navigation History">
+          <button type="button" class="nav-hist-btn" id="btnGuideNavBack" onclick="navHistoryBack()" title="ย้อนหลัง (Back)" aria-label="Back" disabled>←</button>
+          <button type="button" class="nav-hist-btn" id="btnGuideNavForward" onclick="navHistoryForward()" title="ถัดไป (Forward)" aria-label="Forward" disabled>→</button>
+        </div>
+        <button type="button" class="btn btn-primary" id="btnGuideBackHome" style="width:auto;padding:6px 11px;font-size:0.75rem;white-space:nowrap;" onclick="goHomeFromGuide()">← กลับหน้าแรก (Scan)</button>
         <div class="font-zoom-group" id="guideFontZoomGroup" role="group" aria-label="Font Size">
           <button type="button" class="font-zoom-btn" id="btnGuideFontDec" onclick="stepFontScale(-1)" title="Decrease text size (A-)" aria-label="Decrease text size">A-</button>
           <button type="button" class="font-zoom-val" id="btnGuideFontReset" onclick="resetFontScale()" title="Tap to reset text size to 100%" aria-label="Reset text size to 100%">100%</button>
@@ -5422,7 +5745,7 @@ MOBILE_HTML = r"""<!doctype html>
       <button class="btn btn-soft" style="padding:7px 12px;" onclick="closeBrowser()">✕</button>
     </div>
     <div class="browser-bar">
-      <button class="btn btn-soft" style="padding:7px 12px;font-size:0.78rem;" onclick="openBrowser('__ROOT__', browserTargetField)" data-i18n="br_this_pc">💻 This PC (All Drives)</button>
+      <button class="btn btn-soft" id="btnBrowserRoot" style="padding:7px 12px;font-size:0.78rem;" onclick="openBrowser('__ROOT__', browserTargetField)" data-i18n="br_this_pc">💻 This PC (All Drives)</button>
       <button class="btn btn-soft" style="padding:7px 12px;font-size:0.78rem;" onclick="browseUp()" data-i18n="br_up">⬆ Up One Level</button>
       <button class="btn btn-soft" id="btnNativeWinPick" style="padding:7px 12px;font-size:0.78rem;margin-left:auto;" onclick="pickFolderNativeDirect()" data-i18n="br_win_dlg">🖥 Windows Dialog</button>
     </div>
@@ -5695,7 +6018,77 @@ async function submitRemotePin() {
   }
 }
 
-function switchView(name) {
+// Browser-like Navigation History Stack (Back ← / Forward →)
+const navHistoryStack = [{ view: 'scan', cat: '4_Blurry_or_ClosedEyes', guideOpen: false }];
+let navHistoryIdx = 0;
+
+function updateNavHistoryButtons() {
+  const canBack = navHistoryIdx > 0;
+  const canFwd = navHistoryIdx < navHistoryStack.length - 1;
+  ['btnNavBack', 'btnGuideNavBack'].forEach(id => {
+    const b = document.getElementById(id);
+    if (b) b.disabled = !canBack;
+  });
+  ['btnNavForward', 'btnGuideNavForward'].forEach(id => {
+    const b = document.getElementById(id);
+    if (b) b.disabled = !canFwd;
+  });
+}
+
+function pushNavHistory(entry) {
+  const cur = navHistoryStack[navHistoryIdx];
+  if (cur && cur.view === entry.view && cur.cat === entry.cat && !!cur.guideOpen === !!entry.guideOpen) {
+    updateNavHistoryButtons();
+    return;
+  }
+  navHistoryStack.splice(navHistoryIdx + 1);
+  navHistoryStack.push({ view: entry.view, cat: entry.cat || activeCat, guideOpen: !!entry.guideOpen });
+  if (navHistoryStack.length > 50) {
+    navHistoryStack.shift();
+  }
+  navHistoryIdx = navHistoryStack.length - 1;
+  updateNavHistoryButtons();
+}
+
+function applyNavHistoryEntry(entry) {
+  if (!entry) return;
+  if (entry.cat) activeCat = entry.cat;
+  if (entry.guideOpen) {
+    switchView(entry.view || currentView, { fromHistory: true, keepGuide: true });
+    openUserGuide({ fromHistory: true });
+  } else {
+    closeUserGuide({ fromHistory: true });
+    switchView(entry.view || 'scan', { fromHistory: true });
+  }
+  updateNavHistoryButtons();
+}
+
+function navHistoryBack() {
+  if (navHistoryIdx <= 0) return;
+  navHistoryIdx -= 1;
+  applyNavHistoryEntry(navHistoryStack[navHistoryIdx]);
+}
+
+function navHistoryForward() {
+  if (navHistoryIdx >= navHistoryStack.length - 1) return;
+  navHistoryIdx += 1;
+  applyNavHistoryEntry(navHistoryStack[navHistoryIdx]);
+}
+
+function goHomeFromGuide() {
+  closeUserGuide({ fromHistory: true });
+  switchView('scan');
+}
+
+function switchView(name, opts) {
+  const fromHistory = !!(opts && opts.fromHistory);
+  const keepGuide = !!(opts && opts.keepGuide);
+  if (!keepGuide) {
+    const gm = document.getElementById('guideModal');
+    if (gm && gm.classList.contains('open')) {
+      closeUserGuide({ fromHistory: true });
+    }
+  }
   currentView = name;
   document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + name));
   document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.view === name));
@@ -5704,6 +6097,9 @@ function switchView(name) {
   if (name === 'connect') { loadExternalDrives(); loadConnectInfo(); loadWifiPeers(); loadBluetoothStatus(); loadCloudStatus(); }
   if (name === 'trash') loadTrash();
   if (name === 'history') loadHistory();
+  if (!fromHistory) {
+    pushNavHistory({ view: name, cat: activeCat, guideOpen: false });
+  }
 }
 
 function jumpGallery(catKey) {
@@ -9056,6 +9452,7 @@ function buildScanPayload() {
     blur_threshold: Number(document.getElementById('blurRange').value),
     blur_mode: (document.getElementById('blurModeSelect') || {}).value || 'protect_bokeh',
     bokeh_sensitivity: (document.getElementById('bokehSensSelect') || {}).value || 'medium',
+    set_time_gap_minutes: Number((document.getElementById('setTimeGapSelect') || {}).value || 20),
     mode: currentMode,
     grouping_mode: (document.getElementById('exportGroupingSelect') || {}).value || 'flat',
     run_blur: document.getElementById('chkBlur').checked,
@@ -9227,8 +9624,9 @@ async function loadGallery() {
   }
 
   let lastRenderedSetId = null;
+  let lastRenderedDupGid = null;
   galItems.forEach((it, idx) => {
-    // In Review Sets, insert a clear Set Recommendation Header before each set group
+    // In Review Sets, insert a clear Set Recommendation Header before each set group (>= 2 photos)
     if (activeCat === '2_Review_Sets' && it.set_id != null && it.set_id !== lastRenderedSetId) {
       lastRenderedSetId = it.set_id;
       const hdr = document.createElement('div');
@@ -9237,13 +9635,28 @@ async function loadGallery() {
       hdr.innerHTML = `<span>📸 ชุดที่ #${it.set_id}${it.set_size ? ' (' + it.set_size + ' รูป)' : ''}</span><span style="color:#fde68a;">${bestTxt}</span>`;
       grid.appendChild(hdr);
     }
+    // In Duplicates, insert a clear Duplicate Group Header before each duplicate group (>= 2 photos)
+    if (activeCat === '3_Duplicates' && it.dup_group_id != null && it.dup_group_id !== lastRenderedDupGid) {
+      lastRenderedDupGid = it.dup_group_id;
+      const hdr = document.createElement('div');
+      hdr.className = 'set-group-hdr';
+      const szTxt = it.dup_group_size ? ` (${it.dup_group_size} รูป)` : '';
+      hdr.innerHTML = `<span>👯 ชุดรูปซ้ำ #${it.dup_group_id}${szTxt}</span><span style="color:#fde68a;">เปรียบเทียบและเลือกลบรูปที่ซ้ำได้ทันที</span>`;
+      grid.appendChild(hdr);
+    }
 
     const card = document.createElement('div');
-    card.className = 'pcard' + (it.is_set_best ? ' is-best' : '') + (it.checked ? ' checked' : '');
+    card.className = 'pcard' + ((it.is_set_best || it.is_dup_original) ? ' is-best' : '') + (it.checked ? ' checked' : '');
     const thumbUrl = withPin('/api/thumb?size=300&path=' + encodeURIComponent(it.active_path));
 
     let badgeHtml = '';
-    if ((activeCat === '1_Best_Picks' || activeCat === '2_Review_Sets') && it.star_rating > 0) {
+    if (activeCat === '3_Duplicates') {
+      if (it.is_dup_original) {
+        badgeHtml = `<div class="pcard-badge best-one">⭐ ต้นฉบับแนะนำเก็บ</div>`;
+      } else {
+        badgeHtml = `<div class="pcard-badge blur-warn">👯 ภาพซ้ำ</div>`;
+      }
+    } else if ((activeCat === '1_Best_Picks' || activeCat === '2_Review_Sets') && it.star_rating > 0) {
       if (it.is_set_best) {
         badgeHtml = `<div class="pcard-badge best-one">⭐#1 ${renderStars(it.star_rating)}</div>`;
       } else {
@@ -9777,47 +10190,63 @@ async function openBrowser(path, targetField) {
   if (targetField) browserTargetField = targetField;
   const start = (path !== undefined && path !== null && path !== '')
     ? path
-    : (document.getElementById(browserTargetField || 'inputDir').value.trim() || (isDesktopHost ? '__ROOT__' : '/storage/emulated/0'));
+    : (document.getElementById(browserTargetField || 'inputDir').value.trim() || '__ROOT__');
   const data = await api('/api/browse?path=' + encodeURIComponent(start));
   browserCurPath = data.path;
-  const isRoot = data.path === '__ROOT__';
+  const isRoot = data.path === '__ROOT__' || data.path === '__ALBUMS__';
+  const isDesk = (typeof data.is_desktop === 'boolean') ? data.is_desktop : isDesktopHost;
   const photoCnt = Number(data.photo_count || 0);
+  const recPhotoCnt = Math.max(photoCnt, Number(data.recursive_photo_count || 0));
   const otherCnt = Number(data.other_files_count || 0);
   const samplePhotos = data.sample_photos || [];
 
+  const rootBtn = document.getElementById('btnBrowserRoot');
+  if (rootBtn) {
+    rootBtn.textContent = isDesk
+      ? (currentLang === 'th' ? '💻 This PC (ทุกไดรฟ์)' : '💻 This PC (All Drives)')
+      : (currentLang === 'th' ? '📱 อัลบั้มทั้งหมดในเครื่อง (All Device Albums)' : '📱 All Device Albums');
+  }
+
   document.getElementById('browserPath').textContent = isRoot
-    ? 'This PC — เลือกไดรฟ์หรือโฟลเดอร์ที่เก็บรูปภาพ'
-    : (data.path + ` (พบ ${photoCnt.toLocaleString()} รูปในโฟลเดอร์นี้)`);
+    ? (isDesk
+        ? 'This PC — เลือกไดรฟ์หรือโฟลเดอร์ที่เก็บรูปภาพ (C:, D:, E:, USB, Pictures, OneDrive, iCloud)'
+        : '📱 อัลบั้มทั้งหมดในเครื่อง (All Device Albums) — เลือกอัลบั้มหรือโฟลเดอร์รูปภาพ')
+    : (data.path + (recPhotoCnt > photoCnt
+        ? ` (พบ ${photoCnt.toLocaleString()} รูปในชั้นนี้ • รวมโฟลเดอร์ย่อยทั้งหมด ${recPhotoCnt.toLocaleString()} รูป)`
+        : ` (พบ ${photoCnt.toLocaleString()} รูปในโฟลเดอร์นี้)`));
 
   const okBtn = document.getElementById('btnPickBrowserOk');
   if (okBtn) {
     okBtn.disabled = isRoot;
     okBtn.textContent = isRoot
       ? '✓ กรุณาเข้าโฟลเดอร์ก่อน'
-      : (photoCnt > 0 ? `✓ ใช้โฟลเดอร์นี้ (${photoCnt.toLocaleString()} รูป)` : '✓ ใช้โฟลเดอร์นี้');
+      : (recPhotoCnt > 0 ? `✓ ใช้โฟลเดอร์นี้ (${recPhotoCnt.toLocaleString()} รูป)` : '✓ ใช้โฟลเดอร์นี้');
   }
   const winBtn = document.getElementById('btnNativeWinPick');
   if (winBtn) {
     const isLocal = ['127.0.0.1', 'localhost', '::1'].includes(window.location.hostname);
-    winBtn.style.display = (isLocal && isDesktopHost) ? 'inline-flex' : 'none';
+    winBtn.style.display = (isLocal && isDesk) ? 'inline-flex' : 'none';
   }
 
   const list = document.getElementById('browserList');
   list.innerHTML = '';
 
-  if (!isRoot && photoCnt > 0) {
+  if (!isRoot && recPhotoCnt > 0) {
     const banner = document.createElement('div');
     banner.className = 'browser-banner';
-    banner.innerHTML = `<span>✅ พบ ${photoCnt.toLocaleString()} รูปภาพในโฟลเดอร์นี้ — กดปุ่ม "✓ ใช้โฟลเดอร์นี้" เพื่อเริ่มสแกนได้ทันที</span>`;
+    const subNote = recPhotoCnt > photoCnt ? ` (รวมโฟลเดอร์ย่อยทุกชั้นทั้งหมด ${recPhotoCnt.toLocaleString()} รูป)` : '';
+    banner.innerHTML = `<span>✅ พบ ${recPhotoCnt.toLocaleString()} รูปภาพ${subNote} — กดปุ่ม "✓ ใช้โฟลเดอร์นี้" เพื่อเริ่มสแกนได้ทันที</span>`;
     list.appendChild(banner);
   }
 
-  // Section 1: Drives / Subfolders
+  // Section 1: Drives / Albums / Subfolders
   if (data.subdirs && data.subdirs.length) {
     const sec1 = document.createElement('div');
     sec1.className = 'browser-sec-title';
     sec1.textContent = isRoot
-      ? `💾 ไดรฟ์และโฟลเดอร์ด่วน (${data.subdirs.length})`
+      ? (isDesk
+          ? `💾 ไดรฟ์และโฟลเดอร์ด่วน (${data.subdirs.length})`
+          : `📱 อัลบั้มทั้งหมดในเครื่อง (${data.subdirs.length} อัลบั้ม)`)
       : `📁 โฟลเดอร์ย่อย (${data.subdirs.length})`;
     list.appendChild(sec1);
 
@@ -10267,13 +10696,17 @@ function applyGuideUiStrings(data) {
   }
 }
 
-async function openUserGuide() {
+async function openUserGuide(opts) {
+  const fromHistory = !!(opts && opts.fromHistory);
   const modal = document.getElementById('guideModal');
   if (!modal) return;
   bindGuideFloatingEvents();
   collapseFloatingGuideSearch();
   modal.classList.add('open');
   modal.setAttribute('aria-hidden', 'false');
+  if (!fromHistory) {
+    pushNavHistory({ view: currentView, cat: activeCat, guideOpen: true });
+  }
   try {
     const data = await fetchGuideData(currentLang);
     _guideActiveData = data;
@@ -10293,12 +10726,17 @@ async function openUserGuide() {
   }
 }
 
-function closeUserGuide() {
+function closeUserGuide(opts) {
+  const fromHistory = !!(opts && opts.fromHistory);
   collapseFloatingGuideSearch();
   const modal = document.getElementById('guideModal');
   if (!modal) return;
+  const wasOpen = modal.classList.contains('open');
   modal.classList.remove('open');
   modal.setAttribute('aria-hidden', 'true');
+  if (!fromHistory && wasOpen) {
+    pushNavHistory({ view: currentView, cat: activeCat, guideOpen: false });
+  }
 }
 
 function toggleUserGuide() {
@@ -10418,17 +10856,15 @@ function onGuideSearchInput() {
   const clearBtn = document.getElementById('btnGuideSearchClear');
   const q = inp ? inp.value.trim() : '';
   if (clearBtn) clearBtn.style.display = q ? 'inline-flex' : 'none';
-  if (_guideDebounceTimer) clearTimeout(_guideDebounceTimer);
+  if (_guideDebounceTimer) {
+    clearTimeout(_guideDebounceTimer);
+    _guideDebounceTimer = null;
+  }
   if (!q) {
     clearGuideSearch();
-    return;
   }
-  // Instant cross-language + synonym preview in floating panel
-  if (_guideActiveData) {
-    const instant = clientSearchGuideOffline(q, _guideActiveData);
-    renderFloatingSearchResults(instant.matched, _guideActiveData.ui || {}, true);
-  }
-  _guideDebounceTimer = setTimeout(() => { runGuideAiSearch(); }, 240);
+  // Do NOT auto-search or trigger AI Secretary TTS on every keystroke!
+  // Wait for user to press Enter or click the Search/Send button.
 }
 
 function clearGuideSearch() {
@@ -10452,6 +10888,8 @@ async function runGuideAiSearch(opts) {
   const clearBtn = document.getElementById('btnGuideSearchClear');
   if (clearBtn) clearBtn.style.display = q ? 'inline-flex' : 'none';
   if (!q) { clearGuideSearch(); return; }
+  // Immediately cancel any ongoing AI Secretary speech before processing new search
+  if (window.AiSecretary) AiSecretary.stopSpeech();
   noteGuideSearchInteraction(false);
 
   const data = _guideActiveData || await fetchGuideData(currentLang);
@@ -12033,36 +12471,47 @@ def make_handler(state: MobileAppState):
                 })
                 return
             if path == "/api/browse":
-                req_path = unquote(qs.get("path", ["__ROOT__" if os.name == "nt" else "/storage/emulated/0"])[0])
-                if os.name == "nt" and req_path == "__ROOT__":
-                    subdirs: list[dict[str, str]] = []
-                    for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
-                        dp = Path(f"{letter}:\\")
-                        if dp.exists():
-                            sub_info = ""
-                            try:
-                                u = shutil.disk_usage(dp)
-                                sub_info = f"ว่าง {format_bytes(u.free)} / {format_bytes(u.total)}"
-                            except OSError:
-                                pass
-                            subdirs.append({"name": f"Local Disk ({letter}:)", "path": str(dp), "icon": "💾", "sub": sub_info})
-                    for qname in ("Pictures", "Downloads", "Desktop", "Documents"):
-                        for cand in (Path.home() / qname, Path.home() / "OneDrive" / qname):
-                            if cand.is_dir():
-                                qcnt = _count_images_quick(cand, 0, max_depth=1)
-                                subdirs.append({"name": qname, "path": str(cand), "icon": "📂", "sub": f"{qcnt:,} รูป"})
-                                break
-                    self._send_json({"path": "__ROOT__", "subdirs": subdirs, "photo_count": 0, "sample_photos": [], "other_files_count": 0})
-                    return
+                req_path = unquote(qs.get("path", ["__ROOT__" if os.name == "nt" else "__ROOT__"])[0])
+                if req_path in ("__ROOT__", "__ALBUMS__"):
+                    if os.name == "nt":
+                        subdirs = _list_windows_drives_and_standard_folders()
+                        self._send_json({
+                            "path": "__ROOT__",
+                            "subdirs": subdirs,
+                            "photo_count": 0,
+                            "recursive_photo_count": 0,
+                            "sample_photos": [],
+                            "other_files_count": 0,
+                            "is_desktop": True,
+                        })
+                        return
+                    else:
+                        albums = _discover_quick_folders()
+                        subdirs = [
+                            {
+                                "name": a.get("label") or Path(a["path"]).name,
+                                "path": a["path"],
+                                "icon": "🖼",
+                                "sub": f"{int(a.get('photo_count', 0)):,} รูป",
+                                "photo_count": int(a.get("photo_count", 0)),
+                            }
+                            for a in albums
+                        ]
+                        self._send_json({
+                            "path": "__ROOT__",
+                            "subdirs": subdirs,
+                            "photo_count": 0,
+                            "recursive_photo_count": sum(int(a.get("photo_count", 0)) for a in albums),
+                            "sample_photos": [],
+                            "other_files_count": 0,
+                            "is_desktop": False,
+                        })
+                        return
                 p = Path(req_path)
                 if not p.exists() or not p.is_dir():
                     if os.name == "nt":
-                        subdirs = []
-                        for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
-                            dp = Path(f"{letter}:\\")
-                            if dp.exists():
-                                subdirs.append({"name": f"Local Disk ({letter}:)", "path": str(dp), "icon": "💾"})
-                        self._send_json({"path": "__ROOT__", "subdirs": subdirs, "photo_count": 0, "sample_photos": [], "other_files_count": 0})
+                        subdirs = _list_windows_drives_and_standard_folders()
+                        self._send_json({"path": "__ROOT__", "subdirs": subdirs, "photo_count": 0, "recursive_photo_count": 0, "sample_photos": [], "other_files_count": 0, "is_desktop": True})
                         return
                     p = Path("/storage/emulated/0") if Path("/storage/emulated/0").exists() else Path.home()
                 subdirs = []
@@ -12075,6 +12524,8 @@ def make_handler(state: MobileAppState):
                         if entry.name.startswith("."):
                             continue
                         if entry.is_dir():
+                            if entry.name.lower() in _SKIP_SCAN_DIR_NAMES:
+                                continue
                             subdirs.append({"name": entry.name, "path": str(entry)})
                         elif entry.is_file():
                             if is_supported_image_file(entry):
@@ -12085,12 +12536,15 @@ def make_handler(state: MobileAppState):
                                 other_files_count += 1
                 except OSError:
                     pass
+                recursive_photo_count = max(photo_count, _count_images_quick(p, 0, max_depth=None, time_budget_sec=0.35))
                 self._send_json({
                     "path": str(p),
                     "subdirs": subdirs,
                     "photo_count": photo_count,
+                    "recursive_photo_count": recursive_photo_count,
                     "sample_photos": sample_photos,
                     "other_files_count": other_files_count,
+                    "is_desktop": state.is_desktop,
                 })
                 return
             if path == "/api/status":

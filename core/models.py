@@ -31,11 +31,14 @@ class PhotoRecord:
     effective_sharpness: float = 0.0
     center_sharpness: float = 0.0
     border_sharpness: float = 0.0
+    edge_sharpness: float = 0.0
     motion_ratio: float = 1.0
     bokeh_score: float = 0.0
     border_flat_ratio: float = 0.0
     border_white_ratio: float = 0.0
     border_std: float = 25.0
+    has_bokeh_subject: Optional[bool] = None
+    night_bokeh_orbs: Optional[bool] = None
     blur_type: str = "sharp"  # sharp, bokeh, portrait_dof, back_focus, motion_blur, soft_blur
     blur_type_label: str = ""
     faces_detected: int = 0
@@ -50,6 +53,8 @@ class PhotoRecord:
     is_duplicate: bool = False
     duplicate_of: Optional[Path] = None
     phash_distance: Optional[int] = None
+    dup_group_id: Optional[int] = None
+    dup_group_size: int = 0
     set_id: Optional[int] = None
     set_rank: int = 0
     set_size: int = 0

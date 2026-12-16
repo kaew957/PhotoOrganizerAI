@@ -57,9 +57,11 @@ public class PhotoEngine {
 
     private static final Set<String> SUPPORTED_EXT = CloudManager.SUPPORTED_IMAGE_EXT;
     private static final long TRASH_RETENTION_MS = 30L * 24L * 3600L * 1000L;
-    private static final int PHASH_MAX_DISTANCE = 5;
+    private static final int PHASH_MAX_DISTANCE = 3;
+    private static final double DUP_SIMILARITY_THRESHOLD = 0.96;
+    private static final double DUP_MAX_AR_DIFF = 0.06;
     private static final double SIMILARITY_THRESHOLD = 0.90;
-    private static final long MAX_TIME_GAP_MS = 10_000L;
+    private static final long DEFAULT_MAX_TIME_GAP_MS = 20L * 60L * 1000L; // 20 minutes default
 
     public interface ProgressListener {
         void onNotificationUpdate(String title, String text, int progressPct, boolean ongoing);
@@ -78,11 +80,14 @@ public class PhotoEngine {
         public double centerSharpness;
         public double borderSharpness;
         public double subjectSharpness;
+        public double edgeSharpness;
         public double motionRatio = 1.0;
         public double bokehScore;
         public double borderFlatRatio;
         public double borderWhiteRatio;
         public double borderStd = 25.0;
+        public boolean nightBokehOrbs;
+        public boolean hasBokehSubject;
         public String blurType = "sharp";
         public String blurTypeLabel = "";
         public double exposureScore;
@@ -95,6 +100,9 @@ public class PhotoEngine {
         public Integer setId;
         public int setRank;
         public int setSize;
+        public Integer dupGroupId;
+        public int dupGroupSize;
+        public String duplicateOf = "";
         public int starRating;
         public String recommendNote = "";
         public String bestInSetName = "";
@@ -416,18 +424,22 @@ public class PhotoEngine {
     }
 
     private static int countImagesQuick(File dir, int depth) {
-        if (depth > 2) return 0;
+        if (depth > 6) return 0;
         File[] children = dir.listFiles();
         if (children == null) return 0;
         int cnt = 0;
         for (File c : children) {
-            if (c.getName().startsWith(".")) continue;
+            String n = c.getName();
+            if (n.startsWith(".")) continue;
+            String nl = n.toLowerCase(Locale.US);
+            if ("_photoorganizer_output".equals(nl) || "_trash_30days".equals(nl)
+                || "photoorganizerai_output".equals(nl) || "photoorganizerai_trash".equals(nl)) continue;
             if (c.isFile() && isSupportedImage(c)) {
                 cnt++;
-                if (cnt >= 9999) return cnt;
-            } else if (c.isDirectory() && depth < 2) {
+                if (cnt >= 99999) return cnt;
+            } else if (c.isDirectory() && depth < 6) {
                 cnt += countImagesQuick(c, depth + 1);
-                if (cnt >= 9999) return 9999;
+                if (cnt >= 99999) return 99999;
             }
         }
         return cnt;
@@ -744,28 +756,58 @@ public class PhotoEngine {
     }
 
     // ------------------------------------------------------------------
-    // Quick Folders & Browser
+    // Quick Folders & Browser (All Device Albums on Android)
     // ------------------------------------------------------------------
+    private static void discoverMediaSubfolders(File dir, int depth, int maxDepth, Set<String> skipNames, LinkedHashMap<String, File> out) {
+        if (depth > maxDepth || dir == null || !dir.isDirectory()) return;
+        File[] children = dir.listFiles();
+        if (children == null) return;
+        boolean hasDirectImg = false;
+        List<File> subDirs = new ArrayList<>();
+        for (File c : children) {
+            String n = c.getName();
+            if (n.startsWith(".")) continue;
+            String nl = n.toLowerCase(Locale.US);
+            if (skipNames.contains(nl)) continue;
+            if (c.isFile() && isSupportedImage(c)) {
+                hasDirectImg = true;
+            } else if (c.isDirectory()) {
+                subDirs.add(c);
+            }
+        }
+        if (hasDirectImg) {
+            out.put(dir.getAbsolutePath(), dir);
+        }
+        if (depth < maxDepth) {
+            for (File sd : subDirs) {
+                discoverMediaSubfolders(sd, depth + 1, maxDepth, skipNames, out);
+            }
+        }
+    }
+
     public JSONObject getQuickFoldersJson() throws Exception {
         File ext = Environment.getExternalStorageDirectory();
         String extAbs = ext.getAbsolutePath();
         final Set<String> skipNames = new HashSet<>(Arrays.asList(
             "photoorganizerai_output", "photoorganizerai_external", "photoorganizerai_imports",
-            "photoorganizerai", ".thumbnails", ".trash", "android"
+            "photoorganizerai_trash", "photoorganizerai", "_photoorganizer_output", "_trash_30days",
+            ".thumbnails", ".trash", "cache", "tmp", "temp"
         ));
 
-        // 1. Dynamically discover ALL photo folders across DCIM, Pictures, Download, Documents (incl. duplicate names like DCIM/Facebook & Pictures/Facebook)
+        // 1. Dynamically discover ALL photo albums across DCIM, Pictures (LINE, Instagram, Facebook, Messenger, ...),
+        //    Download, Movies, Documents, and Android/media
         LinkedHashMap<String, File> discovered = new LinkedHashMap<>();
         String[] priorityPaths = new String[]{
             "DCIM/Camera", "DCIM/Screenshots", "Pictures/Screenshots",
-            "Pictures", "DCIM", "Download", "Documents"
+            "Pictures/LINE", "Pictures/Instagram", "Pictures/Facebook", "Pictures/Messenger",
+            "Pictures", "DCIM", "Download", "Movies", "Documents"
         };
         for (String rel : priorityPaths) {
             File d = new File(ext, rel);
             if (d.isDirectory()) discovered.put(d.getAbsolutePath(), d);
         }
 
-        String[] scanRoots = new String[]{"DCIM", "Pictures", "Download", "Documents"};
+        String[] scanRoots = new String[]{"DCIM", "Pictures", "Download", "Movies", "Documents"};
         for (String rootRel : scanRoots) {
             File rootDir = new File(ext, rootRel);
             if (!rootDir.isDirectory()) continue;
@@ -781,26 +823,30 @@ public class PhotoEngine {
                 if (!sub.isDirectory()) continue;
                 String nameL = sub.getName().toLowerCase(Locale.US);
                 if (nameL.startsWith(".") || skipNames.contains(nameL)) continue;
-                // Include subfolder if it contains images (up to depth 2)
                 if (countImagesQuick(sub, 0) > 0) {
                     discovered.put(sub.getAbsolutePath(), sub);
                 }
             }
         }
 
-        // 2. Count duplicate folder basenames so e.g. DCIM/Facebook & Pictures/Facebook BOTH show with distinct parent paths
+        // Also discover media folders inside /storage/emulated/0/Android/media (e.g. WhatsApp, Telegram, LINE)
+        File androidMedia = new File(ext, "Android/media");
+        if (androidMedia.isDirectory()) {
+            discoverMediaSubfolders(androidMedia, 0, 4, skipNames, discovered);
+        }
+
+        // 2. Count recursive photos & duplicate folder basenames so e.g. DCIM/Facebook & Pictures/Facebook BOTH show clearly
         Map<String, Integer> nameFreq = new HashMap<>();
         List<File> keptDirs = new ArrayList<>();
-        Map<String, Integer> counts = new HashMap<>();
+        final Map<String, Integer> counts = new HashMap<>();
         for (File dir : discovered.values()) {
-            int cnt = countDirectImages(dir);
-            // Keep priority dirs even if 0 direct photos, or any subfolder with images (direct or nested)
-            int deepCnt = (cnt > 0) ? cnt : countImagesQuick(dir, 0);
+            int deepCnt = countImagesQuick(dir, 0);
             String rel = dir.getAbsolutePath().startsWith(extAbs + "/")
                 ? dir.getAbsolutePath().substring(extAbs.length() + 1)
                 : dir.getName();
             boolean isCore = "DCIM/Camera".equalsIgnoreCase(rel) || "Pictures".equalsIgnoreCase(rel)
-                || "Download".equalsIgnoreCase(rel) || "Documents".equalsIgnoreCase(rel);
+                || "DCIM".equalsIgnoreCase(rel) || "Download".equalsIgnoreCase(rel)
+                || "Movies".equalsIgnoreCase(rel) || "Documents".equalsIgnoreCase(rel);
             if (!isCore && deepCnt == 0) continue;
             keptDirs.add(dir);
             counts.put(dir.getAbsolutePath(), deepCnt);
@@ -808,7 +854,7 @@ public class PhotoEngine {
             nameFreq.put(bn, (nameFreq.containsKey(bn) ? nameFreq.get(bn) : 0) + 1);
         }
 
-        // 3. Sort: Camera first, Screenshots next, then duplicate/photo folders by photo count descending
+        // 3. Sort: Camera first, Screenshots next, then albums by photo count descending
         Collections.sort(keptDirs, new Comparator<File>() {
             @Override
             public int compare(File a, File b) {
@@ -847,6 +893,7 @@ public class PhotoEngine {
         JSONObject out = new JSONObject();
         out.put("folders", arr);
         out.put("default_output_dir", defaultOutputDir());
+        out.put("is_desktop", false);
         return out;
     }
 
@@ -857,7 +904,7 @@ public class PhotoEngine {
         for (File c : children) {
             if (c.isFile() && isSupportedImage(c)) {
                 cnt++;
-                if (cnt >= 9999) break;
+                if (cnt >= 99999) break;
             }
         }
         return cnt;
@@ -875,16 +922,61 @@ public class PhotoEngine {
     }
 
     public JSONObject browseJson(String reqPath) throws Exception {
-        File dir = (reqPath != null && !reqPath.isEmpty()) ? new File(reqPath) : Environment.getExternalStorageDirectory();
+        if (reqPath == null || reqPath.isEmpty() || "__ROOT__".equals(reqPath) || "__ALBUMS__".equals(reqPath)) {
+            JSONObject qf = getQuickFoldersJson();
+            JSONArray folders = qf.optJSONArray("folders");
+            JSONArray arr = new JSONArray();
+            int totalAlbumsPhotos = 0;
+            if (folders != null) {
+                for (int i = 0; i < folders.length(); i++) {
+                    JSONObject f = folders.getJSONObject(i);
+                    int cnt = f.optInt("photo_count", 0);
+                    totalAlbumsPhotos += cnt;
+                    JSONObject o = new JSONObject();
+                    o.put("name", f.optString("label", ""));
+                    o.put("path", f.optString("path", ""));
+                    o.put("icon", "🖼");
+                    o.put("sub", cnt + " รูป");
+                    o.put("photo_count", cnt);
+                    arr.put(o);
+                }
+            }
+            // Also include Internal Storage root so user can manually navigate anywhere on device
+            File ext = Environment.getExternalStorageDirectory();
+            JSONObject extObj = new JSONObject();
+            extObj.put("name", "พื้นที่จัดเก็บในเครื่อง (Internal Storage)");
+            extObj.put("path", ext.getAbsolutePath());
+            extObj.put("icon", "📱");
+            extObj.put("sub", ext.getAbsolutePath());
+            arr.put(extObj);
+
+            JSONObject out = new JSONObject();
+            out.put("path", "__ROOT__");
+            out.put("subdirs", arr);
+            out.put("photo_count", 0);
+            out.put("recursive_photo_count", totalAlbumsPhotos);
+            out.put("is_desktop", false);
+            return out;
+        }
+        File dir = new File(reqPath);
         if (!dir.isDirectory()) dir = Environment.getExternalStorageDirectory();
         File[] children = dir.listFiles();
         List<File> subdirs = new ArrayList<>();
         int photoCount = 0;
+        JSONArray samplePhotos = new JSONArray();
         if (children != null) {
             for (File c : children) {
                 if (c.getName().startsWith(".")) continue;
                 if (c.isDirectory()) subdirs.add(c);
-                else if (isSupportedImage(c)) photoCount++;
+                else if (isSupportedImage(c)) {
+                    photoCount++;
+                    if (samplePhotos.length() < 24) {
+                        JSONObject sp = new JSONObject();
+                        sp.put("name", c.getName());
+                        sp.put("path", c.getAbsolutePath());
+                        samplePhotos.put(sp);
+                    }
+                }
             }
         }
         Collections.sort(subdirs, new Comparator<File>() {
@@ -895,15 +987,23 @@ public class PhotoEngine {
         });
         JSONArray arr = new JSONArray();
         for (File s : subdirs) {
+            int subCnt = countImagesQuick(s, 0);
             JSONObject o = new JSONObject();
             o.put("name", s.getName());
             o.put("path", s.getAbsolutePath());
+            o.put("icon", "📁");
+            if (subCnt > 0) o.put("sub", subCnt + " รูป");
+            o.put("photo_count", subCnt);
             arr.put(o);
         }
+        int recCount = Math.max(photoCount, countImagesQuick(dir, 0));
         JSONObject out = new JSONObject();
         out.put("path", dir.getAbsolutePath());
         out.put("subdirs", arr);
         out.put("photo_count", photoCount);
+        out.put("recursive_photo_count", recCount);
+        out.put("sample_photos", samplePhotos);
+        out.put("is_desktop", false);
         return out;
     }
 
@@ -1050,6 +1150,10 @@ public class PhotoEngine {
             }
             final double blurThreshold = params.optDouble("blur_threshold", 100.0);
             final String blurMode = params.optString("blur_mode", "protect_bokeh");
+            double gapMin = params.optDouble("set_time_gap_minutes", 20.0);
+            if (Double.isNaN(gapMin) || gapMin < 1.0) gapMin = 20.0;
+            if (gapMin > 1440.0) gapMin = 1440.0;
+            final long maxTimeGapMs = (long) (gapMin * 60_000.0);
             String rawMode = params.optString("mode", "inplace").trim().toLowerCase(Locale.US);
             final String mode = ("move".equals(rawMode) || "copy".equals(rawMode) || "inplace".equals(rawMode)) ? rawMode : "inplace";
 
@@ -1080,7 +1184,7 @@ public class PhotoEngine {
                 @Override
                 public void run() {
                     runPipelineWorker(currentInputDir, currentOutputDir, blurThreshold, blurMode, mode,
-                        runBlur, runDup, runGroup, tasksLabel);
+                        runBlur, runDup, runGroup, tasksLabel, maxTimeGapMs);
                 }
             }, "PhotoOrganizerWorker");
             workerThread.start();
@@ -1345,7 +1449,7 @@ public class PhotoEngine {
     // ------------------------------------------------------------------
     private void runPipelineWorker(String inputDir, String outputDir, double blurThreshold,
                                    String blurMode, String mode, boolean runBlur, boolean runDup, boolean runGroup,
-                                   String tasksLabel) {
+                                   String tasksLabel, long maxTimeGapMs) {
         long sessionId = db.createScanSession(inputDir, outputDir, tasksLabel, mode, 0);
         try {
             db.updateCheckpoint(inputDir, outputDir, blurThreshold, mode, "running", "scanning", 0, 0);
@@ -1482,7 +1586,8 @@ public class PhotoEngine {
                         notifyService(statusMessage, p, true);
                     }
                 }
-                // Keep best (highest sharpness or largest file) among near-duplicates
+                // Keep best (highest sharpness or largest file) among strict duplicates:
+                // Exact SHA-256 match OR (tight dHash <= 3 + aspect ratio <= 6% + visual similarity >= 0.96)
                 List<PhotoItem> ordered = new ArrayList<>(survivors);
                 Collections.sort(ordered, new Comparator<PhotoItem>() {
                     @Override
@@ -1493,27 +1598,71 @@ public class PhotoEngine {
                     }
                 });
                 List<Long> keptHashes = new ArrayList<>();
+                List<String> keptSha256 = new ArrayList<>();
+                List<PhotoItem> keptItems = new ArrayList<>();
+                Map<Integer, List<PhotoItem>> dupGroupsMap = new HashMap<>();
+                int nextDupGroupId = 1;
                 for (PhotoItem it : ordered) {
-                    if (it.phash == null || it.phash.isEmpty()) {
-                        nonDups.add(it);
-                        continue;
-                    }
-                    long h = parseHex64(it.phash);
-                    boolean isDup = false;
-                    for (long kh : keptHashes) {
-                        if (Long.bitCount(h ^ kh) <= PHASH_MAX_DISTANCE) {
-                            isDup = true;
-                            break;
+                    String sha = computeFileSha256(it.path);
+                    long h = (it.phash != null && !it.phash.isEmpty()) ? parseHex64(it.phash) : 0L;
+                    boolean hasHash = (it.phash != null && !it.phash.isEmpty());
+                    int matchedIdx = -1;
+                    // 1) Exact SHA-256 match
+                    if (!sha.isEmpty()) {
+                        for (int k = 0; k < keptSha256.size(); k++) {
+                            if (sha.equals(keptSha256.get(k))) {
+                                matchedIdx = k;
+                                break;
+                            }
                         }
                     }
-                    if (isDup) {
+                    // 2) Strict Perceptual Hash + Aspect Ratio + Visual Similarity >= 0.96
+                    if (matchedIdx < 0 && hasHash) {
+                        for (int k = 0; k < keptHashes.size(); k++) {
+                            PhotoItem kept = keptItems.get(k);
+                            if (kept.phash == null || kept.phash.isEmpty()) continue;
+                            if (Long.bitCount(h ^ keptHashes.get(k)) <= PHASH_MAX_DISTANCE) {
+                                if (!aspectRatiosClose(it, kept)) continue;
+                                if (it.embedding == null || it.embedding.length == 0) {
+                                    it.embedding = computeVisualEmbedding(it.path);
+                                }
+                                if (kept.embedding == null || kept.embedding.length == 0) {
+                                    kept.embedding = computeVisualEmbedding(kept.path);
+                                }
+                                double sim = cosineSim(it.embedding, kept.embedding);
+                                if (sim >= DUP_SIMILARITY_THRESHOLD) {
+                                    matchedIdx = k;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if (matchedIdx >= 0) {
+                        PhotoItem orig = keptItems.get(matchedIdx);
+                        Integer gid = orig.dupGroupId;
+                        if (gid == null) {
+                            gid = nextDupGroupId++;
+                            orig.dupGroupId = gid;
+                            List<PhotoItem> grp = new ArrayList<>();
+                            grp.add(orig);
+                            dupGroupsMap.put(gid, grp);
+                        }
+                        it.dupGroupId = gid;
+                        it.duplicateOf = orig.path;
+                        dupGroupsMap.get(gid).add(it);
                         it.category = CAT_DUP;
-                        it.rejectReason = "ภาพซ้ำ (Perceptual Hash)";
+                        it.rejectReason = "ภาพซ้ำ (ชุด #" + gid + ")";
                         addGalleryItem(it);
                     } else {
                         keptHashes.add(h);
+                        keptSha256.add(sha);
+                        keptItems.add(it);
                         nonDups.add(it);
                     }
+                }
+                for (List<PhotoItem> grp : dupGroupsMap.values()) {
+                    int sz = grp.size();
+                    for (PhotoItem m : grp) m.dupGroupSize = sz;
                 }
             } else {
                 nonDups.addAll(survivors);
@@ -1570,7 +1719,7 @@ public class PhotoEngine {
                         PhotoItem prev = lastGroup.get(lastGroup.size() - 1);
                         long gap = Math.abs(it.capturedMs - prev.capturedMs);
                         double sim = cosineSim(prev.embedding, it.embedding);
-                        if (gap <= MAX_TIME_GAP_MS && sim >= SIMILARITY_THRESHOLD) {
+                        if (gap <= maxTimeGapMs && sim >= SIMILARITY_THRESHOLD) {
                             lastGroup.add(it);
                         } else {
                             List<PhotoItem> g = new ArrayList<>();
@@ -1843,6 +1992,16 @@ public class PhotoEngine {
             int borderFlatCnt = 0;
             int borderWhiteCnt = 0;
             double sumGx = 0.0, sumGy = 0.0;
+            int borderDarkCnt = 0;
+            int centerSkinCnt = 0;
+            int centerFloralCnt = 0;
+            int centerEdgeCnt = 0;
+            int borderEdgeCnt = 0;
+            double centerSatSum = 0.0;
+            double borderSatSum = 0.0;
+            float[] hsvTmp = new float[3];
+            double[] edgeLaps = new double[Math.max(1, (w - 2) * (h - 2))];
+            int edgeLapLen = 0;
 
             double[] pSum = new double[9];
             double[] pSum2 = new double[9];
@@ -1860,8 +2019,14 @@ public class PhotoEngine {
                     sumL2 += lap2;
                     cnt++;
 
-                    sumGx += Math.abs(gray[idx + 1] - gray[idx - 1]);
-                    sumGy += Math.abs(gray[idx + w] - gray[idx - w]);
+                    double gxVal = Math.abs(gray[idx + 1] - gray[idx - 1]);
+                    double gyVal = Math.abs(gray[idx + w] - gray[idx - w]);
+                    double gMag = gxVal + gyVal;
+                    sumGx += gxVal;
+                    sumGy += gyVal;
+                    if (gMag >= 24.0 && edgeLapLen < edgeLaps.length) {
+                        edgeLaps[edgeLapLen++] = lap2;
+                    }
 
                     int pxIdx = Math.min(2, (x * 3) / w);
                     int pId = py * 3 + pxIdx;
@@ -1869,11 +2034,24 @@ public class PhotoEngine {
                     pSum2[pId] += lap2;
                     pCnt[pId]++;
 
+                    android.graphics.Color.colorToHSV(px[idx], hsvTmp);
+                    float hue = hsvTmp[0];
+                    float sat = hsvTmp[1];
+                    float val = hsvTmp[2];
+
                     boolean inCenter = (x >= cx1 && x < cx2 && y >= cy1 && y < cy2);
                     if (inCenter) {
                         sumC += lap;
                         sumC2 += lap2;
                         cntC++;
+                        centerSatSum += sat;
+                        if (gMag > 35.0) centerEdgeCnt++;
+                        if ((hue <= 50.0f || hue >= 335.0f) && sat >= 0.11f && sat <= 0.69f && val >= 0.24f) {
+                            centerSkinCnt++;
+                        }
+                        if (sat >= 0.45f && val >= 0.28f && (hue <= 70.0f || hue >= 250.0f)) {
+                            centerFloralCnt++;
+                        }
                     } else {
                         sumB += lap;
                         sumB2 += lap2;
@@ -1881,10 +2059,13 @@ public class PhotoEngine {
                         sumBG += gv;
                         sumBG2 += gv * gv;
                         cntB++;
+                        borderSatSum += sat;
+                        if (gMag > 35.0) borderEdgeCnt++;
+                        if (gv < 75.0) borderDarkCnt++;
                         if (absLap < 1.5) borderFlatCnt++;
                         if (gv >= 246.0) borderWhiteCnt++;
                         // True optical bokeh highlight orb: bright glowing smooth circle (175..245), not flat white graphic paper
-                        if (gv >= 175.0 && gv <= 245.0 && absLap >= 1.5 && absLap < 22.0) {
+                        if (gv >= 175.0 && gv <= 245.0 && absLap >= 1.5 && absLap < 20.0) {
                             bokehBrightSmooth++;
                         }
                     }
@@ -1894,16 +2075,27 @@ public class PhotoEngine {
                 double meanL = sumL / cnt;
                 item.sharpness = Math.max(0.0, (sumL2 / cnt) - meanL * meanL);
             }
+            if (edgeLapLen > 16) {
+                double eSum = 0.0;
+                for (int i = 0; i < edgeLapLen; i++) eSum += edgeLaps[i];
+                item.edgeSharpness = eSum / edgeLapLen;
+            } else {
+                item.edgeSharpness = item.sharpness;
+            }
             if (cntC > 16) {
                 double m = sumC / cntC;
                 item.centerSharpness = Math.max(0.0, (sumC2 / cntC) - m * m);
             } else {
                 item.centerSharpness = item.sharpness;
             }
+            double borderMeanLuma = 128.0;
+            double borderDarkRatio = 0.0;
             if (cntB > 16) {
                 double m = sumB / cntB;
                 item.borderSharpness = Math.max(0.0, (sumB2 / cntB) - m * m);
                 double mG = sumBG / cntB;
+                borderMeanLuma = mG;
+                borderDarkRatio = (double) borderDarkCnt / (double) cntB;
                 item.borderStd = Math.sqrt(Math.max(0.0, (sumBG2 / cntB) - mG * mG));
                 item.borderFlatRatio = (double) borderFlatCnt / (double) cntB;
                 item.borderWhiteRatio = (double) borderWhiteCnt / (double) cntB;
@@ -1923,10 +2115,27 @@ public class PhotoEngine {
                     if (v > maxPatch) maxPatch = v;
                 }
             }
-            item.subjectSharpness = Math.max(item.centerSharpness, maxPatch * 0.85);
+            item.subjectSharpness = Math.max(item.centerSharpness, Math.max(maxPatch * 0.90, 0.70 * item.centerSharpness + 0.30 * item.borderSharpness));
             double ex = (sumGx / Math.max(1, cnt)) + 1e-6;
             double ey = (sumGy / Math.max(1, cnt)) + 1e-6;
             item.motionRatio = Math.max(ex / ey, ey / ex);
+
+            // Strict bokeh subject / night-orb flags
+            item.nightBokehOrbs = (borderMeanLuma < 95.0 || borderDarkRatio >= 0.35)
+                && item.bokehScore >= 0.012 && item.bokehScore <= 0.25
+                && item.borderSharpness < 95.0;
+            double skinRatio = (cntC > 0) ? ((double) centerSkinCnt / cntC) : 0.0;
+            double floralRatio = (cntC > 0) ? ((double) centerFloralCnt / cntC) : 0.0;
+            double cSatMean = (cntC > 0) ? (centerSatSum / cntC) : 0.0;
+            double bSatMean = (cntB > 0) ? (borderSatSum / cntB) : 0.0;
+            double cEdgeDens = (cntC > 0) ? ((double) centerEdgeCnt / cntC) : 0.0;
+            double bEdgeDens = (cntB > 0) ? ((double) borderEdgeCnt / cntB) : 1e-6;
+            boolean isPortraitSkin = (skinRatio >= 0.08 && skinRatio <= 0.68);
+            boolean isFlowerSubj = (floralRatio >= 0.14 && cSatMean > bSatMean + 0.08);
+            boolean isAnimalFocus = (item.centerSharpness >= item.borderSharpness * 5.0
+                && cEdgeDens >= 0.10 && (cEdgeDens / Math.max(1e-6, bEdgeDens)) >= 2.6
+                && item.borderSharpness < 75.0);
+            item.hasBokehSubject = isPortraitSkin || isFlowerSubj || isAnimalFocus;
         } finally {
             bmp.recycle();
         }
@@ -1946,18 +2155,27 @@ public class PhotoEngine {
         double cLap = it.centerSharpness > 0 ? it.centerSharpness : it.sharpness;
         double bLap = it.borderSharpness > 0 ? it.borderSharpness : it.sharpness;
         double subj = Math.max(cLap, it.subjectSharpness);
+        double edgeSh = it.edgeSharpness > 0 ? it.edgeSharpness : it.sharpness;
 
         // Guard against white-background product shots, maps, news thumbnails, and screenshots
         boolean isFlatGraphicBg = (it.borderFlatRatio >= 0.35) || (it.borderWhiteRatio >= 0.25) || (bLap < 4.0);
+        double borderCap = Math.min(t * 1.4, 120.0);
+        boolean bgTrulyBlurred = (bLap < borderCap) && (bLap < subj * 0.30);
+
+        boolean isNightBokeh = it.nightBokehOrbs && !isFlatGraphicBg && subj >= t * 1.05
+            && bgTrulyBlurred && it.bokehScore >= 0.012 && it.bokehScore <= 0.28 && it.borderStd >= 15.0;
+        boolean isSubjectBokeh = it.hasBokehSubject && !isFlatGraphicBg && subj >= t * 1.10
+            && bgTrulyBlurred && bLap < subj * 0.25 && it.borderStd >= 18.0;
 
         String btype;
-        if (!isFlatGraphicBg && bLap >= t * 0.95 && cLap < t * 0.80 && cLap < bLap * 0.50) {
+        if (!isFlatGraphicBg && bLap >= Math.max(t * 1.2, 40.0) && it.borderStd >= 18.0 && cLap < t * 0.60 && cLap < bLap * 0.40 && subj < bLap * 0.80) {
             btype = "back_focus";
-        } else if (!isFlatGraphicBg && subj >= t * 1.05 && bLap < subj * 0.45 && it.bokehScore >= 0.015 && it.bokehScore <= 0.28 && it.borderStd >= 18.0) {
+        } else if (isNightBokeh || isSubjectBokeh) {
             btype = "bokeh";
-        } else if (!isFlatGraphicBg && subj >= t * 1.05 && bLap < subj * 0.48) {
+        } else if (!isFlatGraphicBg && it.hasBokehSubject && subj >= t * 1.05 && bgTrulyBlurred) {
             btype = "portrait_dof";
-        } else if (it.sharpness >= t || (cLap >= t && bLap >= t * 0.65) || (isFlatGraphicBg && subj >= t)) {
+        } else if (it.sharpness >= t || subj >= t || (cLap >= t * 0.85 && bLap >= t * 0.55)
+            || (edgeSh >= t * 1.15 && subj >= t * 0.65) || (isFlatGraphicBg && subj >= t * 0.85)) {
             btype = "sharp";
         } else if (it.motionRatio >= 1.32) {
             btype = "motion_blur";
@@ -1984,6 +2202,31 @@ public class PhotoEngine {
             }
         }
         return rejected;
+    }
+
+    private static String computeFileSha256(String path) {
+        try (FileInputStream fis = new FileInputStream(path)) {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = fis.read(buf)) > 0) md.update(buf, 0, n);
+            byte[] digest = md.digest();
+            StringBuilder sb = new StringBuilder(digest.length * 2);
+            for (byte b : digest) sb.append(String.format(Locale.US, "%02x", b & 0xff));
+            return sb.toString();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private static boolean aspectRatiosClose(PhotoItem a, PhotoItem b) {
+        if (a.width > 0 && a.height > 0 && b.width > 0 && b.height > 0) {
+            double ar1 = (double) a.width / (double) a.height;
+            double ar2 = (double) b.width / (double) b.height;
+            double denom = Math.max(Math.max(ar1, ar2), 1e-6);
+            return (Math.abs(ar1 - ar2) / denom) <= DUP_MAX_AR_DIFF;
+        }
+        return true;
     }
 
     private static String computeDHashHex(String path) {
@@ -2100,12 +2343,13 @@ public class PhotoEngine {
             // In Review Sets (CAT_SET), ALSO include each multi-photo set's #1 Best Pick right beside #2..#N
             // so users can directly compare #1 against the rest of the set!
             List<PhotoItem> rawAll = new ArrayList<>(map.values());
+            LinkedHashMap<String, PhotoItem> bestMap = galleryItems.get(CAT_BEST);
+            LinkedHashMap<String, PhotoItem> setMap = galleryItems.get(CAT_SET);
             if (CAT_SET.equals(category) && !rawAll.isEmpty()) {
                 Set<Integer> activeSetIds = new HashSet<>();
                 for (PhotoItem pi : rawAll) {
                     if (pi.setId != null) activeSetIds.add(pi.setId);
                 }
-                LinkedHashMap<String, PhotoItem> bestMap = galleryItems.get(CAT_BEST);
                 if (bestMap != null) {
                     for (PhotoItem b : bestMap.values()) {
                         if (b.setId != null && activeSetIds.contains(b.setId) && !map.containsKey(b.path)) {
@@ -2113,6 +2357,60 @@ public class PhotoEngine {
                         }
                     }
                 }
+            }
+
+            // In Duplicates (CAT_DUP), group each duplicate with its kept original and enforce >= 2 photos per group!
+            final Set<String> dupOrigKeys = new HashSet<>();
+            if (CAT_DUP.equals(category) && !rawAll.isEmpty()) {
+                Map<String, PhotoItem> nonDupLookup = new HashMap<>();
+                if (bestMap != null) nonDupLookup.putAll(bestMap);
+                if (setMap != null) nonDupLookup.putAll(setMap);
+                LinkedHashMap<String, List<PhotoItem>> dupGroups = new LinkedHashMap<>();
+                Set<String> origAdded = new HashSet<>();
+                for (PhotoItem d : rawAll) {
+                    String gkey = (d.dupGroupId != null)
+                        ? ("g:" + d.dupGroupId)
+                        : ((d.duplicateOf != null && !d.duplicateOf.isEmpty()) ? ("p:" + d.duplicateOf) : ("s:" + d.path));
+                    List<PhotoItem> grp = dupGroups.get(gkey);
+                    if (grp == null) {
+                        grp = new ArrayList<>();
+                        dupGroups.put(gkey, grp);
+                    }
+                    grp.add(d);
+                    PhotoItem orig = null;
+                    if (d.duplicateOf != null && !d.duplicateOf.isEmpty()) {
+                        orig = nonDupLookup.get(d.duplicateOf);
+                    }
+                    if (orig == null && d.dupGroupId != null) {
+                        for (PhotoItem cand : nonDupLookup.values()) {
+                            if (d.dupGroupId.equals(cand.dupGroupId)) {
+                                orig = cand;
+                                break;
+                            }
+                        }
+                    }
+                    if (orig != null && !map.containsKey(orig.path) && origAdded.add(orig.path)) {
+                        dupOrigKeys.add(orig.path);
+                        grp.add(0, orig);
+                    }
+                }
+                List<PhotoItem> groupedDups = new ArrayList<>();
+                int seqGid = 1;
+                for (List<PhotoItem> grp : dupGroups.values()) {
+                    if (grp.size() < 2) continue;
+                    Integer gidVal = null;
+                    for (PhotoItem m : grp) {
+                        if (m.dupGroupId != null) { gidVal = m.dupGroupId; break; }
+                    }
+                    if (gidVal == null) gidVal = seqGid;
+                    seqGid++;
+                    for (PhotoItem m : grp) {
+                        if (m.dupGroupId == null) m.dupGroupId = gidVal;
+                        m.dupGroupSize = grp.size();
+                        groupedDups.add(m);
+                    }
+                }
+                rawAll = groupedDups;
             }
 
             JSONObject blurCounts = new JSONObject();
@@ -2128,8 +2426,26 @@ public class PhotoEngine {
                 all.add(pi);
             }
 
-            // Sort Review Sets grouped by setId & rank (#1 Best Pick first, then #2, #3...)
+            // Sort Review Sets grouped by setId & rank (#1 Best Pick first) and hide any set with < 2 photos
             if (CAT_SET.equals(category)) {
+                Map<Integer, Integer> sidCounts = new HashMap<>();
+                for (PhotoItem pi : all) {
+                    if (pi.setId != null) {
+                        Integer cur = sidCounts.get(pi.setId);
+                        sidCounts.put(pi.setId, (cur == null ? 0 : cur) + 1);
+                    }
+                }
+                List<PhotoItem> validSets = new ArrayList<>();
+                for (PhotoItem pi : all) {
+                    if (pi.setId != null) {
+                        Integer c = sidCounts.get(pi.setId);
+                        if (c != null && c >= 2) {
+                            pi.setSize = c;
+                            validSets.add(pi);
+                        }
+                    }
+                }
+                all = validSets;
                 Collections.sort(all, new Comparator<PhotoItem>() {
                     @Override
                     public int compare(PhotoItem a, PhotoItem b) {
@@ -2137,6 +2453,36 @@ public class PhotoEngine {
                         int sb = b.setId == null ? 999999 : b.setId;
                         if (sa != sb) return Integer.compare(sa, sb);
                         return Integer.compare(a.setRank, b.setRank);
+                    }
+                });
+            } else if (CAT_DUP.equals(category)) {
+                Map<Integer, Integer> dgCounts = new HashMap<>();
+                for (PhotoItem pi : all) {
+                    if (pi.dupGroupId != null) {
+                        Integer cur = dgCounts.get(pi.dupGroupId);
+                        dgCounts.put(pi.dupGroupId, (cur == null ? 0 : cur) + 1);
+                    }
+                }
+                List<PhotoItem> validDups = new ArrayList<>();
+                for (PhotoItem pi : all) {
+                    if (pi.dupGroupId != null) {
+                        Integer c = dgCounts.get(pi.dupGroupId);
+                        if (c != null && c >= 2) {
+                            pi.dupGroupSize = c;
+                            validDups.add(pi);
+                        }
+                    }
+                }
+                all = validDups;
+                Collections.sort(all, new Comparator<PhotoItem>() {
+                    @Override
+                    public int compare(PhotoItem a, PhotoItem b) {
+                        int ga = a.dupGroupId == null ? 999999 : a.dupGroupId;
+                        int gb = b.dupGroupId == null ? 999999 : b.dupGroupId;
+                        if (ga != gb) return Integer.compare(ga, gb);
+                        int oa = dupOrigKeys.contains(a.path) ? 0 : 1;
+                        int ob = dupOrigKeys.contains(b.path) ? 0 : 1;
+                        return Integer.compare(oa, ob);
                     }
                 });
             }
@@ -2180,6 +2526,9 @@ public class PhotoEngine {
                 o.put("destination_path", r.destinationPath == null ? "" : r.destinationPath);
                 o.put("category", r.category);
                 o.put("is_set_best", CAT_SET.equals(category) && CAT_BEST.equals(r.category));
+                o.put("is_dup_original", CAT_DUP.equals(category) && dupOrigKeys.contains(r.path));
+                o.put("dup_group_id", r.dupGroupId == null ? JSONObject.NULL : r.dupGroupId);
+                o.put("dup_group_size", r.dupGroupSize);
                 o.put("sharpness", Math.round(r.sharpness * 10.0) / 10.0);
                 o.put("center_sharpness", Math.round(r.centerSharpness * 10.0) / 10.0);
                 o.put("border_sharpness", Math.round(r.borderSharpness * 10.0) / 10.0);

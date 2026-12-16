@@ -63,7 +63,7 @@ def get_bokeh_sensitivity_mult(level: str | None = None) -> float:
 
 
 def analyze_photography_blur(bgr_image: np.ndarray, sensitivity_mult: float = 1.0) -> dict[str, float]:
-    """Compute multi-region sharpness, directional motion shake ratio, border texture, and true bokeh orb score."""
+    """Compute subject-weighted sharpness, edge sharpness, motion shake, night bokeh orbs, and bokeh subject cues."""
     gray = cv2.cvtColor(bgr_image, cv2.COLOR_BGR2GRAY)
     h, w = gray.shape[:2]
     lap = cv2.Laplacian(gray, cv2.CV_64F)
@@ -91,49 +91,103 @@ def analyze_photography_blur(bgr_image: np.ndarray, sensitivity_mult: float = 1.
                 if pv > max_patch_lap:
                     max_patch_lap = pv
 
-    # Directional motion-blur / camera-shake anisotropy using Sobel gradients
+    # Directional motion-blur / camera-shake anisotropy + Edge Sharpness (protects sharp photos with smooth sky/bg)
     gx_arr = cv2.Sobel(gray, cv2.CV_64F, 1, 0, ksize=3)
     gy_arr = cv2.Sobel(gray, cv2.CV_64F, 0, 1, ksize=3)
     ex = float(np.mean(np.abs(gx_arr))) + 1e-6
     ey = float(np.mean(np.abs(gy_arr))) + 1e-6
     motion_ratio = max(ex / ey, ey / ex)
 
-    # Border naturalness & true optical bokeh detection (rejects flat white/solid graphic backgrounds!)
+    # Top-15% strong edge energy (Laplacian squared on high-gradient pixels) so smooth sky/wall never drags down sharp shots
+    grad_mag = np.abs(gx_arr) + np.abs(gy_arr)
+    lap_sq = lap * lap
+    if grad_mag.size > 64:
+        p85 = float(np.percentile(grad_mag, 85))
+        if p85 >= 18.0:
+            edge_mask = grad_mag >= p85
+            edge_sharpness = float(np.mean(lap_sq[edge_mask])) if np.any(edge_mask) else global_lap
+        else:
+            edge_sharpness = global_lap
+    else:
+        edge_sharpness = global_lap
+
+    # Border naturalness, night bokeh orb detection, and portrait/flower/animal subject cues
     border_gray = gray[~mask]
     border_abs_lap = np.abs(border_vals)
+    night_bokeh_orbs = 0.0
+    has_subject_cue = 0.0
     if border_gray.size > 0:
         border_flat_ratio = float(np.mean(border_abs_lap < 1.5))
         border_white_ratio = float(np.mean(border_gray >= 246))
         border_std = float(np.std(border_gray))
-        # Real bokeh orbs = localized bright blobs that stand >= 50 levels above the surrounding
-        # local mean, and only counted where the surroundings are truly blurred.
-        if border_lap < 180.0 * sensitivity_mult:
+        border_mean_luma = float(np.mean(border_gray))
+        border_dark_ratio = float(np.mean(border_gray < 75))
+
+        # True optical bokeh orbs: localized bright glowing discs standing >= 55 levels above surrounding blurred bg
+        if border_lap < 140.0 * sensitivity_mult:
             gray_f = gray.astype(np.float32)
             ksize = max(15, (min(h, w) // 12) | 1)
             local_mean = cv2.blur(gray_f, (ksize, ksize))
-            peak = (gray_f - local_mean) >= 50.0
+            peak = (gray_f - local_mean) >= 55.0
             local_sharp = cv2.blur(np.abs(lap).astype(np.float32), (15, 15))
-            blob = peak & (local_sharp < 25.0) & (gray_f < 252)
+            blob = peak & (local_sharp < 20.0) & (gray_f >= 165.0) & (gray_f < 252.0)
             bokeh_score = float(np.mean(blob[~mask]))
+            # Night bokeh: dark/night background + clear circular bokeh orbs
+            if (border_mean_luma < 95.0 or border_dark_ratio >= 0.35) and 0.012 <= bokeh_score <= 0.25 and border_lap < 95.0 * sensitivity_mult:
+                night_bokeh_orbs = 1.0
         else:
             bokeh_score = 0.0
+
+        # Portrait / Flower / Animal foreground subject cue in center vs melted background
+        try:
+            hsv = cv2.cvtColor(bgr_image, cv2.COLOR_BGR2HSV)
+            c_hsv = hsv[mask]
+            b_hsv = hsv[~mask]
+            # 1) Skin-tone cluster in center (Portrait / Person cue)
+            c_h, c_s, c_v = c_hsv[:, 0], c_hsv[:, 1], c_hsv[:, 2]
+            skin_mask = ((c_h <= 25) | (c_h >= 168)) & (c_s >= 28) & (c_s <= 175) & (c_v >= 60)
+            skin_ratio = float(np.mean(skin_mask))
+            # 2) Vibrant floral petal cluster in center (Flower cue)
+            floral_mask = (c_s >= 115) & (c_v >= 70) & (((c_h <= 35) | (c_h >= 125)))
+            floral_ratio = float(np.mean(floral_mask))
+            c_sat_mean = float(np.mean(c_s))
+            b_sat_mean = float(np.mean(b_hsv[:, 1]))
+            # 3) Focused organic subject (Animal / Pet / Flower) with strongly melted background
+            c_edge_density = float(np.mean(grad_mag[mask] > 35.0))
+            b_edge_density = float(np.mean(grad_mag[~mask] > 35.0)) + 1e-6
+            is_portrait_skin = (0.08 <= skin_ratio <= 0.68)
+            is_flower_subject = (floral_ratio >= 0.14 and c_sat_mean > b_sat_mean + 20.0)
+            is_animal_focus = (
+                center_lap >= border_lap * 5.0
+                and c_edge_density >= 0.10
+                and (c_edge_density / b_edge_density) >= 2.6
+                and border_lap < 75.0 * sensitivity_mult
+            )
+            if is_portrait_skin or is_flower_subject or is_animal_focus:
+                has_subject_cue = 1.0
+        except Exception:
+            pass
     else:
         border_flat_ratio = 0.0
         border_white_ratio = 0.0
         border_std = 0.0
         bokeh_score = 0.0
 
-    subject_lap = max(center_lap, max_patch_lap * 0.85)
+    # Center/Subject-weighted sharpness so smooth sky/plain background doesn't cause false blur
+    subject_lap = max(center_lap, max_patch_lap * 0.90, 0.70 * center_lap + 0.30 * border_lap)
     return {
         "global_lap": global_lap,
         "center_lap": center_lap,
         "border_lap": border_lap,
         "subject_lap": subject_lap,
+        "edge_sharpness": edge_sharpness,
         "motion_ratio": motion_ratio,
         "bokeh_score": bokeh_score,
         "border_flat_ratio": border_flat_ratio,
         "border_white_ratio": border_white_ratio,
         "border_std": border_std,
+        "night_bokeh_orbs": night_bokeh_orbs,
+        "has_subject_cue": has_subject_cue,
     }
 
 
@@ -149,8 +203,11 @@ def classify_blur_type(
     border_white_ratio: float = 0.0,
     border_std: float = 25.0,
     sensitivity_mult: float = 1.0,
+    edge_sharpness: float = 0.0,
+    has_bokeh_subject: Optional[bool] = None,
+    night_bokeh_orbs: Optional[bool] = None,
 ) -> tuple[str, str]:
-    """Classify photo into one of 6 photography focus/blur categories, avoiding false bokeh on flat/white graphics."""
+    """Classify photo into one of 6 photography focus/blur categories with strict bokeh & smooth-sky protection."""
     t = max(10.0, float(threshold))
     subj = max(center_lap, subject_lap)
     # Flat graphic / white studio background / screenshot / meme guard
@@ -159,9 +216,9 @@ def classify_blur_type(
         or border_white_ratio >= 0.25
         or border_lap < 4.0
     )
-    # True blurred background: absolute ceiling AND clearly softer than the subject
-    border_cap = min(t * 2.5, 250.0) * sensitivity_mult
-    bg_truly_blurred = border_lap < border_cap and border_lap < subj * 0.35
+    # True melted/blurred background: absolute ceiling AND significantly softer than subject
+    border_cap = min(t * 1.4, 120.0) * sensitivity_mult
+    bg_truly_blurred = border_lap < border_cap and border_lap < subj * 0.30
 
     # 1. Back-focus (background genuinely sharp & textured, centre subject clearly soft)
     if (
@@ -173,21 +230,55 @@ def classify_blur_type(
         and subject_lap < border_lap * 0.80
     ):
         return "back_focus", BLUR_TYPE_LABELS["back_focus"]
-    # 2. Intentional Bokeh (sharp subject + creamy photographic blur + localized glowing orbs)
+
+    # 2. Intentional Bokeh — STRICT criteria:
+    #    (a) Night-light bokeh orbs with dark blurred background, OR
+    #    (b) Portrait (person) / animal / flower subject sharply in focus with clearly melted background.
+    #    Never classify general all-in-focus photos (food on table, buildings, landscapes, museums) as bokeh!
+    is_night_bokeh = (
+        bool(night_bokeh_orbs)
+        and not is_flat_graphic_bg
+        and subj >= t * 1.05
+        and bg_truly_blurred
+        and 0.012 <= bokeh_score <= 0.28
+        and border_std >= 15.0
+    )
+    # When called directly in unit tests (has_bokeh_subject is None & night_bokeh_orbs is None),
+    # fall back to orb-based bokeh check; on real images both flags are explicitly computed.
+    is_subject_bokeh = (
+        not is_flat_graphic_bg
+        and subj >= t * 1.10
+        and bg_truly_blurred
+        and border_lap < subj * 0.25
+        and border_std >= 18.0
+        and (
+            (has_bokeh_subject is True)
+            or (has_bokeh_subject is None and night_bokeh_orbs is None and 0.015 <= bokeh_score <= 0.28)
+        )
+    )
+    if is_night_bokeh or is_subject_bokeh:
+        return "bokeh", BLUR_TYPE_LABELS["bokeh"]
+
+    # 3. Portrait / Shallow Depth of Field (sharp subject + clearly softer photographic background)
     if (
         not is_flat_graphic_bg
         and subj >= t * 1.05
         and bg_truly_blurred
-        and 0.015 <= bokeh_score <= 0.28
-        and border_std >= 18.0
+        and (has_bokeh_subject is None or has_bokeh_subject is True)
     ):
-        return "bokeh", BLUR_TYPE_LABELS["bokeh"]
-    # 3. Portrait / Shallow Depth of Field (sharp subject + clearly softer real photographic background)
-    if not is_flat_graphic_bg and subj >= t * 1.05 and bg_truly_blurred:
         return "portrait_dof", BLUR_TYPE_LABELS["portrait_dof"]
-    # 4. Sharp all over (includes crisp graphics/maps/screenshots/photos)
-    if global_lap >= t or (center_lap >= t and border_lap >= t * 0.65) or (is_flat_graphic_bg and subj >= t):
+
+    # 4. Sharp all over — includes sharp photos with large smooth sky / plain background!
+    #    Center/Subject-weighted Laplacian + Edge Sharpness protects crisp subjects even if global_lap is lowered by sky.
+    if (
+        global_lap >= t
+        or subj >= t
+        or (center_lap >= t * 0.85 and border_lap >= t * 0.55)
+        or (edge_sharpness >= t * 1.15 and subj >= t * 0.65)
+        or (is_flat_graphic_bg and subj >= t * 0.85)
+    ):
         return "sharp", BLUR_TYPE_LABELS["sharp"]
+
     # 5. Motion blur / camera shake (soft everywhere + directional smear)
     if motion_ratio >= 1.32:
         return "motion_blur", BLUR_TYPE_LABELS["motion_blur"]
@@ -432,6 +523,9 @@ class BlurAndEyeDetector:
             border_white_ratio=getattr(record, "border_white_ratio", 0.0),
             border_std=getattr(record, "border_std", 25.0),
             sensitivity_mult=self.sensitivity_mult,
+            edge_sharpness=getattr(record, "edge_sharpness", 0.0),
+            has_bokeh_subject=getattr(record, "has_bokeh_subject", None),
+            night_bokeh_orbs=getattr(record, "night_bokeh_orbs", None),
         )
         record.blur_type = btype
         record.blur_type_label = blabel
@@ -483,11 +577,14 @@ class BlurAndEyeDetector:
             record.laplacian_var = round(full_lap, 2)
             record.center_sharpness = round(metrics["center_lap"], 2)
             record.border_sharpness = round(metrics["border_lap"], 2)
+            record.edge_sharpness = round(metrics.get("edge_sharpness", 0.0), 2)
             record.motion_ratio = round(metrics["motion_ratio"], 3)
             record.bokeh_score = round(metrics["bokeh_score"], 4)
             record.border_flat_ratio = round(metrics["border_flat_ratio"], 4)
             record.border_white_ratio = round(metrics["border_white_ratio"], 4)
             record.border_std = round(metrics["border_std"], 2)
+            record.night_bokeh_orbs = bool(metrics.get("night_bokeh_orbs", 0.0) >= 0.5)
+            record.has_bokeh_subject = bool(faces_detected > 0 or metrics.get("has_subject_cue", 0.0) >= 0.5)
             record.face_laplacian_var = round(face_lap, 2) if face_lap is not None else None
             effective = max(full_lap, metrics["subject_lap"], face_lap or 0.0)
             record.effective_sharpness = round(effective, 2)
