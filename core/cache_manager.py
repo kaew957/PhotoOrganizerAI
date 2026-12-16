@@ -224,6 +224,18 @@ class CacheManager:
                         cur.execute(f"ALTER TABLE photo_cache ADD COLUMN {col} REAL;")
                     except sqlite3.OperationalError:
                         pass  # column already exists (concurrent/older DB)
+            # v1.8.0.83: persist strict bokeh & edge/landscape metrics (safe, idempotent migration)
+            for col, col_type in (
+                ("edge_sharpness", "REAL"),
+                ("has_bokeh_subject", "INTEGER"),
+                ("night_bokeh_orbs", "INTEGER"),
+                ("is_landscape_scene", "INTEGER"),
+            ):
+                if col not in existing_cols:
+                    try:
+                        cur.execute(f"ALTER TABLE photo_cache ADD COLUMN {col} {col_type};")
+                    except sqlite3.OperationalError:
+                        pass  # column already exists (concurrent/older DB)
             self._conn.commit()
 
     def close(self) -> None:
@@ -332,6 +344,10 @@ class CacheManager:
         file_key = normalize_path_key(record.path)
         now = _now_iso()
 
+        raw_has_subj = getattr(record, "has_bokeh_subject", None)
+        raw_night_orbs = getattr(record, "night_bokeh_orbs", None)
+        raw_landscape = bool(getattr(record, "is_landscape_scene", False))
+
         with self._lock:
             self._conn.execute(
                 """
@@ -342,8 +358,9 @@ class CacheManager:
                     faces_detected, eyes_closed, eye_blink_score,
                     category, reject_reason, updated_at,
                     center_sharpness, border_sharpness, motion_ratio, bokeh_score,
-                    border_flat_ratio, border_white_ratio, border_std
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    border_flat_ratio, border_white_ratio, border_std,
+                    edge_sharpness, has_bokeh_subject, night_bokeh_orbs, is_landscape_scene
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(input_dir, file_path) DO UPDATE SET
                     file_size = excluded.file_size,
                     mtime_ns = excluded.mtime_ns,
@@ -367,7 +384,11 @@ class CacheManager:
                     bokeh_score = excluded.bokeh_score,
                     border_flat_ratio = excluded.border_flat_ratio,
                     border_white_ratio = excluded.border_white_ratio,
-                    border_std = excluded.border_std
+                    border_std = excluded.border_std,
+                    edge_sharpness = excluded.edge_sharpness,
+                    has_bokeh_subject = excluded.has_bokeh_subject,
+                    night_bokeh_orbs = excluded.night_bokeh_orbs,
+                    is_landscape_scene = excluded.is_landscape_scene
                 """,
                 (
                     in_key,
@@ -394,6 +415,10 @@ class CacheManager:
                     float(getattr(record, "border_flat_ratio", 0.0) or 0.0),
                     float(getattr(record, "border_white_ratio", 0.0) or 0.0),
                     float(getattr(record, "border_std", 25.0) or 0.0),
+                    float(getattr(record, "edge_sharpness", 0.0) or 0.0),
+                    (1 if raw_has_subj else 0) if raw_has_subj is not None else None,
+                    (1 if raw_night_orbs else 0) if raw_night_orbs is not None else None,
+                    1 if raw_landscape else 0,
                     config.FOLDER_BLURRY_OR_CLOSED_EYES,
                 ),
             )

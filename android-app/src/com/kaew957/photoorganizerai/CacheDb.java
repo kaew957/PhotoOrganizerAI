@@ -17,7 +17,7 @@ import java.util.Locale;
 public class CacheDb extends SQLiteOpenHelper {
 
     public static final String DB_NAME = "photo_organizer_cache.db";
-    public static final int DB_VERSION = 3;
+    public static final int DB_VERSION = 4;
 
     private final Object lock = new Object();
 
@@ -56,6 +56,10 @@ public class CacheDb extends SQLiteOpenHelper {
             "  border_flat_ratio REAL DEFAULT 0," +
             "  border_white_ratio REAL DEFAULT 0," +
             "  border_std REAL DEFAULT 25," +
+            "  edge_sharpness REAL DEFAULT 0," +
+            "  has_bokeh_subject INTEGER DEFAULT 0," +
+            "  night_bokeh_orbs INTEGER DEFAULT 0," +
+            "  is_landscape_scene INTEGER DEFAULT 0," +
             "  blur_type TEXT DEFAULT ''," +
             "  exposure_score REAL DEFAULT 0," +
             "  contrast_score REAL DEFAULT 0," +
@@ -159,6 +163,18 @@ public class CacheDb extends SQLiteOpenHelper {
                 try { db.execSQL(sql); } catch (Exception ignored) {}
             }
         }
+        if (oldVersion < 4) {
+            String[] alters4 = new String[]{
+                "ALTER TABLE photo_cache ADD COLUMN edge_sharpness REAL DEFAULT 0",
+                "ALTER TABLE photo_cache ADD COLUMN has_bokeh_subject INTEGER DEFAULT 0",
+                "ALTER TABLE photo_cache ADD COLUMN night_bokeh_orbs INTEGER DEFAULT 0",
+                "ALTER TABLE photo_cache ADD COLUMN is_landscape_scene INTEGER DEFAULT 0",
+                "UPDATE photo_cache SET blur_type=''"
+            };
+            for (String sql : alters4) {
+                try { db.execSQL(sql); } catch (Exception ignored) {}
+            }
+        }
     }
 
     public static byte[] floatsToBytes(float[] arr) {
@@ -192,6 +208,10 @@ public class CacheDb extends SQLiteOpenHelper {
         public double borderFlatRatio;
         public double borderWhiteRatio;
         public double borderStd = 25.0;
+        public double edgeSharpness;
+        public boolean hasBokehSubject;
+        public boolean nightBokehOrbs;
+        public boolean isLandscapeScene;
         public String blurType = "";
         public double exposureScore;
         public double contrastScore;
@@ -257,7 +277,8 @@ public class CacheDb extends SQLiteOpenHelper {
                 "SELECT file_size, mtime_ms, captured_ms, width, height, blur_done, sharpness, " +
                 "exposure_score, contrast_score, phash, embedding, category, destination_path, " +
                 "center_sharpness, border_sharpness, motion_ratio, bokeh_score, blur_type, " +
-                "border_flat_ratio, border_white_ratio, border_std " +
+                "border_flat_ratio, border_white_ratio, border_std, " +
+                "edge_sharpness, has_bokeh_subject, night_bokeh_orbs, is_landscape_scene " +
                 "FROM photo_cache WHERE input_dir=? AND file_path=?",
                 new String[]{inputDir, filePath}
             );
@@ -288,6 +309,10 @@ public class CacheDb extends SQLiteOpenHelper {
                 cp.borderFlatRatio = c.isNull(18) ? 0.0 : c.getDouble(18);
                 cp.borderWhiteRatio = c.isNull(19) ? 0.0 : c.getDouble(19);
                 cp.borderStd = c.isNull(20) ? 25.0 : c.getDouble(20);
+                cp.edgeSharpness = c.isNull(21) ? 0.0 : c.getDouble(21);
+                cp.hasBokehSubject = !c.isNull(22) && c.getInt(22) != 0;
+                cp.nightBokehOrbs = !c.isNull(23) && c.getInt(23) != 0;
+                cp.isLandscapeScene = !c.isNull(24) && c.getInt(24) != 0;
                 return cp;
             } finally {
                 c.close();
@@ -335,6 +360,10 @@ public class CacheDb extends SQLiteOpenHelper {
             cv.put("border_flat_ratio", item.borderFlatRatio);
             cv.put("border_white_ratio", item.borderWhiteRatio);
             cv.put("border_std", item.borderStd);
+            cv.put("edge_sharpness", item.edgeSharpness);
+            cv.put("has_bokeh_subject", item.hasBokehSubject ? 1 : 0);
+            cv.put("night_bokeh_orbs", item.nightBokehOrbs ? 1 : 0);
+            cv.put("is_landscape_scene", item.isLandscapeScene ? 1 : 0);
             cv.put("blur_type", item.blurType == null ? "" : item.blurType);
             cv.put("exposure_score", item.exposureScore);
             cv.put("contrast_score", item.contrastScore);

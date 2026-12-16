@@ -58,7 +58,35 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          python -m pytest -v --tb=short tests/test_platform_fallback.py 2>&1 | tee error.log
+          if [[ "${{ matrix.arch }}" == "x86" ]]; then
+            python -m pytest -v --tb=short \
+              tests/test_platform_fallback.py \
+              tests/test_v1_8_0_76_blur_cache_trash.py \
+              tests/test_v1_8_0_78_secretary_and_workflow.py \
+              tests/test_v1_8_0_79_secretary_tts_and_i18n.py \
+              tests/test_v1_8_0_80_fixes_and_security.py \
+              tests/test_v1_8_0_82_nav_bokeh_cleanup_update_tts.py \
+              tests/test_v1_8_0_83_cache_roundtrip_and_ci.py \
+              2>&1 | tee error.log
+          else
+            python -m pytest -v --tb=short \
+              tests/test_platform_fallback.py \
+              tests/test_cache_and_pause.py \
+              tests/test_gallery_and_trash.py \
+              tests/test_scan_history.py \
+              tests/test_multidevice_security.py \
+              tests/test_realtime_telemetry_and_counters.py \
+              tests/test_modular_tasks.py \
+              tests/test_v180_hybrid_and_arch.py \
+              tests/test_v1_8_0_76_blur_cache_trash.py \
+              tests/test_v1_8_0_78_secretary_and_workflow.py \
+              tests/test_v1_8_0_79_secretary_tts_and_i18n.py \
+              tests/test_v1_8_0_80_fixes_and_security.py \
+              tests/test_v1_8_0_81_ai_and_ui_upgrades.py \
+              tests/test_v1_8_0_82_nav_bokeh_cleanup_update_tts.py \
+              tests/test_v1_8_0_83_cache_roundtrip_and_ci.py \
+              2>&1 | tee error.log
+          fi
 
       - name: Record failure metadata
         if: failure()

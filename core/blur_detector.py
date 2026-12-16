@@ -672,6 +672,7 @@ class BlurAndEyeDetector:
         for fld, default in (
             ("center_sharpness", 0.0),
             ("border_sharpness", 0.0),
+            ("edge_sharpness", 0.0),
             ("motion_ratio", 1.0),
             ("bokeh_score", 0.0),
             ("border_flat_ratio", 0.0),
@@ -683,6 +684,12 @@ class BlurAndEyeDetector:
                 setattr(record, fld, float(val))
             elif not getattr(record, fld, None):
                 setattr(record, fld, default)
+        has_subj_val = cached_row.get("has_bokeh_subject")
+        record.has_bokeh_subject = bool(has_subj_val) if has_subj_val is not None else None
+        night_orbs_val = cached_row.get("night_bokeh_orbs")
+        record.night_bokeh_orbs = bool(night_orbs_val) if night_orbs_val is not None else None
+        landscape_val = cached_row.get("is_landscape_scene")
+        record.is_landscape_scene = bool(landscape_val) if landscape_val is not None else False
         record.blur_cached = True
         return self._apply_thresholds(record)
 

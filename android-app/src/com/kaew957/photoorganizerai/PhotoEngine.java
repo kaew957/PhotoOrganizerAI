@@ -1503,6 +1503,10 @@ public class PhotoEngine {
                     item.borderFlatRatio = cp.borderFlatRatio;
                     item.borderWhiteRatio = cp.borderWhiteRatio;
                     item.borderStd = cp.borderStd;
+                    item.edgeSharpness = cp.edgeSharpness;
+                    item.hasBokehSubject = cp.hasBokehSubject;
+                    item.nightBokehOrbs = cp.nightBokehOrbs;
+                    item.isLandscapeScene = cp.isLandscapeScene;
                     item.blurType = (cp.blurType != null && !cp.blurType.isEmpty()) ? cp.blurType : "sharp";
                     item.exposureScore = cp.exposureScore;
                     item.contrastScore = cp.contrastScore;
