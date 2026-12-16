@@ -6,11 +6,14 @@ on:
 
 permissions:
   contents: read
+  issues: write
 
 jobs:
   test:
     name: Tests (${{ matrix.os }}, ${{ matrix.arch }})
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -41,26 +44,269 @@ jobs:
           cache: pip
 
       - name: Install test and project dependencies
-        run: |
-          python -m pip install --upgrade pip "pytest<9"
-          if [[ "${{ matrix.arch }}" == "x86" ]]; then
-            python -m pip install --no-deps -r "${{ matrix.requirements }}"
-          else
-            python -m pip install -r "${{ matrix.requirements }}"
-          fi
         shell: bash
+        run: |
+          set -o pipefail
+          python -m pip install --upgrade pip "pytest<9" 2>&1 | tee pytest-error.log
+          if [[ "${{ matrix.arch }}" == "x86" ]]; then
+            python -m pip install --no-deps -r "${{ matrix.requirements }}" 2>&1 | tee -a pytest-error.log
+          else
+            python -m pip install -r "${{ matrix.requirements }}" 2>&1 | tee -a pytest-error.log
+          fi
 
       - name: Run pytest
-        run: |
-          python -m pytest -v --tb=long tests/test_platform_fallback.py 2>&1 | tee pytest-error.log
-          test "${PIPESTATUS[0]}" -eq 0
         shell: bash
+        run: |
+          set -o pipefail
+          python -m pytest -v --tb=short tests/test_platform_fallback.py 2>&1 | tee pytest-error.log
+
+      - name: Record failure metadata
+        if: failure()
+        shell: bash
+        env:
+          MATRIX_OS: ${{ matrix.os }}
+          MATRIX_ARCH: ${{ matrix.arch }}
+          MATRIX_PYTHON: ${{ matrix.python-version }}
+          RUNNER_OS: ${{ runner.os }}
+        run: |
+          printf '{"os":"%s","arch":"%s","python_version":"%s","runner_os":"%s"}\n' \
+            "$MATRIX_OS" "$MATRIX_ARCH" "$MATRIX_PYTHON" "$RUNNER_OS" > failure-meta.json
 
       - name: Upload pytest error log
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: pytest-error-${{ matrix.os }}-${{ matrix.arch }}
-          path: pytest-error.log
+          path: |
+            pytest-error.log
+            failure-meta.json
           if-no-files-found: ignore
 
+  report-failure:
+    name: Create CI Failure Issue
+    needs: test
+    if: failure()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    concurrency:
+      group: ci-failure-report-${{ github.sha }}
+      cancel-in-progress: false
+    steps:
+      - name: Download pytest error logs
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: pytest-error-*
+          path: pytest-error-logs
+
+      - name: Create GitHub Issue with failure details
+        uses: actions/github-script@v7
+        env:
+          LOG_DIRECTORY: pytest-error-logs
+          RUN_ID: ${{ github.run_id }}
+          COMMIT_SHA: ${{ github.sha }}
+          REF_NAME: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+
+            const root = process.env.LOG_DIRECTORY;
+            const runId = process.env.RUN_ID;
+            const sha = process.env.COMMIT_SHA;
+            const shortSha = sha.slice(0, 7);
+            const refName = process.env.REF_NAME;
+            const eventName = process.env.EVENT_NAME;
+            const { owner, repo } = context.repo;
+
+            function extractFailureDetails(logText) {
+              const files = new Set();
+              const errorLines = [];
+              const lines = logText.split(/\r?\n/);
+
+              for (const line of lines) {
+                // Capture failing test files from pytest summary or traceback
+                const summaryMatch = line.match(/^(?:FAILED|ERROR)\s+([^\s:]+)(?:::\S+)?/);
+                if (summaryMatch) {
+                  files.add(summaryMatch[1]);
+                }
+                const shortTbMatch = line.match(/^([^\s:]+\.py):(\d+):/);
+                if (shortTbMatch) {
+                  files.add(`${shortTbMatch[1]}:${shortTbMatch[2]}`);
+                }
+                const pyFileMatch = line.match(/File "([^"]+\.py)", line (\d+)/);
+                if (pyFileMatch) {
+                  files.add(`${pyFileMatch[1]}:${pyFileMatch[2]}`);
+                }
+
+                // Capture key error/failure lines
+                if (
+                  /^(?:FAILED|ERROR)\s+/.test(line) ||
+                  /^E\s+/.test(line) ||
+                  /^>\s+/.test(line) ||
+                  /^[^\s:]+\.py:\d+:/.test(line) ||
+                  /^(?:Traceback \(most recent call last\):|.*(?:Error|Exception):)/.test(line)
+                ) {
+                  errorLines.push(line);
+                }
+              }
+
+              return {
+                files: Array.from(files),
+                errorLines: errorLines.slice(0, 80),
+              };
+            }
+
+            const reports = [];
+            if (fs.existsSync(root)) {
+              for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+                if (!entry.isDirectory()) continue;
+                const dirPath = path.join(root, entry.name);
+                const metaPath = path.join(dirPath, 'failure-meta.json');
+                const logPath = path.join(dirPath, 'pytest-error.log');
+
+                let meta = { os: 'unknown', arch: 'unknown', python_version: 'unknown', runner_os: 'unknown' };
+                if (fs.existsSync(metaPath)) {
+                  try {
+                    meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+                  } catch (e) {
+                    core.warning(`Failed to parse ${metaPath}: ${e.message}`);
+                  }
+                } else {
+                  const nameMatch = entry.name.match(/^pytest-error-(.+)-(x64|x86)$/);
+                  if (nameMatch) {
+                    meta.os = nameMatch[1];
+                    meta.arch = nameMatch[2];
+                  }
+                }
+
+                const content = fs.existsSync(logPath)
+                  ? fs.readFileSync(logPath, 'utf8')
+                  : 'No pytest-error.log captured for this job.';
+
+                const details = extractFailureDetails(content);
+                reports.push({
+                  label: `${meta.os} (${meta.arch})`,
+                  meta,
+                  content,
+                  details,
+                });
+              }
+            }
+
+            // Ensure "bug-ci" label exists
+            try {
+              await github.rest.issues.createLabel({
+                owner,
+                repo,
+                name: 'bug-ci',
+                color: 'd73a4a',
+                description: 'Automated CI test failure report',
+              });
+            } catch (err) {
+              if (err.status !== 422) {
+                core.warning(`Could not ensure label "bug-ci": ${err.message}`);
+              }
+            }
+
+            // Prevent duplicate open issues for the same commit SHA
+            const openIssues = await github.rest.issues.listForRepo({
+              owner,
+              repo,
+              state: 'open',
+              labels: 'bug-ci',
+              per_page: 100,
+            });
+            const duplicate = openIssues.data.find(
+              (issue) =>
+                !issue.pull_request &&
+                ((issue.title && issue.title.includes(shortSha)) ||
+                  (issue.body && issue.body.includes(sha)))
+            );
+            if (duplicate) {
+              core.info(`An open bug-ci issue (#${duplicate.number}) already exists for commit ${sha}.`);
+              return;
+            }
+
+            const osList = reports.length > 0 ? reports.map((r) => r.label) : ['unknown'];
+            const allFiles = Array.from(new Set(reports.flatMap((r) => r.details.files)));
+            const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${runId}`;
+
+            const sections = reports.map((report) => {
+              const { label, meta, content, details } = report;
+              const maxLogLen = 8000;
+              const logExcerpt =
+                content.length > maxLogLen
+                  ? `${content.slice(0, 3500)}\n... log truncated ...\n${content.slice(-4500)}`
+                  : content;
+
+              const filesText =
+                details.files.length > 0
+                  ? details.files.map((f) => `\`${f}\``).join(', ')
+                  : '_Not detected (check full log below)_';
+
+              const errorLinesText =
+                details.errorLines.length > 0
+                  ? details.errorLines.join('\n')
+                  : logExcerpt.split(/\r?\n/).slice(-30).join('\n');
+
+              return [
+                `### OS: \`${label}\` (Python ${meta.python_version})`,
+                `- **Affected Files / Locations:** ${filesText}`,
+                '',
+                '**Error Log (Failing Lines):**',
+                '```text',
+                errorLinesText,
+                '```',
+                '',
+                '<details>',
+                '<summary>Full pytest log</summary>',
+                '',
+                '```text',
+                logExcerpt,
+                '```',
+                '</details>',
+              ].join('\n');
+            });
+
+            if (sections.length === 0) {
+              sections.push('No pytest error log artifact was uploaded. Please inspect the failed workflow run directly.');
+            }
+
+            let body = [
+              `## Automated CI Failure Report`,
+              '',
+              `- **Workflow Run:** [#${runId}](${runUrl})`,
+              `- **Commit:** \`${sha}\` (\`${refName}\`)`,
+              `- **Trigger Event:** \`${eventName}\``,
+              `- **Failed OS / Architecture:** ${osList.map((o) => `\`${o}\``).join(', ')}`,
+              `- **Affected Files:** ${allFiles.length > 0 ? allFiles.map((f) => `\`${f}\``).join(', ') : '_See error logs below_'}`,
+              '',
+              '---',
+              '',
+              ...sections,
+            ].join('\n');
+
+            if (body.length > 64000) {
+              body = `${body.slice(0, 63900)}\n\n... issue body truncated due to GitHub size limit ...`;
+            }
+
+            try {
+              const created = await github.rest.issues.create({
+                owner,
+                repo,
+                title: `[CI Failure] pytest failed on ${osList.join(', ')} (${shortSha})`,
+                labels: ['bug-ci'],
+                body,
+              });
+              core.info(`Created CI failure issue #${created.data.number}: ${created.data.html_url}`);
+            } catch (err) {
+              if (err.status === 403) {
+                core.warning(`Unable to create issue (403 - likely a fork pull_request token): ${err.message}`);
+              } else {
+                throw err;
+              }
+            }
