@@ -1,10 +1,10 @@
 # PhotoOrganizerAI — Windows 64-bit Compact High-Speed Edition Dependencies
 # Uses lightweight OpenCV + NumPy + Pillow + ONNX Runtime (lazy-loaded & on-demand models)
 # Omits bloated PyTorch / Transformers / SciPy / MediaPipe from the core installer (~40-60 MB package).
-opencv-python-headless>=4.9.0
+opencv-python-headless>=5.1.0.95
 ImageHash>=4.3.1
 Pillow>=10.3.0
-pillow-heif>=0.18.0
+pillow-heif>=1.8.1
 numpy>=1.26.0
-onnxruntime>=1.18.0; python_version < "3.15"
-certifi>=2024.2.2
+onnxruntime>=1.24.3; python_version < "3.15"
+certifi>=2026.11.20
