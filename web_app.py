@@ -1560,7 +1560,35 @@ class MobileAppState:
                 "min_compatible_version_code": int(latest.get("min_compatible_version_code", 0) or 0) if latest else 0,
                 "reinstall_notice": str(latest.get("reinstall_notice", "")) if latest else "",
                 "last_message": self.update_last_message,
+                "last_installed_version": self._get_profile_installed_version(),
             }
+
+    def _profile_version_file(self) -> Path:
+        p = config.BASE_DIR / "_app_profile" / "installed_version.json"
+        return p
+
+    def _get_profile_installed_version(self) -> str:
+        try:
+            fp = self._profile_version_file()
+            if fp.is_file():
+                data = json.loads(fp.read_text(encoding="utf-8"))
+                return str(data.get("version_name", "") or "").strip()
+        except Exception:
+            pass
+        return ""
+
+    def save_profile_installed_version(self, version_name: str = "") -> dict[str, Any]:
+        ver = (version_name or config.APP_VERSION_NAME).strip()
+        try:
+            fp = self._profile_version_file()
+            fp.parent.mkdir(parents=True, exist_ok=True)
+            fp.write_text(
+                json.dumps({"version_name": ver, "version_code": config.APP_VERSION_CODE}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            return {"ok": True, "version_name": ver}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
 
     def save_update_settings(self, body: dict[str, Any]) -> dict[str, Any]:
         with self.lock:
@@ -3298,27 +3326,56 @@ class MobileAppState:
         self.broadcast_sync("gallery_action", "all", msg)
         return out
 
-    def finalize_output_to_source(self) -> dict[str, Any]:
-        """Return remaining moved photos back to source folder and delete redundant Output copies."""
+    def finalize_output_to_source(
+        self,
+        input_dir: Optional[str] = None,
+        output_dir: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Return remaining moved photos back to source folder and delete redundant Output copies
+        STRICTLY within the Current Active Input/Output Folder ONLY, and sync cache.db + UI in real time.
+        """
         with self.lock:
-            roots = self._collect_output_roots()
+            active_in_str = (input_dir or "").strip() or (self.current_input_dir or "").strip()
+            active_out_str = (output_dir or "").strip() or (self.current_output_dir or "").strip()
+            if not active_out_str and active_in_str:
+                active_out_str = str(Path(active_in_str) / config.OUTPUT_SUBDIR_NAME)
+
+            active_in = Path(active_in_str) if active_in_str else None
+            active_out = Path(active_out_str) if active_out_str else None
+
+            if active_out is None:
+                return {
+                    "ok": True,
+                    "moved_back": 0,
+                    "redundant_deleted": 0,
+                    "bytes_freed_fmt": format_bytes(0),
+                    "gallery_counts": {k: len(v) for k, v in self.gallery_items.items()},
+                    "message": "กรุณาเลือกโฟลเดอร์ที่ใช้งานอยู่ก่อนกดเก็บงาน",
+                }
+
+            active_out_norm = os.path.normcase(os.path.abspath(str(active_out)))
+            active_in_norm = os.path.normcase(os.path.abspath(str(active_in))) if active_in else ""
+
+            def _is_under(path_obj: Optional[Path], base_norm: str) -> bool:
+                if not path_obj or not base_norm:
+                    return False
+                p_norm = os.path.normcase(os.path.abspath(str(path_obj)))
+                return p_norm == base_norm or p_norm.startswith(base_norm + os.sep)
 
             dest_to_orig: dict[str, Path] = {}
             for od_map in self.gallery_items.values():
                 for rec in od_map.values():
-                    if rec.destination_path:
-                        dest_to_orig[os.path.normcase(str(rec.destination_path))] = rec.path
+                    if rec.destination_path and _is_under(rec.destination_path, active_out_norm):
+                        dest_to_orig[os.path.normcase(os.path.abspath(str(rec.destination_path)))] = rec.path
 
-            fallback_in = Path(self.current_input_dir) if self.current_input_dir else None
             moved_back = 0
             redundant_deleted = 0
             bytes_freed = 0
+            affected_orig_paths: list[Path] = []
 
-            for root in roots:
-                if not root.is_dir():
-                    continue
+            if active_out.is_dir():
                 for cat in config.OUTPUT_FOLDERS:
-                    cat_dir = root / cat
+                    cat_dir = active_out / cat
                     if not cat_dir.is_dir():
                         continue
                     for dirpath, _dnames, fnames in os.walk(cat_dir, topdown=False):
@@ -3327,10 +3384,11 @@ class MobileAppState:
                             if not fp.is_file():
                                 continue
                             sz = fp.stat().st_size
-                            orig = dest_to_orig.get(os.path.normcase(str(fp)))
+                            fp_norm = os.path.normcase(os.path.abspath(str(fp)))
+                            orig = dest_to_orig.get(fp_norm)
                             from_fallback = False
-                            if orig is None and fallback_in is not None and fallback_in.is_dir():
-                                orig = fallback_in / fn
+                            if orig is None and active_in is not None and active_in.is_dir():
+                                orig = active_in / fn
                                 from_fallback = True
                             if orig is not None and orig.is_file():
                                 try:
@@ -3340,6 +3398,7 @@ class MobileAppState:
                                     os.remove(str(fp))
                                     redundant_deleted += 1
                                     bytes_freed += sz
+                                    affected_orig_paths.append(orig)
                                 except OSError:
                                     pass
                             elif orig is not None:
@@ -3347,6 +3406,7 @@ class MobileAppState:
                                     orig.parent.mkdir(parents=True, exist_ok=True)
                                     shutil.move(str(fp), str(orig))
                                     moved_back += 1
+                                    affected_orig_paths.append(orig)
                                 except OSError:
                                     pass
                         try:
@@ -3354,15 +3414,38 @@ class MobileAppState:
                                 Path(dirpath).rmdir()
                         except OSError:
                             pass
+                try:
+                    if not any(active_out.iterdir()):
+                        active_out.rmdir()
+                except OSError:
+                    pass
 
-            # Clear every gallery category + selection so nothing lingers on any client
+            # Remove ONLY items belonging to the finalized active folder from gallery & counts in real time
             for cat_key in list(self.gallery_items.keys()):
-                self.gallery_items[cat_key].clear()
-            for cat_key in list(self.checked_keys.keys()):
-                self.checked_keys[cat_key].clear()
-            self.counts = {k: 0 for k in self.counts}
+                cat_map = self.gallery_items[cat_key]
+                keys_to_remove: list[str] = []
+                for k, rec in cat_map.items():
+                    in_active = (
+                        _is_under(rec.destination_path, active_out_norm)
+                        or (active_in_norm and _is_under(rec.path, active_in_norm))
+                    )
+                    if in_active:
+                        keys_to_remove.append(k)
+                        affected_orig_paths.append(rec.path)
+                for k in keys_to_remove:
+                    cat_map.pop(k, None)
+                    self.checked_keys.get(cat_key, set()).discard(k)
+
+            # Recompute live counts from remaining gallery items & bump gallery_ver for instant UI refresh
+            self.counts = {k: len(self.gallery_items.get(k, {})) for k in config.OUTPUT_FOLDERS}
+            self.gallery_ver += 1
+
             try:
-                self.cache_manager.mark_outputs_finalized([str(r) for r in roots])
+                self.cache_manager.mark_outputs_finalized(
+                    [str(active_out)],
+                    input_dir=active_in,
+                    file_paths=affected_orig_paths,
+                )
                 self.cache_manager.flush()
             except Exception:
                 pass
@@ -3376,6 +3459,7 @@ class MobileAppState:
                 "moved_back": moved_back,
                 "redundant_deleted": redundant_deleted,
                 "bytes_freed_fmt": format_bytes(bytes_freed),
+                "gallery_counts": dict(self.counts),
                 "message": msg,
             }
         self.broadcast_sync("gallery_action", "all", msg)
@@ -4311,24 +4395,89 @@ MOBILE_HTML = r"""<!doctype html>
       box-shadow: 0 28px 72px rgba(0,0,0,0.65);
     }
   }
-  .nav-hist-group {
-    display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto;
-    margin-right: 4px;
+  .quick-nav-trigger {
+    display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto;
+    padding: 0.42rem 0.78rem; border-radius: 11px;
+    border: 1px solid rgba(96,165,250,0.55);
+    background: linear-gradient(135deg, rgba(37,99,235,0.28), rgba(79,70,229,0.28));
+    color: var(--text); font-size: 0.8rem; font-weight: 800;
+    cursor: pointer; white-space: nowrap;
+    box-shadow: 0 4px 14px rgba(37,99,235,0.22);
+    transition: transform 0.14s ease, background 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
   }
-  .nav-hist-btn {
-    width: 30px; height: 30px; border-radius: 9px;
-    border: 1px solid var(--border); background: var(--surface2); color: var(--text);
-    display: inline-flex; align-items: center; justify-content: center;
-    font-size: 0.92rem; font-weight: 800; cursor: pointer;
-    transition: opacity 0.16s ease, background-color 0.16s ease, transform 0.12s ease;
+  .quick-nav-trigger:hover {
+    border-color: var(--primary);
+    background: linear-gradient(135deg, rgba(37,99,235,0.42), rgba(79,70,229,0.42));
+    box-shadow: 0 6px 18px rgba(37,99,235,0.34);
   }
-  .nav-hist-btn:hover:not(:disabled) {
-    border-color: var(--primary); background: rgba(59,130,246,0.16); color: #93c5fd;
+  .quick-nav-trigger:active { transform: scale(0.96); }
+  .quick-nav-trigger .qnav-caret {
+    display: inline-block; transition: transform 0.22s ease; font-size: 0.78rem;
   }
-  .nav-hist-btn:active:not(:disabled) { transform: scale(0.94); }
-  .nav-hist-btn:disabled {
-    opacity: 0.34; cursor: not-allowed; pointer-events: none;
+  .quick-nav-trigger[aria-expanded="true"] .qnav-caret {
+    transform: rotate(180deg);
   }
+  .quick-nav-backdrop {
+    position: fixed; inset: 0; z-index: 119;
+    background: rgba(2, 6, 23, 0.52); backdrop-filter: blur(4px);
+    opacity: 0; pointer-events: none;
+    transition: opacity 0.22s ease;
+  }
+  .quick-nav-backdrop.open { opacity: 1; pointer-events: auto; }
+  .quick-nav-drawer {
+    position: fixed; top: calc(env(safe-area-inset-top, 0px) + 54px); left: 50%;
+    transform: translate(-50%, -18px) scaleY(0.92);
+    transform-origin: top center;
+    width: min(640px, calc(100vw - 20px));
+    z-index: 120;
+    background: var(--surface-solid);
+    border: 1px solid var(--border-strong);
+    border-radius: 18px;
+    padding: 12px;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+    opacity: 0; pointer-events: none; visibility: hidden;
+    transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease, visibility 0.22s ease;
+  }
+  .quick-nav-drawer.open {
+    opacity: 1; pointer-events: auto; visibility: visible;
+    transform: translate(-50%, 0) scaleY(1);
+  }
+  .quick-nav-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 2px 4px 10px; margin-bottom: 10px;
+    border-bottom: 1px solid var(--border);
+  }
+  .quick-nav-title { font-size: 0.84rem; font-weight: 800; color: var(--text); }
+  .quick-nav-grid {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px;
+  }
+  @media (min-width: 560px) {
+    .quick-nav-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  }
+  .quick-nav-item {
+    display: flex; align-items: center; gap: 8px; position: relative;
+    padding: 11px 12px; border-radius: 13px;
+    border: 1px solid var(--border); background: var(--surface2);
+    color: var(--text); font-size: 0.83rem; font-weight: 700;
+    cursor: pointer; text-align: left;
+    transition: background 0.16s ease, border-color 0.16s ease, transform 0.12s ease;
+  }
+  .quick-nav-item:hover {
+    border-color: var(--primary); background: rgba(59,130,246,0.16);
+  }
+  .quick-nav-item:active { transform: scale(0.97); }
+  .quick-nav-item.active {
+    border-color: var(--primary);
+    background: linear-gradient(135deg, rgba(37,99,235,0.28), rgba(99,102,241,0.24));
+    box-shadow: 0 0 0 1px rgba(96,165,250,0.35) inset;
+  }
+  .quick-nav-item .qnav-ico { font-size: 1.08rem; flex: 0 0 auto; }
+  .quick-nav-item .qnav-lbl { flex: 1 1 auto; min-width: 0; line-height: 1.25; }
+  .quick-nav-item .qnav-badge {
+    display: none; padding: 1px 6px; border-radius: 999px;
+    background: #ef4444; color: #fff; font-size: 0.68rem; font-weight: 800;
+  }
+  .quick-nav-item .qnav-badge.show { display: inline-flex; }
   .guide-head {
     padding: 9px 12px; display: flex; align-items: center; justify-content: space-between;
     gap: 8px; flex-wrap: wrap; flex-shrink: 0;
@@ -4834,11 +4983,10 @@ MOBILE_HTML = r"""<!doctype html>
 
 <header class="topbar">
   <div class="topbar-row1">
-    <div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1 1 auto;">
-      <div class="nav-hist-group" role="group" aria-label="Navigation History">
-        <button type="button" class="nav-hist-btn" id="btnNavBack" onclick="navHistoryBack()" title="ย้อนหลัง (Back)" aria-label="Back" disabled>←</button>
-        <button type="button" class="nav-hist-btn" id="btnNavForward" onclick="navHistoryForward()" title="ถัดไป (Forward)" aria-label="Forward" disabled>→</button>
-      </div>
+    <div style="display:flex;align-items:center;gap:8px;min-width:0;flex:1 1 auto;">
+      <button type="button" class="quick-nav-trigger" id="btnQuickNavMenu" onclick="toggleQuickNavMenu()" aria-expanded="false" aria-controls="quickNavDrawer" title="เมนูนำทางด่วน (Quick Menu)">
+        <span>☰</span><span class="qnav-btn-txt">เมนูหน้าหลัก</span><span class="qnav-caret">▾</span>
+      </button>
       <div class="brand">
       <div class="brand-icon">📸</div>
       <div class="brand-text">
@@ -4876,6 +5024,36 @@ MOBILE_HTML = r"""<!doctype html>
     <button class="btn btn-soft" id="btnDesktopQuit" style="display:none;padding:7px 11px;font-size:0.76rem;border-radius:10px;border-color:rgba(239,68,68,0.4);color:#f87171;white-space:nowrap;" onclick="quitDesktopApp()" title="Quit"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg> <span data-i18n="quit_btn">Quit</span></button>
   </div>
 </header>
+
+<!-- Slide-Down Quick Navigation Menu -->
+<div class="quick-nav-backdrop" id="quickNavBackdrop" onclick="closeQuickNavMenu()"></div>
+<div class="quick-nav-drawer" id="quickNavDrawer" role="menu" aria-hidden="true">
+  <div class="quick-nav-head">
+    <div class="quick-nav-title" id="quickNavTitle">☰ เมนูนำทางด่วน (Quick Navigation)</div>
+    <button type="button" class="btn btn-soft" style="padding:4px 9px;font-size:0.74rem;" onclick="closeQuickNavMenu()" aria-label="Close">✕</button>
+  </div>
+  <div class="quick-nav-grid">
+    <button type="button" class="quick-nav-item active" data-qnav="scan" onclick="quickNavGo('scan')">
+      <span class="qnav-ico">✨</span><span class="qnav-lbl" id="qnavLblScan">คัดแยก (Scan)</span>
+    </button>
+    <button type="button" class="quick-nav-item" data-qnav="gallery" onclick="quickNavGo('gallery')">
+      <span class="qnav-ico">🖼️</span><span class="qnav-lbl" id="qnavLblGallery">แกลเลอรี (Gallery)</span>
+    </button>
+    <button type="button" class="quick-nav-item" data-qnav="connect" onclick="quickNavGo('connect')">
+      <span class="qnav-ico">🔗</span><span class="qnav-lbl" id="qnavLblConnect">เชื่อมต่อ (Connect)</span>
+    </button>
+    <button type="button" class="quick-nav-item" data-qnav="trash" onclick="quickNavGo('trash')">
+      <span class="qnav-ico">🗑️</span><span class="qnav-lbl" id="qnavLblTrash">ถังขยะ 30 วัน (Trash)</span>
+      <span class="qnav-badge" id="qnavTrashBadge">0</span>
+    </button>
+    <button type="button" class="quick-nav-item" data-qnav="history" onclick="quickNavGo('history')">
+      <span class="qnav-ico">🕒</span><span class="qnav-lbl" id="qnavLblHistory">ประวัติ (History)</span>
+    </button>
+    <button type="button" class="quick-nav-item" data-qnav="guide" onclick="quickNavGo('guide')">
+      <span class="qnav-ico">📖</span><span class="qnav-lbl" id="qnavLblGuide">คู่มือใช้งาน (Guide)</span>
+    </button>
+  </div>
+</div>
 
 <div class="toast" id="toast"></div>
 
@@ -5540,10 +5718,9 @@ MOBILE_HTML = r"""<!doctype html>
         <div style="font-size:0.7rem;color:var(--muted);margin-top:2px;line-height:1.3;" id="guideModalSub">คู่มือแบบภาพประกอบครบทุกขั้นตอน • รองรับทุกภาษา • บันทึก PDF และค้นหาด้วย AI</div>
       </div>
       <div class="guide-head-actions">
-        <div class="nav-hist-group" role="group" aria-label="Guide Navigation History">
-          <button type="button" class="nav-hist-btn" id="btnGuideNavBack" onclick="navHistoryBack()" title="ย้อนหลัง (Back)" aria-label="Back" disabled>←</button>
-          <button type="button" class="nav-hist-btn" id="btnGuideNavForward" onclick="navHistoryForward()" title="ถัดไป (Forward)" aria-label="Forward" disabled>→</button>
-        </div>
+        <button type="button" class="quick-nav-trigger" id="btnGuideQuickNavMenu" onclick="toggleQuickNavMenu()" aria-expanded="false" aria-controls="quickNavDrawer" title="เมนูนำทางด่วน (Quick Menu)">
+          <span>☰</span><span class="qnav-btn-txt">เมนูหน้าหลัก</span><span class="qnav-caret">▾</span>
+        </button>
         <button type="button" class="btn btn-primary" id="btnGuideBackHome" style="width:auto;padding:6px 11px;font-size:0.75rem;white-space:nowrap;" onclick="goHomeFromGuide()">← กลับหน้าแรก (Scan)</button>
         <div class="font-zoom-group" id="guideFontZoomGroup" role="group" aria-label="Font Size">
           <button type="button" class="font-zoom-btn" id="btnGuideFontDec" onclick="stepFontScale(-1)" title="Decrease text size (A-)" aria-label="Decrease text size">A-</button>
@@ -5674,6 +5851,10 @@ MOBILE_HTML = r"""<!doctype html>
         </div>
         <div id="updAlertReinstallNotice" style="font-size:0.74rem;color:#fde68a;line-height:1.45;white-space:pre-line;background:rgba(0,0,0,0.22);border-radius:8px;padding:8px;"></div>
         <button class="btn btn-amber" id="btnUpdAlertAppInfo" style="display:none;width:100%;margin-top:10px;padding:9px 12px;font-size:0.8rem;" onclick="openAndroidAppInfo()">⚙ เปิด App Info เพื่อถอนการติดตั้งตัวเก่า</button>
+      </div>
+      <div id="updAlertOsGuideBox" style="display:none;margin-top:12px;background:rgba(59,130,246,0.12);border:1px solid rgba(96,165,250,0.45);border-radius:12px;padding:12px;">
+        <div id="updAlertOsGuideTitle" style="font-weight:800;font-size:0.84rem;color:#93c5fd;margin-bottom:6px;"></div>
+        <div id="updAlertOsGuideBody" style="font-size:0.78rem;color:#dbeafe;line-height:1.58;"></div>
       </div>
       <div id="updAlertWindowsBox" style="display:none;margin-top:12px;background:rgba(59,130,246,0.12);border:1px solid rgba(96,165,250,0.45);border-radius:12px;padding:12px;">
         <div style="font-weight:800;font-size:0.84rem;color:#93c5fd;margin-bottom:6px;">🖥 โหมดอัปเดตฝั่ง Windows / PC (ไม่ต้องดาวน์โหลด .apk และไม่ต้องใช้ git.exe)</div>
@@ -6018,88 +6199,151 @@ async function submitRemotePin() {
   }
 }
 
-// Browser-like Navigation History Stack (Back ← / Forward →)
-const navHistoryStack = [{ view: 'scan', cat: '4_Blurry_or_ClosedEyes', guideOpen: false }];
-let navHistoryIdx = 0;
+// Slide-Down Quick Navigation Menu (replaces topbar ← → arrows across Windows & Android)
+const QUICK_NAV_LABELS = {
+  th: {
+    btn: 'เมนูหน้าหลัก', title: '☰ เมนูนำทางด่วน (เลือกหน้าทันที)',
+    scan: 'คัดแยก (Scan)', gallery: 'แกลเลอรี (Gallery)', connect: 'เชื่อมต่อ (Connect)',
+    trash: 'ถังขยะ 30 วัน (Trash)', history: 'ประวัติ (History)', guide: 'คู่มือใช้งาน (Guide)',
+  },
+  en: {
+    btn: 'Main Menu', title: '☰ Quick Navigation Menu',
+    scan: 'Scan', gallery: 'Gallery', connect: 'Connect',
+    trash: '30-Day Trash', history: 'History', guide: 'User Guide',
+  },
+  zh: {
+    btn: '主菜单', title: '☰ 快捷导航菜单',
+    scan: '扫描整理 (Scan)', gallery: '相册 (Gallery)', connect: '连接 (Connect)',
+    trash: '30天回收站 (Trash)', history: '历史记录 (History)', guide: '使用指南 (Guide)',
+  },
+  ja: {
+    btn: 'メインメニュー', title: '☰ クイックメニュー',
+    scan: 'スキャン (Scan)', gallery: 'ギャラリー (Gallery)', connect: '接続 (Connect)',
+    trash: '30日ゴミ箱 (Trash)', history: '履歴 (History)', guide: '使い方ガイド (Guide)',
+  },
+  ko: {
+    btn: '메인 메뉴', title: '☰ 빠른 탐색 메뉴',
+    scan: '스캔 (Scan)', gallery: '갤러리 (Gallery)', connect: '연결 (Connect)',
+    trash: '30일 휴지통 (Trash)', history: '기록 (History)', guide: '사용 가이드 (Guide)',
+  },
+  es: {
+    btn: 'Menú Principal', title: '☰ Navegación Rápida',
+    scan: 'Escanear (Scan)', gallery: 'Galería (Gallery)', connect: 'Conectar (Connect)',
+    trash: 'Papelera 30d (Trash)', history: 'Historial (History)', guide: 'Guía (Guide)',
+  },
+  fr: {
+    btn: 'Menu Principal', title: '☰ Navigation Rapide',
+    scan: 'Analyser (Scan)', gallery: 'Galerie (Gallery)', connect: 'Connecter (Connect)',
+    trash: 'Corbeille 30j (Trash)', history: 'Historique (History)', guide: 'Guide (Guide)',
+  },
+  de: {
+    btn: 'Hauptmenü', title: '☰ Schnellnavigation',
+    scan: 'Scannen (Scan)', gallery: 'Galerie (Gallery)', connect: 'Verbinden (Connect)',
+    trash: 'Papierkorb 30T (Trash)', history: 'Verlauf (History)', guide: 'Anleitung (Guide)',
+  },
+};
 
-function updateNavHistoryButtons() {
-  const canBack = navHistoryIdx > 0;
-  const canFwd = navHistoryIdx < navHistoryStack.length - 1;
-  ['btnNavBack', 'btnGuideNavBack'].forEach(id => {
-    const b = document.getElementById(id);
-    if (b) b.disabled = !canBack;
+function syncQuickNavLabels(lang) {
+  const L = QUICK_NAV_LABELS[lang] || QUICK_NAV_LABELS.en;
+  document.querySelectorAll('.quick-nav-trigger .qnav-btn-txt').forEach(el => {
+    el.textContent = L.btn;
   });
-  ['btnNavForward', 'btnGuideNavForward'].forEach(id => {
-    const b = document.getElementById(id);
-    if (b) b.disabled = !canFwd;
+  const titleEl = document.getElementById('quickNavTitle');
+  if (titleEl) titleEl.textContent = L.title;
+  const map = {
+    qnavLblScan: L.scan, qnavLblGallery: L.gallery, qnavLblConnect: L.connect,
+    qnavLblTrash: L.trash, qnavLblHistory: L.history, qnavLblGuide: L.guide,
+  };
+  Object.keys(map).forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = map[id];
   });
 }
 
-function pushNavHistory(entry) {
-  const cur = navHistoryStack[navHistoryIdx];
-  if (cur && cur.view === entry.view && cur.cat === entry.cat && !!cur.guideOpen === !!entry.guideOpen) {
-    updateNavHistoryButtons();
+function syncQuickNavActive() {
+  const gm = document.getElementById('guideModal');
+  const guideOpen = !!(gm && gm.classList.contains('open'));
+  const activeKey = guideOpen ? 'guide' : currentView;
+  document.querySelectorAll('.quick-nav-item[data-qnav]').forEach(el => {
+    el.classList.toggle('active', el.getAttribute('data-qnav') === activeKey);
+  });
+}
+
+function openQuickNavMenu() {
+  const drawer = document.getElementById('quickNavDrawer');
+  const bd = document.getElementById('quickNavBackdrop');
+  if (!drawer || !bd) return;
+  syncQuickNavActive();
+  drawer.classList.add('open');
+  drawer.setAttribute('aria-hidden', 'false');
+  bd.classList.add('open');
+  ['btnQuickNavMenu', 'btnGuideQuickNavMenu'].forEach(id => {
+    const b = document.getElementById(id);
+    if (b) b.setAttribute('aria-expanded', 'true');
+  });
+}
+
+function closeQuickNavMenu() {
+  const drawer = document.getElementById('quickNavDrawer');
+  const bd = document.getElementById('quickNavBackdrop');
+  if (drawer) {
+    drawer.classList.remove('open');
+    drawer.setAttribute('aria-hidden', 'true');
+  }
+  if (bd) bd.classList.remove('open');
+  ['btnQuickNavMenu', 'btnGuideQuickNavMenu'].forEach(id => {
+    const b = document.getElementById(id);
+    if (b) b.setAttribute('aria-expanded', 'false');
+  });
+}
+
+function toggleQuickNavMenu() {
+  const drawer = document.getElementById('quickNavDrawer');
+  if (drawer && drawer.classList.contains('open')) closeQuickNavMenu();
+  else openQuickNavMenu();
+}
+
+function quickNavGo(target) {
+  closeQuickNavMenu();
+  if (target === 'guide') {
+    openUserGuide();
     return;
   }
-  navHistoryStack.splice(navHistoryIdx + 1);
-  navHistoryStack.push({ view: entry.view, cat: entry.cat || activeCat, guideOpen: !!entry.guideOpen });
-  if (navHistoryStack.length > 50) {
-    navHistoryStack.shift();
+  const gm = document.getElementById('guideModal');
+  if (gm && gm.classList.contains('open')) {
+    closeUserGuide();
   }
-  navHistoryIdx = navHistoryStack.length - 1;
-  updateNavHistoryButtons();
+  switchView(target);
 }
 
-function applyNavHistoryEntry(entry) {
-  if (!entry) return;
-  if (entry.cat) activeCat = entry.cat;
-  if (entry.guideOpen) {
-    switchView(entry.view || currentView, { fromHistory: true, keepGuide: true });
-    openUserGuide({ fromHistory: true });
-  } else {
-    closeUserGuide({ fromHistory: true });
-    switchView(entry.view || 'scan', { fromHistory: true });
-  }
-  updateNavHistoryButtons();
-}
-
-function navHistoryBack() {
-  if (navHistoryIdx <= 0) return;
-  navHistoryIdx -= 1;
-  applyNavHistoryEntry(navHistoryStack[navHistoryIdx]);
-}
-
-function navHistoryForward() {
-  if (navHistoryIdx >= navHistoryStack.length - 1) return;
-  navHistoryIdx += 1;
-  applyNavHistoryEntry(navHistoryStack[navHistoryIdx]);
-}
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape') closeQuickNavMenu();
+});
 
 function goHomeFromGuide() {
-  closeUserGuide({ fromHistory: true });
+  closeQuickNavMenu();
+  closeUserGuide();
   switchView('scan');
 }
 
 function switchView(name, opts) {
-  const fromHistory = !!(opts && opts.fromHistory);
+  closeQuickNavMenu();
   const keepGuide = !!(opts && opts.keepGuide);
   if (!keepGuide) {
     const gm = document.getElementById('guideModal');
     if (gm && gm.classList.contains('open')) {
-      closeUserGuide({ fromHistory: true });
+      closeUserGuide();
     }
   }
   currentView = name;
   document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + name));
   document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.view === name));
+  syncQuickNavActive();
   document.getElementById('galActionBar').classList.toggle('show', name === 'gallery' && galItems.some(i => i.checked));
   if (name === 'gallery') loadGallery();
   if (name === 'connect') { loadExternalDrives(); loadConnectInfo(); loadWifiPeers(); loadBluetoothStatus(); loadCloudStatus(); }
   if (name === 'trash') loadTrash();
   if (name === 'history') loadHistory();
-  if (!fromHistory) {
-    pushNavHistory({ view: name, cat: activeCat, guideOpen: false });
-  }
 }
 
 function jumpGallery(catKey) {
@@ -6135,14 +6379,27 @@ async function finalizeOutputToSource() {
     toast('กำลังทำงานชุดก่อนหน้าอยู่ กรุณารอสักครู่...');
     return;
   }
-  if (!confirm('ยืนยันเก็บงาน?\n• รูปที่เหลือจากโหมด Move จะถูกย้ายกลับไปที่โฟลเดอร์ต้นทาง\n• ไฟล์สำเนาซ้ำซ้อนในโฟลเดอร์ Output จะถูกลบทิ้งเพื่อคืนพื้นที่เครื่อง')) return;
-  const r = await api('/api/organize/finalize', {method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}'});
+  const inEl = document.getElementById('inputDir');
+  const outEl = document.getElementById('outputDir');
+  const curIn = inEl ? (inEl.value || '').trim() : '';
+  const curOut = outEl ? (outEl.value || '').trim() : '';
+  if (!confirm('ยืนยันเก็บงาน (เฉพาะโฟลเดอร์ปัจจุบัน)?\n• รูปที่เหลือจากโหมด Move จะถูกย้ายกลับไปที่โฟลเดอร์ต้นทางปัจจุบัน\n• ไฟล์สำเนาซ้ำซ้อนในโฟลเดอร์ Output ปัจจุบันจะถูกลบทิ้ง และอัปเดตแกลเลอรีทันที')) return;
+  const r = await api('/api/organize/finalize', {
+    method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ input_dir: curIn, output_dir: curOut }),
+  });
   toast(r.message || 'เก็บงานเสร็จแล้ว');
   if (r && r.async) {
     bulkOpActive = true;
     pollStatus();
   } else {
-    loadGallery();
+    // Real-time UI sync: immediately update counts & gallery items so finalized photos vanish at once
+    if (r && r.gallery_counts && typeof renderCatChips === 'function') {
+      renderCatChips(r.gallery_counts);
+    }
+    galPage = 1;
+    await loadGallery();
     pollStatus();
   }
 }
@@ -7288,6 +7545,7 @@ function setLanguage(lang, silent) {
   if (btnInst) btnInst.textContent = t.install_btn;
   const btnGuide = document.getElementById('btnTopGuide');
   if (btnGuide) btnGuide.textContent = (GUIDE_TOPBAR_LABELS[lang] || GUIDE_TOPBAR_LABELS.en || '📖 Guide');
+  if (typeof syncQuickNavLabels === 'function') syncQuickNavLabels(lang);
   const sGuide = document.getElementById('guideLangSelect');
   if (sGuide) sGuide.value = lang;
   document.getElementById('instModalTitle').textContent = t.install_title;
@@ -7721,17 +7979,60 @@ function onUpdateAlertPrimaryClick() {
   }
 }
 
+function buildOsUpdateGuide(latest, cPlat, cArch) {
+  const ver = (latest && latest.version_name) ? latest.version_name : '__APP_VERSION__';
+  if (cPlat === 'android') {
+    const apkName = `PhotoOrganizerAI-v${ver}.apk`;
+    return {
+      title: '📱 วิธีดาวน์โหลดและติดตั้งอัปเดตสำหรับ Android',
+      html: `1. กดปุ่ม <strong>⬇ ดาวน์โหลด / ติดตั้งอัปเดต</strong> ด้านล่างเพื่อดาวน์โหลดไฟล์ <code>${apkName}</code><br>`
+        + `2. หากระบบแจ้งเตือนสิทธิ์ ให้เปิดอนุญาต <strong>"ติดตั้งแอปจากแหล่งที่ไม่รู้จัก (Install unknown apps)"</strong> สำหรับ PhotoOrganizerAI<br>`
+        + `3. กดยืนยันติดตั้งทับเวอร์ชันเดิมได้เลย ข้อมูลรูปและประวัติการสแกนเดิมจะอยู่ครบถ้วน`
+    };
+  }
+  if (cPlat === 'windows') {
+    const is32 = (String(cArch || '').toLowerCase() === '32bit');
+    if (is32) {
+      const zip32 = `PhotoOrganizerAI-v${ver}-win32.zip`;
+      return {
+        title: '💻 วิธีดาวน์โหลดและติดตั้งอัปเดตสำหรับ Windows 32-bit',
+        html: `1. กดปุ่มดาวน์โหลดด้านล่างเพื่อรับไฟล์ <code>${zip32}</code><br>`
+          + `2. ปิดโปรแกรม PhotoOrganizerAI (32-bit) ที่เปิดอยู่ก่อน<br>`
+          + `3. แตกไฟล์ <code>.zip</code> ทับโฟลเดอร์เดิม (โดยคงโฟลเดอร์ <code>_app_profile</code> และไฟล์ <code>cache.db</code> ไว้เพื่อรักษาประวัติและการตั้งค่า)<br>`
+          + `4. เปิด <code>PhotoOrganizerAI_32bit.exe</code> เพื่อใช้งานเวอร์ชันใหม่ได้ทันที`
+      };
+    }
+    const zip64 = `PhotoOrganizerAI-v${ver}-win64.zip`;
+    return {
+      title: '🖥 วิธีดาวน์โหลดและติดตั้งอัปเดตสำหรับ Windows 64-bit',
+      html: `1. กดปุ่มดาวน์โหลดด้านล่างเพื่อรับไฟล์ <code>${zip64}</code><br>`
+        + `2. ปิดโปรแกรม PhotoOrganizerAI ที่เปิดอยู่ก่อน<br>`
+        + `3. แตกไฟล์ <code>.zip</code> ทับโฟลเดอร์เดิม (โดยคงโฟลเดอร์ <code>_app_profile</code> และไฟล์ <code>cache.db</code> เดิมไว้ครบถ้วน)<br>`
+        + `4. เปิด <code>PhotoOrganizerAI.exe</code> เพื่อใช้งานเวอร์ชันใหม่ได้ทันที`
+    };
+  }
+  return {
+    title: `🌐 วิธีอัปเดตสำหรับ ${getPlatformLabel(cPlat)}`,
+    html: `กดปุ่มดาวน์โหลดด้านล่างเพื่อรับแพ็กเกจเวอร์ชัน <strong>v${ver}</strong> ล่าสุดจาก GitHub Releases`
+  };
+}
+
 function showUpdateAlertModal(latest, curVer, curCode, forceShow) {
   if (!latest || !latest.version_name) return;
   const shownKey = 'photoai_upd_alert_' + latest.version_name;
   if (!forceShow && sessionStorage.getItem(shownKey) === '1') return;
   sessionStorage.setItem(shownKey, '1');
   const isAndroidClient = isAndroidUpdatePlatform();
+  const cPlat = isAndroidClient ? 'android' : detectClientPlatform();
+  const cArch = detectClientArch();
   const curEl = document.getElementById('updAlertCurVer');
   const newEl = document.getElementById('updAlertNewVer');
   const notesEl = document.getElementById('updAlertNotes');
   const reinstallBox = document.getElementById('updAlertReinstallBox');
   const reinstallNoticeEl = document.getElementById('updAlertReinstallNotice');
+  const osGuideBox = document.getElementById('updAlertOsGuideBox');
+  const osGuideTitle = document.getElementById('updAlertOsGuideTitle');
+  const osGuideBody = document.getElementById('updAlertOsGuideBody');
   const winBox = document.getElementById('updAlertWindowsBox');
   const winResEl = document.getElementById('updAlertWindowsResult');
   const btnAppInfo = document.getElementById('btnUpdAlertAppInfo');
@@ -7742,7 +8043,13 @@ function showUpdateAlertModal(latest, curVer, curCode, forceShow) {
   const needReinstall = isAndroidClient && isReinstallRequired(latest, curCode);
   if (reinstallBox) reinstallBox.style.display = needReinstall ? 'block' : 'none';
   if (reinstallNoticeEl && needReinstall) reinstallNoticeEl.textContent = getReinstallNoticeText(latest);
-  if (winBox) winBox.style.display = isAndroidClient ? 'none' : 'block';
+  if (osGuideBox && osGuideTitle && osGuideBody) {
+    const guide = buildOsUpdateGuide(latest, cPlat, cArch);
+    osGuideTitle.textContent = guide.title;
+    osGuideBody.innerHTML = guide.html;
+    osGuideBox.style.display = 'block';
+  }
+  if (winBox) winBox.style.display = (!isAndroidClient && updateState && updateState.can_update_source) ? 'block' : 'none';
   if (winResEl) {
     winResEl.style.display = 'none';
     winResEl.textContent = '';
@@ -7753,7 +8060,6 @@ function showUpdateAlertModal(latest, curVer, curCode, forceShow) {
   if (btnNow) {
     btnNow.disabled = false;
     if (!isAndroidClient) {
-      const cPlat = detectClientPlatform();
       const pInfo = getPlatformUpdateInfo(latest, cPlat);
       if (cPlat === 'windows' && pInfo.isDirect) {
         btnNow.textContent = `⬇ ดาวน์โหลดสำหรับ Windows (${pInfo.fileName || '.zip'})`;
@@ -7763,7 +8069,7 @@ function showUpdateAlertModal(latest, curVer, curCode, forceShow) {
         btnNow.textContent = `⬇ ดาวน์โหลดสำหรับ ${getPlatformLabel(cPlat)}`;
       }
     } else {
-      btnNow.textContent = needReinstall ? '⬇ ดาวน์โหลดไฟล์ APK ก่อน' : '⬇ Update Now';
+      btnNow.textContent = needReinstall ? '⬇ ดาวน์โหลดไฟล์ APK ก่อน' : '⬇ ดาวน์โหลด / ติดตั้งอัปเดต (.apk)';
     }
   }
   const m = document.getElementById('updateAlertModal');
@@ -7778,6 +8084,20 @@ function closeUpdateAlertModal() {
 async function autoCheckUpdatesOnLaunch() {
   try {
     await loadUpdateStatus();
+    // Server-profile fallback: if _app_profile/installed_version.json recorded an older version
+    // and localStorage hadn't triggered congrats yet, enqueue the congratulation politely without interrupting welcome.
+    if (updateState && updateState.last_installed_version && window.AiSecretary && !AiSecretary._justUpdatedTo) {
+      const curVer = updateState.current_version_name || '__APP_VERSION__';
+      if (AiSecretary._compareVersionStr(curVer, updateState.last_installed_version) > 0) {
+        AiSecretary._justUpdatedTo = curVer;
+        localStorage.setItem('photoai_last_installed_ver', curVer);
+        fetch('/api/update/ack-version', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ version_name: curVer }),
+        }).catch(() => {});
+        AiSecretary.enqueue(AiSecretary.getUpdateCongratsText(currentLang, curVer), 'celebrate');
+      }
+    }
     if (!updateState || !updateState.auto_check) return;
     const r = await api('/api/update/check', {
       method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({platform: detectClientPlatform(), arch: detectClientArch()})
@@ -9413,6 +9733,11 @@ async function pollStatus() {
     const tc = s.trash_summary ? s.trash_summary.item_count : 0;
     badge.textContent = tc;
     badge.classList.toggle('show', tc > 0);
+    const qbadge = document.getElementById('qnavTrashBadge');
+    if (qbadge) {
+      qbadge.textContent = tc;
+      qbadge.classList.toggle('show', tc > 0);
+    }
 
     // Always keep Gallery category chip counts updated in real time (even before opening Gallery tab)
     renderCatChips(s.gallery_counts || {});
@@ -10697,16 +11022,14 @@ function applyGuideUiStrings(data) {
 }
 
 async function openUserGuide(opts) {
-  const fromHistory = !!(opts && opts.fromHistory);
+  closeQuickNavMenu();
   const modal = document.getElementById('guideModal');
   if (!modal) return;
   bindGuideFloatingEvents();
   collapseFloatingGuideSearch();
   modal.classList.add('open');
   modal.setAttribute('aria-hidden', 'false');
-  if (!fromHistory) {
-    pushNavHistory({ view: currentView, cat: activeCat, guideOpen: true });
-  }
+  syncQuickNavActive();
   try {
     const data = await fetchGuideData(currentLang);
     _guideActiveData = data;
@@ -10727,16 +11050,12 @@ async function openUserGuide(opts) {
 }
 
 function closeUserGuide(opts) {
-  const fromHistory = !!(opts && opts.fromHistory);
   collapseFloatingGuideSearch();
   const modal = document.getElementById('guideModal');
   if (!modal) return;
-  const wasOpen = modal.classList.contains('open');
   modal.classList.remove('open');
   modal.setAttribute('aria-hidden', 'true');
-  if (!fromHistory && wasOpen) {
-    pushNavHistory({ view: currentView, cat: activeCat, guideOpen: false });
-  }
+  syncQuickNavActive();
 }
 
 function toggleUserGuide() {
@@ -11001,13 +11320,66 @@ const SEC_LOCALE_MAP = {
   th: 'th-TH', en: 'en-US', zh: 'zh-CN', ja: 'ja-JP',
   ko: 'ko-KR', es: 'es-ES', fr: 'fr-FR', de: 'de-DE',
 };
+// Natural, bright 25-30yo young-adult female TTS profiles per language (Edge Neural / Web Speech / Android TTS)
+const SEC_YOUNG_FEMALE_PROFILES = {
+  th: {
+    preferred: ['premwadee', 'th-th-premwadeeneural', 'achara', 'kanya', 'narisa', 'google ภาษาไทย'],
+    pitch: 1.08,
+    rate: 1.04,
+  },
+  en: {
+    preferred: ['aria', 'jenny', 'ava', 'emma', 'sonia', 'sara', 'michelle', 'samantha', 'en-us-arianeural', 'en-us-jennyneural'],
+    pitch: 1.08,
+    rate: 1.04,
+  },
+  zh: {
+    preferred: ['xiaoxiao', 'zh-cn-xiaoxiaoneural', 'xiaoyi', 'xiaohan', 'xiaomeng', 'tingting', 'yaoyao', 'meijia'],
+    pitch: 1.08,
+    rate: 1.04,
+  },
+  ja: {
+    preferred: ['nanami', 'ja-jp-nanamineural', 'mayu', 'shiori', 'aoi', 'kyoko', 'haruka'],
+    pitch: 1.08,
+    rate: 1.03,
+  },
+  ko: {
+    preferred: ['sunhi', 'ko-kr-sunhineural', 'jimin', 'ji-min', 'seohyeon', 'seo-hyeon', 'yuna', 'heami'],
+    pitch: 1.08,
+    rate: 1.04,
+  },
+  es: {
+    preferred: ['elvira', 'es-es-elviraneural', 'abril', 'estrella', 'dalia', 'laura', 'helena', 'monica'],
+    pitch: 1.07,
+    rate: 1.03,
+  },
+  fr: {
+    preferred: ['denise', 'fr-fr-deniseneural', 'brigitte', 'celeste', 'coralie', 'eloise', 'amelie', 'hortense'],
+    pitch: 1.07,
+    rate: 1.03,
+  },
+  de: {
+    preferred: ['katja', 'de-de-katjaneural', 'amala', 'clara', 'elke', 'louisa', 'maja', 'anna', 'hedda'],
+    pitch: 1.07,
+    rate: 1.03,
+  },
+};
 const SEC_FEMALE_VOICE_HINTS = [
   'premwadee', 'kanya', 'narisa', 'achara', 'google ภาษาไทย', 'female', 'woman',
-  'samantha', 'zira', 'jenny', 'aria', 'ava', 'sara', 'victoria', 'karen', 'moira',
-  'xiaoxiao', 'yaoyao', 'tingting', 'meijia', 'nanami', 'haruka', 'kyoko', 'o-ren',
-  'sunhi', 'yuna', 'helena', 'laura', 'monica', 'denise', 'amelie', 'katja', 'anna',
+  'aria', 'jenny', 'ava', 'emma', 'sonia', 'sara', 'michelle', 'samantha', 'victoria', 'karen', 'moira', 'zira',
+  'xiaoxiao', 'xiaoyi', 'xiaohan', 'yaoyao', 'tingting', 'meijia',
+  'nanami', 'mayu', 'shiori', 'aoi', 'haruka', 'kyoko', 'o-ren',
+  'sunhi', 'jimin', 'seohyeon', 'yuna', 'heami',
+  'elvira', 'abril', 'dalia', 'helena', 'laura', 'monica',
+  'denise', 'celeste', 'eloise', 'amelie', 'hortense',
+  'katja', 'amala', 'clara', 'elke', 'anna', 'hedda',
 ];
-const SEC_MALE_AVOID = ['niwat', 'david', 'mark', 'guy', 'yunxi', 'keita', 'injoon', 'pablo', 'henri', 'conrad', 'male'];
+const SEC_MALE_AVOID = [
+  'niwat', 'pattara', 'david', 'mark', 'guy', 'christopher', 'roger', 'steffan',
+  'yunxi', 'yunjian', 'yunyang', 'kangkang', 'keita', 'daichi', 'naoki', 'ichiro',
+  'injoon', 'bongjin', 'gookmin', 'hyunsu', 'pablo', 'alvaro', 'jorge', 'dario',
+  'henri', 'alain', 'claude', 'paul', 'conrad', 'bernd', 'christoph', 'kasper', 'stefan',
+  'male', 'man', 'deep', 'old', 'elder',
+];
 
 const SEC_SCRIPTS = {
   th: {
@@ -11036,6 +11408,7 @@ const SEC_SCRIPTS = {
     missingVoiceMsg: '⚠️ เครื่องนี้ยังไม่มีแพ็กเกจเสียงภาษาไทย (กำลังใช้เสียงสำรอง) แตะเพื่อติดตั้งเสียงภาษาไทยได้ทันที',
     btnInstallVoice: '⚙️ ติดตั้ง/ตั้งค่าเสียงพูด',
     welcome: (n) => `สวัสดีค่ะ! ${n} พร้อมให้บริการแล้วค่ะ วันนี้ให้${n}ช่วยจัดระเบียบรูปภาพโฟลเดอร์ไหนดีคะ ยินดีรับใช้เสมอค่ะ!`,
+    updateCongrats: (n, ver) => `ยินดีด้วยค่ะ! อัปเดต PhotoOrganizerAI เป็นเวอร์ชัน ${ver} เรียบร้อยแล้วค่ะ ${n}ขอให้คุณสนุกกับการใช้งานเวอร์ชันใหม่นะคะ!`,
     start_inplace: 'รับทราบคำสั่งค่ะ! กำลังเริ่มสแกนวิเคราะห์รูปภาพในโฟลเดอร์ให้ทันทีเลยนะคะ',
     start_copy: 'รับทราบค่ะ! กำลังเริ่มสแกนและคัดลอกจัดระเบียบรูปภาพไปยังโฟลเดอร์ปลายทางให้นะคะ',
     start_move: 'รับทราบค่ะ! กำลังเริ่มสแกนและย้ายจัดระเบียบรูปภาพให้อย่างปลอดภัยนะคะ',
@@ -11080,6 +11453,7 @@ const SEC_SCRIPTS = {
     missingVoiceMsg: '⚠️ English TTS voice pack is missing (using fallback voice). Tap to open Speech Settings.',
     btnInstallVoice: '⚙️ Install / Open Speech Settings',
     welcome: (n) => `Hello! ${n} is ready to assist you! Which photo folder would you like ${n} to organize today? Always happy to help!`,
+    updateCongrats: (n, ver) => `Congratulations! PhotoOrganizerAI has been updated to version ${ver}! ${n} wishes you a wonderful time enjoying the new version!`,
     start_inplace: 'Got it! Starting smart photo scan right away.',
     start_copy: 'Got it! Starting scan and copying organized photos to your output folder.',
     start_move: 'Got it! Starting scan and safely moving organized photos for you.',
@@ -11124,6 +11498,7 @@ const SEC_SCRIPTS = {
     missingVoiceMsg: '⚠️ 未检测到中文语音包（已启用备用语音），点击打开语音设置安装。',
     btnInstallVoice: '⚙️ 打开语音设置',
     welcome: (n) => `您好！${n} 已准备就绪！今天想让 ${n} 帮您整理哪个照片文件夹呢？随时为您效劳！`,
+    updateCongrats: (n, ver) => `恭喜您！PhotoOrganizerAI 已成功更新至版本 ${ver}！${n}祝您尽情享受全新版本的各项功能！`,
     start_inplace: '收到指令！马上开始为您智能扫描照片。',
     start_copy: '收到！正在开始扫描并复制整理照片到目标文件夹。',
     start_move: '收到！正在开始扫描并安全移动整理照片。',
@@ -11168,6 +11543,7 @@ const SEC_SCRIPTS = {
     missingVoiceMsg: '⚠️ 日本語の音声データが見つかりません（代替音声を使用中）。設定から追加できます。',
     btnInstallVoice: '⚙️ 音声設定を開く',
     welcome: (n) => `こんにちは！${n}の準備ができました！今日はどの写真フォルダを整理しましょうか？いつでもお手伝いしますね！`,
+    updateCongrats: (n, ver) => `おめでとうございます！PhotoOrganizerAI をバージョン ${ver} にアップデートしました！${n}と一緒に新しいバージョンを楽しんでくださいね！`,
     start_inplace: 'かしこまりました！写真のスマートスキャンを開始しますね。',
     start_copy: 'かしこまりました！スキャンして出力フォルダへコピー整理しますね。',
     start_move: 'かしこまりました！スキャンして安全に移動整理しますね。',
@@ -11212,6 +11588,7 @@ const SEC_SCRIPTS = {
     missingVoiceMsg: '⚠️ 한국어 음성 팩이 설치되어 있지 않습니다 (대체 음성 사용 중). 설정에서 설치하세요.',
     btnInstallVoice: '⚙️ 음성 설정 열기',
     welcome: (n) => `안녕하세요! ${n}가 준비되었습니다! 오늘은 어떤 사진 폴더를 정리해 드릴까요? 언제든 도와드릴게요!`,
+    updateCongrats: (n, ver) => `축하합니다! PhotoOrganizerAI가 버전 ${ver}로 성공적으로 업데이트되었습니다! ${n}가 새 버전을 즐겁게 사용하시길 바랄게요!`,
     start_inplace: '알겠습니다! 지금 바로 스마트 사진 스캔을 시작할게요.',
     start_copy: '알겠습니다! 스캔 후 결과 폴더로 복사 정리를 시작합니다.',
     start_move: '알겠습니다! 스캔 후 안전하게 이동 정리를 시작합니다.',
@@ -11256,6 +11633,7 @@ const SEC_SCRIPTS = {
     missingVoiceMsg: '⚠️ Falta el paquete de voz en español (usando voz alternativa). Toca para abrir ajustes.',
     btnInstallVoice: '⚙️ Ajustes de voz',
     welcome: (n) => `¡Hola! ¡${n} está lista para ayudarte! ¿Qué carpeta de fotos organizamos hoy? ¡Siempre a tu servicio!`,
+    updateCongrats: (n, ver) => `¡Felicidades! PhotoOrganizerAI se ha actualizado a la versión ${ver}. ¡${n} te desea que disfrutes mucho esta nueva versión!`,
     start_inplace: '¡Entendido! Iniciando el escaneo inteligente ahora mismo.',
     start_copy: '¡Entendido! Escaneando y copiando las fotos organizadas.',
     start_move: '¡Entendido! Escaneando y moviendo tus fotos de forma segura.',
@@ -11300,6 +11678,7 @@ const SEC_SCRIPTS = {
     missingVoiceMsg: '⚠️ Pack vocal français absent (voix de secours utilisée). Touchez pour ouvrir les paramètres.',
     btnInstallVoice: '⚙️ Paramètres vocaux',
     welcome: (n) => `Bonjour ! ${n} est prête ! Quel dossier photo souhaitez-vous organiser aujourd'hui ? Toujours ravie de vous aider !`,
+    updateCongrats: (n, ver) => `Félicitations ! PhotoOrganizerAI a bien été mis à jour vers la version ${ver} ! ${n} vous souhaite de bien profiter de cette nouvelle version !`,
     start_inplace: 'Compris ! Je lance l\'analyse intelligente tout de suite.',
     start_copy: 'Compris ! Analyse et copie des photos organisées en cours.',
     start_move: 'Compris ! Analyse et déplacement sécurisé des photos en cours.',
@@ -11344,6 +11723,7 @@ const SEC_SCRIPTS = {
     missingVoiceMsg: '⚠️ Deutsches Sprachpaket fehlt (Ersatzstimme aktiv). Tippe für Spracheinstellungen.',
     btnInstallVoice: '⚙️ Spracheinstellungen',
     welcome: (n) => `Hallo! ${n} ist bereit! Welchen Fotoordner soll ${n} heute für dich ordnen? Immer gern zu Diensten!`,
+    updateCongrats: (n, ver) => `Herzlichen Glückwunsch! PhotoOrganizerAI wurde erfolgreich auf Version ${ver} aktualisiert! ${n} wünscht dir viel Spaß mit der neuen Version!`,
     start_inplace: 'Verstanden! Ich starte sofort den intelligenten Scan.',
     start_copy: 'Verstanden! Scanne und kopiere die sortierten Fotos.',
     start_move: 'Verstanden! Scanne und verschiebe die Fotos sicher.',
@@ -11422,6 +11802,42 @@ window.AiSecretary = {
     return typeof p.welcome === 'function' ? p.welcome(nm) : String(p.welcome || '');
   },
 
+  getUpdateCongratsText(lang, ver) {
+    const p = getSecPack(lang || currentLang);
+    const nm = this.getName(lang || currentLang);
+    const v = ver || '__APP_VERSION__';
+    if (typeof p.updateCongrats === 'function') return p.updateCongrats(nm, v);
+    return `Congratulations! Updated to version ${v}!`;
+  },
+
+  _compareVersionStr(a, b) {
+    const pa = String(a || '').replace(/^v/i, '').split('.').map(x => parseInt(x, 10) || 0);
+    const pb = String(b || '').replace(/^v/i, '').split('.').map(x => parseInt(x, 10) || 0);
+    const len = Math.max(pa.length, pb.length);
+    for (let i = 0; i < len; i++) {
+      const da = pa[i] || 0, db = pb[i] || 0;
+      if (da !== db) return da - db;
+    }
+    return 0;
+  },
+
+  _detectPostUpdateLaunch() {
+    const curVer = '__APP_VERSION__';
+    const prevLocal = (localStorage.getItem('photoai_last_installed_ver') || '').trim();
+    const isUpdated = !!(prevLocal && this._compareVersionStr(curVer, prevLocal) > 0);
+    if (prevLocal !== curVer) {
+      localStorage.setItem('photoai_last_installed_ver', curVer);
+      try {
+        fetch('/api/update/ack-version', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ version_name: curVer }),
+        }).catch(() => {});
+      } catch (e) {}
+    }
+    return isUpdated ? curVer : '';
+  },
+
   setMuted(isMuted, silent) {
     this.muted = !!isMuted;
     localStorage.setItem('photoai_sec_muted', this.muted ? '1' : '0');
@@ -11481,18 +11897,29 @@ window.AiSecretary = {
     this.syncUiLabels();
     this.ensureVisible();
     this.warmUpTts();
+    this._justUpdatedTo = this._detectPostUpdateLaunch();
 
     const triggerStartupGreeting = () => {
       if (this._startupSpoken || !this.enabled) return;
       this._startupSpoken = true;
-      this.welcome();
+      if (this._justUpdatedTo) {
+        const msg = this.getUpdateCongratsText(currentLang, this._justUpdatedTo);
+        this.speakNow(msg, 'celebrate', { isWelcome: true });
+      } else {
+        this.welcome();
+      }
       setTimeout(() => this.checkVoicePack(currentLang), 650);
     };
 
-    // Immediately show smiling/waving avatar & welcome text bubble on screen at app launch
+    // Immediately show smiling/waving avatar & welcome (or post-update congrats) text bubble on screen at app launch
     if (this.enabled) {
-      this.setState('welcome');
-      this.showBubble(this.getWelcomeText(currentLang), '', 15000);
+      if (this._justUpdatedTo) {
+        this.setState('celebrate');
+        this.showBubble(this.getUpdateCongratsText(currentLang, this._justUpdatedTo), '', 18000);
+      } else {
+        this.setState('welcome');
+        this.showBubble(this.getWelcomeText(currentLang), '', 15000);
+      }
     }
 
     if (window.speechSynthesis && window.speechSynthesis.onvoiceschanged !== undefined) {
@@ -11729,16 +12156,23 @@ window.AiSecretary = {
     toast('⚙️ Open OS Speech / TTS Settings to install language voice packs');
   },
 
+  getVoiceProfile(langCode) {
+    const shortLang = String(langCode || currentLang || 'th').slice(0, 2).toLowerCase();
+    return SEC_YOUNG_FEMALE_PROFILES[shortLang] || SEC_YOUNG_FEMALE_PROFILES.en;
+  },
+
   pickFemaleVoice(langCode) {
     if (!window.speechSynthesis) return null;
     const voices = window.speechSynthesis.getVoices() || [];
     if (!voices.length) return null;
     const shortLang = String(langCode || 'th').slice(0, 2).toLowerCase();
+    const prof = this.getVoiceProfile(shortLang);
+    const prefList = (prof && prof.preferred) ? prof.preferred : [];
     const matching = voices.filter(v => (v.lang || '').toLowerCase().startsWith(shortLang));
     let pool = matching;
     this._lastVoiceFallback = false;
     if (!pool.length) {
-      // TTS Fallback: prefer English female voice or any available voice instead of silent failure
+      // TTS Fallback: prefer English young female voice or any available voice instead of silent failure
       this._lastVoiceFallback = true;
       const enVoices = voices.filter(v => (v.lang || '').toLowerCase().startsWith('en'));
       pool = enVoices.length ? enVoices : voices;
@@ -11748,10 +12182,20 @@ window.AiSecretary = {
     pool.forEach(v => {
       const nl = (v.name || '').toLowerCase();
       let sc = 0;
-      if ((v.lang || '').toLowerCase() === (SEC_LOCALE_MAP[shortLang] || '').toLowerCase()) sc += 4;
-      if (SEC_FEMALE_VOICE_HINTS.some(h => nl.includes(h))) sc += 12;
-      if (SEC_MALE_AVOID.some(m => nl.includes(m))) sc -= 10;
-      if (nl.includes('natural') || nl.includes('neural') || nl.includes('google')) sc += 3;
+      if ((v.lang || '').toLowerCase() === (SEC_LOCALE_MAP[shortLang] || '').toLowerCase()) sc += 5;
+      // Priority score for 25-30yo bright natural female voices (earlier in preferred list = higher score)
+      for (let i = 0; i < prefList.length; i++) {
+        if (nl.includes(prefList[i])) {
+          sc += (24 - Math.min(i * 2, 14));
+          break;
+        }
+      }
+      if (SEC_FEMALE_VOICE_HINTS.some(h => nl.includes(h))) sc += 10;
+      if (SEC_MALE_AVOID.some(m => nl.includes(m))) sc -= 25;
+      if (nl.includes('natural') || nl.includes('neural') || nl.includes('online')) sc += 10;
+      else if (nl.includes('google')) sc += 5;
+      // Slightly deprioritize older robotic SAPI5 voices like Zira/Hedda/Hortense when Neural voices exist
+      if (nl.includes('zira') || nl.includes('hedda') || nl.includes('hortense')) sc -= 4;
       if (sc > bestScore) { bestScore = sc; best = v; }
     });
     return best;
@@ -11811,10 +12255,14 @@ window.AiSecretary = {
       return;
     }
 
-    // Native Android TTS Bridge (guarantees locale-aware female speech + 300ms pre-padding inside Android WebView)
+    const voiceProf = this.getVoiceProfile(currentLang);
+    const vPitch = (voiceProf && voiceProf.pitch) ? voiceProf.pitch : 1.08;
+    const vRate = (voiceProf && voiceProf.rate) ? voiceProf.rate : 1.04;
+
+    // Native Android TTS Bridge (guarantees locale-aware 25-30yo female speech + 300ms pre-padding inside Android WebView)
     if (window.AndroidBridge && typeof window.AndroidBridge.speakText === 'function') {
       try {
-        window.AndroidBridge.speakText(item.text, locale, 1.12, 1.02);
+        window.AndroidBridge.speakText(item.text, locale, vPitch, vRate);
         const estMs = Math.max(2600, Math.min(12500, item.text.length * 75 + TTS_PRE_SPEECH_DELAY_MS));
         setTimeout(doneCb, estMs);
         return;
@@ -11830,8 +12278,8 @@ window.AiSecretary = {
     const paddedText = this.prepareSpeechText(item.text);
     const utt = new SpeechSynthesisUtterance(paddedText);
     utt.lang = locale;
-    utt.pitch = 1.12;
-    utt.rate = 1.02;
+    utt.pitch = vPitch;
+    utt.rate = vRate;
     const voice = this.pickFemaleVoice(currentLang);
     if (voice) {
       utt.voice = voice;
@@ -12937,7 +13385,10 @@ def make_handler(state: MobileAppState):
                 self._send_json(res, status=200 if res.get("ok") else 400)
                 return
             if path == "/api/organize/finalize":
-                res = state.finalize_output_to_source()
+                res = state.finalize_output_to_source(
+                    input_dir=str(body.get("input_dir", "") or ""),
+                    output_dir=str(body.get("output_dir", "") or ""),
+                )
                 self._send_json(res, status=200 if res.get("ok") else 400)
                 return
             if path == "/api/external/clear-imports":
@@ -13041,6 +13492,10 @@ def make_handler(state: MobileAppState):
                     client_arch=req_arch,
                 )
                 self._send_json(res, status=200)
+                return
+            if path == "/api/update/ack-version":
+                res = state.save_profile_installed_version(str(body.get("version_name", "") or ""))
+                self._send_json(res, status=200 if res.get("ok") else 400)
                 return
             if path == "/api/update/settings":
                 res = state.save_update_settings(body)

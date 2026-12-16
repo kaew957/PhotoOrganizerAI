@@ -111,11 +111,12 @@ def analyze_photography_blur(bgr_image: np.ndarray, sensitivity_mult: float = 1.
     else:
         edge_sharpness = global_lap
 
-    # Border naturalness, night bokeh orb detection, and portrait/flower/animal subject cues
+    # Border naturalness, night bokeh orb detection, landscape/sea/fog guard, and portrait/flower/animal subject cues
     border_gray = gray[~mask]
     border_abs_lap = np.abs(border_vals)
     night_bokeh_orbs = 0.0
     has_subject_cue = 0.0
+    is_landscape_scene = 0.0
     if border_gray.size > 0:
         border_flat_ratio = float(np.mean(border_abs_lap < 1.5))
         border_white_ratio = float(np.mean(border_gray >= 246))
@@ -123,48 +124,88 @@ def analyze_photography_blur(bgr_image: np.ndarray, sensitivity_mult: float = 1.
         border_mean_luma = float(np.mean(border_gray))
         border_dark_ratio = float(np.mean(border_gray < 75))
 
-        # True optical bokeh orbs: localized bright glowing discs standing >= 55 levels above surrounding blurred bg
+        # True optical Night Bokeh orbs: strictly requires DARK background + localized circular bright specular highlights
         if border_lap < 140.0 * sensitivity_mult:
             gray_f = gray.astype(np.float32)
             ksize = max(15, (min(h, w) // 12) | 1)
             local_mean = cv2.blur(gray_f, (ksize, ksize))
-            peak = (gray_f - local_mean) >= 55.0
+            peak = (gray_f - local_mean) >= 60.0
             local_sharp = cv2.blur(np.abs(lap).astype(np.float32), (15, 15))
-            blob = peak & (local_sharp < 20.0) & (gray_f >= 165.0) & (gray_f < 252.0)
+            blob = peak & (local_sharp < 20.0) & (gray_f >= 170.0) & (gray_f < 252.0)
             bokeh_score = float(np.mean(blob[~mask]))
-            # Night bokeh: dark/night background + clear circular bokeh orbs
-            if (border_mean_luma < 95.0 or border_dark_ratio >= 0.35) and 0.012 <= bokeh_score <= 0.25 and border_lap < 95.0 * sensitivity_mult:
+            # Night bokeh: MUST have dark night background AND genuine circular bright specular orbs
+            if (
+                border_mean_luma < 80.0
+                and border_dark_ratio >= 0.45
+                and 0.012 <= bokeh_score <= 0.22
+                and border_lap < 95.0 * sensitivity_mult
+                and border_std >= 18.0
+            ):
                 night_bokeh_orbs = 1.0
         else:
             bokeh_score = 0.0
 
-        # Portrait / Flower / Animal foreground subject cue in center vs melted background
+        # Landscape / Sea / Sky / Fog / Wide Scene Guard + Portrait / Flower / Animal foreground subject cue
         try:
             hsv = cv2.cvtColor(bgr_image, cv2.COLOR_BGR2HSV)
             c_hsv = hsv[mask]
             b_hsv = hsv[~mask]
+            b_h, b_s, b_v = b_hsv[:, 0], b_hsv[:, 1], b_hsv[:, 2]
+            b_grad = grad_mag[~mask]
+
+            # Detect open sea / blue sky / fog / mist / smooth wide horizon in border
+            border_sky_sea_ratio = float(
+                np.mean((b_h >= 85) & (b_h <= 135) & (b_s >= 18) & (b_v >= 60) & (b_grad < 28.0))
+            )
+            border_fog_mist_ratio = float(
+                np.mean((b_s < 45) & (b_v >= 110) & (b_grad < 24.0))
+            )
+            top_h = max(2, int(h * 0.25))
+            top_lap = float(lap[:top_h, :].var())
+            top_edge_density = float(np.mean(grad_mag[:top_h, :] > 30.0))
+            top_mean_luma = float(np.mean(gray[:top_h, :]))
+            top_strip_smooth = (top_lap < 38.0 and top_edge_density < 0.045 and top_mean_luma >= 95.0)
+
+            if (
+                (border_sky_sea_ratio >= 0.36 and border_lap < 65.0)
+                or (border_fog_mist_ratio >= 0.42 and border_lap < 65.0)
+                or ((border_sky_sea_ratio + border_fog_mist_ratio) >= 0.52 and border_lap < 75.0)
+                or (top_strip_smooth and (border_sky_sea_ratio + border_fog_mist_ratio) >= 0.28)
+            ):
+                is_landscape_scene = 1.0
+
             # 1) Skin-tone cluster in center (Portrait / Person cue)
             c_h, c_s, c_v = c_hsv[:, 0], c_hsv[:, 1], c_hsv[:, 2]
             skin_mask = ((c_h <= 25) | (c_h >= 168)) & (c_s >= 28) & (c_s <= 175) & (c_v >= 60)
             skin_ratio = float(np.mean(skin_mask))
-            # 2) Vibrant floral petal cluster in center (Flower cue)
+            # 2) Vibrant floral petal cluster in center (Macro Flower / Colorful Subject cue)
             floral_mask = (c_s >= 115) & (c_v >= 70) & (((c_h <= 35) | (c_h >= 125)))
             floral_ratio = float(np.mean(floral_mask))
             c_sat_mean = float(np.mean(c_s))
-            b_sat_mean = float(np.mean(b_hsv[:, 1]))
-            # 3) Focused organic subject (Animal / Pet / Flower) with strongly melted background
+            b_sat_mean = float(np.mean(b_s))
+            # 3) Focused organic close-up subject (Animal / Pet / Macro) with genuinely crisp center & melted background
             c_edge_density = float(np.mean(grad_mag[mask] > 35.0))
-            b_edge_density = float(np.mean(grad_mag[~mask] > 35.0)) + 1e-6
-            is_portrait_skin = (0.08 <= skin_ratio <= 0.68)
-            is_flower_subject = (floral_ratio >= 0.14 and c_sat_mean > b_sat_mean + 20.0)
-            is_animal_focus = (
-                center_lap >= border_lap * 5.0
-                and c_edge_density >= 0.10
-                and (c_edge_density / b_edge_density) >= 2.6
-                and border_lap < 75.0 * sensitivity_mult
-            )
-            if is_portrait_skin or is_flower_subject or is_animal_focus:
-                has_subject_cue = 1.0
+            b_edge_density = float(np.mean(b_grad > 35.0)) + 1e-6
+            center_crisp_enough = (center_lap >= 145.0 and c_edge_density >= 0.11)
+
+            if is_landscape_scene < 0.5:
+                is_portrait_skin = (0.10 <= skin_ratio <= 0.65) and center_crisp_enough
+                is_flower_subject = (
+                    floral_ratio >= 0.16
+                    and c_sat_mean >= 90.0
+                    and c_sat_mean > b_sat_mean + 25.0
+                    and center_crisp_enough
+                )
+                is_animal_focus = (
+                    center_lap >= 200.0
+                    and center_lap >= border_lap * 6.0
+                    and c_edge_density >= 0.14
+                    and (c_edge_density / b_edge_density) >= 3.0
+                    and border_lap < 70.0 * sensitivity_mult
+                    and border_std >= 20.0
+                )
+                if is_portrait_skin or is_flower_subject or is_animal_focus:
+                    has_subject_cue = 1.0
         except Exception:
             pass
     else:
@@ -188,6 +229,7 @@ def analyze_photography_blur(bgr_image: np.ndarray, sensitivity_mult: float = 1.
         "border_std": border_std,
         "night_bokeh_orbs": night_bokeh_orbs,
         "has_subject_cue": has_subject_cue,
+        "is_landscape_scene": is_landscape_scene,
     }
 
 
@@ -206,6 +248,7 @@ def classify_blur_type(
     edge_sharpness: float = 0.0,
     has_bokeh_subject: Optional[bool] = None,
     night_bokeh_orbs: Optional[bool] = None,
+    is_landscape_scene: bool = False,
 ) -> tuple[str, str]:
     """Classify photo into one of 6 photography focus/blur categories with strict bokeh & smooth-sky protection."""
     t = max(10.0, float(threshold))
@@ -231,26 +274,31 @@ def classify_blur_type(
     ):
         return "back_focus", BLUR_TYPE_LABELS["back_focus"]
 
-    # 2. Intentional Bokeh — STRICT criteria:
-    #    (a) Night-light bokeh orbs with dark blurred background, OR
-    #    (b) Portrait (person) / animal / flower subject sharply in focus with clearly melted background.
-    #    Never classify general all-in-focus photos (food on table, buildings, landscapes, museums) as bokeh!
+    # 2. Intentional Bokeh — STRICT GATE:
+    #    (a) Portrait/Macro Bokeh: clear subject (person/animal/flower) AND genuinely crisp close-up center sharpness
+    #        above minimum threshold (blocks fog/mist/open sea/distant boat).
+    #    (b) Night Bokeh: dark background + genuine circular bright specular highlights only.
+    #    (c) NEVER classify Landscape / Wide Scene / Sea / Sky / Fog as bokeh!
+    min_subject_sharpness = max(t * 1.35, 140.0)
     is_night_bokeh = (
         bool(night_bokeh_orbs)
         and not is_flat_graphic_bg
         and subj >= t * 1.05
         and bg_truly_blurred
-        and 0.012 <= bokeh_score <= 0.28
-        and border_std >= 15.0
+        and 0.012 <= bokeh_score <= 0.25
+        and border_std >= 18.0
     )
     # When called directly in unit tests (has_bokeh_subject is None & night_bokeh_orbs is None),
     # fall back to orb-based bokeh check; on real images both flags are explicitly computed.
     is_subject_bokeh = (
-        not is_flat_graphic_bg
-        and subj >= t * 1.10
+        not is_landscape_scene
+        and not is_flat_graphic_bg
+        and center_lap >= min_subject_sharpness
+        and subj >= min_subject_sharpness
         and bg_truly_blurred
         and border_lap < subj * 0.25
-        and border_std >= 18.0
+        and border_std >= 20.0
+        and border_flat_ratio < 0.30
         and (
             (has_bokeh_subject is True)
             or (has_bokeh_subject is None and night_bokeh_orbs is None and 0.015 <= bokeh_score <= 0.28)
@@ -259,10 +307,12 @@ def classify_blur_type(
     if is_night_bokeh or is_subject_bokeh:
         return "bokeh", BLUR_TYPE_LABELS["bokeh"]
 
-    # 3. Portrait / Shallow Depth of Field (sharp subject + clearly softer photographic background)
+    # 3. Portrait / Shallow Depth of Field (sharp subject + clearly softer photographic background, never wide sea/fog)
     if (
-        not is_flat_graphic_bg
-        and subj >= t * 1.05
+        not is_landscape_scene
+        and not is_flat_graphic_bg
+        and center_lap >= max(t * 1.15, 120.0)
+        and subj >= max(t * 1.15, 120.0)
         and bg_truly_blurred
         and (has_bokeh_subject is None or has_bokeh_subject is True)
     ):
@@ -526,6 +576,7 @@ class BlurAndEyeDetector:
             edge_sharpness=getattr(record, "edge_sharpness", 0.0),
             has_bokeh_subject=getattr(record, "has_bokeh_subject", None),
             night_bokeh_orbs=getattr(record, "night_bokeh_orbs", None),
+            is_landscape_scene=bool(getattr(record, "is_landscape_scene", False)),
         )
         record.blur_type = btype
         record.blur_type_label = blabel
@@ -584,7 +635,12 @@ class BlurAndEyeDetector:
             record.border_white_ratio = round(metrics["border_white_ratio"], 4)
             record.border_std = round(metrics["border_std"], 2)
             record.night_bokeh_orbs = bool(metrics.get("night_bokeh_orbs", 0.0) >= 0.5)
-            record.has_bokeh_subject = bool(faces_detected > 0 or metrics.get("has_subject_cue", 0.0) >= 0.5)
+            record.is_landscape_scene = bool(metrics.get("is_landscape_scene", 0.0) >= 0.5)
+            # Only treat a detected face as bokeh subject if it's not an open sea/fog landscape OR face is genuinely crisp close-up
+            face_close_up = faces_detected > 0 and (
+                (not record.is_landscape_scene) or ((face_lap or 0.0) >= max(self.blur_threshold * 1.5, 160.0))
+            )
+            record.has_bokeh_subject = bool(face_close_up or metrics.get("has_subject_cue", 0.0) >= 0.5)
             record.face_laplacian_var = round(face_lap, 2) if face_lap is not None else None
             effective = max(full_lap, metrics["subject_lap"], face_lap or 0.0)
             record.effective_sharpness = round(effective, 2)

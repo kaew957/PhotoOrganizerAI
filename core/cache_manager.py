@@ -1088,33 +1088,69 @@ class CacheManager:
                 out.append(od)
         return out
 
-    def mark_outputs_finalized(self, output_folders: Optional[list[str]] = None) -> int:
-        """After 'finalize to source': clear destination paths so history never resurrects moved items.
-
-        Session file rows of the given output folders get destination_path='' and category 'Finalized';
-        photo_cache.destination_path is reset to NULL. Returns number of session rows updated.
+    def mark_outputs_finalized(
+        self,
+        output_folders: Optional[list[str]] = None,
+        input_dir: Optional[Path | str] = None,
+        file_paths: Optional[list[Path | str]] = None,
+    ) -> int:
+        """After 'finalize to source': delete finalized photo_cache rows for the active folder ONLY
+        and mark its scan_session_files as 'Finalized' so nothing lingers or leaks into other folders.
         """
         folders = [str(f) for f in (output_folders or []) if f]
         updated = 0
         with self._lock:
             try:
                 if folders:
-                    ph = ",".join("?" for _ in folders)
+                    # Include both raw and normalized folder strings for Windows case-insensitivity
+                    folder_variants: list[str] = []
+                    seen_f: set[str] = set()
+                    for f in folders:
+                        for v in (f, normalize_path_key(f)):
+                            if v and v not in seen_f:
+                                seen_f.add(v)
+                                folder_variants.append(v)
+                    ph = ",".join("?" for _ in folder_variants)
                     cur = self._conn.execute(
                         f"""
                         UPDATE scan_session_files
                         SET destination_path = '', category = 'Finalized'
                         WHERE category != 'Finalized'
                           AND session_id IN (
-                              SELECT session_id FROM scan_sessions WHERE output_folder IN ({ph})
+                              SELECT session_id FROM scan_sessions
+                              WHERE output_folder IN ({ph}) OR LOWER(output_folder) IN ({ph})
                           )
                         """,
-                        folders,
+                        folder_variants + [v.lower() for v in folder_variants],
                     )
                     updated = cur.rowcount or 0
-                self._conn.execute(
-                    "UPDATE photo_cache SET destination_path = NULL WHERE destination_path IS NOT NULL"
-                )
+
+                # Delete photo_cache & checkpoint rows ONLY for the active finalized folder / files
+                if input_dir is not None and str(input_dir).strip():
+                    in_key = normalize_path_key(input_dir)
+                    self._conn.execute(
+                        "DELETE FROM photo_cache WHERE input_dir = ? OR LOWER(input_dir) = ?",
+                        (in_key, in_key.lower()),
+                    )
+                    self._conn.execute(
+                        "DELETE FROM job_checkpoints WHERE input_dir = ? OR LOWER(input_dir) = ?",
+                        (in_key, in_key.lower()),
+                    )
+                if file_paths:
+                    for fp in file_paths:
+                        fk = normalize_path_key(fp)
+                        self._conn.execute(
+                            "DELETE FROM photo_cache WHERE file_path = ? OR LOWER(file_path) = ?",
+                            (fk, fk.lower()),
+                        )
+                elif not input_dir and folders:
+                    # Fallback when only output_folders were passed: delete matching destination_path rows only
+                    for f in folders:
+                        prefix = str(f).rstrip("\\/")
+                        self._conn.execute(
+                            "DELETE FROM photo_cache WHERE LOWER(COALESCE(destination_path, '')) LIKE ?",
+                            (prefix.lower() + "%",),
+                        )
                 self._conn.commit()
             except sqlite3.Error:
                 pass

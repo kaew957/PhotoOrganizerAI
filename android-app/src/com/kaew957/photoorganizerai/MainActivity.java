@@ -57,8 +57,8 @@ public class MainActivity extends Activity {
     private volatile boolean ttsReady = false;
     private volatile String pendingSpeechText = null;
     private volatile String pendingSpeechLocale = null;
-    private volatile float pendingSpeechPitch = 1.12f;
-    private volatile float pendingSpeechRate = 1.02f;
+    private volatile float pendingSpeechPitch = 1.08f;
+    private volatile float pendingSpeechRate = 1.04f;
 
     private void speakInternal(final String text, final String localeTag, final float pitch, final float rate) {
         if (text == null || text.trim().isEmpty()) return;
@@ -89,23 +89,43 @@ public class MainActivity extends Activity {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                 try {
                     String langPrefix = activeLoc.getLanguage().toLowerCase(Locale.US);
+                    Voice bestVoice = null;
+                    int bestScore = -999;
                     for (Voice v : tts.getVoices()) {
                         if (v == null || v.getLocale() == null) continue;
                         if (!v.getLocale().getLanguage().toLowerCase(Locale.US).equals(langPrefix)) continue;
                         String vn = v.getName() != null ? v.getName().toLowerCase(Locale.US) : "";
-                        if (vn.contains("female") || vn.contains("thf") || vn.contains("sfg")
-                                || vn.contains("kanya") || vn.contains("premwadee")
-                                || vn.contains("xiaoxiao") || vn.contains("nanami")
-                                || vn.contains("sunhi") || vn.contains("helena")
-                                || vn.contains("denise") || vn.contains("katja")) {
-                            tts.setVoice(v);
-                            break;
+                        int sc = 0;
+                        if (v.getLocale().getCountry().equalsIgnoreCase(activeLoc.getCountry())) sc += 4;
+                        // Prefer bright, natural 25-30yo young-adult female voices across all languages
+                        if (vn.contains("premwadee") || vn.contains("th-th-x-mol") || vn.contains("thf")
+                                || vn.contains("aria") || vn.contains("jenny") || vn.contains("sfg") || vn.contains("tpc")
+                                || vn.contains("xiaoxiao") || vn.contains("nanami") || vn.contains("sunhi")
+                                || vn.contains("elvira") || vn.contains("denise") || vn.contains("katja")
+                                || vn.contains("kanya") || vn.contains("helena") || vn.contains("female")) {
+                            sc += 18;
                         }
+                        if (vn.contains("neural") || vn.contains("network") || vn.contains("wavenet")) sc += 6;
+                        if (v.getQuality() >= Voice.QUALITY_HIGH) sc += 4;
+                        // Strongly avoid male / deep / elderly voice profiles
+                        if (vn.contains("male") && !vn.contains("female")) sc -= 25;
+                        if (vn.contains("niwat") || vn.contains("iom") || vn.contains("iog") || vn.contains("iol")
+                                || vn.contains("tpd") || vn.contains("sfb") || vn.contains("man")
+                                || vn.contains("deep") || vn.contains("elder")) {
+                            sc -= 25;
+                        }
+                        if (sc > bestScore) {
+                            bestScore = sc;
+                            bestVoice = v;
+                        }
+                    }
+                    if (bestVoice != null) {
+                        tts.setVoice(bestVoice);
                     }
                 } catch (Exception ignored) {}
             }
-            tts.setPitch(pitch > 0.5f ? pitch : 1.12f);
-            tts.setSpeechRate(rate > 0.5f ? rate : 1.02f);
+            tts.setPitch(pitch > 0.5f ? pitch : 1.08f);
+            tts.setSpeechRate(rate > 0.5f ? rate : 1.04f);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                 // 300ms silent pre-padding prevents clipped first syllables on Android/Bluetooth audio
                 tts.playSilentUtterance(300L, TextToSpeech.QUEUE_FLUSH, "poai_prepad");

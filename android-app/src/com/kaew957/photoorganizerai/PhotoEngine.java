@@ -88,6 +88,7 @@ public class PhotoEngine {
         public double borderStd = 25.0;
         public boolean nightBokehOrbs;
         public boolean hasBokehSubject;
+        public boolean isLandscapeScene;
         public String blurType = "sharp";
         public String blurTypeLabel = "";
         public double exposureScore;
@@ -1993,6 +1994,11 @@ public class PhotoEngine {
             int borderWhiteCnt = 0;
             double sumGx = 0.0, sumGy = 0.0;
             int borderDarkCnt = 0;
+            int borderSkySeaCnt = 0;
+            int borderFogMistCnt = 0;
+            int topH = Math.max(2, (int) (h * 0.25));
+            double topLapSum = 0.0, topLapSum2 = 0.0, topLumaSum = 0.0;
+            int topCnt = 0, topEdgeCnt = 0;
             int centerSkinCnt = 0;
             int centerFloralCnt = 0;
             int centerEdgeCnt = 0;
@@ -2026,6 +2032,13 @@ public class PhotoEngine {
                     sumGy += gyVal;
                     if (gMag >= 24.0 && edgeLapLen < edgeLaps.length) {
                         edgeLaps[edgeLapLen++] = lap2;
+                    }
+                    if (y < topH) {
+                        topLapSum += lap;
+                        topLapSum2 += lap2;
+                        topLumaSum += gray[idx];
+                        topCnt++;
+                        if (gMag > 30.0) topEdgeCnt++;
                     }
 
                     int pxIdx = Math.min(2, (x * 3) / w);
@@ -2064,6 +2077,13 @@ public class PhotoEngine {
                         if (gv < 75.0) borderDarkCnt++;
                         if (absLap < 1.5) borderFlatCnt++;
                         if (gv >= 246.0) borderWhiteCnt++;
+                        // Detect open sea / blue sky / fog / mist in border
+                        if (hue >= 170.0f && hue <= 270.0f && sat >= 0.07f && val >= 0.24f && gMag < 28.0) {
+                            borderSkySeaCnt++;
+                        }
+                        if (sat < 0.18f && val >= 0.43f && gMag < 24.0) {
+                            borderFogMistCnt++;
+                        }
                         // True optical bokeh highlight orb: bright glowing smooth circle (175..245), not flat white graphic paper
                         if (gv >= 175.0 && gv <= 245.0 && absLap >= 1.5 && absLap < 20.0) {
                             bokehBrightSmooth++;
@@ -2120,22 +2140,49 @@ public class PhotoEngine {
             double ey = (sumGy / Math.max(1, cnt)) + 1e-6;
             item.motionRatio = Math.max(ex / ey, ey / ex);
 
-            // Strict bokeh subject / night-orb flags
-            item.nightBokehOrbs = (borderMeanLuma < 95.0 || borderDarkRatio >= 0.35)
-                && item.bokehScore >= 0.012 && item.bokehScore <= 0.25
-                && item.borderSharpness < 95.0;
+            // Strict Bokeh Gate (v1.8.0.82):
+            // (a) Night Bokeh: MUST have dark background + genuine bright specular orbs
+            item.nightBokehOrbs = (borderMeanLuma < 80.0 && borderDarkRatio >= 0.45)
+                && item.bokehScore >= 0.012 && item.bokehScore <= 0.22
+                && item.borderSharpness < 95.0 && item.borderStd >= 18.0;
+
+            // (b) Landscape / Open Sea / Sky / Fog / Wide Scene Guard
+            double borderSkySeaRatio = (cntB > 0) ? ((double) borderSkySeaCnt / cntB) : 0.0;
+            double borderFogMistRatio = (cntB > 0) ? ((double) borderFogMistCnt / cntB) : 0.0;
+            double topLapVar = 999.0;
+            double topEdgeDens = 1.0;
+            double topMeanLuma = 0.0;
+            if (topCnt > 16) {
+                double tm = topLapSum / topCnt;
+                topLapVar = Math.max(0.0, (topLapSum2 / topCnt) - tm * tm);
+                topEdgeDens = (double) topEdgeCnt / topCnt;
+                topMeanLuma = topLumaSum / topCnt;
+            }
+            boolean topStripSmooth = (topLapVar < 38.0 && topEdgeDens < 0.045 && topMeanLuma >= 95.0);
+            item.isLandscapeScene = (borderSkySeaRatio >= 0.36 && item.borderSharpness < 65.0)
+                || (borderFogMistRatio >= 0.42 && item.borderSharpness < 65.0)
+                || ((borderSkySeaRatio + borderFogMistRatio) >= 0.52 && item.borderSharpness < 75.0)
+                || (topStripSmooth && (borderSkySeaRatio + borderFogMistRatio) >= 0.28);
+
+            // (c) Portrait / Macro Flower / Animal foreground subject cue (must be crisp close-up & NOT wide sea/fog)
             double skinRatio = (cntC > 0) ? ((double) centerSkinCnt / cntC) : 0.0;
             double floralRatio = (cntC > 0) ? ((double) centerFloralCnt / cntC) : 0.0;
             double cSatMean = (cntC > 0) ? (centerSatSum / cntC) : 0.0;
             double bSatMean = (cntB > 0) ? (borderSatSum / cntB) : 0.0;
             double cEdgeDens = (cntC > 0) ? ((double) centerEdgeCnt / cntC) : 0.0;
             double bEdgeDens = (cntB > 0) ? ((double) borderEdgeCnt / cntB) : 1e-6;
-            boolean isPortraitSkin = (skinRatio >= 0.08 && skinRatio <= 0.68);
-            boolean isFlowerSubj = (floralRatio >= 0.14 && cSatMean > bSatMean + 0.08);
-            boolean isAnimalFocus = (item.centerSharpness >= item.borderSharpness * 5.0
-                && cEdgeDens >= 0.10 && (cEdgeDens / Math.max(1e-6, bEdgeDens)) >= 2.6
-                && item.borderSharpness < 75.0);
-            item.hasBokehSubject = isPortraitSkin || isFlowerSubj || isAnimalFocus;
+            boolean centerCrispEnough = (item.centerSharpness >= 145.0 && cEdgeDens >= 0.11);
+            if (!item.isLandscapeScene) {
+                boolean isPortraitSkin = (skinRatio >= 0.10 && skinRatio <= 0.65 && centerCrispEnough);
+                boolean isFlowerSubj = (floralRatio >= 0.16 && cSatMean >= 0.35 && cSatMean > bSatMean + 0.10 && centerCrispEnough);
+                boolean isAnimalFocus = (item.centerSharpness >= 200.0
+                    && item.centerSharpness >= item.borderSharpness * 6.0
+                    && cEdgeDens >= 0.14 && (cEdgeDens / Math.max(1e-6, bEdgeDens)) >= 3.0
+                    && item.borderSharpness < 70.0 && item.borderStd >= 20.0);
+                item.hasBokehSubject = isPortraitSkin || isFlowerSubj || isAnimalFocus;
+            } else {
+                item.hasBokehSubject = false;
+            }
         } finally {
             bmp.recycle();
         }
@@ -2162,17 +2209,19 @@ public class PhotoEngine {
         double borderCap = Math.min(t * 1.4, 120.0);
         boolean bgTrulyBlurred = (bLap < borderCap) && (bLap < subj * 0.30);
 
+        double minSubjectSharpness = Math.max(t * 1.35, 140.0);
         boolean isNightBokeh = it.nightBokehOrbs && !isFlatGraphicBg && subj >= t * 1.05
-            && bgTrulyBlurred && it.bokehScore >= 0.012 && it.bokehScore <= 0.28 && it.borderStd >= 15.0;
-        boolean isSubjectBokeh = it.hasBokehSubject && !isFlatGraphicBg && subj >= t * 1.10
-            && bgTrulyBlurred && bLap < subj * 0.25 && it.borderStd >= 18.0;
+            && bgTrulyBlurred && it.bokehScore >= 0.012 && it.bokehScore <= 0.25 && it.borderStd >= 18.0;
+        boolean isSubjectBokeh = !it.isLandscapeScene && it.hasBokehSubject && !isFlatGraphicBg
+            && cLap >= minSubjectSharpness && subj >= minSubjectSharpness
+            && bgTrulyBlurred && bLap < subj * 0.25 && it.borderStd >= 20.0 && it.borderFlatRatio < 0.30;
 
         String btype;
         if (!isFlatGraphicBg && bLap >= Math.max(t * 1.2, 40.0) && it.borderStd >= 18.0 && cLap < t * 0.60 && cLap < bLap * 0.40 && subj < bLap * 0.80) {
             btype = "back_focus";
         } else if (isNightBokeh || isSubjectBokeh) {
             btype = "bokeh";
-        } else if (!isFlatGraphicBg && it.hasBokehSubject && subj >= t * 1.05 && bgTrulyBlurred) {
+        } else if (!it.isLandscapeScene && !isFlatGraphicBg && it.hasBokehSubject && cLap >= Math.max(t * 1.15, 120.0) && subj >= Math.max(t * 1.15, 120.0) && bgTrulyBlurred) {
             btype = "portrait_dof";
         } else if (it.sharpness >= t || subj >= t || (cLap >= t * 0.85 && bLap >= t * 0.55)
             || (edgeSh >= t * 1.15 && subj >= t * 0.65) || (isFlatGraphicBg && subj >= t * 0.85)) {
@@ -2984,6 +3033,10 @@ public class PhotoEngine {
      * so users never waste duplicate storage space after reviewing/deleting photos.
      */
     public JSONObject finalizeOutputToSource() throws Exception {
+        return finalizeOutputToSource("", "");
+    }
+
+    public JSONObject finalizeOutputToSource(String reqInputDir, String reqOutputDir) throws Exception {
         final String outRootStr;
         final String inRootStr;
         synchronized (stateLock) {
@@ -2993,51 +3046,54 @@ public class PhotoEngine {
                 r.put("message", "กำลังดำเนินการลบ/ย้ายไฟล์อื่นอยู่ กรุณารอสักครู่");
                 return r;
             }
-            outRootStr = currentOutputDir;
-            inRootStr = currentInputDir;
+            String inCand = (reqInputDir != null && !reqInputDir.trim().isEmpty()) ? reqInputDir.trim() : currentInputDir;
+            String outCand = (reqOutputDir != null && !reqOutputDir.trim().isEmpty()) ? reqOutputDir.trim() : currentOutputDir;
+            if ((outCand == null || outCand.isEmpty()) && inCand != null && !inCand.isEmpty()) {
+                outCand = new File(inCand, "_PhotoOrganizer_Output").getAbsolutePath();
+            }
+            inRootStr = inCand != null ? inCand : "";
+            outRootStr = outCand != null ? outCand : "";
         }
 
-        // Collect all files inside organized output category folders
+        if (outRootStr.isEmpty()) {
+            JSONObject resp = new JSONObject();
+            resp.put("ok", true);
+            resp.put("async", false);
+            resp.put("message", "กรุณาเลือกโฟลเดอร์ที่ใช้งานอยู่ก่อนกดเก็บงาน");
+            return resp;
+        }
+
+        // STRICT SCOPE: operate ONLY on the Current Active Input/Output Folder (never historical folders)
         final List<File> outFiles = new ArrayList<>();
         final LinkedHashSet<String> roots = new LinkedHashSet<>();
-        if (outRootStr != null && !outRootStr.isEmpty()) roots.add(outRootStr);
-        roots.add(new File(Environment.getExternalStorageDirectory(), "Documents/PhotoOrganizerAI_Output").getAbsolutePath());
-        for (String od : db.getDistinctOutputFolders()) {
-            if (od != null && !od.isEmpty()) roots.add(od);
-        }
-        for (String rStr : roots) {
-            File root = new File(rStr);
-            if (!root.isDirectory()) continue;
+        roots.add(outRootStr);
+        File activeRoot = new File(outRootStr);
+        if (activeRoot.isDirectory()) {
             for (String cat : ALL_CATS) {
-                File catDir = new File(root, cat);
+                File catDir = new File(activeRoot, cat);
                 if (catDir.isDirectory()) {
                     collectAllFilesRecursive(catDir, outFiles);
                 }
             }
         }
 
-        if (outFiles.isEmpty()) {
-            JSONObject resp = new JSONObject();
-            resp.put("ok", true);
-            resp.put("async", false);
-            resp.put("message", "ไม่มีไฟล์สำเนาค้างในโฟลเดอร์ Output แล้ว (พื้นที่สะอาด 100%)");
-            return resp;
-        }
-
-        // Build lookup from destinationPath -> original path across memory + DB
+        // Build lookup from destinationPath -> original path ONLY within active output root
         final Map<String, String> destToOrig = new HashMap<>();
         synchronized (stateLock) {
             for (String cat : ALL_CATS) {
                 for (PhotoItem pi : galleryItems.get(cat).values()) {
-                    if (pi.destinationPath != null && !pi.destinationPath.isEmpty()) {
+                    if (pi.destinationPath != null && !pi.destinationPath.isEmpty()
+                        && (pi.destinationPath.equals(outRootStr) || pi.destinationPath.startsWith(outRootStr + File.separator))) {
                         destToOrig.put(pi.destinationPath, pi.path);
                     }
                 }
             }
-            bulkActive = true;
-            bulkProcessed = 0;
-            bulkTotal = outFiles.size();
-            bulkMessage = "กำลังคืนไฟล์กลับต้นทางและล้างสำเนา (0/" + outFiles.size() + ")...";
+            if (!outFiles.isEmpty()) {
+                bulkActive = true;
+                bulkProcessed = 0;
+                bulkTotal = outFiles.size();
+                bulkMessage = "กำลังคืนไฟล์กลับต้นทางและล้างสำเนา (0/" + outFiles.size() + ")...";
+            }
         }
 
         if (outFiles.size() <= 25) {
@@ -3104,22 +3160,48 @@ public class PhotoEngine {
                 }
             }
 
-            // Clear stale destinationPath on all gallery items so thumbnails read directly from source folder
+            // Real-time Sync: remove ONLY active folder's items from gallery & cache.db and bump galleryVersion
+            List<String> affectedPaths = new ArrayList<>();
+            String activeOut = roots.isEmpty() ? "" : roots.iterator().next();
+            JSONObject galCounts = new JSONObject();
             synchronized (stateLock) {
                 for (String cat : ALL_CATS) {
-                    for (PhotoItem pi : galleryItems.get(cat).values()) {
-                        pi.destinationPath = "";
+                    Map<String, PhotoItem> catMap = galleryItems.get(cat);
+                    List<String> toRemove = new ArrayList<>();
+                    for (Map.Entry<String, PhotoItem> e : catMap.entrySet()) {
+                        PhotoItem pi = e.getValue();
+                        boolean inActiveOut = (activeOut != null && !activeOut.isEmpty()
+                            && pi.destinationPath != null
+                            && (pi.destinationPath.equals(activeOut) || pi.destinationPath.startsWith(activeOut + File.separator)));
+                        boolean inActiveIn = (fallbackInputDir != null && !fallbackInputDir.isEmpty()
+                            && pi.path != null
+                            && (pi.path.equals(fallbackInputDir) || pi.path.startsWith(fallbackInputDir + File.separator)));
+                        if (inActiveOut || inActiveIn) {
+                            toRemove.add(e.getKey());
+                            if (pi.path != null) affectedPaths.add(pi.path);
+                        }
                     }
+                    for (String k : toRemove) {
+                        catMap.remove(k);
+                        checkedKeys.get(cat).remove(k);
+                    }
+                    galCounts.put(cat, catMap.size());
                 }
+                galleryVersion.incrementAndGet();
             }
 
-            // Delete empty category/set subfolders inside Output roots
+            try {
+                db.markOutputsFinalizedForFolder(fallbackInputDir, activeOut, affectedPaths);
+            } catch (Exception ignored) {}
+
+            // Delete empty category/set subfolders inside Active Output root
             for (String rStr : roots) {
                 File root = new File(rStr);
                 if (!root.isDirectory()) continue;
                 for (String cat : ALL_CATS) {
                     deleteEmptyDirsRecursive(new File(root, cat));
                 }
+                deleteEmptyDirsRecursive(root);
             }
 
             String msg = "เก็บงานเสร็จแล้ว! คืนไฟล์กลับต้นทาง " + movedBack + " ไฟล์ • ลบสำเนาซ้ำซ้อน "
@@ -3132,6 +3214,7 @@ public class PhotoEngine {
             resp.put("moved_back", movedBack);
             resp.put("redundant_deleted", redundantDeleted);
             resp.put("bytes_freed_fmt", formatBytes(bytesFreed));
+            resp.put("gallery_counts", galCounts);
             resp.put("message", msg);
             return resp;
         } finally {

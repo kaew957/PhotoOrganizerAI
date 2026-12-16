@@ -838,7 +838,10 @@ public class ScanService extends Service {
             return;
         }
         if ("/api/organize/finalize".equals(path)) {
-            JSONObject r = engine.finalizeOutputToSource();
+            JSONObject r = engine.finalizeOutputToSource(
+                body.optString("input_dir", ""),
+                body.optString("output_dir", "")
+            );
             sendJson(out, r.optBoolean("ok") ? 200 : 400, r);
             return;
         }

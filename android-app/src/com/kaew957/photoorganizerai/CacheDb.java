@@ -724,4 +724,39 @@ public class CacheDb extends SQLiteOpenHelper {
             db.update("trash_items", cv, "trash_id=?", new String[]{String.valueOf(trashId)});
         }
     }
+
+    public void markOutputsFinalizedForFolder(String inputDir, String outputDir, List<String> filePaths) {
+        synchronized (lock) {
+            SQLiteDatabase db = getWritableDatabase();
+            db.beginTransaction();
+            try {
+                if (outputDir != null && !outputDir.isEmpty()) {
+                    ContentValues cv = new ContentValues();
+                    cv.put("destination_path", "");
+                    cv.put("category", "Finalized");
+                    db.update(
+                        "scan_session_files",
+                        cv,
+                        "category != 'Finalized' AND session_id IN (SELECT session_id FROM scan_sessions WHERE output_folder=?)",
+                        new String[]{outputDir}
+                    );
+                }
+                if (inputDir != null && !inputDir.isEmpty()) {
+                    db.delete("photo_cache", "input_dir=?", new String[]{inputDir});
+                    db.delete("job_checkpoints", "input_dir=?", new String[]{inputDir});
+                }
+                if (filePaths != null) {
+                    for (String p : filePaths) {
+                        if (p != null && !p.isEmpty()) {
+                            db.delete("photo_cache", "file_path=?", new String[]{p});
+                        }
+                    }
+                }
+                db.setTransactionSuccessful();
+            } catch (Exception ignored) {
+            } finally {
+                db.endTransaction();
+            }
+        }
+    }
 }

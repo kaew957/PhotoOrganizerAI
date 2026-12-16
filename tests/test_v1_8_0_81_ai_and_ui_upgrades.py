@@ -280,11 +280,11 @@ class TestUiUxAndAndroidParity(unittest.TestCase):
         self.assertIn("z-index: 65;", html)
         self.assertIn("bottom: calc(4.4rem + var(--safe-bottom));", html)
 
-        # Req 7: Top Header Bar Back (←) and Forward (→) navigation history buttons
-        self.assertIn('id="btnNavBack"', html)
-        self.assertIn('id="btnNavForward"', html)
-        self.assertIn("function navHistoryBack()", html)
-        self.assertIn("function navHistoryForward()", html)
+        # Req 7 (v1.8.0.82): Replaced topbar ← → arrows with Slide-Down Quick Navigation Menu
+        self.assertNotIn('id="btnNavBack"', html)
+        self.assertNotIn('id="btnNavForward"', html)
+        self.assertIn('id="btnQuickNavMenu"', html)
+        self.assertIn('id="quickNavDrawer"', html)
 
         # Req 8: No auto-search/TTS on keystroke, stopSpeech on new search, dark opaque sec-bubble
         on_input_idx = html.index("function onGuideSearchInput()")

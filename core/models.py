@@ -39,6 +39,7 @@ class PhotoRecord:
     border_std: float = 25.0
     has_bokeh_subject: Optional[bool] = None
     night_bokeh_orbs: Optional[bool] = None
+    is_landscape_scene: bool = False
     blur_type: str = "sharp"  # sharp, bokeh, portrait_dof, back_focus, motion_blur, soft_blur
     blur_type_label: str = ""
     faces_detected: int = 0
