@@ -1,5 +1,5 @@
 customtkinter>=5.2.0
-opencv-python>=4.9.0
+opencv-python>=5.1.0.95
 mediapipe>=0.10.14
 ImageHash>=4.3.1
 Pillow>=10.3.0
