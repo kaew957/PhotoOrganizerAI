@@ -1,9 +1,14 @@
 from __future__ import annotations
 
-from types import SimpleNamespace
+import platform as host_platform
+import sys
+from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+
+if host_platform.architecture()[0] == "32bit":
+    sys.modules["imagehash"] = ModuleType("imagehash")
 
 import web_app
 
