@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Tests (${{ matrix.os }}, ${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            arch: x64
+            python-architecture: x64
+            python-version: "3.11"
+            requirements: requirements.txt
+            test-path: tests
+          - os: windows-latest
+            arch: x86
+            python-architecture: x86
+            python-version: "3.9"
+            requirements: requirements_win32.txt
+            test-path: tests/test_platform_fallback.py
+          - os: ubuntu-latest
+            arch: x64
+            python-architecture: x64
+            python-version: "3.11"
+            requirements: requirements.txt
+            test-path: tests
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          architecture: ${{ matrix.python-architecture }}
+          cache: pip
+
+      - name: Install test and project dependencies
+        run: |
+          python -m pip install --upgrade pip "pytest<9"
+          python -m pip install -r "${{ matrix.requirements }}"
+        shell: bash
+
+      - name: Run pytest
+        run: |
+          python -m pytest -v --tb=long "${{ matrix.test-path }}" 2>&1 | tee pytest-error.log
+          test "${PIPESTATUS[0]}" -eq 0
+        shell: bash
+
+      - name: Upload pytest error log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pytest-error-${{ matrix.os }}-${{ matrix.arch }}
+          path: pytest-error.log
+          if-no-files-found: ignore
+
