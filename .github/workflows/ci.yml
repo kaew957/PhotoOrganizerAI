@@ -96,17 +96,52 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android SDK platform and build-tools
+      - name: Configure Android SDK (platform & build-tools)
         shell: bash
         run: |
-          set -o pipefail
-          yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          sdkmanager "platforms;android-34" "build-tools;34.0.0" 2>&1 | tee error.log
-          echo "${ANDROID_HOME}/build-tools/34.0.0" >> "$GITHUB_PATH"
-          echo "ANDROID_JAR=${ANDROID_HOME}/platforms/android-34/android.jar" >> "$GITHUB_ENV"
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "Using Android SDK root: ${SDK_ROOT}" | tee error.log
+          if [[ ! -d "${SDK_ROOT}" ]]; then
+            echo "ERROR: Android SDK directory not found at ${SDK_ROOT}" | tee -a error.log
+            exit 1
+          fi
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
+
+          SDKMANAGER=""
+          for candidate in \
+            "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" \
+            "${SDK_ROOT}/tools/bin/sdkmanager" \
+            "$(command -v sdkmanager || true)"; do
+            if [[ -n "$candidate" && -x "$candidate" ]]; then
+              SDKMANAGER="$candidate"
+              break
+            fi
+          done
+
+          if [[ ! -f "${SDK_ROOT}/platforms/android-34/android.jar" || ! -d "${SDK_ROOT}/build-tools/34.0.0" ]]; then
+            if [[ -z "$SDKMANAGER" ]]; then
+              echo "ERROR: sdkmanager not found and android-34 / build-tools 34.0.0 missing" | tee -a error.log
+              exit 1
+            fi
+            yes | "$SDKMANAGER" --sdk_root="${SDK_ROOT}" --licenses >/dev/null 2>&1 || true
+            "$SDKMANAGER" --sdk_root="${SDK_ROOT}" "platforms;android-34" "build-tools;34.0.0" 2>&1 | tee -a error.log
+          fi
+
+          BUILD_TOOLS_DIR="${SDK_ROOT}/build-tools/34.0.0"
+          if [[ ! -d "${BUILD_TOOLS_DIR}" ]]; then
+            BUILD_TOOLS_DIR="$(find "${SDK_ROOT}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          fi
+          ANDROID_JAR="${SDK_ROOT}/platforms/android-34/android.jar"
+          if [[ ! -f "${ANDROID_JAR}" ]]; then
+            ANDROID_JAR="$(find "${SDK_ROOT}/platforms" -maxdepth 2 -name "android.jar" | sort -V | tail -n 1)"
+          fi
+
+          echo "Resolved BUILD_TOOLS_DIR=${BUILD_TOOLS_DIR}" | tee -a error.log
+          echo "Resolved ANDROID_JAR=${ANDROID_JAR}" | tee -a error.log
+          echo "${BUILD_TOOLS_DIR}" >> "$GITHUB_PATH"
+          echo "ANDROID_JAR=${ANDROID_JAR}" >> "$GITHUB_ENV"
 
       - name: Set up Python for Android asset sync (SDK CLI mode)
         if: ${{ hashFiles('android-app/gradlew') == '' }}
@@ -159,6 +194,7 @@ jobs:
     if: ${{ always() && (needs.test.result == 'failure' || needs.android-test.result == 'failure') }}
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: read
       issues: write
     concurrency:
@@ -192,6 +228,27 @@ jobs:
             const refName = process.env.REF_NAME;
             const eventName = process.env.EVENT_NAME;
             const { owner, repo } = context.repo;
+
+            // Fetch failed step names from the workflow run API as fallback context
+            const failedStepsByJob = new Map();
+            try {
+              const jobsResp = await github.rest.actions.listJobsForWorkflowRun({
+                owner,
+                repo,
+                run_id: Number(runId),
+                per_page: 50,
+              });
+              for (const job of jobsResp.data.jobs || []) {
+                if (job.conclusion === 'failure') {
+                  const badSteps = (job.steps || [])
+                    .filter((s) => s.conclusion === 'failure')
+                    .map((s) => `Step ${s.number}: ${s.name}`);
+                  failedStepsByJob.set(job.name, badSteps);
+                }
+              }
+            } catch (err) {
+              core.warning(`Could not query workflow jobs API: ${err.message}`);
+            }
 
             function extractFailureDetails(logText) {
               const files = new Set();
@@ -262,9 +319,15 @@ jobs:
                   }
                 }
 
+                const failedSteps = failedStepsByJob.get(meta.job) || [];
+                const fallbackMsg =
+                  failedSteps.length > 0
+                    ? `No error.log captured for this job. Failed step(s): ${failedSteps.join(', ')}`
+                    : 'No error.log captured for this job.';
+
                 const content = fs.existsSync(logPath)
                   ? fs.readFileSync(logPath, 'utf8')
-                  : 'No error.log captured for this job.';
+                  : fallbackMsg;
 
                 const details = extractFailureDetails(content);
                 reports.push({
