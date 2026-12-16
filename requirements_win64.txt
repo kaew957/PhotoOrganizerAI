@@ -7,4 +7,4 @@ Pillow>=10.3.0
 pillow-heif>=0.18.0
 numpy>=1.26.0
 onnxruntime>=1.18.0; python_version < "3.15"
-certifi>=2024.2.2
+certifi>=2026.11.20
