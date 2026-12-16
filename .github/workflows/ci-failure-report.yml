@@ -1,0 +1,90 @@
+name: CI failure report
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+
+permissions:
+  actions: read
+  contents: read
+  issues: write
+
+jobs:
+  report-failure:
+    if: github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: ci-failure-report-${{ github.event.workflow_run.head_sha }}
+      cancel-in-progress: false
+    steps:
+      - name: Download pytest error logs
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: ${{ github.event.workflow_run.id }}
+          pattern: pytest-error-*
+          path: pytest-error-logs
+
+      - name: Create GitHub issue with error logs
+        uses: actions/github-script@v7
+        env:
+          LOG_DIRECTORY: pytest-error-logs
+          SOURCE_RUN_ID: ${{ github.event.workflow_run.id }}
+          SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+            const root = process.env.LOG_DIRECTORY;
+            const logs = [];
+
+            function collectLogs(directory) {
+              if (!fs.existsSync(directory)) return;
+              for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+                const fullPath = path.join(directory, entry.name);
+                if (entry.isDirectory()) collectLogs(fullPath);
+                else if (entry.name === 'pytest-error.log') {
+                  logs.push({
+                    name: path.relative(root, fullPath),
+                    content: fs.readFileSync(fullPath, 'utf8'),
+                  });
+                }
+              }
+            }
+
+            collectLogs(root);
+            const sections = logs.map(({ name, content }) => {
+              const maxLength = 14000;
+              const excerpt = content.length > maxLength
+                ? `${content.slice(0, 7000)}\n... log truncated ...\n${content.slice(-7000)}`
+                : content;
+              return `### ${name}\n\`\`\`text\n${excerpt}\n\`\`\``;
+            });
+            if (sections.length === 0) {
+              sections.push('No pytest log artifact was available. See the failed workflow steps for details.');
+            }
+
+            const { owner, repo } = context.repo;
+            const runId = process.env.SOURCE_RUN_ID;
+            const sha = process.env.SOURCE_SHA;
+            const existing = await github.rest.search.issuesAndPullRequests({
+              q: `repo:${owner}/${repo} is:issue is:open in:title ${sha}`,
+            });
+            if (existing.data.items.length > 0) {
+              core.info(`An open CI failure issue already exists for ${sha}.`);
+              return;
+            }
+
+            await github.rest.issues.create({
+              owner,
+              repo,
+              title: `CI failed: ${sha}`,
+              body: [
+                `Automated tests failed for [workflow run ${runId}](${context.serverUrl}/${owner}/${repo}/actions/runs/${runId}).`,
+                `Commit: ${sha}`,
+                '',
+                ...sections,
+              ].join('\n'),
+            });
