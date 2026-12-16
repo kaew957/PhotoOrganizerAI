@@ -14,6 +14,9 @@ jobs:
   report-failure:
     if: github.event.workflow_run.conclusion == 'failure'
     runs-on: ubuntu-latest
+    concurrency:
+      group: ci-failure-report-${{ github.event.workflow_run.head_sha }}
+      cancel-in-progress: false
     steps:
       - name: Download pytest error logs
         uses: actions/download-artifact@v4
@@ -65,13 +68,22 @@ jobs:
 
             const { owner, repo } = context.repo;
             const runId = process.env.SOURCE_RUN_ID;
+            const sha = process.env.SOURCE_SHA;
+            const existing = await github.rest.search.issuesAndPullRequests({
+              q: `repo:${owner}/${repo} is:issue is:open in:title ${sha}`,
+            });
+            if (existing.data.items.length > 0) {
+              core.info(`An open CI failure issue already exists for ${sha}.`);
+              return;
+            }
+
             await github.rest.issues.create({
               owner,
               repo,
-              title: `CI failed: run ${runId}`,
+              title: `CI failed: ${sha}`,
               body: [
                 `Automated tests failed for [workflow run ${runId}](${context.serverUrl}/${owner}/${repo}/actions/runs/${runId}).`,
-                `Commit: ${process.env.SOURCE_SHA}`,
+                `Commit: ${sha}`,
                 '',
                 ...sections,
               ].join('\n'),
