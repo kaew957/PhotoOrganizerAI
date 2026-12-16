@@ -184,13 +184,17 @@ class TestScanHistoryAndSearch(unittest.TestCase):
             self.assertEqual(app._btn_history_load_resume.cget("state"), "normal")
             self.assertEqual(app._btn_history_open_output.cget("state"), "normal")
 
-            # Live search by filename
+            # Live search by filename (flush debounce timer deterministically on real Tk)
             app._history_search_var.set("tokyo_blurry")
+            if app._history_search_after_id is not None:
+                app._execute_debounced_history_search()
             app.update_idletasks()
             self.assertEqual(len(app._history_tree.get_children()), 1)
 
             # Clear search & filter by Best Picks
             app._history_search_var.set("")
+            if app._history_search_after_id is not None:
+                app._execute_debounced_history_search()
             app._history_category_var.set("Best Picks")
             app._refresh_history_files_table()
             app.update_idletasks()

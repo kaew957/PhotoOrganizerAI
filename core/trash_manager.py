@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 import os
 import shutil
@@ -56,6 +57,84 @@ def _unique_path(directory: Path, filename: str) -> Path:
         if not candidate.exists():
             return candidate
         idx += 1
+
+
+def _unique_restore_path(directory: Path, filename: str) -> Path:
+    """Return a non-colliding restore path inside directory, appending `_restored` on collision."""
+    dir_root = directory.resolve()
+    dir_root.mkdir(parents=True, exist_ok=True)
+    safe_name = Path(filename).name
+    if not safe_name or safe_name in (".", ".."):
+        raise ValueError(f"Unsafe filename: {filename}")
+    candidate = dir_root / safe_name
+    if not _is_within_dir(candidate, dir_root):
+        raise ValueError(f"Path traversal blocked: {filename}")
+    if not candidate.exists():
+        return candidate
+    stem = Path(safe_name).stem
+    suffix = Path(safe_name).suffix
+    candidate = dir_root / f"{stem}_restored{suffix}"
+    if not candidate.exists():
+        return candidate
+    idx = 2
+    while True:
+        candidate = dir_root / f"{stem}_restored_{idx}{suffix}"
+        if not candidate.exists():
+            return candidate
+        idx += 1
+
+
+def _sha256_file(path: Path) -> str:
+    """Compute SHA-256 hex digest of a file for verified copy-then-delete restore."""
+    h = hashlib.sha256()
+    with open(path, "rb") as fp:
+        while True:
+            chunk = fp.read(131072)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def safe_restore_move(src: Path, intended_dst: Path) -> Path:
+    """Move a file back during Undo/Restore without ever overwriting an existing destination file.
+
+    - If `intended_dst` already exists, automatically chooses `<stem>_restored<ext>` (or `_restored_2`, ...).
+    - Prefers atomic same-volume `os.rename()` only when target does not exist.
+    - On cross-device fallback, copies first, verifies byte size + SHA-256 integrity, and ONLY THEN
+      deletes `src` (preserving `src` intact if copy or verification fails).
+    """
+    src_p = Path(src)
+    dst_target = _unique_restore_path(Path(intended_dst).parent, Path(intended_dst).name)
+    src_size = src_p.stat().st_size
+
+    # Never overwrite an existing destination
+    if dst_target.exists():
+        dst_target = _unique_restore_path(dst_target.parent, dst_target.name)
+
+    try:
+        os.rename(str(src_p), str(dst_target))
+        return dst_target
+    except OSError:
+        # Cross-device or rename unavailable: copy, verify integrity, then remove source
+        pass
+
+    try:
+        shutil.copy2(str(src_p), str(dst_target))
+        if not dst_target.is_file() or dst_target.stat().st_size != src_size:
+            raise OSError(f"Restore verification failed (size mismatch): {dst_target.name}")
+        if src_size > 0 and _sha256_file(src_p) != _sha256_file(dst_target):
+            raise OSError(f"Restore verification failed (SHA-256 mismatch): {dst_target.name}")
+    except Exception:
+        try:
+            if dst_target.exists():
+                os.remove(str(dst_target))
+        except OSError:
+            pass
+        raise
+
+    os.remove(str(src_p))
+    return dst_target
 
 
 def _resolve_active_paths(record: PhotoRecord) -> tuple[Optional[Path], Optional[Path]]:
@@ -594,16 +673,14 @@ class TrashManager:
 
             try:
                 orig_path.parent.mkdir(parents=True, exist_ok=True)
-                restore_dest = _unique_path(orig_path.parent, orig_path.name)
                 file_size = trash_path.stat().st_size
                 comp = find_live_photo_companion(trash_path)
-                shutil.move(str(trash_path), str(restore_dest))
+                restore_dest = safe_restore_move(trash_path, orig_path)
                 if comp is not None and comp.is_file() and not comp.is_symlink() and _is_within_dir(comp, self.trash_dir):
                     try:
                         file_size += comp.stat().st_size
                         comp_restore = restore_dest.with_suffix(comp.suffix)
-                        if not comp_restore.exists():
-                            shutil.move(str(comp), str(comp_restore))
+                        safe_restore_move(comp, comp_restore)
                     except OSError:
                         pass
                 self.cache_manager.update_trash_item_status(int(r["trash_id"]), "restored")
@@ -611,6 +688,10 @@ class TrashManager:
                 result.succeeded_count += 1
                 result.bytes_affected += file_size
                 result.processed_paths.append(str(restore_dest))
+            except PermissionError as exc:
+                msg = f"ติดสิทธิ์การเข้าถึง (Permission Error) ({r['original_filename']}): {exc}"
+                result.permission_errors.append(msg)
+                result.errors.append(msg)
             except Exception as exc:
                 result.errors.append(f"กู้คืนไม่สำเร็จ ({r['original_filename']}): {exc}")
 

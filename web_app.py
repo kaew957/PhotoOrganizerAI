@@ -67,6 +67,7 @@ from core.trash_manager import (
     estimate_records_total_bytes,
     estimate_storage_saved,
     format_bytes,
+    safe_restore_move,
 )
 from core.user_guide import (
     GUIDE_SYNONYMS,
@@ -3599,8 +3600,7 @@ class MobileAppState:
                         errors.append(f"ไม่พบไฟล์ต้นทางเพื่อย้อนกลับ: {src_p.name}")
                         continue
                     try:
-                        dst_p.parent.mkdir(parents=True, exist_ok=True)
-                        shutil.move(str(src_p), str(dst_p))
+                        safe_restore_move(src_p, dst_p)
                         restored += 1
                     except PermissionError as exc:
                         skipped += 1

@@ -108,8 +108,19 @@ def _bit_count(x: int) -> int:
 
 
 def _phash_to_int(phash_obj: imagehash.ImageHash) -> int:
-    """Convert an ImageHash to an integer for fast C-level XOR + bit_count() Hamming distance."""
+    """Convert an ImageHash to a native Python int for fast 32-bit/64-bit safe Hamming distance."""
     return int(str(phash_obj), 16)
+
+
+def _parse_phash_hex(hex_str: str) -> Optional[int]:
+    """Parse a hex pHash string directly into a native Python int (32-bit/64-bit safe, zero numpy overhead)."""
+    s = str(hex_str or "").strip()
+    if not s:
+        return None
+    try:
+        return int(s, 16)
+    except ValueError:
+        return None
 
 
 def _phash_band_keys(hash_int: int, total_bits: int, num_bands: int) -> list[tuple[int, int]]:
@@ -134,10 +145,19 @@ def _aspect_ratio_bucket(
     rec: PhotoRecord,
     max_diff: float = config.DUPLICATE_MAX_ASPECT_RATIO_DIFF,
 ) -> Optional[int]:
-    """Quantize aspect ratio into log-spaced buckets so close ratios always fall in bin-1..bin+1."""
+    """Quantize aspect ratio into log-spaced buckets so every pair passing `_aspect_ratios_close()`
+    is guaranteed to fall within adjacent buckets (bin-1, bin, bin+1).
+
+    Since `_aspect_ratios_close` checks `|ar1 - ar2| / max(ar1, ar2) <= d`, we have
+    `max(ar1, ar2) / min(ar1, ar2) <= 1 / (1 - d)`, so `|log(ar1) - log(ar2)| <= -log(1 - d)`.
+    Using a step strictly larger than `-log(1 - d)` guarantees `|bin1 - bin2| <= 1` (100% exact recall).
+    """
     if rec.width > 0 and rec.height > 0:
+        d = max(float(max_diff), 1e-4)
+        if d >= 1.0:
+            return 0
         ar = float(rec.width) / float(rec.height)
-        step = math.log(1.0 + max(float(max_diff), 1e-4))
+        step = -math.log(max(1.0 - d, 1e-6)) * (1.0 + 1e-9)
         return int(math.floor(math.log(max(ar, 1e-6)) / step))
     return None
 
@@ -186,9 +206,13 @@ def find_duplicates_phash(
     next_dup_group_id = 1
     group_members: dict[int, list[PhotoRecord]] = {}
 
-    # O(1) exact-duplicate indexes: file_size bucket -> lazy SHA-256 map
-    size_to_indices: dict[int, list[int]] = {}
-    sha_to_idx: dict[str, int] = {}
+    # O(N) exact-duplicate indexes:
+    # - seen_sizes tracks file sizes seen so far (unique-sized files skip SHA-256 completely).
+    # - size_pending_sha holds indices whose SHA-256 has not been computed yet (each hashed at most once).
+    # - sha_groups maps sha256 -> list of unique_records indices for O(1) exact lookup (zero O(N^2) re-scan).
+    seen_sizes: set[int] = set()
+    size_pending_sha: dict[int, list[int]] = {}
+    sha_groups: dict[str, list[int]] = {}
 
     # Pigeonhole multi-band pHash + aspect-ratio bucket index
     total_bits = max(1, int(hash_size) * int(hash_size))
@@ -219,24 +243,23 @@ def find_duplicates_phash(
         if cancel_check and cancel_check():
             break
 
-        phash_obj: Optional[imagehash.ImageHash] = None
+        h_int: Optional[int] = None
         tag = ""
 
-        # Check SQLite cache for precomputed pHash
+        # Check SQLite cache for precomputed pHash (direct pure-Python hex->int, 32-bit/64-bit safe)
         if cache_manager is not None and input_dir is not None and rec.file_size > 0:
             cached_row = cache_manager.get_cached_photo_row(
                 input_dir, rec.path, rec.file_size, rec.mtime_ns
             )
             if cached_row and cached_row.get("phash"):
-                try:
-                    phash_obj = imagehash.hex_to_hash(str(cached_row["phash"]))
-                    rec.phash = str(cached_row["phash"])
+                parsed_h = _parse_phash_hex(str(cached_row["phash"]))
+                if parsed_h is not None:
+                    h_int = parsed_h
+                    rec.phash = str(cached_row["phash"]).strip()
                     rec.phash_cached = True
                     tag = "[Cached] "
-                except Exception:
-                    phash_obj = None
 
-        if phash_obj is None:
+        if h_int is None:
             img = _open_rgb_image(rec.path)
             if img is None:
                 u_idx = len(unique_records)
@@ -247,10 +270,12 @@ def find_duplicates_phash(
                 unique_ar_bins.append(_aspect_ratio_bucket(rec))
                 sz = _effective_size(rec)
                 if sz > 0:
-                    size_to_indices.setdefault(sz, []).append(u_idx)
+                    seen_sizes.add(sz)
+                    size_pending_sha.setdefault(sz, []).append(u_idx)
                 continue
             try:
                 phash_obj = _compute_phash_obj(img, hash_size=hash_size)
+                h_int = _phash_to_int(phash_obj)
             except Exception:
                 u_idx = len(unique_records)
                 unique_records.append(rec)
@@ -260,14 +285,14 @@ def find_duplicates_phash(
                 unique_ar_bins.append(_aspect_ratio_bucket(rec))
                 sz = _effective_size(rec)
                 if sz > 0:
-                    size_to_indices.setdefault(sz, []).append(u_idx)
+                    seen_sizes.add(sz)
+                    size_pending_sha.setdefault(sz, []).append(u_idx)
                 continue
             rec.phash = str(phash_obj)
             rec.phash_cached = False
             if cache_manager is not None and input_dir is not None:
                 cache_manager.save_phash(input_dir, rec)
 
-        h_int = _phash_to_int(phash_obj)
         ar_bin = _aspect_ratio_bucket(rec)
         rec_size = _effective_size(rec)
         rec_sha = ""
@@ -275,19 +300,22 @@ def find_duplicates_phash(
         matched_index: Optional[int] = None
         matched_dist: int = max_distance + 1
 
-        # 1. O(1) Size-bucketed Exact SHA-256 byte-for-byte match first
-        same_size_indices = size_to_indices.get(rec_size) if rec_size > 0 else None
-        if same_size_indices:
-            for prev_idx in same_size_indices:
-                if not unique_sha256[prev_idx]:
-                    prev_sha = _compute_file_sha256(unique_records[prev_idx].path)
-                    unique_sha256[prev_idx] = prev_sha
-                    if prev_sha and prev_sha not in sha_to_idx:
-                        sha_to_idx[prev_sha] = prev_idx
+        # 1. O(N) Size-Indexed SHA-256 Hash Grouping (each same-size file hashed at most once, O(1) lookup)
+        if rec_size > 0 and rec_size in seen_sizes:
+            pending_indices = size_pending_sha.pop(rec_size, None)
+            if pending_indices:
+                for prev_idx in pending_indices:
+                    if not unique_sha256[prev_idx]:
+                        prev_sha = _compute_file_sha256(unique_records[prev_idx].path)
+                        unique_sha256[prev_idx] = prev_sha
+                        if prev_sha:
+                            sha_groups.setdefault(prev_sha, []).append(prev_idx)
             rec_sha = _compute_file_sha256(rec.path)
-            if rec_sha and rec_sha in sha_to_idx:
-                matched_index = sha_to_idx[rec_sha]
-                matched_dist = 0
+            if rec_sha:
+                existing_sha_indices = sha_groups.get(rec_sha)
+                if existing_sha_indices:
+                    matched_index = existing_sha_indices[0]
+                    matched_dist = 0
 
         # 2. Multi-Band pHash + Aspect-Ratio Bucketed Perceptual Match (100% exact recall)
         if matched_index is None:
@@ -347,9 +375,12 @@ def find_duplicates_phash(
                 unique_visual_vecs[matched_index] = rec_vec
                 unique_ar_bins[matched_index] = ar_bin
                 if rec_sha:
-                    sha_to_idx[rec_sha] = matched_index
-                if rec_size > 0 and matched_index not in size_to_indices.get(rec_size, ()):
-                    size_to_indices.setdefault(rec_size, []).append(matched_index)
+                    grp = sha_groups.setdefault(rec_sha, [])
+                    if matched_index not in grp:
+                        grp.append(matched_index)
+                elif rec_size > 0:
+                    seen_sizes.add(rec_size)
+                    size_pending_sha.setdefault(rec_size, []).append(matched_index)
                 if h_int != old_h_int or ar_bin != old_ar_bin:
                     _index_unique_phash(matched_index, h_int, ar_bin)
                 existing_rec.is_duplicate = True
@@ -375,9 +406,13 @@ def find_duplicates_phash(
             unique_visual_vecs.append(rec_vec)
             unique_ar_bins.append(ar_bin)
             if rec_size > 0:
-                size_to_indices.setdefault(rec_size, []).append(u_idx)
-            if rec_sha:
-                sha_to_idx[rec_sha] = u_idx
+                seen_sizes.add(rec_size)
+                if rec_sha:
+                    sha_groups.setdefault(rec_sha, []).append(u_idx)
+                else:
+                    size_pending_sha.setdefault(rec_size, []).append(u_idx)
+            elif rec_sha:
+                sha_groups.setdefault(rec_sha, []).append(u_idx)
             _index_unique_phash(u_idx, h_int, ar_bin)
 
         if progress_callback:

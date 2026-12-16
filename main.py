@@ -1937,7 +1937,12 @@ class PhotoOrganizerApp(ctk.CTk):
         )
 
     def _execute_debounced_history_search(self) -> None:
-        self._history_search_after_id = None
+        if self._history_search_after_id is not None:
+            try:
+                self.after_cancel(self._history_search_after_id)
+            except Exception:
+                pass
+            self._history_search_after_id = None
         self.refresh_history_view()
 
     def refresh_history_view(self) -> None:

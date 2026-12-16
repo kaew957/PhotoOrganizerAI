@@ -1691,8 +1691,13 @@ public class PhotoEngine {
                 List<Long> keptHashes = new ArrayList<>();
                 List<String> keptSha256 = new ArrayList<>();
                 List<PhotoItem> keptItems = new ArrayList<>();
-                Map<Long, List<Integer>> sizeBuckets = new HashMap<>();
-                Map<String, Integer> shaToIdx = new HashMap<>();
+                // O(N) exact-duplicate indexes:
+                // - seenSizes: file sizes seen so far (unique-sized files skip SHA-256 completely)
+                // - sizePendingSha: indices not yet hashed (each file hashed at most once, zero O(N^2) loop)
+                // - shaGroups: sha256 -> list of keptItems indices for O(1) exact lookup
+                Set<Long> seenSizes = new HashSet<>();
+                Map<Long, List<Integer>> sizePendingSha = new HashMap<>();
+                Map<String, List<Integer>> shaGroups = new HashMap<>();
                 // Pigeonhole 4-band (16-bit each) + Aspect-Ratio bucket index for PHASH_MAX_DISTANCE = 3
                 final int numBands = PHASH_MAX_DISTANCE + 1; // 4 bands x 16 bits = 64 bits
                 Map<Long, List<Integer>> bandBuckets = new HashMap<>();
@@ -1707,23 +1712,33 @@ public class PhotoEngine {
                     int matchedIdx = -1;
                     int matchedDist = PHASH_MAX_DISTANCE + 1;
 
-                    // 1) O(1) Size-indexed lazy Exact SHA-256 match (avoids reading unique-sized files)
-                    List<Integer> sameSizeList = (it.fileSize > 0) ? sizeBuckets.get(it.fileSize) : null;
-                    if (sameSizeList != null && !sameSizeList.isEmpty()) {
-                        for (int prevIdx : sameSizeList) {
-                            String prevSha = keptSha256.get(prevIdx);
-                            if (prevSha.isEmpty()) {
-                                prevSha = computeFileSha256(keptItems.get(prevIdx).path);
-                                keptSha256.set(prevIdx, prevSha);
-                                if (!prevSha.isEmpty() && !shaToIdx.containsKey(prevSha)) {
-                                    shaToIdx.put(prevSha, prevIdx);
+                    // 1) O(N) Size-indexed SHA-256 Hash Grouping (each same-size file hashed at most once)
+                    if (it.fileSize > 0 && seenSizes.contains(it.fileSize)) {
+                        List<Integer> pending = sizePendingSha.remove(it.fileSize);
+                        if (pending != null) {
+                            for (int prevIdx : pending) {
+                                String prevSha = keptSha256.get(prevIdx);
+                                if (prevSha.isEmpty()) {
+                                    prevSha = computeFileSha256(keptItems.get(prevIdx).path);
+                                    keptSha256.set(prevIdx, prevSha);
+                                    if (!prevSha.isEmpty()) {
+                                        List<Integer> grp = shaGroups.get(prevSha);
+                                        if (grp == null) {
+                                            grp = new ArrayList<>();
+                                            shaGroups.put(prevSha, grp);
+                                        }
+                                        grp.add(prevIdx);
+                                    }
                                 }
                             }
                         }
                         sha = computeFileSha256(it.path);
-                        if (!sha.isEmpty() && shaToIdx.containsKey(sha)) {
-                            matchedIdx = shaToIdx.get(sha);
-                            matchedDist = 0;
+                        if (!sha.isEmpty()) {
+                            List<Integer> existingGrp = shaGroups.get(sha);
+                            if (existingGrp != null && !existingGrp.isEmpty()) {
+                                matchedIdx = existingGrp.get(0);
+                                matchedDist = 0;
+                            }
                         }
                     }
 
@@ -1789,15 +1804,29 @@ public class PhotoEngine {
                         nonDups.add(it);
                         seenArBins.add(arBin);
                         if (it.fileSize > 0) {
-                            List<Integer> sb = sizeBuckets.get(it.fileSize);
-                            if (sb == null) {
-                                sb = new ArrayList<>();
-                                sizeBuckets.put(it.fileSize, sb);
+                            seenSizes.add(it.fileSize);
+                            if (!sha.isEmpty()) {
+                                List<Integer> grp = shaGroups.get(sha);
+                                if (grp == null) {
+                                    grp = new ArrayList<>();
+                                    shaGroups.put(sha, grp);
+                                }
+                                grp.add(newIdx);
+                            } else {
+                                List<Integer> sb = sizePendingSha.get(it.fileSize);
+                                if (sb == null) {
+                                    sb = new ArrayList<>();
+                                    sizePendingSha.put(it.fileSize, sb);
+                                }
+                                sb.add(newIdx);
                             }
-                            sb.add(newIdx);
-                        }
-                        if (!sha.isEmpty() && !shaToIdx.containsKey(sha)) {
-                            shaToIdx.put(sha, newIdx);
+                        } else if (!sha.isEmpty()) {
+                            List<Integer> grp = shaGroups.get(sha);
+                            if (grp == null) {
+                                grp = new ArrayList<>();
+                                shaGroups.put(sha, grp);
+                            }
+                            grp.add(newIdx);
                         }
                         if (hasHash) {
                             for (int b = 0; b < numBands; b++) {
@@ -2463,8 +2492,12 @@ public class PhotoEngine {
 
     private static int computeAspectRatioBin(PhotoItem item) {
         if (item.width > 0 && item.height > 0) {
+            double d = Math.max(DUP_MAX_AR_DIFF, 1e-4);
+            if (d >= 1.0) return 0;
             double ar = (double) item.width / (double) item.height;
-            double step = Math.log(1.0 + Math.max(DUP_MAX_AR_DIFF, 1e-4));
+            // Step strictly larger than -log(1 - d) guarantees |bin1 - bin2| <= 1 for all pairs
+            // passing aspectRatiosClose() (|ar1 - ar2| / max(ar1, ar2) <= d) -> 100% exact recall.
+            double step = -Math.log(Math.max(1.0 - d, 1e-6)) * (1.0 + 1e-9);
             return (int) Math.floor(Math.log(Math.max(ar, 1e-6)) / step);
         }
         return UNKNOWN_AR_BIN;
@@ -3503,7 +3536,7 @@ public class PhotoEngine {
                 try {
                     File parent = dst.getParentFile();
                     if (parent != null && !parent.exists()) parent.mkdirs();
-                    moveFile(src, dst);
+                    safeMoveForRestore(src, parent != null ? parent : new File("."), dst.getName());
                     restored++;
                 } catch (SecurityException se) {
                     skipped++;
@@ -3859,16 +3892,13 @@ public class PhotoEngine {
                 continue;
             }
             File orig = new File(r.originalPath);
-            File dest = uniqueFile(orig.getParentFile(), orig.getName());
             try {
                 File comp = findLivePhotoCompanion(tf);
-                moveFile(tf, dest);
+                File dest = safeMoveForRestore(tf, orig.getParentFile(), orig.getName());
                 if (comp != null && comp.isFile()) {
                     try {
                         File compRestore = withSameStemExtension(dest, comp);
-                        if (!compRestore.exists()) {
-                            moveFile(comp, compRestore);
-                        }
+                        safeMoveForRestore(comp, compRestore.getParentFile(), compRestore.getName());
                     } catch (Exception ignored) {}
                 }
                 db.updateTrashStatus(id, "restored");
@@ -4204,10 +4234,67 @@ public class PhotoEngine {
         dst.setLastModified(src.lastModified());
     }
 
+    private static File uniqueRestoreFile(File dir, String name) {
+        if (dir != null && !dir.exists()) dir.mkdirs();
+        File candidate = new File(dir, name);
+        if (!candidate.exists()) return candidate;
+        int dot = name.lastIndexOf('.');
+        String stem = (dot > 0) ? name.substring(0, dot) : name;
+        String ext = (dot > 0) ? name.substring(dot) : "";
+        candidate = new File(dir, stem + "_restored" + ext);
+        if (!candidate.exists()) return candidate;
+        int idx = 2;
+        while (true) {
+            candidate = new File(dir, stem + "_restored_" + idx + ext);
+            if (!candidate.exists()) return candidate;
+            idx++;
+        }
+    }
+
+    private static File safeMoveForRestore(File src, File targetDir, String targetName) throws IOException {
+        if (targetDir != null && !targetDir.exists()) targetDir.mkdirs();
+        File dst = uniqueRestoreFile(targetDir, targetName);
+        long srcLen = src.length();
+        if (!dst.exists() && src.renameTo(dst)) {
+            return dst;
+        }
+        // Re-check collision before copy fallback
+        if (dst.exists()) {
+            dst = uniqueRestoreFile(targetDir, targetName);
+        }
+        try {
+            copyFile(src, dst);
+            if (!dst.isFile() || dst.length() != srcLen) {
+                throw new IOException("Restore verification failed (size mismatch): " + dst.getAbsolutePath());
+            }
+            if (srcLen > 0) {
+                String srcSha = computeFileSha256(src.getAbsolutePath());
+                String dstSha = computeFileSha256(dst.getAbsolutePath());
+                if (srcSha.isEmpty() || !srcSha.equals(dstSha)) {
+                    throw new IOException("Restore verification failed (SHA-256 mismatch): " + dst.getAbsolutePath());
+                }
+            }
+        } catch (IOException ex) {
+            if (dst.exists()) {
+                dst.delete();
+            }
+            throw ex;
+        }
+        if (!src.delete()) {
+            throw new IOException("Cannot remove source after verified copy: " + src.getAbsolutePath());
+        }
+        return dst;
+    }
+
     private static void moveFile(File src, File dst) throws IOException {
         if (dst.getParentFile() != null && !dst.getParentFile().exists()) dst.getParentFile().mkdirs();
         if (src.renameTo(dst)) return;
+        long srcLen = src.length();
         copyFile(src, dst);
+        if (!dst.isFile() || dst.length() != srcLen) {
+            if (dst.exists()) dst.delete();
+            throw new IOException("Move verification failed (size mismatch): " + dst.getAbsolutePath());
+        }
         if (!src.delete()) {
             throw new IOException("Cannot remove source after copy: " + src.getAbsolutePath());
         }
