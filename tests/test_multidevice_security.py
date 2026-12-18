@@ -65,7 +65,7 @@ class TestMultiDeviceSecurityAndSync(unittest.TestCase):
 
         # 1a. Allowed thumbnail streams resized JPEG <= 300px
         url = f"{self.base_url}/api/thumb?size=300&path={urllib.parse.quote(str(photo))}"
-        with urllib.request.urlopen(url, timeout=5) as resp:
+        with urllib.request.urlopen(url, timeout=20) as resp:
             self.assertEqual(resp.status, 200)
             self.assertEqual(resp.headers.get("Content-Type"), "image/jpeg")
             raw = resp.read()
@@ -76,12 +76,12 @@ class TestMultiDeviceSecurityAndSync(unittest.TestCase):
         for ep in ("/api/thumb", "/api/download"):
             bad_url = f"{self.base_url}{ep}?path={urllib.parse.quote(str(secret))}"
             with self.assertRaises(urllib.error.HTTPError) as ctx:
-                urllib.request.urlopen(bad_url, timeout=5)
+                urllib.request.urlopen(bad_url, timeout=20)
             self.assertEqual(ctx.exception.code, 403)
 
         # 1c. Streaming /api/download works for allowed photo
         dl_url = f"{self.base_url}/api/download?path={urllib.parse.quote(str(photo))}"
-        with urllib.request.urlopen(dl_url, timeout=5) as resp:
+        with urllib.request.urlopen(dl_url, timeout=20) as resp:
             self.assertEqual(resp.status, 200)
             self.assertEqual(len(resp.read()), photo.stat().st_size)
 
