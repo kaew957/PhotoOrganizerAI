@@ -33,11 +33,6 @@ jobs:
             python-architecture: x64
             python-version: "3.11"
             requirements: requirements.txt
-          - os: macos-latest
-            arch: arm64
-            python-architecture: arm64
-            python-version: "3.11"
-            requirements: requirements_win64.txt
 
     steps:
       - uses: actions/checkout@v4
@@ -63,7 +58,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          if [[ "${{ matrix.arch }}" == "x86" || "${{ matrix.os }}" == "macos-latest" ]]; then
+          if [[ "${{ matrix.arch }}" == "x86" ]]; then
             python -m pytest -v --tb=short \
               tests/test_platform_fallback.py \
               tests/test_v1_8_0_76_blur_cache_trash.py \
@@ -75,6 +70,7 @@ jobs:
               tests/test_v1_8_0_84_perf_count_safety.py \
               tests/test_v1_8_0_85_bucketing_sha_undo_ci.py \
               tests/test_v1_8_0_86_platform_and_features.py \
+              tests/test_v1_8_0_87_fixes_and_sync.py \
               2>&1 | tee error.log
           else
             python -m pytest -v --tb=short \
@@ -96,6 +92,7 @@ jobs:
               tests/test_v1_8_0_84_perf_count_safety.py \
               tests/test_v1_8_0_85_bucketing_sha_undo_ci.py \
               tests/test_v1_8_0_86_platform_and_features.py \
+              tests/test_v1_8_0_87_fixes_and_sync.py \
               2>&1 | tee error.log
           fi
 
@@ -298,24 +295,50 @@ jobs:
           if-no-files-found: ignore
 
   build-macos:
-    name: Build macOS App Bundle & DMG (macos-latest)
-    runs-on: macos-latest
+    name: macOS Test & Build (.app & .dmg)
+    runs-on: macos-15-intel
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          architecture: x64
+          cache: pip
+
+      - name: Install macOS test dependencies
+        shell: bash
+        run: |
+          set -o pipefail
+          python -m pip install --upgrade pip "pytest<9" 2>&1 | tee error.log
+          python -m pip install -r requirements_win64.txt 2>&1 | tee -a error.log
+
+      - name: Run macOS pytest suite
+        shell: bash
+        run: |
+          set -o pipefail
+          python -m pytest -v --tb=short \
+            tests/test_platform_fallback.py \
+            tests/test_v1_8_0_76_blur_cache_trash.py \
+            tests/test_v1_8_0_78_secretary_and_workflow.py \
+            tests/test_v1_8_0_79_secretary_tts_and_i18n.py \
+            tests/test_v1_8_0_80_fixes_and_security.py \
+            tests/test_v1_8_0_82_nav_bokeh_cleanup_update_tts.py \
+            tests/test_v1_8_0_83_cache_roundtrip_and_ci.py \
+            tests/test_v1_8_0_84_perf_count_safety.py \
+            tests/test_v1_8_0_85_bucketing_sha_undo_ci.py \
+            tests/test_v1_8_0_86_platform_and_features.py \
+            tests/test_v1_8_0_87_fixes_and_sync.py \
+            2>&1 | tee -a error.log
 
       - name: Package PhotoOrganizerAI.app (.zip & .dmg)
         shell: bash
         run: |
           set -euo pipefail
           VER="$(python3 -c 'import re; print(re.search(r"APP_VERSION_NAME\s*=\s*\"([^\"]+)\"", open("config.py", encoding="utf-8").read()).group(1))')"
-          ARCH_TAG="$(uname -m)"
-          if [[ "$ARCH_TAG" == "arm64" || "$ARCH_TAG" == "aarch64" ]]; then
-            MAC_ARCH="arm64"
-          else
-            MAC_ARCH="x64"
-          fi
           APP_DIR="dist_macos/PhotoOrganizerAI.app"
           rm -rf dist_macos dist_macos_out
           mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources/app" dist_macos_out
@@ -358,7 +381,8 @@ jobs:
           LAUNCHER
           chmod +x "$APP_DIR/Contents/MacOS/PhotoOrganizerAI"
 
-          (cd dist_macos && zip -rq "../dist_macos_out/PhotoOrganizerAI-v${VER}-macos-${MAC_ARCH}.zip" PhotoOrganizerAI.app)
+          # Universal pure-Python .app bundle (works on both Apple Silicon arm64 and Intel x64)
+          (cd dist_macos && zip -rq "../dist_macos_out/PhotoOrganizerAI-v${VER}-macos-arm64.zip" PhotoOrganizerAI.app)
           hdiutil create -volname "PhotoOrganizerAI v${VER}" -srcfolder dist_macos -ov -format UDZO "dist_macos_out/PhotoOrganizerAI-v${VER}-macos.dmg"
           ls -lh dist_macos_out/
 
@@ -377,7 +401,7 @@ jobs:
         if: failure()
         shell: bash
         run: |
-          printf '{"os":"macos-latest","arch":"arm64","runtime":"macOS App Bundle / DMG","job":"Build macOS App Bundle & DMG (macos-latest)"}\n' > failure-meta.json
+          printf '{"os":"macos-15-intel","arch":"x64","runtime":"Python 3.11 / macOS App Bundle & DMG","job":"macOS Test & Build (.app & .dmg)"}\n' > failure-meta.json
 
       - name: Upload macOS build failure log
         if: failure()

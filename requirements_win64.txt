@@ -6,6 +6,7 @@ ImageHash>=4.3.1
 Pillow>=10.3.0,<12.0.0; python_version < "3.10"
 Pillow>=12.3.0; python_version >= "3.10"
 pillow-heif>=1.8.1
-numpy>=1.26.0
+numpy>=1.21.0,<2.1.0; python_version < "3.10"
+numpy>=1.26.0; python_version >= "3.10"
 onnxruntime>=1.24.3; python_version < "3.15"
 certifi>=2026.11.20

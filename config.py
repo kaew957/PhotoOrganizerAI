@@ -55,8 +55,8 @@ TRASH_DIR = BASE_DIR / "_Trash_30Days"
 TRASH_RETENTION_DAYS = 30
 
 # App version & auto-update sources
-APP_VERSION_NAME = "1.8.0.86"
-APP_VERSION_CODE = 86
+APP_VERSION_NAME = "1.8.0.87"
+APP_VERSION_CODE = 87
 MIN_COMPATIBLE_VERSION_CODE = 50
 REINSTALL_NOTICE = (
     "เวอร์ชันนี้เปลี่ยนมาใช้ลายเซ็นดิจิทัล (Keystore) มาตรฐานใหม่ร่วมกันทั้งมือถือและ Windows — "

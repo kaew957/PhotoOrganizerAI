@@ -63,7 +63,7 @@ else
 fi
 
 # Resolve exact matching asset URL using python3 (available on macOS/Linux)
-RESOLVED_INFO="$(python3 - "$PLATFORM_KEY" "$OS_KEY" "$ARCH_KEY" << 'PYEOF' <<< "$RELEASE_JSON"
+RESOLVED_INFO="$(printf '%s' "$RELEASE_JSON" | python3 -c '
 import json, sys
 
 plat_key, os_key, arch_key = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -96,13 +96,14 @@ def match_asset():
 
 chosen = match_asset()
 if chosen:
-    print(f"{tag}|{chosen.get('name','')}|{chosen.get('browser_download_url','')}")
+    name = chosen.get("name", "")
+    url = chosen.get("browser_download_url", "")
+    print(f"{tag}|{name}|{url}")
 else:
     # Safe fallback to GitHub source tarball (never .apk or .exe)
     tar_url = data.get("tarball_url") or f"https://github.com/kaew957/PhotoOrganizerAI/archive/refs/tags/{tag}.tar.gz"
     print(f"{tag}|PhotoOrganizerAI-{tag}-source.tar.gz|{tar_url}")
-PYEOF
-)"
+' "$PLATFORM_KEY" "$OS_KEY" "$ARCH_KEY")"
 
 IFS='|' read -r TAG_NAME ASSET_NAME DOWNLOAD_URL <<< "$RESOLVED_INFO"
 echo "Release tag     : ${TAG_NAME}"
