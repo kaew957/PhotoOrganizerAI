@@ -5,8 +5,8 @@
   "apkFileName": "PhotoOrganizerAI-v1.8.0.86.apk",
   "downloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.8.0.86/PhotoOrganizerAI-v1.8.0.86.apk",
   "apkDownloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.8.0.86/PhotoOrganizerAI-v1.8.0.86.apk",
-  "sha256": "008f0f774bc2f5caca069e053c48726ad040f396a46ea59c9c0847aed91682c0",
-  "sizeBytes": 459689,
+  "sha256": "33779cf9853cc77a0d108998636cdaa6b981c03260e3190796e6b2a8fa9d0368",
+  "sizeBytes": 55530555,
   "windowsFileName": "PhotoOrganizerAI-v1.8.0.86-win64.zip",
   "windowsDownloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.8.0.86/PhotoOrganizerAI-v1.8.0.86-win64.zip",
   "windowsSha256": "4573ab2c5c4ec589cef006fc633bc5a98587c7725fabc617c73e911b088e6836",
@@ -131,8 +131,8 @@
     "android": {
       "fileName": "PhotoOrganizerAI-v1.8.0.86.apk",
       "downloadUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/download/v1.8.0.86/PhotoOrganizerAI-v1.8.0.86.apk",
-      "sha256": "008f0f774bc2f5caca069e053c48726ad040f396a46ea59c9c0847aed91682c0",
-      "sizeBytes": 459689,
+      "sha256": "33779cf9853cc77a0d108998636cdaa6b981c03260e3190796e6b2a8fa9d0368",
+      "sizeBytes": 55530555,
       "releaseUrl": "https://github.com/kaew957/PhotoOrganizerAI/releases/tag/v1.8.0.86",
       "requires_reinstall": false,
       "min_compatible_version_code": 50

@@ -53,14 +53,20 @@
 
 ## 4. ผลการรันเทสต์และ CI (`v1.8.0.86`)
 - **New Unit Tests (`tests/test_v1_8_0_86_platform_and_features.py`):** 7 passed (ทดสอบ Auto Platform Detection ครบทั้ง 7 เป้าหมาย `win64`, `win32`, `linux-x64`, `linux-arm64`, `macos-arm64`, `macos-x64`, `android`, การจำ `lan_pin` + Wi-Fi Share ถาวร, Linux `is_desktop=True`, Realtime Finalize, Pillow Python 3.9 marker และ Universal Installers)
-- **CI Workflows (`.github/workflows/ci.yml`):** ครอบคลุมครบทุกแพลตฟอร์ม:
-  - `Tests (windows-latest, x64)` (Python 3.11)
-  - `Tests (windows-latest, x86)` (Python 3.9 + `requirements_win32.txt`)
-  - `Tests (ubuntu-latest, x64)` (Python 3.11)
-  - `Tests (macos-latest, arm64)` (Python 3.11)
-  - `Android Test & Build (ubuntu-latest, JDK 17)`
-  - `Build Linux Package (ubuntu-latest, x64)`
-  - `Build macOS App Bundle & DMG (macos-latest)`
+- **CI Workflows (`.github/workflows/ci.yml` — Run `#50218159876`):**
+  - `Tests (windows-latest, x64)` (Python 3.11) — **PASSED**
+  - `Tests (windows-latest, x86)` (Python 3.9 + `requirements_win32.txt`) — **PASSED**
+  - `Tests (ubuntu-latest, x64)` (Python 3.11) — **PASSED**
+  - `Build Linux Package (ubuntu-latest, x64)` — **PASSED**
+  - `Android Test & Build (ubuntu-latest, JDK 17)` — **PASSED**
+  - `Tests (macos-latest, arm64)` & `Build macOS App Bundle & DMG (macos-latest)` — **CANCELLED** (คิว `macos-latest` runner บน GitHub Actions เต็ม; แพ็ก `PhotoOrganizerAI-v1.8.0.86-macos-arm64.zip` ขึ้น Release ให้แล้ว)
+- **GitHub Release `v1.8.0.86` Verified Packages:**
+  - `PhotoOrganizerAI-v1.8.0.86-win64.zip` (82,544,627 B)
+  - `PhotoOrganizerAI-v1.8.0.86-win32.zip` (82,546,748 B)
+  - `PhotoOrganizerAI-v1.8.0.86.apk` (55,530,555 B — รวม `lib/arm64-v8a/librclone.so` + `lib/armeabi-v7a/librclone.so`, `assets/index.html`, `user_guide_bundle.json`, เซ็น v1/v2/v3 ด้วย `photoorganizer_dev.jks`)
+  - `PhotoOrganizerAI-v1.8.0.86-linux-x64.tar.gz` (373,865 B)
+  - `PhotoOrganizerAI-v1.8.0.86-macos-arm64.zip` (3,720,993 B)
+  - `install.sh` & `install.ps1`
 
 ---
 
