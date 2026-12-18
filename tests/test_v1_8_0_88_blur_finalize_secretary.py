@@ -454,20 +454,22 @@ def test_secretary_search_engine_and_multiturn_export(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 def test_v1_8_0_88_version_parity() -> None:
     root = Path(__file__).resolve().parent.parent
-    assert config.APP_VERSION_NAME == "1.8.0.88"
-    assert config.APP_VERSION_CODE == 88
+    assert config.APP_VERSION_CODE >= 88
+    name = config.APP_VERSION_NAME
+    code = config.APP_VERSION_CODE
+    parts = name.split(".")
 
     manifest = (root / "android-app" / "AndroidManifest.xml").read_text(encoding="utf-8")
-    assert 'android:versionCode="88"' in manifest
-    assert 'android:versionName="1.8.0.88"' in manifest
+    assert f'android:versionCode="{code}"' in manifest
+    assert f'android:versionName="{name}"' in manifest
 
     ver_info = (root / "version_info.txt").read_text(encoding="utf-8")
-    assert "1.8.0.88" in ver_info
-    assert "(1, 8, 0, 88)" in ver_info
+    assert name in ver_info
+    assert "(" + ", ".join(parts) + ")" in ver_info
 
     upd = json.loads((root / "update.json").read_text(encoding="utf-8"))
-    assert upd["versionCode"] == 88
-    assert upd["versionName"] == "1.8.0.88"
+    assert upd["versionCode"] == code
+    assert upd["versionName"] == name
 
     status_md = (root / "PROJECT_STATUS.md").read_text(encoding="utf-8")
     assert "v1.8.0.88" in status_md

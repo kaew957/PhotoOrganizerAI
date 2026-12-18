@@ -411,8 +411,29 @@ public class ScanService extends Service {
             sendBytes(out, 200, "image/png", cachedAppleIcon, "public, max-age=86400");
             return;
         }
+        if ("/icon.svg".equals(path)) {
+            byte[] svg = (
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 128 128\">" +
+                "<defs>" +
+                "<linearGradient id=\"g1\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\"><stop offset=\"0%\" stop-color=\"#2563EB\"/><stop offset=\"100%\" stop-color=\"#38BDF8\"/></linearGradient>" +
+                "<linearGradient id=\"g2\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\"><stop offset=\"0%\" stop-color=\"#7C3AED\"/><stop offset=\"100%\" stop-color=\"#EC4899\"/></linearGradient>" +
+                "<linearGradient id=\"g3\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\"><stop offset=\"0%\" stop-color=\"#F59E0B\"/><stop offset=\"100%\" stop-color=\"#EF4444\"/></linearGradient>" +
+                "<linearGradient id=\"g4\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\"><stop offset=\"0%\" stop-color=\"#10B981\"/><stop offset=\"100%\" stop-color=\"#06B6D4\"/></linearGradient>" +
+                "</defs>" +
+                "<rect width=\"128\" height=\"128\" rx=\"30\" fill=\"#0F172A\"/>" +
+                "<path d=\"M64 16 C82 16 96 30 96 48 C96 58 88 64 76 64 L64 64 L64 28 Z\" fill=\"url(#g1)\"/>" +
+                "<path d=\"M112 64 C112 82 98 96 80 96 C70 96 64 88 64 76 L64 64 L100 64 Z\" fill=\"url(#g2)\"/>" +
+                "<path d=\"M64 112 C46 112 32 98 32 80 C32 70 40 64 52 64 L64 64 L64 100 Z\" fill=\"url(#g3)\"/>" +
+                "<path d=\"M16 64 C16 46 30 32 48 32 C58 32 64 40 64 52 L64 64 L28 64 Z\" fill=\"url(#g4)\"/>" +
+                "<circle cx=\"64\" cy=\"64\" r=\"18\" fill=\"#0F172A\" opacity=\"0.82\"/>" +
+                "<path d=\"M64 43 L68.8 59.2 L85 64 L68.8 68.8 L64 85 L59.2 68.8 L43 64 L59.2 59.2 Z\" fill=\"#FFFFFF\"/>" +
+                "</svg>"
+            ).getBytes(StandardCharsets.UTF_8);
+            sendBytes(out, 200, "image/svg+xml; charset=utf-8", svg, "public, max-age=86400");
+            return;
+        }
         if ("/manifest.json".equals(path)) {
-            byte[] mf = ("{\"name\":\"PhotoOrganizerAI\",\"short_name\":\"PhotoAI\",\"start_url\":\"/\",\"display\":\"standalone\",\"background_color\":\"#090d16\",\"theme_color\":\"#0f172a\",\"icons\":[{\"src\":\"/apple-touch-icon.png\",\"sizes\":\"180x180\",\"type\":\"image/png\"}]}").getBytes(StandardCharsets.UTF_8);
+            byte[] mf = ("{\"name\":\"PhotoOrganizerAI\",\"short_name\":\"PhotoAI\",\"start_url\":\"/\",\"display\":\"standalone\",\"background_color\":\"#0F172A\",\"theme_color\":\"#2563EB\",\"icons\":[{\"src\":\"/icon.svg\",\"sizes\":\"any\",\"type\":\"image/svg+xml\"},{\"src\":\"/apple-touch-icon.png\",\"sizes\":\"180x180\",\"type\":\"image/png\"}]}").getBytes(StandardCharsets.UTF_8);
             sendBytes(out, 200, "application/manifest+json; charset=utf-8", mf, "public, max-age=3600");
             return;
         }
@@ -449,6 +470,14 @@ public class ScanService extends Service {
         }
         if ("/api/wishlist".equals(path)) {
             sendJson(out, 200, getWishlistJson());
+            return;
+        }
+        if ("/api/secretary/profile".equals(path)) {
+            sendJson(out, 200, getSecretaryProfileJson());
+            return;
+        }
+        if ("/api/collections/overview".equals(path)) {
+            sendJson(out, 200, buildCollectionsOverviewJson());
             return;
         }
         if ("/api/gallery".equals(path)) {
@@ -631,7 +660,7 @@ public class ScanService extends Service {
             m.put("versionName", curVer);
             m.put("apkFileName", UpdateManager.buildVersionedApkName(curVer));
             m.put("downloadUrl", "/api/download-apk");
-            m.put("requires_reinstall", true);
+            m.put("requires_reinstall", false);
             m.put("min_compatible_version_code", UpdateManager.MIN_COMPATIBLE_VERSION_CODE);
             m.put("reinstall_notice", UpdateManager.DEFAULT_REINSTALL_NOTICE);
             m.put("notes", "PhotoOrganizerAI v" + updateManager.getCurrentVersionName());
@@ -784,6 +813,11 @@ public class ScanService extends Service {
         if ("/api/wishlist/delete".equals(path)) {
             deleteWishlistItem(body.optLong("id", -1L), body.optBoolean("clear_all", false));
             sendJson(out, 200, getWishlistJson());
+            return;
+        }
+        if ("/api/secretary/profile".equals(path)) {
+            JSONObject r = saveSecretaryProfileJson(body);
+            sendJson(out, r.optBoolean("ok", true) ? 200 : 400, r);
             return;
         }
         if ("/api/resume/dismiss".equals(path)) {
@@ -1020,6 +1054,123 @@ public class ScanService extends Service {
             }
             sp.edit().putString("items", next.toString()).apply();
         } catch (Exception ignored) {}
+    }
+
+    private JSONObject getSecretaryProfileJson() throws Exception {
+        android.content.SharedPreferences sp = getSharedPreferences("poai_sec_profile", MODE_PRIVATE);
+        return new JSONObject()
+            .put("ok", true)
+            .put("name", sp.getString("sec_name", ""))
+            .put("avatar", sp.getString("sec_avatar", ""));
+    }
+
+    private JSONObject saveSecretaryProfileJson(JSONObject body) throws Exception {
+        android.content.SharedPreferences sp = getSharedPreferences("poai_sec_profile", MODE_PRIVATE);
+        android.content.SharedPreferences.Editor ed = sp.edit();
+        if (body.optBoolean("reset_name", false)) {
+            ed.remove("sec_name");
+        } else if (body.has("name")) {
+            String nm = body.optString("name", "").trim();
+            if (nm.length() > 28) nm = nm.substring(0, 28);
+            if (nm.isEmpty()) ed.remove("sec_name");
+            else ed.putString("sec_name", nm);
+        }
+        if (body.optBoolean("reset_avatar", false)) {
+            ed.remove("sec_avatar");
+        } else if (body.has("avatar")) {
+            String av = body.optString("avatar", "").trim();
+            if (av.isEmpty()) {
+                ed.remove("sec_avatar");
+            } else {
+                String low = av.toLowerCase(Locale.US);
+                boolean okMime = low.startsWith("data:image/jpeg;base64,")
+                    || low.startsWith("data:image/jpg;base64,")
+                    || low.startsWith("data:image/png;base64,")
+                    || low.startsWith("data:image/webp;base64,");
+                if (!okMime || av.length() > 2800000) {
+                    return new JSONObject()
+                        .put("ok", false)
+                        .put("message", "รองรับเฉพาะไฟล์รูปภาพ JPG, PNG หรือ WebP ขนาดไม่เกิน 2 MB");
+                }
+                ed.putString("sec_avatar", av);
+            }
+        }
+        ed.apply();
+        return getSecretaryProfileJson().put("message", "บันทึกการตั้งค่าตัวตนเลขา AI เรียบร้อยแล้ว");
+    }
+
+    private JSONObject buildCollectionsOverviewJson() throws Exception {
+        JSONObject status = engine.getStatusJson();
+        JSONObject counts = status.optJSONObject("counts");
+        int bestCnt = counts != null ? counts.optInt("best", 0) : 0;
+        JSONObject qfObj = engine.getQuickFoldersJson();
+        JSONArray folders = qfObj != null ? qfObj.optJSONArray("folders") : null;
+        if (folders == null) folders = new JSONArray();
+        JSONObject histObj = engine.getHistoryJson("");
+        JSONArray sessions = histObj != null ? histObj.optJSONArray("sessions") : null;
+        if (sessions == null) sessions = new JSONArray();
+
+        JSONObject bestGal = engine.getGalleryJson(PhotoEngine.CAT_BEST, 1, 12, "all");
+        JSONArray rawBestItems = bestGal != null ? bestGal.optJSONArray("items") : null;
+        JSONArray bestItems = new JSONArray();
+        String bestCover = "";
+        if (rawBestItems != null) {
+            for (int i = 0; i < rawBestItems.length(); i++) {
+                JSONObject it = rawBestItems.optJSONObject(i);
+                if (it == null) continue;
+                String p = it.optString("active_path", it.optString("path", ""));
+                if (p.isEmpty()) continue;
+                if (bestCover.isEmpty()) bestCover = p;
+                bestItems.put(new JSONObject()
+                    .put("filename", it.optString("filename", ""))
+                    .put("path", p)
+                    .put("category", PhotoEngine.CAT_BEST));
+            }
+        }
+
+        JSONArray memories = new JSONArray();
+        memories.put(new JSONObject().put("id", "best_picks").put("title_th", "Best Picks คัดพิเศษ").put("title_en", "Best Picks")
+            .put("subtitle_th", "ภาพคมชัดที่สุดที่ AI คัดให้").put("subtitle_en", "Sharpest AI-curated shots")
+            .put("count", Math.max(bestCnt, bestItems.length())).put("gradient", "linear-gradient(135deg, #2563EB, #38BDF8)")
+            .put("cover_path", bestCover).put("items", bestItems));
+        memories.put(new JSONObject().put("id", "golden_hour").put("title_th", "แสงสีทอง (Golden Hour)").put("title_en", "Golden Hour")
+            .put("subtitle_th", "ช่วงเช้าตรู่และยามเย็นแสนอบอุ่น").put("subtitle_en", "Warm sunrise & sunset moments")
+            .put("count", 0).put("gradient", "linear-gradient(135deg, #F59E0B, #EF4444)").put("cover_path", "").put("items", new JSONArray()));
+        memories.put(new JSONObject().put("id", "selfies").put("title_th", "เซลฟี่ & รอยยิ้ม").put("title_en", "Selfies & Faces")
+            .put("subtitle_th", "ภาพบุคคลตาเปิดคมชัด").put("subtitle_en", "Crisp portraits with open eyes")
+            .put("count", 0).put("gradient", "linear-gradient(135deg, #F43F5E, #FB7185)").put("cover_path", "").put("items", new JSONArray()));
+        memories.put(new JSONObject().put("id", "bokeh").put("title_th", "หน้าชัดหลังเบลอ (Bokeh)").put("title_en", "Bokeh & Portrait DOF")
+            .put("subtitle_th", "โบเก้ละลายหลังสวยงาม").put("subtitle_en", "Artistic shallow depth of field")
+            .put("count", 0).put("gradient", "linear-gradient(135deg, #7C3AED, #EC4899)").put("cover_path", "").put("items", new JSONArray()));
+        memories.put(new JSONObject().put("id", "recent_places").put("title_th", "สถานที่ล่าสุด").put("title_en", "Recent Places")
+            .put("subtitle_th", "พิกัดทริปและสถานที่").put("subtitle_en", "Mapped locations")
+            .put("count", 0).put("gradient", "linear-gradient(135deg, #10B981, #06B6D4)").put("cover_path", "").put("items", new JSONArray()));
+
+        String curIn = status.optString("input_dir", "");
+        JSONArray albumSessions = new JSONArray();
+        for (int i = 0; i < Math.min(12, sessions.length()); i++) {
+            JSONObject s = sessions.optJSONObject(i);
+            if (s == null) continue;
+            String inFolder = s.optString("input_folder", "");
+            String title = new File(inFolder).getName();
+            albumSessions.put(new JSONObject()
+                .put("session_id", s.optLong("session_id", 0L))
+                .put("title", title.isEmpty() ? inFolder : title)
+                .put("input_folder", inFolder)
+                .put("total_files", s.optInt("total_files", 0))
+                .put("best_count", s.optInt("best_count", 0))
+                .put("timestamp", s.optString("timestamp", "")));
+        }
+
+        JSONObject cols = new JSONObject();
+        cols.put("pinned", new JSONObject().put("count", bestItems.length() + (curIn.isEmpty() ? 0 : 1)).put("items", bestItems).put("pinned_folder", curIn));
+        cols.put("on_device", new JSONObject().put("count", folders.length()).put("folders", folders));
+        cols.put("places", new JSONObject().put("count", 0).put("photo_count", 0).put("groups", new JSONArray()));
+        cols.put("albums", new JSONObject().put("count", albumSessions.length()).put("sessions", albumSessions));
+        cols.put("people_pets", new JSONObject().put("count", 0).put("photo_count", 0).put("groups", new JSONArray()));
+        cols.put("documents", new JSONObject().put("count", 0).put("items", new JSONArray()));
+
+        return new JSONObject().put("ok", true).put("memories", memories).put("collections", cols);
     }
 
     private static int parseInt(String s, int def) {

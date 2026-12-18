@@ -5,14 +5,14 @@
 ---
 
 ## 1. เวอร์ชันล่าสุด (Current Release)
-- **Version:** `v1.8.0.88` (`versionCode: 88`)
+- **Version:** `v1.8.0.89` (`versionCode: 89`)
 - **Repository:** `https://github.com/kaew957/PhotoOrganizerAI` (branch `main`)
 - **Supported Platforms (ครบทั้ง 5 แพลตฟอร์ม + Auto Platform & CPU Detection):**
-  1. **Windows 64-bit (`win64`)** — `PhotoOrganizerAI-v1.8.0.88-win64.zip` (Full AI Mode: SigLIP/ONNX + MUSIQ + OpenCV)
-  2. **Windows 32-bit (`win32`)** — `PhotoOrganizerAI-v1.8.0.88-win32.zip` (Lite Mode: OpenCV Fast, Windows 7/8/10/11 x86)
-  3. **Linux (`linux-x64` / `linux-arm64`)** — `PhotoOrganizerAI-v1.8.0.88-linux-x64.tar.gz` (Desktop Mode + Headless Personal Web App + Tailscale + `start_linux.sh` + `.desktop`)
-  4. **macOS (`macos-arm64` / `macos-x64`)** — `PhotoOrganizerAI-v1.8.0.88-macos-arm64.zip` & `PhotoOrganizerAI-v1.8.0.88-macos.dmg` (`PhotoOrganizerAI.app` universal bundle + `.dmg` installer)
-  5. **Android (`android`)** — `PhotoOrganizerAI-v1.8.0.88.apk` (Native Java `PhotoEngine` + `ScanService` + WebView UI + `librclone.so`)
+  1. **Windows 64-bit (`win64`)** — `PhotoOrganizerAI-v1.8.0.89-win64.zip` (Full AI Mode: SigLIP/ONNX + MUSIQ + OpenCV)
+  2. **Windows 32-bit (`win32`)** — `PhotoOrganizerAI-v1.8.0.89-win32.zip` (Lite Mode: OpenCV Fast, Windows 7/8/10/11 x86)
+  3. **Linux (`linux-x64` / `linux-arm64`)** — `PhotoOrganizerAI-v1.8.0.89-linux-x64.tar.gz` (Desktop Mode + Headless Personal Web App + Tailscale + `start_linux.sh` + `.desktop`)
+  4. **macOS (`macos-arm64` / `macos-x64`)** — `PhotoOrganizerAI-v1.8.0.89-macos-arm64.zip` & `PhotoOrganizerAI-v1.8.0.89-macos.dmg` (`PhotoOrganizerAI.app` universal bundle + `.dmg` installer)
+  5. **Android (`android`)** — `PhotoOrganizerAI-v1.8.0.89.apk` (Native Java `PhotoEngine` + `ScanService` + WebView UI + `librclone.so`)
 - **Universal Auto-Detect Installers:**
   - **Linux & macOS:** `curl -fsSL https://raw.githubusercontent.com/kaew957/PhotoOrganizerAI/main/install.sh | bash`
   - **Windows (PowerShell):** `irm https://raw.githubusercontent.com/kaew957/PhotoOrganizerAI/main/install.ps1 | iex` (คง `_app_profile` และ `cache.db` เดิมไว้ครบถ้วน)
@@ -22,7 +22,17 @@
 
 ---
 
-## 2. ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.0.88`
+## 2. ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.0.89`
+- **แก้บั๊ก Blur (`core/blur_detector.py`):** กันภาพโฟกัสหลุดไปฉากหลังไม่ให้เป็น `sharp` เมื่อใช้ face mask, ข้อความ `reject_reason` ตรงกับค่าที่เทียบจริง (`motion_ratio` / `c_lap`), และใช้ `bg_mask` แทน `~mask` ในค่าพื้นหลัง
+- **แก้บั๊ก Cache (`core/cache_manager.py`):** `_load_blur_extras()` โหลด `has_bokeh_subject`, `night_bokeh_orbs`, `is_landscape_scene` ครบ + ตาราง `app_settings` เก็บโปรไฟล์เลขา AI
+- **แก้ Update Modal โดนตัดขอบซ้าย:** overlay `position: fixed; inset: 0` กึ่งกลางจอ, กล่อง `width: min(560px, 92vw)`
+- **เลขา AI:** ตั้งชื่อเอง, อัปรูป Avatar (JPG/PNG/WebP, บันทึกใน cache.db), Lip-Sync ปากขยับตามเสียง (Web Audio / TTS boundary / Android TTS)
+- **ช่องค้นหาบนสุด:** ค้นหาเมื่อกด Enter/ปุ่มเท่านั้น ไม่เด้งระหว่างพิมพ์/พูด และเลขา AI ไม่พูดแทรกระหว่างพิมพ์ พูด หรืออัปโหลด
+- **UI สไตล์ Google Photos:** โลโก้ไล่สีใหม่, Memories Carousel, หน้าคอลเล็กชัน, Floating Pill Bottom Nav พร้อมไอคอน SVG สี
+- **Drive Sync:** เพิ่ม `smart_organizer.txt` และ `secretary_search.txt` (รวม 12 ไฟล์)
+- **`reinstall_notice`:** ระบุว่าอัปเดตทับได้ ไม่ต้องถอนการติดตั้ง (เฉพาะเวอร์ชันเก่ากว่า v1.8.0.50)
+
+## 2.1 ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.0.88`
 1. **จูนอัลกอริธึม Blur vs โบเก้ด้วย Face BBox + Metric Badges (`core/blur_detector.py`, `core/cache_manager.py`, `web_app.py`, `main.py`)**
    - ใช้ตำแหน่งใบหน้า/ตัวแบบจริง (`face_boxes`) เป็นพื้นที่วัดความคมชัดหลักแทนกรอบกลางภาพ 44%x56% เมื่อตรวจพบใบหน้า แยก `portrait_dof` / `bokeh` ออกจาก `back_focus` ได้แม่นยำขึ้นแม้ตัวแบบไม่อยู่กลางเฟรม
    - แยก `motion_blur` (เบลอจากการสั่น) และ `soft_blur` (เบลอทั้งภาพ) ออกจากโบเก้ชัดเจนโดยใช้ `max_patch_lap`, `motion_ratio`, และ `edge_sharpness` พร้อมบันทึกค่าลง `cache.db`

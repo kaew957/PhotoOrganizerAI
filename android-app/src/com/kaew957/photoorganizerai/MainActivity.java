@@ -20,6 +20,7 @@ import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.speech.RecognizerIntent;
 import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
 import android.speech.tts.Voice;
 import android.view.View;
 import android.view.ViewGroup;
@@ -402,6 +403,54 @@ public class MainActivity extends Activity {
                 public void onInit(int status) {
                     ttsReady = (status == TextToSpeech.SUCCESS);
                     if (ttsReady) {
+                        try {
+                            tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                                private void emitLipSync(final String evtType, final int start, final int end) {
+                                    handler.post(new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            if (webView != null) {
+                                                try {
+                                                    webView.evaluateJavascript(
+                                                        "if(window.AiSecretary&&AiSecretary.onNativeTtsEvent){AiSecretary.onNativeTtsEvent('"
+                                                            + evtType + "'," + start + "," + end + ");}",
+                                                        null
+                                                    );
+                                                } catch (Exception ignored) {}
+                                            }
+                                        }
+                                    });
+                                }
+
+                                @Override
+                                public void onStart(String utteranceId) {
+                                    if ("poai_sec".equals(utteranceId)) {
+                                        emitLipSync("start", 0, 0);
+                                    }
+                                }
+
+                                @Override
+                                public void onRangeStart(String utteranceId, int start, int end, int frame) {
+                                    if ("poai_sec".equals(utteranceId)) {
+                                        emitLipSync("range", start, end);
+                                    }
+                                }
+
+                                @Override
+                                public void onDone(String utteranceId) {
+                                    if ("poai_sec".equals(utteranceId)) {
+                                        emitLipSync("done", 0, 0);
+                                    }
+                                }
+
+                                @Override
+                                public void onError(String utteranceId) {
+                                    if ("poai_sec".equals(utteranceId)) {
+                                        emitLipSync("error", 0, 0);
+                                    }
+                                }
+                            });
+                        } catch (Exception ignored) {}
                         // Warm up audio synthesizer on startup
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                             try { tts.playSilentUtterance(120L, TextToSpeech.QUEUE_ADD, "poai_warmup"); } catch (Exception ignored) {}
@@ -822,6 +871,10 @@ public class MainActivity extends Activity {
         if (webView != null) {
             webView.evaluateJavascript(
                 "(function(){" +
+                "var sp=document.getElementById('secPersonalizeModal');" +
+                "if(sp && sp.classList.contains('open')){closeSecPersonalizeModal();return 'handled';}" +
+                "var um=document.getElementById('updateAlertModal');" +
+                "if(um && um.classList.contains('open')){closeUpdateAlertModal();return 'handled';}" +
                 "var im=document.getElementById('installModal');" +
                 "if(im && im.classList.contains('open')){closeInstallModal();return 'handled';}" +
                 "var zm=document.getElementById('zoomModal');" +

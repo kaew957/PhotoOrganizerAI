@@ -4363,6 +4363,278 @@ class MobileAppState:
                 self._thumb_cache.popitem(last=False)
         return data
 
+    def get_secretary_profile_payload(self) -> dict[str, Any]:
+        prof = self.cache_manager.get_secretary_profile()
+        return {
+            "ok": True,
+            "name": prof.get("name", ""),
+            "avatar": prof.get("avatar", ""),
+        }
+
+    def save_secretary_profile_payload(self, body: dict[str, Any]) -> dict[str, Any]:
+        reset_name = bool(body.get("reset_name", False))
+        reset_avatar = bool(body.get("reset_avatar", False))
+        name = body.get("name") if "name" in body else None
+        avatar = body.get("avatar") if "avatar" in body else None
+
+        if name is not None:
+            name = str(name).strip()[:28]
+
+        if avatar is not None and not reset_avatar:
+            avatar_str = str(avatar).strip()
+            if avatar_str:
+                m = re.match(
+                    r"^data:image/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=\s]+)$",
+                    avatar_str,
+                    re.IGNORECASE,
+                )
+                if not m:
+                    return {
+                        "ok": False,
+                        "message": "รองรับเฉพาะไฟล์รูปภาพ JPG, PNG หรือ WebP เท่านั้น",
+                    }
+                try:
+                    raw_bytes = base64.b64decode(m.group(2), validate=False)
+                except Exception:
+                    return {"ok": False, "message": "ข้อมูลไฟล์รูป Avatar ไม่ถูกต้อง"}
+                if len(raw_bytes) <= 0 or len(raw_bytes) > 2 * 1024 * 1024:
+                    return {"ok": False, "message": "ขนาดรูป Avatar ต้องไม่เกิน 2 MB"}
+                try:
+                    validate_image_bytes(raw_bytes, max_bytes=2 * 1024 * 1024)
+                except SecurityPolicyError as exc:
+                    return {"ok": False, "message": f"รูปภาพไม่ผ่านการตรวจสอบ: {exc}"}
+                mime_sub = "jpeg" if m.group(1).lower() == "jpg" else m.group(1).lower()
+                clean_b64 = base64.b64encode(raw_bytes).decode("ascii")
+                avatar = f"data:image/{mime_sub};base64,{clean_b64}"
+            else:
+                avatar = ""
+
+        prof = self.cache_manager.save_secretary_profile(
+            name=name,
+            avatar=avatar,
+            reset_name=reset_name,
+            reset_avatar=reset_avatar,
+        )
+        return {
+            "ok": True,
+            "name": prof.get("name", ""),
+            "avatar": prof.get("avatar", ""),
+            "message": "บันทึกการตั้งค่าตัวตนเลขา AI เรียบร้อยแล้ว",
+        }
+
+    def get_collections_overview_payload(self) -> dict[str, Any]:
+        """Build Google-Photos-style Memories Carousel & Collections counts/previews from cache.db and local folders."""
+        quick_folders = _discover_quick_folders()
+        sessions = self.cache_manager.list_scan_sessions(limit=24)
+
+        best_items: list[dict[str, Any]] = []
+        golden_items: list[dict[str, Any]] = []
+        selfie_items: list[dict[str, Any]] = []
+        bokeh_items: list[dict[str, Any]] = []
+        place_groups: dict[str, list[dict[str, Any]]] = {}
+        person_groups: dict[str, list[dict[str, Any]]] = {}
+        doc_items: list[dict[str, Any]] = []
+
+        try:
+            with self.cache_manager._lock:
+                rows = self.cache_manager._conn.execute(
+                    """
+                    SELECT file_path, destination_path, captured_at, category,
+                           faces_detected, blur_type, bokeh_score,
+                           border_flat_ratio, border_white_ratio,
+                           location_name, person_labels, effective_sharpness
+                    FROM photo_cache
+                    ORDER BY updated_at DESC
+                    LIMIT 600
+                    """
+                ).fetchall()
+        except Exception:
+            rows = []
+
+        for r in rows:
+            rd = dict(r)
+            fp = str(rd.get("destination_path") or rd.get("file_path") or "").strip()
+            orig_fp = str(rd.get("file_path") or fp).strip()
+            active_p = fp if (fp and Path(fp).is_file()) else (orig_fp if (orig_fp and Path(orig_fp).is_file()) else "")
+            if not active_p:
+                continue
+            fname = Path(active_p).name
+            cat = str(rd.get("category") or "")
+            btype = str(rd.get("blur_type") or "sharp")
+            faces = int(rd.get("faces_detected") or 0)
+            cap_str = str(rd.get("captured_at") or "")
+            loc = str(rd.get("location_name") or "").strip()
+            persons_raw = str(rd.get("person_labels") or "").strip()
+            flat_r = float(rd.get("border_flat_ratio") or 0.0)
+            white_r = float(rd.get("border_white_ratio") or 0.0)
+
+            entry = {
+                "filename": fname,
+                "path": active_p,
+                "category": cat,
+                "blur_type": btype,
+                "faces_detected": faces,
+                "location_name": loc,
+                "captured_at": cap_str,
+            }
+
+            if cat == config.FOLDER_BEST_PICKS or (cat == "" and btype in ("sharp", "bokeh", "portrait_dof") and float(rd.get("effective_sharpness") or 0.0) >= 160.0):
+                if len(best_items) < 24:
+                    best_items.append(entry)
+
+            # Golden Hour: 05:30-08:00 or 16:30-19:15
+            hour = -1
+            if "T" in cap_str:
+                try:
+                    hour = int(cap_str.split("T", 1)[1][:2])
+                except Exception:
+                    hour = -1
+            if hour in (5, 6, 7, 16, 17, 18) and cat != config.FOLDER_BLURRY_OR_CLOSED_EYES:
+                if len(golden_items) < 24:
+                    golden_items.append(entry)
+
+            if faces > 0 and cat != config.FOLDER_BLURRY_OR_CLOSED_EYES:
+                if len(selfie_items) < 24:
+                    selfie_items.append(entry)
+
+            if btype in ("bokeh", "portrait_dof") or float(rd.get("bokeh_score") or 0.0) >= 0.015:
+                if len(bokeh_items) < 24:
+                    bokeh_items.append(entry)
+
+            if loc and loc != "ไม่ระบุสถานที่":
+                place_groups.setdefault(loc, []).append(entry)
+
+            if persons_raw:
+                for pl in [x.strip() for x in persons_raw.split(",") if x.strip()]:
+                    person_groups.setdefault(pl, []).append(entry)
+            elif faces > 0:
+                lbl = "ภาพบุคคล (Portraits)" if faces == 1 else "ภาพกลุ่ม / ครอบครัว"
+                person_groups.setdefault(lbl, []).append(entry)
+
+            low_fn = fname.lower()
+            if (
+                flat_r >= 0.36
+                or white_r >= 0.26
+                or any(k in low_fn for k in ("screenshot", "screen_", "doc", "scan", "receipt", "slip", "note"))
+            ):
+                if len(doc_items) < 24:
+                    doc_items.append(entry)
+
+        recent_place_items: list[dict[str, Any]] = []
+        for _loc_name, plist in place_groups.items():
+            recent_place_items.extend(plist[:6])
+            if len(recent_place_items) >= 24:
+                break
+
+        memories = [
+            {
+                "id": "best_picks",
+                "title_th": "Best Picks คัดพิเศษ",
+                "title_en": "Best Picks",
+                "subtitle_th": "ภาพคมชัดที่สุดที่ AI คัดให้",
+                "subtitle_en": "Sharpest AI-curated shots",
+                "count": len(best_items) or int(self.counts.get("best", 0)),
+                "gradient": "linear-gradient(135deg, #2563EB, #38BDF8)",
+                "cover_path": best_items[0]["path"] if best_items else "",
+                "items": best_items[:12],
+            },
+            {
+                "id": "golden_hour",
+                "title_th": "แสงสีทอง (Golden Hour)",
+                "title_en": "Golden Hour",
+                "subtitle_th": "ช่วงเช้าตรู่และยามเย็นแสนอบอุ่น",
+                "subtitle_en": "Warm sunrise & sunset moments",
+                "count": len(golden_items),
+                "gradient": "linear-gradient(135deg, #F59E0B, #EF4444)",
+                "cover_path": golden_items[0]["path"] if golden_items else "",
+                "items": golden_items[:12],
+            },
+            {
+                "id": "selfies",
+                "title_th": "เซลฟี่ & รอยยิ้ม",
+                "title_en": "Selfies & Faces",
+                "subtitle_th": "ภาพบุคคลตาเปิดคมชัด",
+                "subtitle_en": "Crisp portraits with open eyes",
+                "count": len(selfie_items),
+                "gradient": "linear-gradient(135deg, #F43F5E, #FB7185)",
+                "cover_path": selfie_items[0]["path"] if selfie_items else "",
+                "items": selfie_items[:12],
+            },
+            {
+                "id": "bokeh",
+                "title_th": "หน้าชัดหลังเบลอ (Bokeh)",
+                "title_en": "Bokeh & Portrait DOF",
+                "subtitle_th": "โบเก้ละลายหลังสวยงาม",
+                "subtitle_en": "Artistic shallow depth of field",
+                "count": len(bokeh_items),
+                "gradient": "linear-gradient(135deg, #7C3AED, #EC4899)",
+                "cover_path": bokeh_items[0]["path"] if bokeh_items else "",
+                "items": bokeh_items[:12],
+            },
+            {
+                "id": "recent_places",
+                "title_th": "สถานที่ล่าสุด",
+                "title_en": "Recent Places",
+                "subtitle_th": f"{len(place_groups)} พิกัดสถานที่ในคลัง",
+                "subtitle_en": f"{len(place_groups)} mapped locations",
+                "count": sum(len(v) for v in place_groups.values()),
+                "gradient": "linear-gradient(135deg, #10B981, #06B6D4)",
+                "cover_path": recent_place_items[0]["path"] if recent_place_items else "",
+                "items": recent_place_items[:12],
+            },
+        ]
+
+        collections = {
+            "pinned": {
+                "count": len(best_items) + (1 if self.current_input_dir else 0),
+                "items": best_items[:12],
+                "pinned_folder": self.current_input_dir or (quick_folders[0]["path"] if quick_folders else ""),
+            },
+            "on_device": {
+                "count": len(quick_folders),
+                "folders": quick_folders[:12],
+            },
+            "places": {
+                "count": len(place_groups),
+                "photo_count": sum(len(v) for v in place_groups.values()),
+                "groups": [
+                    {"name": k, "count": len(v), "cover_path": v[0]["path"], "items": v[:12]}
+                    for k, v in list(place_groups.items())[:16]
+                ],
+            },
+            "albums": {
+                "count": len(sessions),
+                "sessions": [
+                    {
+                        "session_id": s.session_id,
+                        "title": Path(s.input_folder).name or s.input_folder,
+                        "input_folder": s.input_folder,
+                        "total_files": s.total_files,
+                        "best_count": s.best_count,
+                        "timestamp": s.timestamp,
+                    }
+                    for s in sessions[:12]
+                ],
+            },
+            "people_pets": {
+                "count": len(person_groups),
+                "photo_count": sum(len(v) for v in person_groups.values()),
+                "groups": [
+                    {"name": k, "count": len(v), "cover_path": v[0]["path"], "items": v[:12]}
+                    for k, v in list(person_groups.items())[:16]
+                ],
+            },
+            "documents": {
+                "count": len(doc_items),
+                "items": doc_items[:16],
+            },
+        }
+        return {
+            "ok": True,
+            "memories": memories,
+            "collections": collections,
+        }
+
 
 MANIFEST_JSON = json.dumps(
     {
@@ -4370,8 +4642,8 @@ MANIFEST_JSON = json.dumps(
         "short_name": "PhotoAI",
         "start_url": "/",
         "display": "standalone",
-        "background_color": "#090d16",
-        "theme_color": "#0f172a",
+        "background_color": "#0F172A",
+        "theme_color": "#2563EB",
         "icons": [
             {
                 "src": "/icon.svg",
@@ -4386,15 +4658,42 @@ MANIFEST_JSON = json.dumps(
 
 ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
   <defs>
-    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#3b82f6"/>
-      <stop offset="100%" stop-color="#8b5cf6"/>
+    <linearGradient id="poaiBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="100%" stop-color="#1E1B4B"/>
+    </linearGradient>
+    <linearGradient id="poaiP1" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+    <linearGradient id="poaiP2" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#7C3AED"/>
+      <stop offset="100%" stop-color="#EC4899"/>
+    </linearGradient>
+    <linearGradient id="poaiP3" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F59E0B"/>
+      <stop offset="100%" stop-color="#EF4444"/>
+    </linearGradient>
+    <linearGradient id="poaiP4" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#10B981"/>
+      <stop offset="100%" stop-color="#06B6D4"/>
+    </linearGradient>
+    <linearGradient id="poaiStar" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#FDE68A"/>
     </linearGradient>
   </defs>
-  <rect width="128" height="128" rx="30" fill="url(#g)"/>
-  <rect x="24" y="34" width="80" height="60" rx="12" fill="none" stroke="#fff" stroke-width="7"/>
-  <circle cx="48" cy="56" r="7" fill="#fde047"/>
-  <path d="M32 84l22-22 14 14 16-18 14 26H32z" fill="#fff" opacity="0.92"/>
+  <rect width="128" height="128" rx="30" fill="url(#poaiBg)"/>
+  <!-- 4 Vibrant Multi-Color Camera Shutter Pinwheel Petals -->
+  <path d="M64 16 C82 16 96 30 96 48 C96 58 88 64 76 64 L64 64 L64 28 C64 21 60 16 64 16 Z" fill="url(#poaiP1)"/>
+  <path d="M112 64 C112 82 98 96 80 96 C70 96 64 88 64 76 L64 64 L100 64 C107 64 112 60 112 64 Z" fill="url(#poaiP2)"/>
+  <path d="M64 112 C46 112 32 98 32 80 C32 70 40 64 52 64 L64 64 L64 100 C64 107 68 112 64 112 Z" fill="url(#poaiP3)"/>
+  <path d="M16 64 C16 46 30 32 48 32 C58 32 64 40 64 52 L64 64 L28 64 C21 64 16 68 16 64 Z" fill="url(#poaiP4)"/>
+  <!-- Central AI Sparkle Star -->
+  <circle cx="64" cy="64" r="18" fill="#0F172A" opacity="0.78"/>
+  <path d="M64 43 L68.8 59.2 L85 64 L68.8 68.8 L64 85 L59.2 68.8 L43 64 L59.2 59.2 Z" fill="url(#poaiStar)"/>
+  <circle cx="96" cy="28" r="4" fill="#38BDF8"/>
+  <circle cx="30" cy="98" r="3.5" fill="#FBBF24"/>
 </svg>"""
 
 
@@ -4430,45 +4729,58 @@ MOBILE_HTML = r"""<!doctype html>
 <style>
   :root {
     --font-scale: 1;
-    --bg: #070b14;
-    --bg-grad: radial-gradient(circle at 12% 0%, rgba(59,130,246,0.16), transparent 42%), radial-gradient(circle at 88% 12%, rgba(139,92,246,0.13), transparent 38%);
-    --surface: rgba(17, 24, 39, 0.88);
+    --bg: #0F172A;
+    --bg-grad:
+      radial-gradient(circle at 8% 0%, rgba(37,99,235,0.20), transparent 40%),
+      radial-gradient(circle at 88% 8%, rgba(236,72,153,0.16), transparent 36%),
+      radial-gradient(circle at 52% 96%, rgba(16,185,129,0.13), transparent 42%);
+    --surface: rgba(30, 41, 59, 0.78);
     --surface-solid: #111827;
-    --surface2: #1e293b;
-    --input-bg: #0b1220;
-    --nav-bg: rgba(11, 17, 30, 0.94);
-    --topbar-bg: rgba(11, 17, 30, 0.88);
-    --border: rgba(148,163,184,0.16);
-    --border-strong: rgba(148,163,184,0.28);
-    --text: #f8fafc;
-    --text-soft: #cbd5e1;
-    --muted: #94a3b8;
-    --primary: #3b82f6;
-    --primary-2: #6366f1;
-    --primary-glow: rgba(59,130,246,0.32);
-    --green: #22c55e;
-    --amber: #f59e0b;
-    --red: #ef4444;
-    --radius: 16px;
-    --shadow-card: 0 8px 28px rgba(0, 0, 0, 0.28);
+    --surface2: rgba(51, 65, 85, 0.72);
+    --input-bg: rgba(15, 23, 42, 0.86);
+    --nav-bg: rgba(15, 23, 42, 0.88);
+    --topbar-bg: rgba(15, 23, 42, 0.84);
+    --border: rgba(148,163,184,0.18);
+    --border-strong: rgba(148,163,184,0.34);
+    --text: #F8FAFC;
+    --text-soft: #CBD5E1;
+    --muted: #94A3B8;
+    --primary: #2563EB;
+    --primary-2: #38BDF8;
+    --primary-glow: rgba(37,99,235,0.34);
+    --green: #10B981;
+    --amber: #F59E0B;
+    --red: #EF4444;
+    /* Distinct Category Gradients (Vibrant Google Photos+) */
+    --cat-photos-grad: linear-gradient(135deg, #2563EB, #38BDF8);
+    --cat-collections-grad: linear-gradient(135deg, #7C3AED, #EC4899);
+    --cat-scan-grad: linear-gradient(135deg, #F59E0B, #EF4444);
+    --cat-places-grad: linear-gradient(135deg, #10B981, #06B6D4);
+    --cat-people-grad: linear-gradient(135deg, #F43F5E, #FB7185);
+    --cat-trash-grad: linear-gradient(135deg, #FB923C, #475569);
+    --radius: 22px;
+    --shadow-card: 0 10px 30px rgba(2, 6, 23, 0.28);
     --sidebar-w: clamp(248px, 16rem, 320px);
     --safe-bottom: env(safe-area-inset-bottom, 0px);
   }
   body.theme-light {
-    --bg: #f1f5f9;
-    --bg-grad: radial-gradient(circle at 10% 0%, rgba(59,130,246,0.10), transparent 40%), radial-gradient(circle at 90% 10%, rgba(99,102,241,0.09), transparent 38%);
-    --surface: rgba(255, 255, 255, 0.94);
-    --surface-solid: #ffffff;
-    --surface2: #e2e8f0;
-    --input-bg: #f8fafc;
-    --nav-bg: rgba(255, 255, 255, 0.96);
-    --topbar-bg: rgba(255, 255, 255, 0.90);
-    --border: rgba(15, 23, 42, 0.11);
+    --bg: #F8FAFC;
+    --bg-grad:
+      radial-gradient(circle at 10% 0%, rgba(56,189,248,0.16), transparent 40%),
+      radial-gradient(circle at 90% 8%, rgba(236,72,153,0.12), transparent 38%),
+      radial-gradient(circle at 50% 96%, rgba(16,185,129,0.11), transparent 42%);
+    --surface: rgba(255, 255, 255, 0.88);
+    --surface-solid: #FFFFFF;
+    --surface2: rgba(241, 245, 249, 0.92);
+    --input-bg: #FFFFFF;
+    --nav-bg: rgba(255, 255, 255, 0.90);
+    --topbar-bg: rgba(248, 250, 252, 0.88);
+    --border: rgba(15, 23, 42, 0.10);
     --border-strong: rgba(15, 23, 42, 0.20);
-    --text: #0f172a;
+    --text: #0F172A;
     --text-soft: #334155;
-    --muted: #64748b;
-    --shadow-card: 0 6px 22px rgba(15, 23, 42, 0.06);
+    --muted: #64748B;
+    --shadow-card: 0 10px 28px rgba(15, 23, 42, 0.07);
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html {
@@ -5663,19 +5975,452 @@ MOBILE_HTML = r"""<!doctype html>
     0%, 100% { transform: scale(0.85); opacity: 0.7; }
     50% { transform: scale(1.18); opacity: 1; }
   }
-  body.printing-guide .ai-sec-widget { display: none !important; }
+  /* Update Modals (#installModal & #updateAlertModal) — Always centered viewport-wide, never clipped by sidebar */
+  #installModal,
+  #updateAlertModal {
+    position: fixed !important;
+    inset: 0 !important;
+    top: 0 !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    left: 0 !important;
+    margin: 0 !important;
+    display: none;
+    align-items: center !important;
+    justify-content: center !important;
+    z-index: 9999 !important;
+    padding: 16px !important;
+    background: rgba(2, 6, 23, 0.78);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+  }
+  #installModal.open,
+  #updateAlertModal.open {
+    display: flex !important;
+  }
+  .update-modal-box {
+    position: relative !important;
+    margin: auto !important;
+    width: min(560px, 92vw) !important;
+    max-height: 85vh !important;
+    overflow-y: auto !important;
+    transform: none !important;
+    background: var(--surface-solid);
+    border: 1px solid var(--border-strong);
+    border-radius: 22px;
+    box-shadow: 0 24px 64px rgba(2, 6, 23, 0.62);
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* Vibrant Splash / Loading Overlay */
+  .app-splash {
+    position: fixed; inset: 0; z-index: 10050;
+    background: var(--bg); background-image: var(--bg-grad);
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;
+    transition: opacity 0.32s ease, visibility 0.32s ease;
+  }
+  .app-splash.hide { opacity: 0; visibility: hidden; pointer-events: none; }
+  .app-splash-logo {
+    width: 76px; height: 76px; border-radius: 24px;
+    box-shadow: 0 16px 40px rgba(37,99,235,0.35), 0 0 0 1px rgba(255,255,255,0.14);
+    animation: poaiSplashPulse 1.3s ease-in-out infinite;
+  }
+  @keyframes poaiSplashPulse {
+    0%, 100% { transform: scale(1); }
+    50% { transform: scale(1.06); }
+  }
+
+  /* Prominent Google-Photos Top Search Bar (Locked Layout, Non-Intrusive) */
+  .top-search-shell {
+    width: 100%;
+    contain: layout style;
+  }
+  .top-search-bar {
+    display: flex; align-items: center; gap: 8px;
+    width: 100%; min-height: 52px;
+    padding: 6px 8px 6px 14px;
+    border-radius: 999px;
+    background: var(--input-bg);
+    border: 1.5px solid var(--border-strong);
+    box-shadow: 0 6px 22px rgba(2, 6, 23, 0.14);
+    backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+    transition: border-color 0.18s ease, box-shadow 0.18s ease;
+  }
+  body.theme-light .top-search-bar {
+    box-shadow: 0 6px 20px rgba(37, 99, 235, 0.09);
+  }
+  .top-search-bar:focus-within {
+    border-color: #38BDF8;
+    box-shadow: 0 8px 28px rgba(37, 99, 235, 0.24), 0 0 0 3px rgba(56, 189, 248, 0.18);
+  }
+  .top-search-bar input[type="search"] {
+    flex: 1 1 auto; min-width: 0;
+    border: none !important; background: transparent !important; box-shadow: none !important;
+    padding: 8px 6px !important; font-size: 0.98rem !important; font-weight: 600;
+    color: var(--text); outline: none;
+  }
+  .top-search-clear {
+    width: 30px; height: 30px; border-radius: 50%; border: none;
+    background: rgba(148,163,184,0.16); color: var(--muted);
+    display: inline-flex; align-items: center; justify-content: center;
+    cursor: pointer; flex: 0 0 30px;
+    visibility: hidden;
+  }
+  .top-search-clear.visible { visibility: visible; }
+  .top-search-icon-btn {
+    width: 40px; height: 40px; border-radius: 50%; border: 1px solid var(--border);
+    background: var(--surface2); color: var(--text);
+    display: inline-flex; align-items: center; justify-content: center;
+    cursor: pointer; flex: 0 0 40px; font-size: 1rem;
+    transition: transform 0.14s ease, background 0.16s ease, border-color 0.16s ease;
+  }
+  .top-search-icon-btn:hover { transform: scale(1.06); border-color: #38BDF8; }
+  .top-search-submit-btn {
+    height: 40px; padding: 0 15px; border-radius: 999px; border: none;
+    background: linear-gradient(135deg, #2563EB, #38BDF8);
+    color: #fff; font-weight: 800; font-size: 0.82rem;
+    display: inline-flex; align-items: center; gap: 6px; cursor: pointer; flex: 0 0 auto;
+    box-shadow: 0 4px 14px rgba(37,99,235,0.32);
+    transition: transform 0.14s ease, filter 0.15s ease;
+  }
+  .top-search-submit-btn:hover { filter: brightness(1.08); transform: translateY(-1px); }
+  .top-sec-chat-pill {
+    height: 40px; padding: 3px 12px 3px 5px; border-radius: 999px;
+    border: 1.5px solid rgba(16,185,129,0.48);
+    background: linear-gradient(135deg, rgba(16,185,129,0.18), rgba(6,182,212,0.16));
+    color: var(--text); font-weight: 800; font-size: 0.78rem;
+    display: inline-flex; align-items: center; gap: 7px; cursor: pointer; flex: 0 0 auto;
+    transition: transform 0.14s ease, box-shadow 0.16s ease;
+  }
+  .top-sec-chat-pill:hover { transform: translateY(-1px); box-shadow: 0 6px 16px rgba(16,185,129,0.24); }
+  .top-sec-mini-avatar {
+    width: 30px; height: 30px; border-radius: 50%; overflow: hidden;
+    background: linear-gradient(135deg, #10B981, #06B6D4);
+    display: inline-flex; align-items: center; justify-content: center; flex: 0 0 30px;
+    border: 1.5px solid #fff;
+  }
+  .top-sec-mini-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  @media (max-width: 560px) {
+    .top-sec-chat-pill .top-sec-pill-lbl { display: none; }
+    .top-sec-chat-pill { padding: 3px; width: 40px; justify-content: center; }
+    .top-search-submit-btn span.sub-lbl { display: none; }
+    .top-search-submit-btn { padding: 0 12px; }
+  }
+
+  /* Top Bar Google-Photos Quick Actions (+, Bell, Profile) */
+  .top-gp-actions {
+    display: inline-flex; align-items: center; gap: 7px; flex: 0 0 auto;
+  }
+  .top-gp-circle {
+    width: 36px; height: 36px; border-radius: 50%;
+    border: 1px solid var(--border); background: var(--surface2); color: var(--text);
+    display: inline-flex; align-items: center; justify-content: center;
+    cursor: pointer; position: relative; font-weight: 800; font-size: 0.95rem;
+    transition: transform 0.14s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+  }
+  .top-gp-circle:hover { transform: translateY(-1px); border-color: #38BDF8; }
+  .top-gp-circle.gp-add {
+    background: var(--cat-scan-grad); color: #fff; border: none;
+    box-shadow: 0 4px 14px rgba(245,158,11,0.34); font-size: 1.15rem;
+  }
+  .top-gp-circle.gp-profile {
+    padding: 0; overflow: hidden;
+    border: 2px solid #EC4899;
+    background: var(--cat-collections-grad); color: #fff;
+  }
+  .top-gp-circle.gp-profile img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .top-bell-dot {
+    position: absolute; top: 5px; right: 6px; width: 8px; height: 8px; border-radius: 50%;
+    background: #F43F5E; box-shadow: 0 0 0 2px var(--surface-solid);
+  }
+  .top-notif-popover {
+    display: none; position: fixed; top: calc(env(safe-area-inset-top, 0px) + 64px); right: 16px;
+    width: min(360px, calc(100vw - 24px)); z-index: 9500;
+    background: var(--surface-solid); border: 1px solid var(--border-strong);
+    border-radius: 20px; padding: 14px; box-shadow: 0 20px 50px rgba(2,6,23,0.48);
+  }
+  .top-notif-popover.open { display: block; }
+
+  /* Top Search Explicit Submit Results Card (Never pops up while typing!) */
+  .top-search-results-drawer {
+    display: none;
+    margin-bottom: 16px;
+    background: var(--surface);
+    backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+    border: 1.5px solid rgba(56,189,248,0.45);
+    border-radius: 22px;
+    padding: 16px;
+    box-shadow: var(--shadow-card);
+  }
+  .top-search-results-drawer.open { display: block; }
+
+  /* Memories / Highlight Carousel (Google Photos Vibrant Cards) */
+  .memories-section { margin-bottom: 16px; }
+  .memories-hdr {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    margin-bottom: 10px;
+  }
+  .memories-title {
+    font-size: 0.96rem; font-weight: 800; letter-spacing: -0.01em;
+    display: inline-flex; align-items: center; gap: 7px;
+  }
+  .memories-carousel {
+    display: flex; gap: 12px; overflow-x: auto; padding: 2px 2px 10px;
+    scroll-snap-type: x mandatory; scrollbar-width: thin;
+  }
+  .memory-card {
+    flex: 0 0 168px; height: 196px; border-radius: 22px; overflow: hidden;
+    position: relative; cursor: pointer; scroll-snap-align: start;
+    border: 1px solid rgba(255,255,255,0.22);
+    box-shadow: 0 12px 28px rgba(2,6,23,0.22);
+    display: flex; flex-direction: column; justify-content: flex-end;
+    padding: 14px; color: #fff;
+    transition: transform 0.2s cubic-bezier(.22,1,.36,1), box-shadow 0.2s ease;
+  }
+  .memory-card:hover { transform: translateY(-4px) scale(1.015); box-shadow: 0 18px 36px rgba(2,6,23,0.32); }
+  .memory-card-bg {
+    position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
+    z-index: 0; transition: transform 0.35s ease;
+  }
+  .memory-card:hover .memory-card-bg { transform: scale(1.07); }
+  .memory-card-overlay {
+    position: absolute; inset: 0; z-index: 1; opacity: 0.88;
+  }
+  .memory-card.has-cover .memory-card-overlay {
+    background: linear-gradient(180deg, rgba(15,23,42,0.12) 0%, rgba(15,23,42,0.82) 100%) !important;
+    opacity: 1;
+  }
+  .memory-card-content { position: relative; z-index: 2; }
+  .memory-badge {
+    display: inline-flex; align-items: center; gap: 4px;
+    font-size: 0.68rem; font-weight: 800; padding: 3px 9px; border-radius: 999px;
+    background: rgba(255,255,255,0.22); backdrop-filter: blur(8px);
+    margin-bottom: 6px;
+  }
+  .memory-name { font-size: 0.94rem; font-weight: 800; line-height: 1.25; text-shadow: 0 2px 8px rgba(0,0,0,0.35); }
+  .memory-sub { font-size: 0.72rem; opacity: 0.92; margin-top: 3px; line-height: 1.3; }
+
+  /* Collections Grid (Google Photos Vibrant Collections View) */
+  .collections-grid {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px;
+    margin-bottom: 16px;
+  }
+  @media (min-width: 760px) {
+    .collections-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+  }
+  .collection-tile {
+    position: relative; overflow: hidden;
+    border-radius: 22px; padding: 16px;
+    background: var(--surface); border: 1px solid var(--border);
+    box-shadow: var(--shadow-card); cursor: pointer;
+    display: flex; flex-direction: column; justify-content: space-between; min-height: 132px;
+    transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+  }
+  .collection-tile:hover { transform: translateY(-3px); border-color: var(--border-strong); }
+  .collection-tile-accent {
+    width: 44px; height: 44px; border-radius: 14px;
+    display: inline-flex; align-items: center; justify-content: center;
+    color: #fff; font-size: 1.25rem; margin-bottom: 10px;
+    box-shadow: 0 6px 16px rgba(0,0,0,0.18);
+  }
+  .collection-tile-title { font-size: 0.95rem; font-weight: 800; color: var(--text); }
+  .collection-tile-sub { font-size: 0.75rem; color: var(--muted); margin-top: 3px; }
+
+  /* Category Color Accents on Stat Boxes & Gallery Chips */
+  .stat-box[data-cat-tone="best"] { border-color: rgba(56,189,248,0.40); background: linear-gradient(135deg, rgba(37,99,235,0.14), rgba(56,189,248,0.08)); }
+  .stat-box[data-cat-tone="sets"] { border-color: rgba(236,72,153,0.38); background: linear-gradient(135deg, rgba(124,58,237,0.14), rgba(236,72,153,0.08)); }
+  .stat-box[data-cat-tone="dup"]  { border-color: rgba(245,158,11,0.40); background: linear-gradient(135deg, rgba(245,158,11,0.14), rgba(239,68,68,0.08)); }
+  .stat-box[data-cat-tone="blur"] { border-color: rgba(251,113,133,0.38); background: linear-gradient(135deg, rgba(244,63,94,0.14), rgba(100,116,139,0.10)); }
+
+  /* Floating Pill Bottom Navigation + Separated Circular Assistant Button (Mobile/Tablet < 960px) */
+  @media (max-width: 959px) {
+    .bottom-nav {
+      left: 12px; right: 76px; bottom: calc(10px + var(--safe-bottom));
+      max-width: 480px; margin: 0 auto;
+      border-radius: 999px;
+      border: 1px solid var(--border-strong);
+      padding: 6px 8px;
+      box-shadow: 0 14px 36px rgba(2, 6, 23, 0.34);
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 4px;
+    }
+    .bottom-nav .nav-desktop-extra { display: none !important; }
+    .nav-btn { border-radius: 999px; padding: 0.42rem 0.25rem; }
+    .nav-btn.active {
+      background: linear-gradient(135deg, rgba(37,99,235,0.18), rgba(56,189,248,0.16));
+      color: var(--text);
+    }
+  }
+  .floating-assistant-orb {
+    position: fixed;
+    right: 12px;
+    bottom: calc(10px + var(--safe-bottom));
+    width: 56px; height: 56px;
+    border-radius: 50%;
+    border: 2px solid rgba(255,255,255,0.65);
+    background: linear-gradient(135deg, #10B981, #06B6D4);
+    color: #fff;
+    z-index: 66;
+    display: flex; align-items: center; justify-content: center;
+    cursor: pointer;
+    box-shadow: 0 12px 28px rgba(6, 182, 212, 0.42);
+    transition: transform 0.18s cubic-bezier(.22,1,.36,1), box-shadow 0.18s ease;
+  }
+  .floating-assistant-orb:hover {
+    transform: translateY(-3px) scale(1.05);
+    box-shadow: 0 16px 34px rgba(16, 185, 129, 0.52);
+  }
+  @media (min-width: 960px) {
+    .floating-assistant-orb { display: none; }
+  }
+
+  /* Real-Time Audio-Driven Lip-Sync & Custom Photo Avatar Styles */
+  .sec-svg-wrap {
+    overflow: hidden;
+    transition: box-shadow 0.12s ease, transform 0.12s ease, border-color 0.18s ease;
+  }
+  .ai-sec-widget.sec-speaking .sec-svg-wrap {
+    border-color: #10B981;
+    box-shadow: 0 0 0 calc(2px + var(--sec-mouth-amp, 0.35) * 7px) rgba(16, 185, 129, 0.28), 0 10px 26px rgba(37, 99, 235, 0.36);
+  }
+  .sec-custom-avatar-img {
+    width: 100%; height: 100%; object-fit: cover; border-radius: 50%; display: none;
+    transform: scale(calc(1 + var(--sec-mouth-amp, 0) * 0.055));
+    transition: transform 0.06s linear;
+  }
+  .sec-svg-wrap.has-custom-avatar .sec-custom-avatar-img { display: block; }
+  .sec-svg-wrap.has-custom-avatar > svg { display: none; }
+  .sec-voice-eq {
+    position: absolute; bottom: 3px; left: 50%; transform: translateX(-50%);
+    display: none; align-items: flex-end; gap: 2px; height: 14px;
+    padding: 2px 6px; border-radius: 999px;
+    background: rgba(15, 23, 42, 0.78); border: 1px solid rgba(56, 189, 248, 0.55);
+  }
+  .ai-sec-widget.sec-speaking .sec-svg-wrap.has-custom-avatar .sec-voice-eq {
+    display: inline-flex;
+  }
+  .sec-voice-eq span {
+    width: 2.5px; border-radius: 2px; background: #34D399;
+    height: calc(3px + var(--sec-mouth-amp, 0.25) * 9px);
+    transition: height 0.05s linear;
+  }
+  .sec-voice-eq span:nth-child(2) { height: calc(4px + var(--sec-mouth-amp, 0.35) * 11px); background: #38BDF8; }
+  .sec-voice-eq span:nth-child(3) { height: calc(3px + var(--sec-mouth-amp, 0.30) * 10px); background: #A78BFA; }
+  .sec-voice-eq span:nth-child(4) { height: calc(2px + var(--sec-mouth-amp, 0.20) * 8px); background: #F472B6; }
+
+  .sec-mouth-half, .sec-mouth-round { opacity: 0; transform-origin: 50px 59px; }
+  .ai-sec-widget.sec-speaking[data-viseme="closed"] .sec-mouth-idle { opacity: 1; }
+  .ai-sec-widget.sec-speaking[data-viseme="closed"] .sec-mouth-open,
+  .ai-sec-widget.sec-speaking[data-viseme="closed"] .sec-mouth-half,
+  .ai-sec-widget.sec-speaking[data-viseme="closed"] .sec-mouth-round { opacity: 0; animation: none; }
+  .ai-sec-widget.sec-speaking[data-viseme="half"] .sec-mouth-idle,
+  .ai-sec-widget.sec-speaking[data-viseme="half"] .sec-mouth-open,
+  .ai-sec-widget.sec-speaking[data-viseme="half"] .sec-mouth-round { opacity: 0; animation: none; }
+  .ai-sec-widget.sec-speaking[data-viseme="half"] .sec-mouth-half { opacity: 1; }
+  .ai-sec-widget.sec-speaking[data-viseme="round"] .sec-mouth-idle,
+  .ai-sec-widget.sec-speaking[data-viseme="round"] .sec-mouth-open,
+  .ai-sec-widget.sec-speaking[data-viseme="round"] .sec-mouth-half { opacity: 0; animation: none; }
+  .ai-sec-widget.sec-speaking[data-viseme="round"] .sec-mouth-round { opacity: 1; }
+  .ai-sec-widget.sec-speaking[data-viseme="open"] .sec-mouth-idle,
+  .ai-sec-widget.sec-speaking[data-viseme="open"] .sec-mouth-half,
+  .ai-sec-widget.sec-speaking[data-viseme="open"] .sec-mouth-round { opacity: 0; }
+  .ai-sec-widget.sec-speaking[data-viseme="open"] .sec-mouth-open {
+    opacity: 1;
+    animation: none;
+    transform: scaleY(var(--sec-mouth-scale, 1.15));
+  }
+  @media (max-width: 959px) {
+    .ai-sec-widget { bottom: calc(5.2rem + var(--safe-bottom)); }
+  }
+  body.printing-guide .ai-sec-widget,
+  body.printing-guide .floating-assistant-orb,
+  body.printing-guide .app-splash { display: none !important; }
 </style>
 </head>
 <body>
 
+<!-- Vibrant Multi-Color Splash / Loading Overlay -->
+<div class="app-splash" id="appSplashScreen" aria-hidden="true">
+  <svg class="app-splash-logo" viewBox="0 0 128 128" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <linearGradient id="spBg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#0F172A"/><stop offset="100%" stop-color="#1E1B4B"/></linearGradient>
+      <linearGradient id="spP1" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#2563EB"/><stop offset="100%" stop-color="#38BDF8"/></linearGradient>
+      <linearGradient id="spP2" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#7C3AED"/><stop offset="100%" stop-color="#EC4899"/></linearGradient>
+      <linearGradient id="spP3" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#F59E0B"/><stop offset="100%" stop-color="#EF4444"/></linearGradient>
+      <linearGradient id="spP4" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#10B981"/><stop offset="100%" stop-color="#06B6D4"/></linearGradient>
+    </defs>
+    <rect width="128" height="128" rx="30" fill="url(#spBg)"/>
+    <path d="M64 16 C82 16 96 30 96 48 C96 58 88 64 76 64 L64 64 L64 28 C64 21 60 16 64 16 Z" fill="url(#spP1)"/>
+    <path d="M112 64 C112 82 98 96 80 96 C70 96 64 88 64 76 L64 64 L100 64 C107 64 112 60 112 64 Z" fill="url(#spP2)"/>
+    <path d="M64 112 C46 112 32 98 32 80 C32 70 40 64 52 64 L64 64 L64 100 C64 107 68 112 64 112 Z" fill="url(#spP3)"/>
+    <path d="M16 64 C16 46 30 32 48 32 C58 32 64 40 64 52 L64 64 L28 64 C21 64 16 68 16 64 Z" fill="url(#spP4)"/>
+    <circle cx="64" cy="64" r="18" fill="#0F172A" opacity="0.78"/>
+    <path d="M64 43 L68.8 59.2 L85 64 L68.8 68.8 L64 85 L59.2 68.8 L43 64 L59.2 59.2 Z" fill="#FFFFFF"/>
+  </svg>
+  <div style="font-weight:800;font-size:1.12rem;letter-spacing:-0.02em;background:linear-gradient(135deg,#38BDF8,#EC4899,#F59E0B);-webkit-background-clip:text;-webkit-text-fill-color:transparent;">PhotoOrganizerAI</div>
+</div>
+
 <header class="topbar">
+  <!-- TOP SEARCH BAR AT THE VERY TOP OF THE MAIN SCREEN (Large, Clear, Non-Intrusive) -->
+  <div class="top-search-shell" id="topGlobalSearchBar">
+    <div class="top-search-bar">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true" style="flex:0 0 22px;">
+        <defs>
+          <linearGradient id="topSrchGrad" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stop-color="#10B981"/><stop offset="50%" stop-color="#06B6D4"/><stop offset="100%" stop-color="#2563EB"/>
+          </linearGradient>
+        </defs>
+        <circle cx="10.5" cy="10.5" r="6.8" stroke="url(#topSrchGrad)" stroke-width="2.4"/>
+        <path d="M15.8 15.8L21 21" stroke="url(#topSrchGrad)" stroke-width="2.5" stroke-linecap="round"/>
+        <path d="M18.5 3.5L19.3 5.7L21.5 6.5L19.3 7.3L18.5 9.5L17.7 7.3L15.5 6.5L17.7 5.7Z" fill="#F59E0B"/>
+      </svg>
+      <input
+        type="search"
+        id="topSearchInput"
+        autocomplete="off"
+        spellcheck="false"
+        placeholder="ค้นหารูปภาพ, สถานที่, บุคคล, โบเก้, วันที่ หรือถามเลขา AI (กด Enter เพื่อค้นหา)..."
+        oninput="onTopSearchInput()"
+        onkeydown="onTopSearchKeydown(event)"
+        onfocus="AiSecretary.noteUserTyping()"
+      >
+      <button type="button" class="top-search-clear" id="btnTopSearchClear" onclick="clearTopSearch()" title="ล้างคำค้นหา" aria-label="Clear search">✕</button>
+      <button type="button" class="top-search-icon-btn" id="btnTopSearchMic" onclick="startVoiceAsk('top')" title="ค้นหาด้วยเสียง (รอพูดจบประโยคแล้วค้นหาอัตโนมัติ)" aria-label="Voice Search">🎙️</button>
+      <button type="button" class="top-search-submit-btn" id="btnTopSearchSubmit" onclick="submitTopSearch()" title="ค้นหา">
+        <span>🔍</span><span class="sub-lbl">ค้นหา</span>
+      </button>
+      <button type="button" class="top-sec-chat-pill" id="btnTopOpenSecChat" onclick="openSecretaryChatFromTop()" title="เปิดแชตเลขา AI / ตั้งค่าเลขา">
+        <span class="top-sec-mini-avatar" id="topSecMiniAvatar">👩‍💼</span>
+        <span class="top-sec-pill-lbl" id="topSecPillName">แชตเลขา AI</span>
+      </button>
+    </div>
+  </div>
+
   <div class="topbar-row1">
     <div style="display:flex;align-items:center;gap:8px;min-width:0;flex:1 1 auto;">
       <button type="button" class="quick-nav-trigger" id="btnQuickNavMenu" onclick="toggleQuickNavMenu()" aria-expanded="false" aria-controls="quickNavDrawer" title="เมนูนำทางด่วน (Quick Menu)">
         <span>☰</span><span class="qnav-btn-txt">เมนูหน้าหลัก</span><span class="qnav-caret">▾</span>
       </button>
       <div class="brand">
-      <div class="brand-icon">📸</div>
+      <div class="brand-icon" style="background:none;padding:0;overflow:hidden;box-shadow:0 4px 14px rgba(37,99,235,0.28);">
+        <svg viewBox="0 0 128 128" width="36" height="36" aria-hidden="true">
+          <defs>
+            <linearGradient id="tbBg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#0F172A"/><stop offset="100%" stop-color="#1E1B4B"/></linearGradient>
+            <linearGradient id="tbP1" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#2563EB"/><stop offset="100%" stop-color="#38BDF8"/></linearGradient>
+            <linearGradient id="tbP2" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#7C3AED"/><stop offset="100%" stop-color="#EC4899"/></linearGradient>
+            <linearGradient id="tbP3" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#F59E0B"/><stop offset="100%" stop-color="#EF4444"/></linearGradient>
+            <linearGradient id="tbP4" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#10B981"/><stop offset="100%" stop-color="#06B6D4"/></linearGradient>
+          </defs>
+          <rect width="128" height="128" rx="30" fill="url(#tbBg)"/>
+          <path d="M64 16 C82 16 96 30 96 48 C96 58 88 64 76 64 L64 64 L64 28 C64 21 60 16 64 16 Z" fill="url(#tbP1)"/>
+          <path d="M112 64 C112 82 98 96 80 96 C70 96 64 88 64 76 L64 64 L100 64 C107 64 112 60 112 64 Z" fill="url(#tbP2)"/>
+          <path d="M64 112 C46 112 32 98 32 80 C32 70 40 64 52 64 L64 64 L64 100 C64 107 68 112 64 112 Z" fill="url(#tbP3)"/>
+          <path d="M16 64 C16 46 30 32 48 32 C58 32 64 40 64 52 L64 64 L28 64 C21 64 16 68 16 64 Z" fill="url(#tbP4)"/>
+          <circle cx="64" cy="64" r="18" fill="#0F172A" opacity="0.78"/>
+          <path d="M64 43 L68.8 59.2 L85 64 L68.8 68.8 L64 85 L59.2 68.8 L43 64 L59.2 59.2 Z" fill="#FFFFFF"/>
+        </svg>
+      </div>
       <div class="brand-text">
         <div class="brand-title" style="display:flex;align-items:center;gap:6px;flex-wrap:nowrap;">
           <span>PhotoOrganizerAI</span>
@@ -5685,7 +6430,16 @@ MOBILE_HTML = r"""<!doctype html>
       </div>
     </div>
     </div>
-    <span class="pill-badge" id="runStatePill">Ready</span>
+    <div class="top-gp-actions">
+      <span class="pill-badge" id="runStatePill">Ready</span>
+      <button type="button" class="top-gp-circle gp-add" id="btnTopAddFolder" onclick="onTopQuickAddClick()" title="เพิ่มโฟลเดอร์ / เริ่มสแกนรูปภาพ (+)">＋</button>
+      <button type="button" class="top-gp-circle" id="btnTopBell" onclick="toggleTopNotifications()" title="การแจ้งเตือนและสถานะ AI">
+        <span>🔔</span><span class="top-bell-dot" id="topBellDot" style="display:none;"></span>
+      </button>
+      <button type="button" class="top-gp-circle gp-profile" id="btnTopProfile" onclick="openSecPersonalizeModal()" title="โปรไฟล์ &amp; ตั้งค่าตัวตนเลขา AI (ชื่อ + รูป Avatar)">
+        <span id="topProfileAvatarWrap">👩‍💼</span>
+      </button>
+    </div>
   </div>
   <div class="topbar-row2">
     <button class="btn btn-soft" style="padding:0.42rem 0.65rem;font-size:0.78rem;border-radius:10px;white-space:nowrap;" onclick="toggleTheme()" id="btnThemeToggle" title="Toggle Dark/Light Theme">☀️ Light</button>
@@ -5724,7 +6478,10 @@ MOBILE_HTML = r"""<!doctype html>
       <span class="qnav-ico">✨</span><span class="qnav-lbl" id="qnavLblScan">คัดแยก (Scan)</span>
     </button>
     <button type="button" class="quick-nav-item" data-qnav="gallery" onclick="quickNavGo('gallery')">
-      <span class="qnav-ico">🖼️</span><span class="qnav-lbl" id="qnavLblGallery">แกลเลอรี (Gallery)</span>
+      <span class="qnav-ico">🖼️</span><span class="qnav-lbl" id="qnavLblGallery">รูปภาพ (Photos)</span>
+    </button>
+    <button type="button" class="quick-nav-item" data-qnav="collections" onclick="quickNavGo('collections')">
+      <span class="qnav-ico">📚</span><span class="qnav-lbl" id="qnavLblCollections">คอลเล็กชัน (Collections)</span>
     </button>
     <button type="button" class="quick-nav-item" data-qnav="connect" onclick="quickNavGo('connect')">
       <span class="qnav-ico">🔗</span><span class="qnav-lbl" id="qnavLblConnect">เชื่อมต่อ (Connect)</span>
@@ -5744,7 +6501,81 @@ MOBILE_HTML = r"""<!doctype html>
 
 <div class="toast" id="toast"></div>
 
+<!-- Top Notification Popover -->
+<div class="top-notif-popover" id="topNotifPopover" role="dialog" aria-label="Notifications">
+  <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+    <strong style="font-size:0.88rem;">🔔 การแจ้งเตือน &amp; สรุปล่าสุด</strong>
+    <button type="button" class="btn btn-soft" style="padding:3px 9px;font-size:0.72rem;" onclick="closeTopNotifications()">✕</button>
+  </div>
+  <div id="topNotifList" style="font-size:0.78rem;color:var(--text-soft);display:flex;flex-direction:column;gap:7px;">
+    <div>✨ พร้อมใช้งาน PhotoOrganizerAI v__APP_VERSION__</div>
+  </div>
+</div>
+
 <main>
+  <!-- Top Search Results Panel (ONLY opens upon explicit Enter / Search button / finished voice sentence) -->
+  <div class="top-search-results-drawer" id="topSearchResultsPanel">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;flex-wrap:wrap;">
+      <strong style="font-size:0.92rem;display:inline-flex;align-items:center;gap:7px;">
+        <span>✨ ผลการค้นหาจากเลขา AI</span>
+        <span id="topSearchQueryBadge" style="font-size:0.74rem;padding:2px 9px;border-radius:999px;background:rgba(37,99,235,0.16);color:#38BDF8;"></span>
+      </strong>
+      <button type="button" class="btn btn-soft" style="padding:5px 11px;font-size:0.74rem;" onclick="closeTopSearchResults()">✕ ปิดผลการค้นหา</button>
+    </div>
+    <div id="topSearchResultsBody"></div>
+  </div>
+
+  <!-- Google-Photos Vibrant Memories / Highlight Carousel -->
+  <div class="memories-section" id="memoriesCarouselSection">
+    <div class="memories-hdr">
+      <div class="memories-title">
+        <span>🌈 ความทรงจำ &amp; ไฮไลต์ AI (Memories)</span>
+      </div>
+      <button type="button" class="btn btn-soft" style="padding:4px 10px;font-size:0.73rem;border-radius:999px;" onclick="switchView('collections')">ดูคอลเล็กชันทั้งหมด ➜</button>
+    </div>
+    <div class="memories-carousel" id="memoriesCarousel">
+      <div class="memory-card" style="background:linear-gradient(135deg,#2563EB,#38BDF8);" onclick="openMemoryHighlight('best_picks')">
+        <div class="memory-card-overlay" style="background:linear-gradient(135deg,#2563EB,#38BDF8);"></div>
+        <div class="memory-card-content">
+          <div class="memory-badge">✨ Best Picks</div>
+          <div class="memory-name">ภาพสวยคัดพิเศษ</div>
+          <div class="memory-sub">ภาพคมชัดที่สุดจาก AI</div>
+        </div>
+      </div>
+      <div class="memory-card" style="background:linear-gradient(135deg,#F59E0B,#EF4444);" onclick="openMemoryHighlight('golden_hour')">
+        <div class="memory-card-overlay" style="background:linear-gradient(135deg,#F59E0B,#EF4444);"></div>
+        <div class="memory-card-content">
+          <div class="memory-badge">🌅 Golden Hour</div>
+          <div class="memory-name">แสงสีทองอบอุ่น</div>
+          <div class="memory-sub">ช่วงเช้าและยามเย็น</div>
+        </div>
+      </div>
+      <div class="memory-card" style="background:linear-gradient(135deg,#F43F5E,#FB7185);" onclick="openMemoryHighlight('selfies')">
+        <div class="memory-card-overlay" style="background:linear-gradient(135deg,#F43F5E,#FB7185);"></div>
+        <div class="memory-card-content">
+          <div class="memory-badge">🤳 Selfies</div>
+          <div class="memory-name">เซลฟี่ &amp; รอยยิ้ม</div>
+          <div class="memory-sub">ใบหน้าคมชัดตาไม่หลับ</div>
+        </div>
+      </div>
+      <div class="memory-card" style="background:linear-gradient(135deg,#7C3AED,#EC4899);" onclick="openMemoryHighlight('bokeh')">
+        <div class="memory-card-overlay" style="background:linear-gradient(135deg,#7C3AED,#EC4899);"></div>
+        <div class="memory-card-content">
+          <div class="memory-badge">🎯 Bokeh</div>
+          <div class="memory-name">หน้าชัดหลังเบลอ</div>
+          <div class="memory-sub">โบเก้ละลายหลังสวยงาม</div>
+        </div>
+      </div>
+      <div class="memory-card" style="background:linear-gradient(135deg,#10B981,#06B6D4);" onclick="openMemoryHighlight('recent_places')">
+        <div class="memory-card-overlay" style="background:linear-gradient(135deg,#10B981,#06B6D4);"></div>
+        <div class="memory-card-content">
+          <div class="memory-badge">📍 Places</div>
+          <div class="memory-name">สถานที่ล่าสุด</div>
+          <div class="memory-sub">พิกัดทริปและสถานที่</div>
+        </div>
+      </div>
+    </div>
+  </div>
   <div id="geoLangBanner" style="display:none;background:linear-gradient(135deg,rgba(59,130,246,0.16),rgba(99,102,241,0.16));border:1px solid rgba(96,165,250,0.45);border-radius:14px;padding:11px 14px;margin-bottom:12px;">
     <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
       <div style="font-size:0.84rem;font-weight:700;color:var(--text);" id="geoLangText">🌐 Detected your region — switch language?</div>
@@ -5806,11 +6637,22 @@ MOBILE_HTML = r"""<!doctype html>
     <div class="card">
       <div class="card-title"><span data-i18n="sec_ai">⚡ 2. AI Tasks &amp; Settings</span></div>
       <div class="field sec-settings-box" id="secSettingsBox">
-        <label id="lblSecSettingsTitle" style="font-weight:700;color:#93c5fd;">👩‍💼 ตั้งชื่อเลขา AI &amp; เสียงพูด (AI Secretary Settings)</label>
-        <div style="display:flex;gap:6px;align-items:center;margin-top:6px;flex-wrap:wrap;">
-          <input type="text" id="secCustomNameInput" maxlength="28" placeholder="เช่น น้องแก้ว, Mina..." style="flex:1;min-width:130px;padding:7px 10px;font-size:0.82rem;border-radius:10px;background:var(--surface2);color:var(--text);border:1px solid var(--border);" onkeydown="if(event.key==='Enter'){saveSecretaryNameFromSettings();}">
-          <button type="button" class="btn btn-primary" id="btnSaveSecName" style="width:auto;padding:7px 12px;font-size:0.76rem;" onclick="saveSecretaryNameFromSettings()">💾 บันทึกชื่อ</button>
-          <button type="button" class="btn btn-soft" id="btnResetSecName" style="width:auto;padding:7px 10px;font-size:0.74rem;" onclick="resetSecretaryNameFromSettings()">↺ ค่าเริ่มต้น</button>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <label id="lblSecSettingsTitle" style="font-weight:700;color:#93c5fd;margin:0;">👩‍💼 ตั้งชื่อเลขา AI, รูป Avatar &amp; เสียงพูด (AI Secretary Personalization)</label>
+          <button type="button" class="btn btn-soft" style="padding:4px 10px;font-size:0.72rem;border-radius:999px;border-color:rgba(236,72,153,0.45);" onclick="openSecPersonalizeModal()">🎨 เปิดหน้าตั้งค่าตัวตนเลขา</button>
+        </div>
+        <div style="display:flex;gap:10px;align-items:center;margin-top:9px;flex-wrap:wrap;">
+          <div id="secSettingsAvatarPreview" onclick="openSecPersonalizeModal()" title="คลิกเพื่อเปลี่ยนรูป Avatar เลขา AI" style="width:48px;height:48px;border-radius:50%;overflow:hidden;border:2px solid #38BDF8;background:linear-gradient(135deg,#2563EB,#38BDF8);display:flex;align-items:center;justify-content:center;cursor:pointer;flex:0 0 48px;font-size:1.35rem;">👩‍💼</div>
+          <div style="display:flex;gap:6px;align-items:center;flex:1 1 220px;flex-wrap:wrap;">
+            <input type="text" id="secCustomNameInput" maxlength="28" placeholder="เช่น น้องแก้ว, Mina..." style="flex:1;min-width:130px;padding:7px 10px;font-size:0.82rem;border-radius:10px;background:var(--surface2);color:var(--text);border:1px solid var(--border);" oninput="AiSecretary.noteUserTyping()" onkeydown="if(event.key==='Enter'){saveSecretaryNameFromSettings();}">
+            <button type="button" class="btn btn-primary" id="btnSaveSecName" style="width:auto;padding:7px 12px;font-size:0.76rem;" onclick="saveSecretaryNameFromSettings()">💾 บันทึกชื่อ</button>
+            <button type="button" class="btn btn-soft" id="btnResetSecName" style="width:auto;padding:7px 10px;font-size:0.74rem;" onclick="resetSecretaryNameFromSettings()">↺ ค่าเริ่มต้น</button>
+          </div>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;margin-top:8px;flex-wrap:wrap;">
+          <input type="file" id="secAvatarFileInput" accept="image/jpeg,image/png,image/webp" style="display:none;" onchange="handleSecAvatarFileChange(this)">
+          <button type="button" class="btn btn-soft" id="btnUploadSecAvatar" style="width:auto;padding:6px 11px;font-size:0.74rem;border-color:rgba(56,189,248,0.45);" onclick="document.getElementById('secAvatarFileInput').click()">📷 อัปโหลดรูป Avatar (JPG/PNG/WebP)</button>
+          <button type="button" class="btn btn-soft" id="btnResetSecAvatar" style="width:auto;padding:6px 10px;font-size:0.73rem;" onclick="resetSecretaryAvatar()">↺ คืนค่ารูปเริ่มต้น</button>
         </div>
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:9px;flex-wrap:wrap;">
           <label style="display:inline-flex;align-items:center;gap:7px;font-size:0.76rem;color:var(--text);cursor:pointer;margin:0;">
@@ -5962,20 +6804,20 @@ MOBILE_HTML = r"""<!doctype html>
       <div class="status-txt" id="statusTxt" data-i18n="status_ready_hint">Ready — select a photo folder on the left and click Start.</div>
 
       <div class="stats-grid">
-        <div class="stat-box" style="border-top:3px solid #ef4444;" onclick="jumpGallery('4_Blurry_or_ClosedEyes')">
-          <div class="stat-num" style="color:#ef4444;" id="cntBlurry">0</div>
+        <div class="stat-box" data-cat-tone="blur" style="border-top:3px solid #FB7185;" onclick="jumpGallery('4_Blurry_or_ClosedEyes')">
+          <div class="stat-num" style="color:#FB7185;" id="cntBlurry">0</div>
           <div class="stat-lbl" data-i18n="stat_blurry">Blurry / Eyes</div>
         </div>
-        <div class="stat-box" style="border-top:3px solid #f59e0b;" onclick="jumpGallery('3_Duplicates')">
-          <div class="stat-num" style="color:#f59e0b;" id="cntDup">0</div>
+        <div class="stat-box" data-cat-tone="dup" style="border-top:3px solid #F59E0B;" onclick="jumpGallery('3_Duplicates')">
+          <div class="stat-num" style="color:#F59E0B;" id="cntDup">0</div>
           <div class="stat-lbl" data-i18n="stat_dup">Duplicates</div>
         </div>
-        <div class="stat-box" style="border-top:3px solid #3b82f6;" onclick="jumpGallery('2_Review_Sets')">
-          <div class="stat-num" style="color:#3b82f6;" id="cntSet">0</div>
+        <div class="stat-box" data-cat-tone="sets" style="border-top:3px solid #EC4899;" onclick="jumpGallery('2_Review_Sets')">
+          <div class="stat-num" style="color:#EC4899;" id="cntSet">0</div>
           <div class="stat-lbl" data-i18n="stat_set">Review Sets</div>
         </div>
-        <div class="stat-box" style="border-top:3px solid #22c55e;" onclick="jumpGallery('1_Best_Picks')">
-          <div class="stat-num" style="color:#22c55e;" id="cntBest">0</div>
+        <div class="stat-box" data-cat-tone="best" style="border-top:3px solid #38BDF8;" onclick="jumpGallery('1_Best_Picks')">
+          <div class="stat-num" style="color:#38BDF8;" id="cntBest">0</div>
           <div class="stat-lbl" data-i18n="stat_best">Best Picks</div>
         </div>
       </div>
@@ -6353,11 +7195,85 @@ MOBILE_HTML = r"""<!doctype html>
   <section class="view" id="view-history">
     <div class="card">
       <div style="display:flex;gap:8px;align-items:center;">
-        <input type="search" id="histSearch" placeholder="🔍 Search folder or filename..." data-i18n-placeholder="hist_search_ph" oninput="loadHistory()" style="flex:1;">
+        <input type="search" id="histSearch" placeholder="🔍 Search folder or filename..." data-i18n-placeholder="hist_search_ph" oninput="onHistSearchInput()" onkeydown="if(event.key==='Enter'){loadHistory();}" style="flex:1;">
+        <button class="btn btn-primary" style="width:auto;padding:10px 14px;font-size:0.76rem;white-space:nowrap;" onclick="loadHistory()">🔍 ค้นหา</button>
         <button class="btn btn-danger" style="padding:10px 12px;font-size:0.76rem;white-space:nowrap;" onclick="clearAllHistory()" data-i18n="hist_clear_all">🗑 Clear All</button>
       </div>
     </div>
     <div id="historyList" class="history-grid"></div>
+  </section>
+
+  <!-- VIEW 6: COLLECTIONS (Google Photos Vibrant Collections Hub) -->
+  <section class="view" id="view-collections">
+    <div class="card" style="background:linear-gradient(135deg,rgba(124,58,237,0.16),rgba(236,72,153,0.12));border-color:rgba(236,72,153,0.34);">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+        <div>
+          <div style="font-size:1.06rem;font-weight:800;">📚 คอลเล็กชัน &amp; อัลบั้มอัจฉริยะ (Collections)</div>
+          <div style="font-size:0.78rem;color:var(--muted);margin-top:3px;">จัดหมวดหมู่ตามที่ปักหมุด อุปกรณ์ สถานที่ อัลบั้ม ผู้คน และเอกสาร สไตล์ Google Photos</div>
+        </div>
+        <button type="button" class="btn btn-soft" style="padding:6px 12px;font-size:0.76rem;border-radius:999px;" onclick="loadCollectionsView()">🔄 รีเฟรชคอลเล็กชัน</button>
+      </div>
+    </div>
+
+    <div class="collections-grid" id="collectionsGrid">
+      <div class="collection-tile" onclick="openCollectionCategory('pinned')">
+        <div class="collection-tile-accent" style="background:linear-gradient(135deg,#2563EB,#38BDF8);">📌</div>
+        <div>
+          <div class="collection-tile-title">ที่ปักหมุด (Pinned)</div>
+          <div class="collection-tile-sub" id="colSubPinned">Best Picks &amp; โฟลเดอร์โปรด</div>
+        </div>
+      </div>
+      <div class="collection-tile" onclick="openCollectionCategory('on_device')">
+        <div class="collection-tile-accent" style="background:linear-gradient(135deg,#6366F1,#38BDF8);">📱</div>
+        <div>
+          <div class="collection-tile-title">บนอุปกรณ์นี้ (On this device)</div>
+          <div class="collection-tile-sub" id="colSubOnDevice">โฟลเดอร์รูปในเครื่อง &amp; USB</div>
+        </div>
+      </div>
+      <div class="collection-tile" onclick="openCollectionCategory('places')">
+        <div class="collection-tile-accent" style="background:linear-gradient(135deg,#10B981,#06B6D4);">📍</div>
+        <div>
+          <div class="collection-tile-title">สถานที่ (Places)</div>
+          <div class="collection-tile-sub" id="colSubPlaces">จัดตามพิกัด GPS &amp; ทริป</div>
+        </div>
+      </div>
+      <div class="collection-tile" onclick="openCollectionCategory('albums')">
+        <div class="collection-tile-accent" style="background:linear-gradient(135deg,#7C3AED,#EC4899);">📚</div>
+        <div>
+          <div class="collection-tile-title">อัลบั้ม (Albums)</div>
+          <div class="collection-tile-sub" id="colSubAlbums">ชุดภาพ &amp; เซสชันที่จัดแล้ว</div>
+        </div>
+      </div>
+      <div class="collection-tile" onclick="openCollectionCategory('people_pets')">
+        <div class="collection-tile-accent" style="background:linear-gradient(135deg,#F43F5E,#FB7185);">👥</div>
+        <div>
+          <div class="collection-tile-title">ผู้คนและสัตว์เลี้ยง (People &amp; Pets)</div>
+          <div class="collection-tile-sub" id="colSubPeople">ใบหน้าบุคคล &amp; ครอบครัว</div>
+        </div>
+      </div>
+      <div class="collection-tile" onclick="openCollectionCategory('documents')">
+        <div class="collection-tile-accent" style="background:linear-gradient(135deg,#F59E0B,#EF4444);">📄</div>
+        <div>
+          <div class="collection-tile-title">เอกสาร (Documents)</div>
+          <div class="collection-tile-sub" id="colSubDocs">สกรีนช็อต สลิป &amp; เอกสาร</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Utility Shortcuts inside Collections (Connect / Cloud, 30-Day Trash, Scan History) -->
+    <div class="btn-row" style="margin-bottom:14px;">
+      <button type="button" class="btn btn-soft" style="border-radius:18px;padding:12px;" onclick="switchView('connect')">🔗 เชื่อมต่อคลาวด์ / Wi-Fi / USB</button>
+      <button type="button" class="btn btn-soft" style="border-radius:18px;padding:12px;border-color:rgba(251,113,133,0.38);" onclick="switchView('trash')">🗑️ ถังขยะ 30 วัน &amp; รูปเบลอ</button>
+      <button type="button" class="btn btn-soft" style="border-radius:18px;padding:12px;" onclick="switchView('history')">🕒 ประวัติการสแกนทั้งหมด</button>
+    </div>
+
+    <div class="card" id="collectionDetailPanel" style="display:none;">
+      <div class="card-title">
+        <span id="collectionDetailTitle">📚 รายการในคอลเล็กชัน</span>
+        <button type="button" class="btn btn-soft" style="padding:4px 10px;font-size:0.74rem;" onclick="document.getElementById('collectionDetailPanel').style.display='none'">✕ ปิด</button>
+      </div>
+      <div id="collectionDetailBody"></div>
+    </div>
   </section>
 </main>
 
@@ -6374,27 +7290,85 @@ MOBILE_HTML = r"""<!doctype html>
   <button id="btnIosDelete" class="btn btn-primary" style="display:none;width:100%;margin-top:8px;padding:10px;font-size:0.82rem;background:linear-gradient(135deg,#0ea5e9,#6366f1);" onclick="openIosDeleteModal()" data-i18n="gal_ios_del">🍎 Delete from iPhone Library (Shortcuts)</button>
 </div>
 
-<!-- Bottom Navigation (Mobile) / Left Sidebar (Desktop) -->
-<nav class="bottom-nav">
+<!-- Floating Pill Bottom Navigation (Mobile) / Left Studio Rail (Desktop) -->
+<nav class="bottom-nav" id="mainBottomNav">
   <div class="sidebar-brand">
-    <div class="brand-icon">📸</div>
+    <div class="brand-icon" style="background:none;padding:0;overflow:hidden;">
+      <svg viewBox="0 0 128 128" width="40" height="40" aria-hidden="true">
+        <rect width="128" height="128" rx="30" fill="#0F172A"/>
+        <path d="M64 16 C82 16 96 30 96 48 C96 58 88 64 76 64 L64 64 L64 28 Z" fill="url(#tbP1)"/>
+        <path d="M112 64 C112 82 98 96 80 96 C70 96 64 88 64 76 L64 64 L100 64 Z" fill="url(#tbP2)"/>
+        <path d="M64 112 C46 112 32 98 32 80 C32 70 40 64 52 64 L64 64 L64 100 Z" fill="url(#tbP3)"/>
+        <path d="M16 64 C16 46 30 32 48 32 C58 32 64 40 64 52 L64 64 L28 64 Z" fill="url(#tbP4)"/>
+        <circle cx="64" cy="64" r="18" fill="#0F172A" opacity="0.8"/>
+        <path d="M64 43 L68.8 59.2 L85 64 L68.8 68.8 L64 85 L59.2 68.8 L43 64 L59.2 59.2 Z" fill="#FFFFFF"/>
+      </svg>
+    </div>
     <div class="brand-text">
       <div class="brand-title">PhotoOrganizerAI</div>
       <div class="brand-sub" id="sidebarVersionSub">__APP_EDITION__ • v__APP_VERSION__</div>
     </div>
   </div>
-  <button class="nav-btn active" data-view="scan" onclick="switchView('scan')"><span class="ico">✨</span><span data-i18n="nav_scan">Scan</span></button>
-  <button class="nav-btn" data-view="gallery" onclick="switchView('gallery')"><span class="ico">🖼</span><span data-i18n="nav_gallery">Gallery</span></button>
-  <button class="nav-btn" data-view="connect" onclick="switchView('connect')"><span class="ico">🔗</span><span data-i18n="nav_connect">Connect</span></button>
-  <button class="nav-btn" data-view="trash" onclick="switchView('trash')">
+
+  <!-- 1. รูปภาพ (Photos) — Custom Sky-Blue Layered Mountain SVG -->
+  <button class="nav-btn" data-view="gallery" onclick="switchView('gallery')">
+    <span class="ico" style="display:inline-flex;align-items:center;justify-content:center;">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <defs><linearGradient id="navPhotoGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#2563EB"/><stop offset="100%" stop-color="#38BDF8"/></linearGradient></defs>
+        <rect x="3" y="4" width="18" height="16" rx="4.5" fill="url(#navPhotoGrad)" opacity="0.22" stroke="url(#navPhotoGrad)" stroke-width="1.8"/>
+        <circle cx="8.5" cy="9.2" r="2" fill="#38BDF8"/>
+        <path d="M4.5 18L9.5 12.5L13.2 16L16.2 13L19.5 18H4.5Z" fill="url(#navPhotoGrad)"/>
+      </svg>
+    </span>
+    <span data-i18n="nav_gallery">รูปภาพ</span>
+  </button>
+
+  <!-- 2. คอลเล็กชัน (Collections) — Custom Violet-Pink Stacked Albums SVG -->
+  <button class="nav-btn" data-view="collections" onclick="switchView('collections')">
+    <span class="ico" style="display:inline-flex;align-items:center;justify-content:center;">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <defs><linearGradient id="navColGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#7C3AED"/><stop offset="100%" stop-color="#EC4899"/></linearGradient></defs>
+        <path d="M6 4.5H18C19.1 4.5 20 5.4 20 6.5V7.5H4V6.5C4 5.4 4.9 4.5 6 4.5Z" fill="#EC4899" opacity="0.65"/>
+        <rect x="3" y="8.5" width="18" height="11.5" rx="3.5" fill="url(#navColGrad)"/>
+        <path d="M8 14.2H16" stroke="#FFFFFF" stroke-width="1.9" stroke-linecap="round"/>
+      </svg>
+    </span>
+    <span data-i18n="nav_collections">คอลเล็กชัน</span>
+  </button>
+
+  <!-- 3. สแกน / จัดการ (Organize/AI) — Custom Amber-Gold AI Sparkle Wand SVG -->
+  <button class="nav-btn active" data-view="scan" onclick="switchView('scan')">
+    <span class="ico" style="display:inline-flex;align-items:center;justify-content:center;">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <defs><linearGradient id="navAiGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#F59E0B"/><stop offset="100%" stop-color="#EF4444"/></linearGradient></defs>
+        <path d="M12 2.5L14.3 8.7L20.5 11L14.3 13.3L12 19.5L9.7 13.3L3.5 11L9.7 8.7L12 2.5Z" fill="url(#navAiGrad)"/>
+        <circle cx="19" cy="4.8" r="1.7" fill="#FBBF24"/>
+        <circle cx="5.2" cy="18.5" r="1.4" fill="#FB923C"/>
+      </svg>
+    </span>
+    <span data-i18n="nav_scan">สแกน / AI</span>
+  </button>
+
+  <!-- Desktop Rail Extras (also accessible via Quick Menu & Collections on Mobile) -->
+  <button class="nav-btn nav-desktop-extra" data-view="connect" onclick="switchView('connect')"><span class="ico">🔗</span><span data-i18n="nav_connect">Connect</span></button>
+  <button class="nav-btn nav-desktop-extra" data-view="trash" onclick="switchView('trash')">
     <span class="ico">🗑</span><span data-i18n="nav_trash">Trash</span>
     <span class="nav-badge" id="trashNavBadge">0</span>
   </button>
-  <button class="nav-btn" data-view="history" onclick="switchView('history')"><span class="ico">🕘</span><span data-i18n="nav_history">History</span></button>
+  <button class="nav-btn nav-desktop-extra" data-view="history" onclick="switchView('history')"><span class="ico">🕘</span><span data-i18n="nav_history">History</span></button>
   <div class="sidebar-footer">
     <div data-i18n="kbd_hint">⌨️ Viewer keys: ← / → Next • Space Select • Esc Close</div>
   </div>
 </nav>
+
+<!-- 4. Prominent Separated Circular Bottom-Right Search / AI Assistant Button -->
+<button type="button" class="floating-assistant-orb" id="btnNavAssistantOrb" onclick="focusTopSearchOrAssistant()" title="เลขา AI / ค้นหาอัจฉริยะ (Search &amp; AI Assistant)" aria-label="Search and AI Assistant">
+  <svg width="26" height="26" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+    <circle cx="10.5" cy="10.5" r="6.5" stroke="#FFFFFF" stroke-width="2.3"/>
+    <path d="M15.5 15.5L20.5 20.5" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round"/>
+    <path d="M18.2 3L19 5.2L21.2 6L19 6.8L18.2 9L17.4 6.8L15.2 6L17.4 5.2Z" fill="#FDE68A"/>
+  </svg>
+</button>
 
 <!-- Interactive Multilingual Visual User Guide Modal Drawer (hidden by default) -->
 <div class="modal" id="guideModal" aria-hidden="true">
@@ -6478,46 +7452,48 @@ MOBILE_HTML = r"""<!doctype html>
   </div>
 </div>
 
-<!-- Multilingual Multi-Platform Install Wizard Modal -->
-<div class="modal" id="installModal">
-  <div class="modal-head">
-    <div style="font-weight:700;font-size:0.95rem;" id="instModalTitle">📲 Install PhotoOrganizerAI on Any Device</div>
-    <button class="btn btn-soft" style="padding:7px 12px;" onclick="closeInstallModal()">✕</button>
-  </div>
-  <div class="modal-body" style="display:block;padding:14px;max-width:640px;margin:0 auto;width:100%;">
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px;">
-      <span style="font-size:0.8rem;color:var(--muted);" id="instLangLbl">🌐 Language</span>
-      <select id="instLangSelect" onchange="setLanguage(this.value)" style="background:#111827;color:#f8fafc;border:1px solid var(--border);border-radius:10px;padding:7px 10px;font-size:0.82rem;font-weight:600;">
-        <option value="en">🇺🇸 English</option>
-        <option value="th">🇹🇭 ภาษาไทย (Thai)</option>
-        <option value="zh">🇨🇳 简体中文 (Chinese)</option>
-        <option value="ja">🇯🇵 日本語 (Japanese)</option>
-        <option value="ko">🇰🇷 한국어 (Korean)</option>
-        <option value="es">🇪🇸 Español (Spanish)</option>
-        <option value="fr">🇫🇷 Français (French)</option>
-        <option value="de">🇩🇪 Deutsch (German)</option>
-      </select>
+<!-- Multilingual Multi-Platform Install Wizard & Update Modal (Outside main/sidebar, centered) -->
+<div class="modal update-modal-overlay" id="installModal" onclick="if(event.target===this)closeInstallModal()">
+  <div class="update-modal-box">
+    <div class="modal-head">
+      <div style="font-weight:700;font-size:0.95rem;" id="instModalTitle">📲 Install PhotoOrganizerAI on Any Device</div>
+      <button class="btn btn-soft" style="padding:7px 12px;" onclick="closeInstallModal()">✕</button>
     </div>
+    <div class="modal-body" style="display:block;padding:14px;width:100%;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px;">
+        <span style="font-size:0.8rem;color:var(--muted);" id="instLangLbl">🌐 Language</span>
+        <select id="instLangSelect" onchange="setLanguage(this.value)" style="background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:7px 10px;font-size:0.82rem;font-weight:600;width:auto;">
+          <option value="en">🇺🇸 English</option>
+          <option value="th">🇹🇭 ภาษาไทย (Thai)</option>
+          <option value="zh">🇨🇳 简体中文 (Chinese)</option>
+          <option value="ja">🇯🇵 日本語 (Japanese)</option>
+          <option value="ko">🇰🇷 한국어 (Korean)</option>
+          <option value="es">🇪🇸 Español (Spanish)</option>
+          <option value="fr">🇫🇷 Français (French)</option>
+          <option value="de">🇩🇪 Deutsch (German)</option>
+        </select>
+      </div>
 
-    <div class="chips" id="instPlatformTabs" style="margin-bottom:12px;">
-      <button class="chip active" data-plat="update" onclick="selectInstallPlatform('update')" data-i18n="tab_update">🔄 App Update (Auto/Manual)</button>
-      <button class="chip" data-plat="android" onclick="selectInstallPlatform('android')">🤖 Android (.apk)</button>
-      <button class="chip" data-plat="ios" onclick="selectInstallPlatform('ios')">🍎 iPhone / iPad</button>
-      <button class="chip" data-plat="mac" onclick="selectInstallPlatform('mac')">💻 macOS</button>
-      <button class="chip" data-plat="win" onclick="selectInstallPlatform('win')">🖥 Windows</button>
+      <div class="chips" id="instPlatformTabs" style="margin-bottom:12px;">
+        <button class="chip active" data-plat="update" onclick="selectInstallPlatform('update')" data-i18n="tab_update">🔄 App Update (Auto/Manual)</button>
+        <button class="chip" data-plat="android" onclick="selectInstallPlatform('android')">🤖 Android (.apk)</button>
+        <button class="chip" data-plat="ios" onclick="selectInstallPlatform('ios')">🍎 iPhone / iPad</button>
+        <button class="chip" data-plat="mac" onclick="selectInstallPlatform('mac')">💻 macOS</button>
+        <button class="chip" data-plat="win" onclick="selectInstallPlatform('win')">🖥 Windows</button>
+      </div>
+
+      <div class="card" id="instPlatformCard" style="margin-bottom:10px;"></div>
     </div>
-
-    <div class="card" id="instPlatformCard" style="margin-bottom:10px;"></div>
-  </div>
-  <div class="modal-foot">
-    <span style="font-size:0.75rem;color:var(--muted);" id="instFooterVer">v__APP_VERSION__ • Universal Multi-Platform</span>
-    <button class="btn btn-primary" style="width:auto;padding:9px 18px;" onclick="closeInstallModal()" id="instCloseBtn">Close</button>
+    <div class="modal-foot">
+      <span style="font-size:0.75rem;color:var(--muted);" id="instFooterVer">v__APP_VERSION__ • Universal Multi-Platform</span>
+      <button class="btn btn-primary" style="width:auto;padding:9px 18px;" onclick="closeInstallModal()" id="instCloseBtn">Close</button>
+    </div>
   </div>
 </div>
 
-<!-- Startup Update Available Alert Modal -->
-<div class="modal" id="updateAlertModal">
-  <div class="browser-shell" style="height:auto;max-height:82vh;max-width:520px;">
+<!-- Startup Update Available Alert Modal (Outside main/sidebar, centered) -->
+<div class="modal update-modal-overlay" id="updateAlertModal" onclick="if(event.target===this)closeUpdateAlertModal()">
+  <div class="update-modal-box">
     <div class="modal-head">
       <div style="font-weight:800;font-size:1rem;" data-i18n="upd_modal_title">🎉 New Version Available!</div>
       <button class="btn btn-soft" style="padding:7px 12px;" onclick="closeUpdateAlertModal()">✕</button>
@@ -6809,8 +7785,45 @@ MOBILE_HTML = r"""<!doctype html>
   </div>
 </div>
 
+<!-- AI Secretary Personalization Modal (Custom Name + Custom Avatar Upload + Preview + Reset) -->
+<div class="modal update-modal-overlay" id="secPersonalizeModal" onclick="if(event.target===this)closeSecPersonalizeModal()" style="z-index:9998;">
+  <div class="update-modal-box">
+    <div class="modal-head">
+      <div style="font-weight:800;font-size:0.98rem;">👩‍💼 ตั้งค่าตัวตนเลขา AI (Personalize AI Secretary)</div>
+      <button type="button" class="btn btn-soft" style="padding:6px 11px;" onclick="closeSecPersonalizeModal()">✕</button>
+    </div>
+    <div class="modal-body" style="display:block;padding:18px;">
+      <div style="display:flex;flex-direction:column;align-items:center;gap:10px;margin-bottom:16px;">
+        <div id="secModalAvatarPreview" style="width:96px;height:96px;border-radius:50%;overflow:hidden;border:3px solid #38BDF8;background:linear-gradient(135deg,#2563EB,#7C3AED);display:flex;align-items:center;justify-content:center;box-shadow:0 10px 26px rgba(37,99,235,0.3);font-size:2.4rem;">👩‍💼</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;">
+          <button type="button" class="btn btn-primary" style="width:auto;padding:8px 14px;font-size:0.78rem;" onclick="document.getElementById('secAvatarFileInput').click()">📷 อัปโหลดรูป Avatar (JPG / PNG / WebP)</button>
+          <button type="button" class="btn btn-soft" style="width:auto;padding:8px 12px;font-size:0.76rem;" onclick="resetSecretaryAvatar()">↺ คืนค่ารูปเริ่มต้น</button>
+        </div>
+        <div style="font-size:0.73rem;color:var(--muted);text-align:center;">รูปที่อัปโหลดจะแสดงพร้อมแอนิเมชันวงแหวนและคลื่นเสียงตรงจังหวะคำพูดอัตโนมัติ (บันทึกถาวรใน cache.db)</div>
+      </div>
+
+      <div class="field" style="margin-top:0;">
+        <label style="font-weight:700;color:var(--text);">✏️ ชื่อเลขา AI ของคุณ</label>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <input type="text" id="secModalNameInput" maxlength="28" placeholder="เช่น น้องแก้ว, Mina, Aria..." oninput="AiSecretary.noteUserTyping()" onkeydown="if(event.key==='Enter'){saveSecPersonalizeModal();}" style="flex:1;min-width:160px;">
+          <button type="button" class="btn btn-soft" style="width:auto;padding:9px 12px;font-size:0.76rem;" onclick="resetSecretaryNameFromSettings();document.getElementById('secModalNameInput').value='';">↺ ชื่อเริ่มต้น</button>
+        </div>
+      </div>
+
+      <div style="margin-top:14px;padding:11px 12px;border-radius:14px;background:var(--surface2);border:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+        <span style="font-size:0.78rem;font-weight:600;">🔊 ทดสอบเสียงพูด + แอนิเมชันปากขยับ (Lip-Sync)</span>
+        <button type="button" class="btn btn-green" style="width:auto;padding:7px 13px;font-size:0.76rem;" onclick="testSecretaryLipSync()">▶ ทดสอบเสียงพูดตรงปาก</button>
+      </div>
+    </div>
+    <div class="modal-foot" style="justify-content:space-between;">
+      <button type="button" class="btn btn-soft" onclick="closeSecPersonalizeModal()">ปิด</button>
+      <button type="button" class="btn btn-primary" style="width:auto;padding:9px 20px;" onclick="saveSecPersonalizeModal()">💾 บันทึกการตั้งค่า</button>
+    </div>
+  </div>
+</div>
+
 <!-- AI Secretary Minimalist SVG + CSS Animated Widget (Bottom-Right) -->
-<div class="ai-sec-widget sec-welcome" id="aiSecWidget" aria-live="polite">
+<div class="ai-sec-widget sec-welcome" id="aiSecWidget" aria-live="polite" data-viseme="closed">
   <div class="tts-voice-banner" id="ttsVoiceBanner" role="status">
     <div id="ttsVoiceBannerText"></div>
     <div class="tts-voice-banner-actions">
@@ -6823,6 +7836,7 @@ MOBILE_HTML = r"""<!doctype html>
       <span id="aiSecName" class="sec-name-chip" onclick="AiSecretary.toggleInlineRename()" title="Rename AI Secretary">👩‍💼 เลขา AI (น้องแก้ว)</span>
       <div style="display:flex;gap:5px;align-items:center;flex-shrink:0;">
         <button type="button" id="btnSecRename" class="sec-rename-pill" onclick="AiSecretary.toggleInlineRename()" title="Rename Secretary">✏️ ตั้งชื่อเลขา</button>
+        <button type="button" id="btnSecAvatarModal" class="sec-rename-pill" onclick="openSecPersonalizeModal()" title="เปลี่ยนรูป Avatar เลขา">📷 รูปเลขา</button>
         <button type="button" id="btnSecMuteBubble" style="background:none;border:none;color:var(--muted);cursor:pointer;font-size:0.8rem;padding:0 3px;" onclick="AiSecretary.toggleMute()" title="Mute / Unmute Voice">🔊</button>
         <button type="button" style="background:none;border:none;color:var(--muted);cursor:pointer;font-size:0.78rem;padding:0 3px;" onclick="AiSecretary.hideBubble()" title="Close">✕</button>
       </div>
@@ -6830,7 +7844,7 @@ MOBILE_HTML = r"""<!doctype html>
     <div id="aiSecText"></div>
     <div id="aiSecSearchBox" style="margin-top:8px;border-top:1px solid rgba(148,163,184,0.2);padding-top:8px;">
       <div style="display:flex;gap:5px;align-items:center;">
-        <input type="text" id="aiSecSearchInput" placeholder="ถามเลขา เช่น หารูปโบเก้ที่ยังไม่เคยย้าย..." style="flex:1;min-width:0;padding:6px 9px;font-size:0.76rem;border-radius:8px;background:var(--surface2);color:var(--text);border:1px solid var(--border);" onkeydown="if(event.key==='Enter'){runSecretaryLocalSearch();}">
+        <input type="text" id="aiSecSearchInput" placeholder="ถามเลขา เช่น หารูปโบเก้ที่ยังไม่เคยย้าย..." style="flex:1;min-width:0;padding:6px 9px;font-size:0.76rem;border-radius:8px;background:var(--surface2);color:var(--text);border:1px solid var(--border);" oninput="AiSecretary.noteUserTyping()" onkeydown="if(event.key==='Enter'&&!event.isComposing){runSecretaryLocalSearch();}">
         <button type="button" class="btn btn-primary" style="width:auto;padding:6px 10px;font-size:0.74rem;" onclick="runSecretaryLocalSearch()">🔍 ถาม</button>
       </div>
       <div id="aiSecSearchResults" style="display:none;margin-top:7px;max-height:240px;overflow-y:auto;"></div>
@@ -6839,7 +7853,7 @@ MOBILE_HTML = r"""<!doctype html>
     <div class="sec-inline-rename" id="secInlineRenameWrap">
       <div style="font-size:0.7rem;color:#93c5fd;font-weight:700;" id="secInlineRenameLbl">✏️ ตั้งชื่อเลขา AI ของคุณ:</div>
       <div class="sec-inline-rename-row">
-        <input type="text" id="secInlineNameInput" maxlength="28" placeholder="น้องแก้ว / Mina" onkeydown="if(event.key==='Enter'){AiSecretary.saveInlineRename();}">
+        <input type="text" id="secInlineNameInput" maxlength="28" placeholder="น้องแก้ว / Mina" oninput="AiSecretary.noteUserTyping()" onkeydown="if(event.key==='Enter'){AiSecretary.saveInlineRename();}">
         <button type="button" class="btn btn-primary" style="width:auto;padding:5px 9px;font-size:0.72rem;" onclick="AiSecretary.saveInlineRename()">✓</button>
       </div>
     </div>
@@ -6848,6 +7862,8 @@ MOBILE_HTML = r"""<!doctype html>
     <button type="button" class="sec-mute-fab" id="btnSecMuteFab" onclick="event.stopPropagation();AiSecretary.toggleMute()" title="Mute / Unmute Voice">🔊</button>
     <button type="button" class="sec-mic-fab" id="btnSecMic" onclick="event.stopPropagation();startVoiceAsk('secretary')" title="Voice Ask">🎙️</button>
     <div class="sec-svg-wrap" id="aiSecAvatarBtn" onclick="AiSecretary.onAvatarClick()" title="AI Secretary">
+      <img id="secCustomAvatarImg" class="sec-custom-avatar-img" alt="AI Secretary Avatar">
+      <div class="sec-voice-eq" id="secVoiceEq" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
       <svg viewBox="0 0 100 100" width="68" height="68" aria-hidden="true">
         <g class="sec-sparkles" fill="#fbbf24">
           <path d="M16 20 L18 14 L20 20 L26 22 L20 24 L18 30 L16 24 L10 22 Z"/>
@@ -6884,10 +7900,11 @@ MOBILE_HTML = r"""<!doctype html>
             <circle cx="43" cy="45.8" r="1.1" fill="#ffffff"/>
             <circle cx="59" cy="45.8" r="1.1" fill="#ffffff"/>
           </g>
-          <!-- Idle Smile -->
+          <!-- Multi-Viseme Lip-Sync Mouth Frames (closed smile / half / wide open / round) -->
           <path class="sec-mouth-idle" d="M44 57 Q50 63 56 57" fill="none" stroke="#be123c" stroke-width="2.2" stroke-linecap="round"/>
-          <!-- Speaking Mouth -->
-          <ellipse class="sec-mouth-open" cx="50" cy="59" rx="4.2" ry="3.4" fill="#e11d48"/>
+          <ellipse class="sec-mouth-half" cx="50" cy="58.8" rx="4.0" ry="1.9" fill="#e11d48"/>
+          <ellipse class="sec-mouth-open" cx="50" cy="59.2" rx="4.6" ry="3.8" fill="#e11d48"/>
+          <circle class="sec-mouth-round" cx="50" cy="59.2" r="2.8" fill="#be123c"/>
         </g>
       </svg>
     </div>
@@ -7185,6 +8202,7 @@ async function runSecretaryLocalSearch(overrideQuery) {
     });
     renderSecretarySearchResults(data);
     if (data && data.reply && window.AiSecretary && AiSecretary.enabled) {
+      AiSecretary.noteUserSubmitted();
       const txtEl = document.getElementById('aiSecText');
       if (txtEl) txtEl.textContent = data.reply;
     }
@@ -7246,7 +8264,7 @@ function openSecretaryFolder(folderPath) {
     inEl.value = folderPath;
     if (typeof checkFolderResume === 'function') checkFolderResume();
     toast('📂 เลือกโฟลเดอร์: ' + folderPath);
-    switchView('home');
+    switchView('scan');
   }
 }
 
@@ -13913,77 +14931,121 @@ function updateStorageSavedUi(est) {
   if (trEl) trEl.textContent = p.trashSaved(est.total_human || '0 B');
 }
 
-// 2-Way Voice Ask (Native Web SpeechRecognition + Android Native RecognizerIntent fallback)
+// 2-Way Voice Ask: origin 'top' | 'secretary' | 'guide'. Waits for the user to finish speaking
+// (750ms silence settle) before searching / answering, so the Secretary never talks over the user.
 let _activeRecognition = null;
+let _voiceOrigin = 'guide';
+let _voiceSettleTimer = null;
+let _voiceSafetyTimer = null;
 function _setMicListeningUi(on) {
-  ['btnGuideVoiceAsk', 'btnSecMic'].forEach(id => {
+  ['btnGuideVoiceAsk', 'btnSecMic', 'btnTopSearchMic'].forEach(id => {
     const el = document.getElementById(id);
     if (el) el.classList.toggle('mic-listening', !!on);
   });
 }
 
-window.__onAndroidVoiceResult = function(transcript) {
+function _voiceInputEl(origin) {
+  return document.getElementById(origin === 'top' ? 'topSearchInput' : (origin === 'secretary' ? 'aiSecSearchInput' : 'guideSearchInput'));
+}
+
+function _endVoiceSession() {
+  AiSecretary._voiceListening = false;
+  if (_voiceSettleTimer) { clearTimeout(_voiceSettleTimer); _voiceSettleTimer = null; }
+  if (_voiceSafetyTimer) { clearTimeout(_voiceSafetyTimer); _voiceSafetyTimer = null; }
   _setMicListeningUi(false);
-  const q = String(transcript || '').trim();
-  if (!q) return;
-  const inp = document.getElementById('guideSearchInput');
+}
+
+function _dispatchVoiceQuery(q) {
+  const origin = _voiceOrigin;
+  _endVoiceSession();
+  AiSecretary.noteUserSubmitted();
+  const inp = _voiceInputEl(origin);
   if (inp) inp.value = q;
+  if (origin === 'top') { submitTopSearch(q); return; }
+  if (origin === 'secretary') { runSecretaryLocalSearch(q); return; }
   const modal = document.getElementById('guideModal');
   if (modal && !modal.classList.contains('open')) openUserGuide();
   openFloatingGuideSearch({ preserveQuery: true });
   runGuideAiSearch({ fromVoice: true });
+}
+
+function _scheduleVoiceDispatch(q, delayMs) {
+  const inp = _voiceInputEl(_voiceOrigin);
+  if (inp) inp.value = q;
+  if (_voiceSettleTimer) clearTimeout(_voiceSettleTimer);
+  _voiceSettleTimer = setTimeout(() => { _voiceSettleTimer = null; _dispatchVoiceQuery(q); }, delayMs == null ? 750 : delayMs);
+}
+
+window.__onAndroidVoiceResult = function(transcript) {
+  const q = String(transcript || '').trim();
+  if (!q) { _endVoiceSession(); return; }
+  _scheduleVoiceDispatch(q, 750);
 };
 
 function startVoiceAsk(origin) {
+  _voiceOrigin = (origin === 'top' || origin === 'secretary') ? origin : 'guide';
   const p = getSecPack(currentLang);
   const locale = SEC_LOCALE_MAP[String(currentLang || 'th').slice(0, 2).toLowerCase()] || 'en-US';
+
+  // Toggle off if already listening
+  if (_activeRecognition) {
+    try { _activeRecognition.stop(); } catch (e) {}
+    _activeRecognition = null;
+    _endVoiceSession();
+    return;
+  }
+
+  // Silence the Secretary immediately: never speak while the user is talking.
+  AiSecretary._voiceListening = true;
+  AiSecretary._silenceForUser();
+  _voiceSafetyTimer = setTimeout(_endVoiceSession, 30000);
 
   // Native Android RecognizerIntent bridge
   if (window.AndroidBridge && typeof window.AndroidBridge.startVoiceInput === 'function') {
     _setMicListeningUi(true);
-    AiSecretary.showBubble(p.listening, '', 8000);
-    try { window.AndroidBridge.startVoiceInput(locale); return; } catch (e) { _setMicListeningUi(false); }
+    try { window.AndroidBridge.startVoiceInput(locale); return; } catch (e) { _endVoiceSession(); }
   }
 
   const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SpeechRec) {
+    _endVoiceSession();
     toast(p.voiceUnsupported);
-    AiSecretary.speakNow(p.voiceUnsupported, 'speaking');
-    return;
-  }
-  if (_activeRecognition) {
-    try { _activeRecognition.stop(); } catch (e) {}
-    _activeRecognition = null;
-    _setMicListeningUi(false);
+    AiSecretary.speakNow(p.voiceUnsupported, 'speaking', { userTriggeredReply: true });
     return;
   }
   const rec = new SpeechRec();
   rec.lang = locale;
-  rec.interimResults = false;
+  rec.interimResults = true;
+  rec.continuous = false;
   rec.maxAlternatives = 1;
   _activeRecognition = rec;
   _setMicListeningUi(true);
-  AiSecretary.showBubble(p.listening, '', 9000);
+  let finalText = '';
+  let interimText = '';
 
   rec.onresult = (ev) => {
-    const transcript = (ev.results && ev.results[0] && ev.results[0][0] && ev.results[0][0].transcript) || '';
-    _setMicListeningUi(false);
-    _activeRecognition = null;
-    if (transcript.trim()) {
-      window.__onAndroidVoiceResult(transcript.trim());
+    interimText = '';
+    for (let i = ev.resultIndex; i < ev.results.length; i++) {
+      const r = ev.results[i];
+      const t = (r[0] && r[0].transcript) || '';
+      if (r.isFinal) finalText += t; else interimText += t;
     }
+    const shown = (finalText + ' ' + interimText).trim();
+    const inp = _voiceInputEl(_voiceOrigin);
+    if (inp && shown) inp.value = shown;
+    if (_voiceSettleTimer) { clearTimeout(_voiceSettleTimer); _voiceSettleTimer = null; }
+    if (finalText.trim() && !interimText.trim()) _scheduleVoiceDispatch(finalText.trim(), 750);
   };
-  rec.onerror = () => {
-    _setMicListeningUi(false);
-    _activeRecognition = null;
-  };
+  rec.onerror = () => { _activeRecognition = null; if (!finalText.trim()) _endVoiceSession(); };
   rec.onend = () => {
-    _setMicListeningUi(false);
     _activeRecognition = null;
+    const q = (finalText || interimText || '').trim();
+    if (q && !_voiceSettleTimer) _scheduleVoiceDispatch(q, 750);
+    else if (!q) _endVoiceSession();
   };
   try { rec.start(); } catch (e) {
-    _setMicListeningUi(false);
     _activeRecognition = null;
+    _endVoiceSession();
   }
 }
 
@@ -14122,8 +15184,691 @@ openUserGuide = function() {
   loadFeatureWishlist();
 };
 
+
+// =========================================================================
+// v1.8.0.89: AI Secretary personalization (name + avatar), audio-driven lip-sync,
+// anti-interruption, non-intrusive Top Search Bar, Memories & Collections (Google Photos style)
+// =========================================================================
+(function installSecretaryV89() {
+  const S = window.AiSecretary;
+  if (!S) return;
+  const hasDoc = () => typeof document !== 'undefined' && document && typeof document.getElementById === 'function';
+  const byId = (id) => (hasDoc() ? document.getElementById(id) : null);
+  const AVATAR_RE = /^data:image\/(jpeg|png|webp);base64,/i;
+
+  Object.assign(S, {
+    customAvatar: (function () { try { return localStorage.getItem('photoai_sec_avatar') || ''; } catch (e) { return ''; } })(),
+    _typingAt: 0,
+    _composing: false,
+    _voiceListening: false,
+    _activeUploads: 0,
+    _suppressedCount: 0,
+    _noPersist: false,
+    _lipTimer: null,
+    _lipActive: false,
+    _lipText: '',
+    _lipAnalyser: null,
+    _lipBuf: null,
+    _lipFreq: null,
+    _lipBoundarySeen: false,
+    _lipLastBoundaryAt: 0,
+    lipState: { viseme: 'closed', amp: 0 },
+
+    // ---------- Anti-interruption ----------
+    isUserBusy() {
+      if (this._composing || this._voiceListening || this._activeUploads > 0) return true;
+      return (Date.now() - (this._typingAt || 0)) < 2500;
+    },
+    noteUserTyping() {
+      this._typingAt = Date.now();
+      this._silenceForUser();
+    },
+    noteUserSubmitted() {
+      this._typingAt = 0;
+    },
+    beginUpload() {
+      this._activeUploads = (this._activeUploads || 0) + 1;
+      this._silenceForUser();
+    },
+    endUpload() {
+      this._activeUploads = Math.max(0, (this._activeUploads || 0) - 1);
+    },
+    _silenceForUser() {
+      this._queue = [];
+      this._speaking = false;
+      try { this._stopAudioOnly(); } catch (e) {}
+      this.stopLipSync();
+      try { this.setState('idle'); } catch (e) {}
+    },
+
+    // ---------- Personalization (name + avatar) ----------
+    syncAvatarDom() {
+      if (!hasDoc()) return;
+      const url = this.customAvatar || '';
+      const wrap = byId('aiSecAvatarBtn');
+      if (wrap && wrap.classList) wrap.classList.toggle('has-custom-avatar', !!url);
+      const img = byId('secCustomAvatarImg');
+      if (img) { if (url) img.src = url; else if (img.removeAttribute) img.removeAttribute('src'); }
+      ['secSettingsAvatarPreview', 'secModalAvatarPreview', 'topSecMiniAvatar', 'topProfileAvatarWrap'].forEach((id) => {
+        const el = byId(id);
+        if (!el) return;
+        el.textContent = '';
+        if (url && typeof document.createElement === 'function') {
+          const im = document.createElement('img');
+          im.src = url;
+          im.alt = 'avatar';
+          im.style.cssText = 'width:100%;height:100%;object-fit:cover;display:block;border-radius:50%;';
+          el.appendChild(im);
+        } else {
+          el.textContent = '\uD83D\uDC69\u200D\uD83D\uDCBC';
+        }
+      });
+      const pill = byId('topSecPillName');
+      if (pill) pill.textContent = this.getName(currentLang);
+    },
+    setCustomAvatar(dataUrl, silent) {
+      const u = String(dataUrl || '');
+      if (!AVATAR_RE.test(u)) return false;
+      this.customAvatar = u;
+      try { localStorage.setItem('photoai_sec_avatar', u); } catch (e) {}
+      this.syncAvatarDom();
+      if (!silent) this.persistProfile({ avatar: u });
+      return true;
+    },
+    resetCustomAvatar(silent) {
+      this.customAvatar = '';
+      try { localStorage.removeItem('photoai_sec_avatar'); } catch (e) {}
+      this.syncAvatarDom();
+      if (!silent) this.persistProfile({ reset_avatar: true });
+    },
+    persistProfile(payload) {
+      if (this._noPersist || typeof fetch !== 'function') return Promise.resolve(null);
+      const headers = { 'Content-Type': 'application/json' };
+      try { if (typeof savedPin !== 'undefined' && savedPin) headers['X-App-Pin'] = savedPin; } catch (e) {}
+      return fetch('/api/secretary/profile', { method: 'POST', headers, body: JSON.stringify(payload) })
+        .then((r) => r.json()).catch(() => null);
+    },
+    async loadProfileFromServer() {
+      if (typeof fetch !== 'function') return;
+      try {
+        const headers = {};
+        try { if (typeof savedPin !== 'undefined' && savedPin) headers['X-App-Pin'] = savedPin; } catch (e) {}
+        const r = await (await fetch('/api/secretary/profile', { headers })).json();
+        if (!r || !r.ok) return;
+        this._noPersist = true;
+        try {
+          if (r.name) this.setCustomName(r.name, true);
+          if (r.avatar) this.setCustomAvatar(r.avatar, true);
+        } finally { this._noPersist = false; }
+        // Migrate any locally saved profile that the server does not have yet
+        const mig = {};
+        if (!r.name && this.customName) mig.name = this.customName;
+        if (!r.avatar && this.customAvatar) mig.avatar = this.customAvatar;
+        if (mig.name || mig.avatar) this.persistProfile(mig);
+        this.syncAvatarDom();
+      } catch (e) {}
+    },
+
+    // ---------- Audio-driven lip-sync ----------
+    visemeForChar(ch) {
+      const c = String(ch || '');
+      if (!c || ' .,!?;:-\n\t\u3002\u3001'.indexOf(c) >= 0) return 'closed';
+      if ('mbpMBP\u0e21\u0e1a\u0e1b\u0e1e\u0e20\u0e1c'.indexOf(c) >= 0) return 'closed';
+      if ('aA\u0e32\u0e41\u0e30'.indexOf(c) >= 0) return 'open';
+      if ('oOuU\u0e42\u0e2d\u0e38\u0e39\u0e27'.indexOf(c) >= 0) return 'round';
+      if ('eEiI\u0e40\u0e44\u0e43\u0e35\u0e34\u0e36\u0e37'.indexOf(c) >= 0) return 'half';
+      return 'half';
+    },
+    setMouth(viseme, amp) {
+      const a = Math.max(0, Math.min(1, Number(amp) || 0));
+      this.lipState = { viseme, amp: a };
+      const w = byId('aiSecWidget');
+      if (!w) return;
+      if (w.setAttribute) w.setAttribute('data-viseme', viseme);
+      if (w.style && w.style.setProperty) {
+        w.style.setProperty('--sec-mouth-amp', a.toFixed(2));
+        w.style.setProperty('--sec-mouth-scale', (1 + a * 0.45).toFixed(2));
+      }
+    },
+    connectAudioSource(sourceNode) {
+      const AC = (typeof window !== 'undefined') && (window.AudioContext || window.webkitAudioContext);
+      if (!AC || !sourceNode) return false;
+      try {
+        if (!this._audioCtx) this._audioCtx = new AC();
+        const an = this._audioCtx.createAnalyser();
+        an.fftSize = 256;
+        sourceNode.connect(an);
+        this._lipAnalyser = an;
+        this._lipBuf = new Uint8Array(an.fftSize);
+        this._lipFreq = new Uint8Array(an.frequencyBinCount);
+        return true;
+      } catch (e) { return false; }
+    },
+    readAnalyserAmp() {
+      const an = this._lipAnalyser;
+      if (!an) return -1;
+      try {
+        an.getByteTimeDomainData(this._lipBuf);
+        let sum = 0;
+        for (let i = 0; i < this._lipBuf.length; i++) { const v = (this._lipBuf[i] - 128) / 128; sum += v * v; }
+        const rms = Math.sqrt(sum / this._lipBuf.length);
+        an.getByteFrequencyData(this._lipFreq);
+        const sr = (this._audioCtx && this._audioCtx.sampleRate) || 44100;
+        const binHz = sr / an.fftSize;
+        let band = 0, n = 0;
+        for (let i = 0; i < this._lipFreq.length; i++) {
+          const hz = i * binHz;
+          if (hz >= 300 && hz <= 3400) { band += this._lipFreq[i] / 255; n++; }
+        }
+        band = n ? band / n : 0;
+        return Math.min(1, Math.max(rms * 3.2, band * 1.4));
+      } catch (e) { return -1; }
+    },
+    startUtteranceLipSync(text, utt, durMs) {
+      this._lipText = String(text || '');
+      this._lipActive = true;
+      this._lipBoundarySeen = false;
+      this._lipStartAt = Date.now();
+      this._lipDur = Math.max(1200, Number(durMs) || (this._lipText.length * 70));
+      if (this._lipTimer) clearInterval(this._lipTimer);
+      this._lipTimer = setInterval(() => this._lipTick(), 70);
+      if (utt) this.hookUtterance(utt);
+    },
+    _lipTick() {
+      if (!this._lipActive) return;
+      const elapsed = Date.now() - this._lipStartAt;
+      if (elapsed > this._lipDur + 400) { this.stopLipSync(); return; }
+      const ampReal = this.readAnalyserAmp();
+      if (ampReal >= 0) {
+        this.setMouth(ampReal < 0.12 ? 'closed' : (ampReal < 0.3 ? 'half' : (ampReal < 0.55 ? 'open' : 'round')), ampReal);
+        return;
+      }
+      if (this._lipBoundarySeen && (Date.now() - this._lipLastBoundaryAt) < 260) return;
+      const len = this._lipText.length || 1;
+      const idx = Math.min(len - 1, Math.floor((elapsed / this._lipDur) * len));
+      const v = this.visemeForChar(this._lipText.charAt(idx));
+      const amp = v === 'closed' ? 0.04 : (0.35 + 0.5 * Math.abs(Math.sin(idx * 1.7)));
+      this.setMouth(v, amp);
+    },
+    onNativeTtsEvent(type, start, end) {
+      if (type === 'start') {
+        if (!this._lipActive) this.startUtteranceLipSync(this._lipText || '', null);
+      } else if (type === 'range' || type === 'boundary') {
+        this._lipBoundarySeen = true;
+        this._lipLastBoundaryAt = Date.now();
+        const ch = this._lipText.charAt(Math.max(0, Number(start) || 0));
+        const v = this.visemeForChar(ch);
+        this.setMouth(v, v === 'closed' ? 0.04 : 0.7);
+      } else if (type === 'done' || type === 'error' || type === 'end') {
+        this.stopLipSync();
+      }
+    },
+    hookUtterance(utt) {
+      if (!utt || utt.__poaiHooked) return;
+      utt.__poaiHooked = true;
+      const self = this;
+      const prevB = utt.onboundary, prevE = utt.onend, prevX = utt.onerror;
+      utt.onboundary = function (ev) {
+        try { if (prevB) prevB.call(this, ev); } catch (e) {}
+        const ci = (ev && ev.charIndex) || 0;
+        self._lipText = utt.text || self._lipText;
+        self.onNativeTtsEvent('boundary', ci, ci + ((ev && ev.charLength) || 1));
+      };
+      utt.onend = function (ev) { try { if (prevE) prevE.call(this, ev); } finally { self.stopLipSync(); } };
+      utt.onerror = function (ev) { try { if (prevX) prevX.call(this, ev); } finally { self.stopLipSync(); } };
+    },
+    stopLipSync() {
+      this._lipActive = false;
+      if (this._lipTimer) { clearInterval(this._lipTimer); this._lipTimer = null; }
+      this.setMouth('closed', 0);
+    },
+  });
+
+  // ---- Guard speech while user is busy; explicit replies pass { userTriggeredReply: true } ----
+  const origEnqueue = S.enqueue;
+  S.enqueue = function (text, stateName, opts) {
+    const o = opts || {};
+    if (this.isUserBusy() && !o.userTriggeredReply) { this._suppressedCount++; return; }
+    return origEnqueue.call(this, text, stateName, o);
+  };
+  const origSpeakNow = S.speakNow;
+  S.speakNow = function (text, stateName, opts) {
+    const o = opts || {};
+    if (this.isUserBusy() && !o.userTriggeredReply) { this._suppressedCount++; return; }
+    return origSpeakNow.call(this, text, stateName, o);
+  };
+  const origDrain = S._drainQueue;
+  S._drainQueue = function () {
+    const next = this._queue && this._queue[0];
+    origDrain.call(this);
+    if (next && this._speaking) {
+      this.startUtteranceLipSync(next.text, null, Math.max(1800, next.text.length * 70));
+    } else if (!next) {
+      this.stopLipSync();
+    }
+  };
+  const origStop = S.stopSpeech;
+  S.stopSpeech = function () { origStop.call(this); this.stopLipSync(); };
+  const origSetName = S.setCustomName;
+  S.setCustomName = function (newName, silent) {
+    origSetName.call(this, newName, silent);
+    const cleaned = String(newName || '').trim();
+    this.persistProfile(cleaned ? { name: cleaned.slice(0, 28) } : { reset_name: true });
+    this.syncAvatarDom();
+  };
+
+  // ---- Hook Web Speech synthesis so mouth follows real boundary events ----
+  try {
+    const ss = (typeof window !== 'undefined') ? window.speechSynthesis : null;
+    if (ss && typeof ss.speak === 'function' && !ss.__poaiLipWrapped) {
+      const origSpeak = ss.speak.bind(ss);
+      ss.speak = function (u) { try { S.hookUtterance(u); } catch (e) {} return origSpeak(u); };
+      ss.__poaiLipWrapped = true;
+    }
+  } catch (e) {}
+})();
+
+// ---------- Personalize modal helpers ----------
+function openSecPersonalizeModal() {
+  const m = document.getElementById('secPersonalizeModal');
+  if (!m) return;
+  const inp = document.getElementById('secModalNameInput');
+  if (inp) inp.value = AiSecretary.customName || '';
+  AiSecretary.syncAvatarDom();
+  m.classList.add('open');
+}
+function closeSecPersonalizeModal() {
+  const m = document.getElementById('secPersonalizeModal');
+  if (m) m.classList.remove('open');
+}
+function saveSecPersonalizeModal() {
+  const inp = document.getElementById('secModalNameInput');
+  if (inp) AiSecretary.setCustomName(inp.value, false);
+  closeSecPersonalizeModal();
+  toast('บันทึกการตั้งค่าเลขา AI แล้ว');
+}
+function resetSecretaryAvatar() {
+  AiSecretary.resetCustomAvatar(false);
+  toast('คืนค่ารูป Avatar เริ่มต้นแล้ว');
+}
+function handleSecAvatarFileChange(inputEl) {
+  const file = inputEl && inputEl.files && inputEl.files[0];
+  if (inputEl) { try { inputEl.value = ''; } catch (e) {} }
+  if (!file) return;
+  const okType = /^image\/(jpeg|png|webp)$/i.test(file.type || '');
+  if (!okType) { toast('รองรับเฉพาะ JPG / PNG / WebP'); return; }
+  if (file.size > 8 * 1024 * 1024) { toast('ไฟล์ใหญ่เกิน 8 MB'); return; }
+  const reader = new FileReader();
+  reader.onload = () => {
+    const img = new Image();
+    img.onload = () => {
+      const size = 256;
+      const cv = document.createElement('canvas');
+      cv.width = size; cv.height = size;
+      const ctx = cv.getContext('2d');
+      const side = Math.min(img.width, img.height);
+      const sx = (img.width - side) / 2, sy = (img.height - side) / 2;
+      ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
+      let url = cv.toDataURL('image/webp', 0.86);
+      if (!/^data:image\/webp/i.test(url)) url = cv.toDataURL('image/png');
+      if (AiSecretary.setCustomAvatar(url, false)) toast('อัปเดตรูป Avatar เลขา AI แล้ว');
+    };
+    img.onerror = () => toast('ไม่สามารถอ่านรูปภาพนี้ได้');
+    img.src = reader.result;
+  };
+  reader.readAsDataURL(file);
+}
+function testSecretaryLipSync() {
+  const nm = AiSecretary.getName(currentLang);
+  const txt = currentLang === 'th'
+    ? `สวัสดีค่ะ ${nm} กำลังทดสอบเสียงพูดและการขยับปากให้ตรงจังหวะค่ะ`
+    : `Hello! ${nm} is testing synchronized speech and mouth movement.`;
+  AiSecretary.noteUserSubmitted();
+  const was = AiSecretary.enabled;
+  if (!was) AiSecretary.enabled = true;
+  AiSecretary.speakNow(txt, 'speaking', { userTriggeredReply: true, keepOpen: true });
+  if (!was) AiSecretary.enabled = false;
+}
+
+// ---------- Top Search Bar (explicit submit only; never pops up while typing/speaking) ----------
+let _topSearchSession = 'top_' + Date.now();
+function onTopSearchInput() {
+  AiSecretary.noteUserTyping();
+  const inp = document.getElementById('topSearchInput');
+  const clr = document.getElementById('btnTopSearchClear');
+  if (clr) clr.classList.toggle('visible', !!(inp && inp.value));
+}
+function onTopSearchKeydown(ev) {
+  AiSecretary.noteUserTyping();
+  if (ev && ev.key === 'Enter' && !ev.isComposing) {
+    ev.preventDefault();
+    submitTopSearch();
+  }
+}
+function clearTopSearch() {
+  const inp = document.getElementById('topSearchInput');
+  if (inp) { inp.value = ''; try { inp.focus(); } catch (e) {} }
+  const clr = document.getElementById('btnTopSearchClear');
+  if (clr) clr.classList.remove('visible');
+  closeTopSearchResults();
+}
+function closeTopSearchResults() {
+  const p = document.getElementById('topSearchResultsPanel');
+  if (p) p.classList.remove('open');
+}
+function _mkEl(tag, cls, text, css) {
+  const el = document.createElement(tag);
+  if (cls) el.className = cls;
+  if (text != null) el.textContent = text;
+  if (css) el.style.cssText = css;
+  return el;
+}
+async function submitTopSearch(overrideQ) {
+  const inp = document.getElementById('topSearchInput');
+  const q = (overrideQ != null ? String(overrideQ) : (inp ? inp.value : '')).trim();
+  if (!q) { toast('กรุณาพิมพ์คำค้นหาก่อน'); return; }
+  if (inp && overrideQ != null) inp.value = q;
+  AiSecretary.noteUserSubmitted();
+  const inEl = document.getElementById('inputDir');
+  const activeIn = inEl ? (inEl.value || '').trim() : '';
+  const panel = document.getElementById('topSearchResultsPanel');
+  const body = document.getElementById('topSearchResultsBody');
+  const badge = document.getElementById('topSearchQueryBadge');
+  if (badge) badge.textContent = q;
+  if (body) { body.textContent = '⏳ กำลังค้นหา...'; }
+  if (panel) panel.classList.add('open');
+  try {
+    const data = await api('/api/secretary/search', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ query: q, session_key: _topSearchSession, active_input_dir: activeIn }),
+    });
+    renderTopSearchResults(data);
+    if (data && data.reply && AiSecretary.enabled) {
+      AiSecretary.speakNow(data.reply, 'speaking', { userTriggeredReply: true });
+    }
+  } catch (e) {
+    if (body) body.textContent = 'ค้นหาไม่สำเร็จ: ' + (e && e.message ? e.message : e);
+  }
+}
+function renderTopSearchResults(data) {
+  const body = document.getElementById('topSearchResultsBody');
+  if (!body) return;
+  body.textContent = '';
+  const items = (data && data.items) || [];
+  const folders = (data && data.folders) || [];
+  _secLastSearchItems = items;
+  if (data && data.reply) body.appendChild(_mkEl('div', '', data.reply, 'font-size:0.82rem;color:#38BDF8;margin-bottom:8px;line-height:1.45;'));
+  folders.slice(0, 6).forEach((f) => {
+    const path = f.input_dir || f.folder || '';
+    const extra = f.blurry_count != null ? ('เบลอ ' + f.blurry_count + ' / ทั้งหมด ' + f.total_count + ' รูป') : (f.total_count + ' รูป');
+    const b = _mkEl('button', 'btn btn-soft', '📂 ' + path + '  •  ' + extra, 'display:block;width:100%;text-align:left;margin-bottom:5px;padding:7px 10px;font-size:0.76rem;');
+    b.type = 'button';
+    b.onclick = () => { closeTopSearchResults(); openSecretaryFolder(path); };
+    body.appendChild(b);
+  });
+  if (items.length) {
+    const grid = _mkEl('div', '', null, 'display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:8px;');
+    items.slice(0, 24).forEach((it, idx) => {
+      const card = _mkEl('div', '', null, 'cursor:pointer;border-radius:14px;overflow:hidden;border:1px solid var(--border);background:var(--surface2);');
+      const im = document.createElement('img');
+      im.loading = 'lazy';
+      im.src = withPin('/api/thumb?size=240&path=' + encodeURIComponent(it.active_path || it.path));
+      im.style.cssText = 'width:100%;height:92px;object-fit:cover;display:block;';
+      card.appendChild(im);
+      card.appendChild(_mkEl('div', '', it.filename || '', 'font-size:0.66rem;padding:3px 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;'));
+      card.onclick = () => previewSecretaryItem(idx);
+      grid.appendChild(card);
+    });
+    body.appendChild(grid);
+  }
+  if (!items.length && !folders.length) body.appendChild(_mkEl('div', '', 'ไม่พบผลลัพธ์ที่ตรงกับคำค้นหา', 'color:var(--muted);font-size:0.8rem;'));
+}
+function openSecretaryChatFromTop() {
+  AiSecretary.noteUserSubmitted();
+  const w = document.getElementById('aiSecWidget');
+  if (w) { w.style.display = 'flex'; w.classList.remove('sec-hidden'); }
+  AiSecretary.showBubble(AiSecretary.getWelcomeText(currentLang), '', 0);
+  const si = document.getElementById('aiSecSearchInput');
+  if (si) { try { si.focus(); } catch (e) {} }
+}
+function focusTopSearchOrAssistant() {
+  closeQuickNavMenu();
+  try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch (e) { window.scrollTo(0, 0); }
+  const inp = document.getElementById('topSearchInput');
+  if (inp) { try { inp.focus(); } catch (e) {} }
+}
+function onTopQuickAddClick() {
+  switchView('scan');
+  const inEl = document.getElementById('inputDir');
+  if (inEl && !inEl.value.trim()) pickFolderSmart('input');
+  else toast('เลือกโฟลเดอร์แล้วกด Start เพื่อสแกนรูปภาพ');
+}
+function toggleTopNotifications() {
+  const p = document.getElementById('topNotifPopover');
+  if (!p) return;
+  const open = !p.classList.contains('open');
+  p.classList.toggle('open', open);
+  const dot = document.getElementById('topBellDot');
+  if (open && dot) dot.style.display = 'none';
+  if (open) renderTopNotifications();
+}
+function closeTopNotifications() {
+  const p = document.getElementById('topNotifPopover');
+  if (p) p.classList.remove('open');
+}
+function renderTopNotifications() {
+  const list = document.getElementById('topNotifList');
+  if (!list) return;
+  list.textContent = '';
+  list.appendChild(_mkEl('div', '', '✨ พร้อมใช้งาน PhotoOrganizerAI v' + '__APP_VERSION__'));
+  const c = window._lastGalleryCounts || {};
+  const sum = Object.keys(c).map((k) => k + ': ' + c[k]).join(' • ');
+  if (sum) list.appendChild(_mkEl('div', '', '📊 ' + sum));
+  if (window._lastRawStatusMessage) list.appendChild(_mkEl('div', '', '🤖 ' + window._lastRawStatusMessage));
+}
+function onHistSearchInput() {
+  AiSecretary.noteUserTyping();
+  if (window._histDebounce) clearTimeout(window._histDebounce);
+  window._histDebounce = setTimeout(() => { if (!AiSecretary._composing) loadHistory(); }, 450);
+}
+
+// ---------- Memories carousel & Collections ----------
+let _memoriesData = [];
+let _collectionsData = {};
+async function loadCollectionsView() {
+  try {
+    const d = await api('/api/collections/overview');
+    if (!d || !d.ok) return;
+    _memoriesData = d.memories || [];
+    _collectionsData = d.collections || {};
+    renderMemoriesCarousel(_memoriesData);
+    const setSub = (id, txt) => { const el = document.getElementById(id); if (el) el.textContent = txt; };
+    const C = _collectionsData;
+    if (C.pinned) setSub('colSubPinned', (C.pinned.count || 0) + ' รายการที่ปักหมุด');
+    if (C.on_device) setSub('colSubOnDevice', (C.on_device.count || 0) + ' โฟลเดอร์ในเครื่อง');
+    if (C.places) setSub('colSubPlaces', (C.places.count || 0) + ' สถานที่ • ' + (C.places.photo_count || 0) + ' รูป');
+    if (C.albums) setSub('colSubAlbums', (C.albums.count || 0) + ' อัลบั้ม/เซสชัน');
+    if (C.people_pets) setSub('colSubPeople', (C.people_pets.count || 0) + ' กลุ่ม • ' + (C.people_pets.photo_count || 0) + ' รูป');
+    if (C.documents) setSub('colSubDocs', (C.documents.count || 0) + ' เอกสาร/สกรีนช็อต');
+  } catch (e) {}
+}
+function renderMemoriesCarousel(memories) {
+  const wrap = document.getElementById('memoriesCarousel');
+  if (!wrap || !memories || !memories.length) return;
+  wrap.textContent = '';
+  memories.forEach((m) => {
+    const card = _mkEl('div', 'memory-card' + (m.cover_path ? ' has-cover' : ''), null, 'background:' + (m.gradient || '#2563EB') + ';');
+    if (m.cover_path) {
+      const im = document.createElement('img');
+      im.loading = 'lazy';
+      im.src = withPin('/api/thumb?size=360&path=' + encodeURIComponent(m.cover_path));
+      im.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:0;';
+      card.appendChild(im);
+    }
+    const ov = _mkEl('div', 'memory-card-overlay', null, 'background:' + (m.gradient || '#2563EB') + ';');
+    card.appendChild(ov);
+    const ct = _mkEl('div', 'memory-card-content');
+    const th = currentLang === 'th';
+    ct.appendChild(_mkEl('div', 'memory-badge', (th ? m.title_th : m.title_en) + ' • ' + (m.count || 0)));
+    ct.appendChild(_mkEl('div', 'memory-sub', th ? m.subtitle_th : m.subtitle_en));
+    card.appendChild(ct);
+    card.onclick = () => openMemoryHighlight(m.id);
+    wrap.appendChild(card);
+  });
+}
+function _showCollectionDetail(title, buildFn) {
+  switchView('collections');
+  const panel = document.getElementById('collectionDetailPanel');
+  const t = document.getElementById('collectionDetailTitle');
+  const body = document.getElementById('collectionDetailBody');
+  if (!panel || !body) return;
+  if (t) t.textContent = title;
+  body.textContent = '';
+  buildFn(body);
+  panel.style.display = 'block';
+  try { panel.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (e) {}
+}
+function previewCollectionItem(path, name, sub) {
+  const zi = document.getElementById('zoomImg');
+  if (!zi) return;
+  document.getElementById('zoomTitle').textContent = name || '';
+  document.getElementById('zoomSub').textContent = sub || '';
+  zi.src = withPin('/api/thumb?size=1280&path=' + encodeURIComponent(path));
+  document.getElementById('zoomModal').classList.add('open');
+}
+function _photoGrid(body, items) {
+  if (!items || !items.length) { body.appendChild(_mkEl('div', 'empty', 'ยังไม่มีรูปในหมวดนี้ — สแกนโฟลเดอร์ก่อนเพื่อให้ AI จัดหมวดหมู่ให้')); return; }
+  const grid = _mkEl('div', '', null, 'display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:10px;');
+  items.forEach((it) => {
+    const card = _mkEl('div', '', null, 'cursor:pointer;border-radius:16px;overflow:hidden;border:1px solid var(--border);');
+    const im = document.createElement('img');
+    im.loading = 'lazy';
+    im.src = withPin('/api/thumb?size=240&path=' + encodeURIComponent(it.path));
+    im.style.cssText = 'width:100%;height:110px;object-fit:cover;display:block;';
+    card.appendChild(im);
+    card.appendChild(_mkEl('div', '', it.filename || '', 'font-size:0.68rem;padding:4px 7px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;'));
+    card.onclick = () => previewCollectionItem(it.path, it.filename, (it.location_name || '') + ' ' + (it.captured_at || ''));
+    grid.appendChild(card);
+  });
+  body.appendChild(grid);
+}
+function _groupList(body, groups) {
+  if (!groups || !groups.length) { body.appendChild(_mkEl('div', 'empty', 'ยังไม่พบข้อมูลในหมวดนี้')); return; }
+  groups.forEach((g) => {
+    const row = _mkEl('div', 'list-row', null, 'cursor:pointer;');
+    if (g.cover_path) {
+      const im = document.createElement('img');
+      im.className = 'list-thumb';
+      im.loading = 'lazy';
+      im.src = withPin('/api/thumb?size=160&path=' + encodeURIComponent(g.cover_path));
+      row.appendChild(im);
+    }
+    const b = _mkEl('div', 'list-body');
+    b.appendChild(_mkEl('div', 'list-title', g.name));
+    b.appendChild(_mkEl('div', 'list-sub', g.count + ' รูป'));
+    row.appendChild(b);
+    row.onclick = () => _showCollectionDetail(g.name, (bd) => _photoGrid(bd, g.items));
+    body.appendChild(row);
+  });
+}
+function openMemoryHighlight(id) {
+  const m = (_memoriesData || []).find((x) => x.id === id);
+  if (!m) {
+    switchView('collections');
+    loadCollectionsView().then(() => { if ((_memoriesData || []).some((x) => x.id === id)) openMemoryHighlight(id); });
+    return;
+  }
+  _showCollectionDetail((currentLang === 'th' ? m.title_th : m.title_en), (bd) => _photoGrid(bd, m.items));
+}
+function openCollectionCategory(key) {
+  const C = _collectionsData || {};
+  const titles = {
+    pinned: '📌 ที่ปักหมุด', on_device: '📱 บนอุปกรณ์นี้', places: '📍 สถานที่', albums: '📚 อัลบั้ม',
+    people_pets: '👥 ผู้คนและสัตว์เลี้ยง', documents: '📄 เอกสาร',
+  };
+  const build = (bd) => {
+    const c = C[key] || {};
+    if (key === 'pinned') {
+      if (c.pinned_folder) {
+        const b = _mkEl('button', 'btn btn-soft', '📂 โฟลเดอร์ที่ใช้งานอยู่: ' + c.pinned_folder, 'display:block;width:100%;text-align:left;margin-bottom:8px;');
+        b.type = 'button';
+        b.onclick = () => openSecretaryFolder(c.pinned_folder);
+        bd.appendChild(b);
+      }
+      _photoGrid(bd, c.items);
+    } else if (key === 'on_device') {
+      (c.folders || []).forEach((f) => {
+        const row = _mkEl('div', 'list-row', null, 'cursor:pointer;');
+        const b = _mkEl('div', 'list-body');
+        b.appendChild(_mkEl('div', 'list-title', f.label || f.path));
+        b.appendChild(_mkEl('div', 'list-sub', (f.photo_count || 0) + ' รูป • ' + f.path));
+        row.appendChild(b);
+        row.onclick = () => openSecretaryFolder(f.path);
+        bd.appendChild(row);
+      });
+      if (!(c.folders || []).length) bd.appendChild(_mkEl('div', 'empty', 'ไม่พบโฟลเดอร์รูปภาพ'));
+    } else if (key === 'places' || key === 'people_pets') {
+      _groupList(bd, c.groups);
+    } else if (key === 'albums') {
+      (c.sessions || []).forEach((s) => {
+        const row = _mkEl('div', 'list-row', null, 'cursor:pointer;');
+        const b = _mkEl('div', 'list-body');
+        b.appendChild(_mkEl('div', 'list-title', s.title));
+        b.appendChild(_mkEl('div', 'list-sub', s.total_files + ' รูป • Best ' + s.best_count + ' • ' + s.timestamp));
+        row.appendChild(b);
+        row.onclick = () => loadSessionById(s.session_id, true);
+        bd.appendChild(row);
+      });
+      if (!(c.sessions || []).length) bd.appendChild(_mkEl('div', 'empty', 'ยังไม่มีอัลบั้มที่สแกนไว้'));
+    } else if (key === 'documents') {
+      _photoGrid(bd, c.items);
+    }
+  };
+  if (!Object.keys(C).length) {
+    loadCollectionsView().then(() => openCollectionCategory(key));
+    return;
+  }
+  _showCollectionDetail(titles[key] || key, build);
+}
+
+// ---------- Wrappers: keep Secretary silent during uploads, load Collections on tab switch ----------
+const _origSwitchView89 = switchView;
+switchView = function (name, opts) {
+  _origSwitchView89(name, opts);
+  if (name === 'collections') loadCollectionsView();
+};
+['uploadSelectedFiles', 'uploadGooglePhotosFiles'].forEach((fname) => {
+  const orig = window[fname];
+  if (typeof orig !== 'function') return;
+  const wrapped = async function (el) {
+    AiSecretary.beginUpload();
+    try { return await orig(el); } finally { AiSecretary.endUpload(); }
+  };
+  try { window[fname] = wrapped; } catch (e) {}
+});
+
+function bootV89Ui() {
+  const inp = document.getElementById('topSearchInput');
+  if (inp) {
+    inp.addEventListener('compositionstart', () => { AiSecretary._composing = true; AiSecretary.noteUserTyping(); });
+    inp.addEventListener('compositionend', () => { AiSecretary._composing = false; AiSecretary.noteUserTyping(); });
+  }
+  document.addEventListener('click', (ev) => {
+    const p = document.getElementById('topNotifPopover');
+    if (p && p.classList.contains('open') && !p.contains(ev.target) && !(ev.target.closest && ev.target.closest('#btnTopBell'))) closeTopNotifications();
+  });
+  AiSecretary.syncAvatarDom();
+  AiSecretary.loadProfileFromServer();
+  loadCollectionsView();
+  setTimeout(() => {
+    const sp = document.getElementById('appSplashScreen');
+    if (sp) sp.classList.add('hide');
+  }, 900);
+}
+
 init();
 AiSecretary.init();
+bootV89Ui();
 </script>
 </body>
 </html>
@@ -14294,6 +16039,12 @@ def make_handler(state: MobileAppState):
                     "default_output_dir": _default_output_dir(),
                     "is_desktop": state.is_desktop,
                 })
+                return
+            if path == "/api/secretary/profile":
+                self._send_json(state.get_secretary_profile_payload())
+                return
+            if path == "/api/collections/overview":
+                self._send_json(state.get_collections_overview_payload())
                 return
             if path == "/api/folder/full-count":
                 req_path = unquote(qs.get("path", [""])[0]).strip()
@@ -14802,6 +16553,10 @@ def make_handler(state: MobileAppState):
                     str(body.get("category", "")),
                     str(body.get("action", "")),
                 )
+                self._send_json(res, status=200 if res.get("ok") else 400)
+                return
+            if path == "/api/secretary/profile":
+                res = state.save_secretary_profile_payload(body)
                 self._send_json(res, status=200 if res.get("ok") else 400)
                 return
             if path == "/api/secretary/search":

@@ -84,11 +84,15 @@ cur_name = m_name.group(1) if m_name else "1.8.0"
 # Determine base semantic version (MAJOR.MINOR.PATCH) from config.py or manifest
 base_ver = ""
 cfg_path = project_root / "config.py"
+cfg_code = 0
 if cfg_path.is_file():
     cfg_text = cfg_path.read_text(encoding="utf-8")
     m_cfg = re.search(r'APP_VERSION_NAME\s*=\s*["\']([^"\']+)["\']', cfg_text)
     if m_cfg:
         base_ver = m_cfg.group(1).strip()
+    m_cfg_code = re.search(r'APP_VERSION_CODE\s*=\s*(\d+)', cfg_text)
+    if m_cfg_code:
+        cfg_code = int(m_cfg_code.group(1))
 
 if not base_ver:
     base_ver = cur_name
@@ -100,6 +104,8 @@ base_semver = ".".join(parts[:3])
 
 if override_code.isdigit() and int(override_code) > 0:
     new_code = int(override_code)
+elif cfg_code > 0:
+    new_code = cfg_code
 elif git_count > 0:
     new_code = max(git_count, cur_code)
 else:

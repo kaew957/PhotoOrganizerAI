@@ -55,16 +55,12 @@ TRASH_DIR = BASE_DIR / "_Trash_30Days"
 TRASH_RETENTION_DAYS = 30
 
 # App version & auto-update sources
-APP_VERSION_NAME = "1.8.0.88"
-APP_VERSION_CODE = 88
+APP_VERSION_NAME = "1.8.0.89"
+APP_VERSION_CODE = 89
 MIN_COMPATIBLE_VERSION_CODE = 50
 REINSTALL_NOTICE = (
-    "เวอร์ชันนี้เปลี่ยนมาใช้ลายเซ็นดิจิทัล (Keystore) มาตรฐานใหม่ร่วมกันทั้งมือถือและ Windows — "
-    "กรุณาดาวน์โหลดไฟล์ APK ก่อน แล้วถอนการติดตั้งแอปเวอร์ชันเก่าออก 1 ครั้ง "
-    "จากนั้นเปิดไฟล์ที่ดาวน์โหลดไว้เพื่อติดตั้งใหม่ (หลังจากนี้จะอัปเดตทับได้ทันที)\n"
-    "This release migrates to a unified signing keystore across Android and Windows. "
-    "Please download the APK first, uninstall the previous version once, then open the downloaded APK "
-    "to install (future updates will install seamlessly in-place)."
+    "อัปเดตจาก v1.8.0.50 ขึ้นไปติดตั้งทับได้ทันที ไม่ต้องถอนการติดตั้ง — เฉพาะเครื่องที่ใช้เวอร์ชันเก่ากว่า v1.8.0.50 เท่านั้นที่ต้องถอนการติดตั้ง 1 ครั้งก่อนติดตั้งใหม่\\n"
+    "Updating from v1.8.0.50 or newer installs in-place without needing to uninstall; only legacy builds older than v1.8.0.50 must uninstall once before installing."
 )
 UPDATE_GITHUB_RELEASES_URL = "https://api.github.com/repos/kaew957/PhotoOrganizerAI/releases/latest"
 UPDATE_GITHUB_MANIFEST_URL = "https://raw.githubusercontent.com/kaew957/PhotoOrganizerAI/main/update.json"

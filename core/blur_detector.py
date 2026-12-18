@@ -147,7 +147,7 @@ def analyze_photography_blur(
         edge_sharpness = global_lap
 
     # Border naturalness, night bokeh orb detection, landscape/sea/fog guard, and portrait/flower/animal subject cues
-    border_gray = gray[~mask]
+    border_gray = gray[bg_mask]
     border_abs_lap = np.abs(border_vals)
     night_bokeh_orbs = 0.0
     has_subject_cue = 0.0
@@ -167,7 +167,7 @@ def analyze_photography_blur(
             peak = (gray_f - local_mean) >= 60.0
             local_sharp = cv2.blur(np.abs(lap).astype(np.float32), (15, 15))
             blob = peak & (local_sharp < 20.0) & (gray_f >= 170.0) & (gray_f < 252.0)
-            bokeh_score = float(np.mean(blob[~mask]))
+            bokeh_score = float(np.mean(blob[bg_mask]))
             # Night bokeh: MUST have dark night background AND genuine circular bright specular orbs
             if (
                 border_mean_luma < 80.0
@@ -184,9 +184,9 @@ def analyze_photography_blur(
         try:
             hsv = cv2.cvtColor(bgr_image, cv2.COLOR_BGR2HSV)
             c_hsv = hsv[mask]
-            b_hsv = hsv[~mask]
+            b_hsv = hsv[bg_mask]
             b_h, b_s, b_v = b_hsv[:, 0], b_hsv[:, 1], b_hsv[:, 2]
-            b_grad = grad_mag[~mask]
+            b_grad = grad_mag[bg_mask]
 
             # Detect open sea / blue sky / fog / mist / smooth wide horizon in border
             border_sky_sea_ratio = float(
@@ -332,8 +332,8 @@ def classify_blur_type(
         not is_flat_graphic_bg
         and border_lap >= max(t * 1.2, 40.0)
         and border_std >= 18.0
-        and center_lap < t * (0.65 if used_face_mask else 0.60)
-        and center_lap < border_lap * (0.45 if used_face_mask else 0.40)
+        and center_lap < t * (0.85 if used_face_mask else 0.60)
+        and center_lap < border_lap * (0.55 if used_face_mask else 0.40)
         and (used_face_mask or subject_lap < border_lap * 0.80)
     ):
         return "back_focus", BLUR_TYPE_LABELS["back_focus"]
@@ -403,12 +403,22 @@ def classify_blur_type(
         return "portrait_dof", BLUR_TYPE_LABELS["portrait_dof"]
 
     # 4. Sharp all over — includes sharp photos with large smooth sky / plain background!
-    #    Center/Subject-weighted Laplacian + Edge Sharpness protects crisp subjects even if global_lap is lowered by sky.
+    #    When Face BBox is active (used_face_mask=True), never let global_lap or background edge_sharpness
+    #    override a soft face (center_lap < t), preventing back-focused portraits from leaking into "sharp".
     if (
-        global_lap >= t
+        (global_lap >= t and (not used_face_mask or center_lap >= t))
         or subj >= t
-        or (center_lap >= t * 0.85 and border_lap >= t * 0.55)
-        or (edge_sharpness >= t * 1.15 and subj >= t * 0.65 and not is_strong_motion_shake)
+        or (
+            center_lap >= t * 0.85
+            and border_lap >= t * 0.55
+            and (not used_face_mask or center_lap >= t or border_lap <= center_lap * 1.25)
+        )
+        or (
+            edge_sharpness >= t * 1.15
+            and subj >= t * 0.65
+            and not is_strong_motion_shake
+            and (not used_face_mask or center_lap >= t)
+        )
         or (is_flat_graphic_bg and subj >= t * 0.85)
     ):
         return "sharp", BLUR_TYPE_LABELS["sharp"]
@@ -691,10 +701,23 @@ class BlurAndEyeDetector:
 
         record.is_blurry = is_blur
         if is_blur:
+            m_ratio = float(record.motion_ratio or 1.0)
             if btype == "back_focus":
                 reasons.append(f"{blabel} (หน้า {c_lap:.0f} / หลัง {b_lap:.0f})")
+            elif btype == "motion_blur":
+                if c_lap < self.blur_threshold:
+                    reasons.append(
+                        f"{blabel} (motion_ratio={m_ratio:.2f}, ความคมจุดโฟกัส {c_lap:.1f} < {self.blur_threshold:.1f})"
+                    )
+                else:
+                    reasons.append(
+                        f"{blabel} (motion_ratio={m_ratio:.2f}, ความคมจุดโฟกัส {c_lap:.1f}, ทั้งภาพ {record.laplacian_var:.1f})"
+                    )
+            elif btype == "soft_blur":
+                compared_lap = c_lap if c_lap < self.blur_threshold else min(c_lap, record.laplacian_var)
+                reasons.append(f"{blabel} (ความคมจุดโฟกัส {compared_lap:.1f} < {self.blur_threshold:.1f})")
             else:
-                reasons.append(f"{blabel} (ความคม {record.effective_sharpness:.1f} < {self.blur_threshold:.1f})")
+                reasons.append(f"{blabel} (ความคมทั้งภาพ {record.laplacian_var:.1f} < {self.blur_threshold:.1f})")
 
         if record.eyes_closed:
             reasons.append("Closed eyes detected")

@@ -158,19 +158,23 @@ class TestGoogleDriveSyncScript(unittest.TestCase):
             dest = Path(tmp) / "PhotoOrganizerAI_Code"
             res = sync_to_gdrive.sync_files(src_root=ROOT, dest_dir=dest)
             self.assertTrue(res["ok"], f"Missing files: {res['missing']}")
-            self.assertEqual(res["synced_count"], 10)
+            self.assertEqual(res["synced_count"], 14)
 
             expected_names = {
                 "PROJECT_STATUS.md",
                 "blur_detector.txt",
                 "cache_manager.txt",
                 "set_grouper.txt",
-                "web_app.txt",
+                "web_app_part1.txt",
+                "web_app_part2.txt",
+                "web_app_part3.txt",
                 "main.txt",
                 "platform_utils.txt",
                 "update.json.txt",
                 "install.sh.txt",
                 "install.ps1.txt",
+                "smart_organizer.txt",
+                "secretary_search.txt",
             }
             actual_names = {p.name for p in dest.iterdir() if p.is_file()}
             self.assertEqual(actual_names, expected_names)

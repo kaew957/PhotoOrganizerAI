@@ -39,6 +39,12 @@ def _load_blur_extras(record: PhotoRecord, row: dict) -> None:
         record.subject_zone_source = str(row["subject_zone_source"])
     if row.get("blur_type"):
         record.blur_type = str(row["blur_type"])
+    has_subj_val = row.get("has_bokeh_subject")
+    record.has_bokeh_subject = bool(has_subj_val) if has_subj_val is not None else None
+    night_orbs_val = row.get("night_bokeh_orbs")
+    record.night_bokeh_orbs = bool(night_orbs_val) if night_orbs_val is not None else None
+    landscape_val = row.get("is_landscape_scene")
+    record.is_landscape_scene = bool(landscape_val) if landscape_val is not None else False
     if row.get("gps_lat") is not None:
         record.gps_lat = float(row["gps_lat"])
     if row.get("gps_lon") is not None:
@@ -228,6 +234,15 @@ class CacheManager:
                 );
                 """
             )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS app_settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                """
+            )
             # Safe schema migration for existing cache.db files (v1.8.0: musiq_score)
             existing_cols = {
                 row[1]
@@ -295,6 +310,70 @@ class CacheManager:
 
     def __exit__(self, exc_type, exc_val, exc_tb) -> None:
         self.close()
+
+    # ------------------------------------------------------------------
+    # Persistent App & AI Secretary Personalization Settings
+    # ------------------------------------------------------------------
+    def get_app_setting(self, key: str, default: str = "") -> str:
+        """Retrieve a persistent setting from SQLite app_settings."""
+        clean_key = str(key or "").strip()
+        if not clean_key:
+            return default
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT value FROM app_settings WHERE key = ?",
+                (clean_key,),
+            ).fetchone()
+            return str(row["value"]) if row is not None and row["value"] is not None else default
+
+    def set_app_setting(self, key: str, value: Optional[str]) -> None:
+        """Upsert or delete (when value is None or empty) a persistent setting in SQLite app_settings."""
+        clean_key = str(key or "").strip()
+        if not clean_key:
+            return
+        now = _now_iso()
+        with self._lock:
+            if value is None or value == "":
+                self._conn.execute("DELETE FROM app_settings WHERE key = ?", (clean_key,))
+            else:
+                self._conn.execute(
+                    """
+                    INSERT INTO app_settings (key, value, updated_at)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(key) DO UPDATE SET
+                        value = excluded.value,
+                        updated_at = excluded.updated_at
+                    """,
+                    (clean_key, str(value), now),
+                )
+            self._conn.commit()
+
+    def get_secretary_profile(self) -> dict[str, str]:
+        """Return persistent AI Secretary custom name and custom avatar data URL."""
+        return {
+            "name": self.get_app_setting("secretary_custom_name", ""),
+            "avatar": self.get_app_setting("secretary_avatar_data_url", ""),
+        }
+
+    def save_secretary_profile(
+        self,
+        name: Optional[str] = None,
+        avatar: Optional[str] = None,
+        reset_name: bool = False,
+        reset_avatar: bool = False,
+    ) -> dict[str, str]:
+        """Persist AI Secretary personalization (name and/or custom avatar data URL) to cache.db."""
+        if reset_name:
+            self.set_app_setting("secretary_custom_name", "")
+        elif name is not None:
+            self.set_app_setting("secretary_custom_name", str(name).strip()[:28])
+
+        if reset_avatar:
+            self.set_app_setting("secretary_avatar_data_url", "")
+        elif avatar is not None:
+            self.set_app_setting("secretary_avatar_data_url", str(avatar).strip())
+
+        return self.get_secretary_profile()
 
     # ------------------------------------------------------------------
     # Per-Photo Cache Operations

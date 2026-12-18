@@ -4,6 +4,10 @@
 Converts code/config files to `.txt` so Gemini, NotebookLM / Gemini Notebook,
 and other AI tools can read them directly from Google Drive.
 
+Large files (`web_app.py`, >600 KB) are automatically split into 3 clean,
+line-aligned parts (`web_app_part1.txt`, `web_app_part2.txt`, `web_app_part3.txt`)
+under ~320 KB each so Google Drive / AI readers never truncate middle or tail code.
+
 Usage:
     python sync_to_gdrive.py
     python sync_to_gdrive.py --dest "G:\\ไดรฟ์ของฉัน\\PhotoOrganizerAI_Code"
@@ -19,19 +23,35 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-# Ordered mapping of (source relative path, destination filename on Google Drive)
+# Ordered mapping of single-file (source relative path, destination filename on Google Drive)
 SYNC_FILE_MAP: List[Tuple[str, str]] = [
     ("PROJECT_STATUS.md", "PROJECT_STATUS.md"),
     ("core/blur_detector.py", "blur_detector.txt"),
     ("core/cache_manager.py", "cache_manager.txt"),
     ("core/set_grouper.py", "set_grouper.txt"),
-    ("web_app.py", "web_app.txt"),
+    ("core/smart_organizer.py", "smart_organizer.txt"),
+    ("core/secretary_search.py", "secretary_search.txt"),
     ("main.py", "main.txt"),
     ("core/platform_utils.py", "platform_utils.txt"),
     ("update.json", "update.json.txt"),
     ("install.sh", "install.sh.txt"),
     ("install.ps1", "install.ps1.txt"),
 ]
+
+# Large multi-part source files: (source relative path, destination part filenames)
+SPLIT_SYNC_FILES: List[Tuple[str, Tuple[str, ...]]] = [
+    (
+        "web_app.py",
+        (
+            "web_app_part1.txt",
+            "web_app_part2.txt",
+            "web_app_part3.txt",
+        ),
+    ),
+]
+
+# Legacy oversized single-file dumps removed on sync so Drive readers don't open truncated files
+LEGACY_OBSOLETE_DEST_FILES: Tuple[str, ...] = ("web_app.txt",)
 
 DEFAULT_GDRIVE_CANDIDATES: Tuple[Path, ...] = (
     Path(r"G:\ไดรฟ์ของฉัน\PhotoOrganizerAI_Code"),
@@ -40,13 +60,7 @@ DEFAULT_GDRIVE_CANDIDATES: Tuple[Path, ...] = (
 
 
 def resolve_gdrive_dest(explicit_dest: Optional[str] = None) -> Path:
-    """Resolve the destination Google Drive folder path.
-
-    Priority:
-    1. Explicit `--dest` argument or `PHOTOAI_GDRIVE_DIR` environment variable
-    2. First existing parent Google Drive root among Thai/English mount paths
-    3. Default Thai Google Drive path (`G:\\ไดรฟ์ของฉัน\\PhotoOrganizerAI_Code`)
-    """
+    """Resolve the destination Google Drive folder path."""
     if explicit_dest:
         return Path(explicit_dest)
     env_dest = os.environ.get("PHOTOAI_GDRIVE_DIR", "").strip()
@@ -58,16 +72,101 @@ def resolve_gdrive_dest(explicit_dest: Optional[str] = None) -> Path:
     return DEFAULT_GDRIVE_CANDIDATES[0]
 
 
+def _is_clean_split_boundary(line: str) -> bool:
+    stripped = line.strip()
+    if stripped in ("<body>", "<script>", "</script>", ""):
+        return True
+    return line.startswith(
+        (
+            "def ",
+            "class ",
+            "function ",
+            "async function ",
+            "// ===",
+            "// ---",
+            "# ===",
+            "# ---",
+        )
+    )
+
+
+def split_source_into_parts(
+    src_path: Path, part_names: Tuple[str, ...]
+) -> List[Tuple[str, str, int, int, int]]:
+    """Split `src_path` into `len(part_names)` line-preserving UTF-8 text parts.
+
+    Returns a list of `(part_filename, text_with_header, start_line_1based, end_line_1based, total_lines)`.
+    """
+    raw_text = src_path.read_text(encoding="utf-8")
+    lines = raw_text.splitlines(keepends=True)
+    total_lines = len(lines)
+    num_parts = len(part_names)
+    if num_parts <= 1 or total_lines == 0:
+        header = f"# === {src_path.name} (Part 1/1: lines 1-{total_lines} of {total_lines}) ===\n"
+        return [(part_names[0], header + raw_text, 1, total_lines, total_lines)]
+
+    line_bytes = [len(line.encode("utf-8")) for line in lines]
+    total_bytes = sum(line_bytes)
+
+    cut_indices: List[int] = [0]
+    acc = 0
+    next_part = 1
+    target = (total_bytes * next_part) // num_parts
+
+    for idx, b_len in enumerate(line_bytes):
+        if next_part >= num_parts:
+            break
+        if acc >= target and idx > cut_indices[-1]:
+            # Look ahead up to 120 lines for a clean top-level boundary
+            chosen = idx
+            lookahead_limit = min(total_lines - (num_parts - next_part), idx + 120)
+            for cand in range(idx, lookahead_limit):
+                if _is_clean_split_boundary(lines[cand]):
+                    chosen = cand
+                    break
+            cut_indices.append(chosen)
+            next_part += 1
+            target = (total_bytes * next_part) // num_parts
+        acc += b_len
+
+    while len(cut_indices) < num_parts:
+        fallback = min(total_lines, cut_indices[-1] + max(1, total_lines // num_parts))
+        cut_indices.append(fallback)
+    cut_indices.append(total_lines)
+
+    out: List[Tuple[str, str, int, int, int]] = []
+    for p_idx in range(num_parts):
+        s_idx = cut_indices[p_idx]
+        e_idx = cut_indices[p_idx + 1]
+        start_ln = s_idx + 1
+        end_ln = max(start_ln, e_idx)
+        header = (
+            f"# === {src_path.name} (Part {p_idx + 1}/{num_parts}: "
+            f"lines {start_ln}-{end_ln} of {total_lines}) ===\n"
+        )
+        chunk = "".join(lines[s_idx:e_idx])
+        out.append((part_names[p_idx], header + chunk, start_ln, end_ln, total_lines))
+    return out
+
+
 def sync_files(
     src_root: Optional[Path] = None,
     dest_dir: Optional[Path] = None,
 ) -> Dict[str, object]:
-    """Copy and overwrite all mapped project files into `dest_dir`."""
+    """Copy and overwrite all mapped project files (plus split web_app parts) into `dest_dir`."""
     root = Path(src_root) if src_root is not None else Path(__file__).resolve().parent
     target_dir = Path(dest_dir) if dest_dir is not None else resolve_gdrive_dest()
 
     if not target_dir.exists():
         target_dir.mkdir(parents=True, exist_ok=True)
+
+    for obsolete_name in LEGACY_OBSOLETE_DEST_FILES:
+        obsolete_path = target_dir / obsolete_name
+        if obsolete_path.is_file():
+            try:
+                obsolete_path.unlink()
+            except OSError:
+                pass
 
     synced: List[Dict[str, object]] = []
     missing: List[str] = []
@@ -87,6 +186,25 @@ def sync_files(
                 "size": dst_path.stat().st_size,
             }
         )
+
+    for rel_src, part_names in SPLIT_SYNC_FILES:
+        src_path = root / rel_src
+        if not src_path.is_file():
+            missing.append(rel_src)
+            continue
+        for dst_name, part_content, s_ln, e_ln, tot_ln in split_source_into_parts(
+            src_path, part_names
+        ):
+            dst_path = target_dir / dst_name
+            dst_path.write_text(part_content, encoding="utf-8", newline="\n")
+            synced.append(
+                {
+                    "src": f"{rel_src} (lines {s_ln}-{e_ln}/{tot_ln})",
+                    "dst": str(dst_path),
+                    "dst_name": dst_name,
+                    "size": dst_path.stat().st_size,
+                }
+            )
 
     return {
         "ok": len(missing) == 0,
@@ -113,13 +231,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     dest = resolve_gdrive_dest(args.dest)
     result = sync_files(dest_dir=dest)
 
+    expected_total = len(SYNC_FILE_MAP) + sum(len(p) for _, p in SPLIT_SYNC_FILES)
     print(f"=== PhotoOrganizerAI -> Google Drive Sync ({result['timestamp']}) ===")
     print(f"Destination: {result['dest_dir']}")
     for item in result["synced"]:
         print(f"  [OK] {item['src']} -> {item['dst_name']} ({item['size']:,} bytes)")
     for rel_missing in result["missing"]:
         print(f"  [MISSING] {rel_missing}", file=sys.stderr)
-    print(f"Synced {result['synced_count']}/{len(SYNC_FILE_MAP)} files.")
+    print(f"Synced {result['synced_count']}/{expected_total} files.")
     return 0 if result["ok"] else 1
 
 
