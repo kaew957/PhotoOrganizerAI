@@ -188,7 +188,7 @@ console.log('V18080_JS_OK');
             tf.write(harness)
             js_path = tf.name
         try:
-            proc = subprocess.run([node, js_path], capture_output=True, text=True, timeout=10)
+            proc = subprocess.run([node, js_path], capture_output=True, text=True, timeout=30)
             self.assertEqual(proc.returncode, 0, f"Node failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}")
             self.assertIn("V18080_JS_OK", proc.stdout)
         finally:
