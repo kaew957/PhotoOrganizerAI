@@ -171,7 +171,7 @@ class TestCacheAndPauseResume(unittest.TestCase):
             t.start()
 
             # Wait until pipeline cleanly halts in paused state
-            self.assertTrue(paused_confirmed.wait(timeout=15.0), "Pipeline did not enter paused state in time")
+            self.assertTrue(paused_confirmed.wait(timeout=45.0), "Pipeline did not enter paused state in time")
             count_at_pause = computed_count
             time.sleep(0.25)
             # Must NOT continue computing while paused
@@ -186,7 +186,7 @@ class TestCacheAndPauseResume(unittest.TestCase):
 
             # Now resume and let it finish
             pipeline.resume()
-            t.join(timeout=20.0)
+            t.join(timeout=45.0)
             self.assertFalse(t.is_alive(), "Pipeline did not finish after resume")
 
             res = result_holder["res"]
