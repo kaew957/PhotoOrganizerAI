@@ -52,8 +52,22 @@
 
 ## 4. ผลการรันเทสต์และ CI (`v1.8.0.87`)
 - **New Unit Tests (`tests/test_v1_8_0_87_fixes_and_sync.py`):** 7 passed (ทดสอบ `install.sh` single pipe & 4 OS/CPU targets + `bash -n`, `scipy`/`numpy` markers & Dependabot ignore, `macos-15-intel` CI + `.dmg`, `sync_to_gdrive.py` 10 files, และ version parity `v1.8.0.87`)
-- **CI Workflows (`.github/workflows/ci.yml`):** กำลังอัปเดตผลรันล่าสุดหลัง push `v1.8.0.87`
-- **GitHub Release `v1.8.0.87` Packages:** กำลังบิลด์และอัปโหลดครบ 5 แพลตฟอร์ม + `install.sh` & `install.ps1`
+- **CI Workflows (`.github/workflows/ci.yml` — Run `#50228247239`):** **PASSED ครบทุก Job สีเขียว 100%**
+  - `Tests (windows-latest, x64)` (Python 3.11) — **PASSED**
+  - `Tests (windows-latest, x86)` (Python 3.9 + `requirements_win32.txt`) — **PASSED**
+  - `Tests (ubuntu-latest, x64)` (Python 3.11) — **PASSED**
+  - `Build Linux Package (ubuntu-latest, x64)` — **PASSED**
+  - `Android Test & Build (ubuntu-latest, JDK 17)` — **PASSED**
+  - `macOS Test & Build (.app & .dmg)` (`macos-15-intel`, Python 3.11 + `hdiutil`) — **PASSED**
+  - `Auto-close Resolved CI Issues` — **PASSED**
+- **GitHub Release `v1.8.0.87` Verified Packages (ครบทั้ง 5 แพลตฟอร์ม + Universal Installers):**
+  - `PhotoOrganizerAI-v1.8.0.87-win64.zip` (82,547,482 B)
+  - `PhotoOrganizerAI-v1.8.0.87-win32.zip` (82,547,293 B)
+  - `PhotoOrganizerAI-v1.8.0.87.apk` (55,505,880 B — Universal APK รวม `lib/arm64-v8a/librclone.so` + `lib/armeabi-v7a/librclone.so`, `assets/index.html`, `user_guide_bundle.json`, เซ็น v1/v2/v3 ด้วย `photoorganizer_dev.jks`)
+  - `PhotoOrganizerAI-v1.8.0.87-linux-x64.tar.gz` (372,417 B)
+  - `PhotoOrganizerAI-v1.8.0.87-macos-arm64.zip` (651,604 B)
+  - `PhotoOrganizerAI-v1.8.0.87-macos.dmg` (954,103 B — บิลด์จริงด้วย `hdiutil` บน macOS CI)
+  - `install.sh` (7,030 B) & `install.ps1` (6,091 B)
 
 ---
 
