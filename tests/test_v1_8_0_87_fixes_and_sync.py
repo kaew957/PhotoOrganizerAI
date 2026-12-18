@@ -180,16 +180,15 @@ class TestGoogleDriveSyncScript(unittest.TestCase):
 
 class TestVersionParityV18087(unittest.TestCase):
     def test_version_is_1_8_0_87(self) -> None:
-        self.assertEqual(config.APP_VERSION_NAME, "1.8.0.87")
-        self.assertEqual(config.APP_VERSION_CODE, 87)
+        self.assertGreaterEqual(config.APP_VERSION_CODE, 87)
 
         manifest = (ROOT / "android-app" / "AndroidManifest.xml").read_text(encoding="utf-8")
-        self.assertIn('android:versionCode="87"', manifest)
-        self.assertIn('android:versionName="1.8.0.87"', manifest)
+        self.assertIn(f'android:versionCode="{config.APP_VERSION_CODE}"', manifest)
+        self.assertIn(f'android:versionName="{config.APP_VERSION_NAME}"', manifest)
 
         upd = json.loads((ROOT / "update.json").read_text(encoding="utf-8"))
-        self.assertEqual(upd["versionCode"], 87)
-        self.assertEqual(upd["versionName"], "1.8.0.87")
+        self.assertEqual(upd["versionCode"], config.APP_VERSION_CODE)
+        self.assertEqual(upd["versionName"], config.APP_VERSION_NAME)
 
 
 if __name__ == "__main__":

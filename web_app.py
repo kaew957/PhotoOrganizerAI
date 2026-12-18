@@ -47,7 +47,10 @@ from core.cloud_manager import CLOUD_PROVIDERS, CloudStorageManager
 from core.file_manager import normalize_grouping_mode
 from core.image_loader import LIVE_PHOTO_VIDEO_EXTENSIONS, open_pil_image
 from core.models import PhotoRecord, PipelineResult, TaskSelection
+from core.blur_detector import BLUR_TYPE_LABELS, format_blur_metrics_tooltip
 from core.pipeline import PhotoPipeline
+from core.secretary_search import SecretarySearchEngine
+from core.smart_organizer import build_finalize_plan, execute_finalize_plan
 from core.platform_utils import (
     detect_platform_info,
     match_release_asset_from_list,
@@ -1424,8 +1427,13 @@ def _record_to_dict(rec: PhotoRecord, checked: bool = False) -> dict[str, Any]:
         "sharpness": round(float(rec.effective_sharpness or 0.0), 1),
         "center_sharpness": round(float(rec.center_sharpness or 0.0), 1),
         "border_sharpness": round(float(rec.border_sharpness or 0.0), 1),
+        "max_patch_lap": round(float(getattr(rec, "max_patch_lap", 0.0) or 0.0), 1),
+        "motion_ratio": round(float(getattr(rec, "motion_ratio", 1.0) or 1.0), 2),
+        "edge_sharpness": round(float(getattr(rec, "edge_sharpness", 0.0) or 0.0), 1),
+        "subject_zone_source": str(getattr(rec, "subject_zone_source", "center_box") or "center_box"),
         "blur_type": rec.blur_type or "sharp",
         "blur_type_label": rec.blur_type_label or "",
+        "blur_metrics_tooltip": format_blur_metrics_tooltip(rec),
         "quality_score": round(float(rec.quality_score or 0.0), 2),
         "file_size": int(rec.file_size or 0),
         "file_size_fmt": format_bytes(int(rec.file_size or 0)),
@@ -1457,6 +1465,7 @@ class MobileAppState:
     ) -> None:
         self.lock = threading.RLock()
         self.cache_manager = CacheManager(db_path=cache_db_path)
+        self.secretary_search = SecretarySearchEngine(self.cache_manager)
         self.trash_manager = TrashManager(self.cache_manager, trash_dir=trash_dir)
         self.cloud_manager = CloudStorageManager()
         self.has_siglip = _has_siglip_stack()
@@ -3644,8 +3653,19 @@ class MobileAppState:
         self,
         input_dir: Optional[str] = None,
         output_dir: Optional[str] = None,
+        strategy: str = "return_all",
+        split_categories: Optional[list[str]] = None,
+        target_new_folder: Optional[str] = None,
+        use_date: bool = False,
+        use_location: bool = False,
+        use_person: bool = False,
+        multi_face_mode: str = "family_group",
+        file_action: str = "move",
+        return_unselected: bool = True,
     ) -> dict[str, Any]:
-        """Dry-run preview summary before returning Output files back to source folder."""
+        """Dry-run preview summary before returning Output files back to source folder
+        or splitting selected groups into structured new folders ([Date]/[Location]/[Person]).
+        """
         with self.lock:
             active_in_str = (input_dir or "").strip() or (self.current_input_dir or "").strip()
             active_out_str = (output_dir or "").strip() or (self.current_output_dir or "").strip()
@@ -3666,10 +3686,69 @@ class MobileAppState:
                 return p_norm == base_norm or p_norm.startswith(base_norm + os.sep)
 
             dest_to_orig: dict[str, Path] = {}
+            record_lookup: dict[str, dict[str, Any]] = {}
             for od_map in self.gallery_items.values():
                 for rec in od_map.values():
+                    info = {
+                        "faces_detected": rec.faces_detected,
+                        "person_labels": list(getattr(rec, "person_labels", []) or []),
+                        "location_name": getattr(rec, "location_name", "") or "",
+                        "gps_lat": getattr(rec, "gps_lat", None),
+                        "gps_lon": getattr(rec, "gps_lon", None),
+                    }
+                    record_lookup[os.path.normcase(os.path.abspath(str(rec.path)))] = info
                     if rec.destination_path and _is_under(rec.destination_path, active_out_norm):
-                        dest_to_orig[os.path.normcase(os.path.abspath(str(rec.destination_path)))] = rec.path
+                        dnorm = os.path.normcase(os.path.abspath(str(rec.destination_path)))
+                        dest_to_orig[dnorm] = rec.path
+                        record_lookup[dnorm] = info
+
+            if str(strategy or "return_all").strip().lower() == "split_new_folder":
+                plan = build_finalize_plan(
+                    output_roots=[active_out],
+                    dest_to_orig=dest_to_orig,
+                    fallback_input=active_in,
+                    strategy="split_new_folder",
+                    split_categories=split_categories,
+                    target_new_folder=target_new_folder,
+                    use_date=bool(use_date),
+                    use_location=bool(use_location),
+                    use_person=bool(use_person),
+                    multi_face_mode=multi_face_mode,
+                    file_action=file_action,
+                    return_unselected=bool(return_unselected),
+                    record_lookup=record_lookup,
+                    cache_manager=self.cache_manager,
+                )
+                sample_files = [
+                    {
+                        "name": Path(op["src"]).name,
+                        "path": op["dst"],
+                        "action_type": op["op"],
+                        "size_fmt": format_bytes(int(op.get("size") or 0)),
+                        "warning": "",
+                    }
+                    for op in (plan.get("planned_operations") or [])[:12]
+                ]
+                return {
+                    "ok": True,
+                    "action": "finalize_split",
+                    "strategy": "split_new_folder",
+                    "file_count": int(plan.get("split_count", 0)) + int(plan.get("return_count", 0)) + int(plan.get("redundant_delete_count", 0)),
+                    "split_count": int(plan.get("split_count", 0)),
+                    "moved_back_count": int(plan.get("return_count", 0)),
+                    "redundant_delete_count": int(plan.get("redundant_delete_count", 0)),
+                    "target_folder_count": int(plan.get("target_folder_count", 0)),
+                    "target_folders_summary": plan.get("target_folders_summary", []),
+                    "bytes_freed": 0,
+                    "bytes_fmt": format_bytes(int(plan.get("total_bytes", 0))),
+                    "skipped_count": 0,
+                    "permission_warnings": [],
+                    "sample_files": sample_files,
+                    "can_undo": False,
+                    "input_dir": active_in_str,
+                    "output_dir": active_out_str,
+                    "message": plan.get("message", ""),
+                }
 
             moved_back_count = 0
             redundant_delete_count = 0
@@ -3815,8 +3894,17 @@ class MobileAppState:
         self,
         input_dir: Optional[str] = None,
         output_dir: Optional[str] = None,
+        strategy: str = "return_all",
+        split_categories: Optional[list[str]] = None,
+        target_new_folder: Optional[str] = None,
+        use_date: bool = False,
+        use_location: bool = False,
+        use_person: bool = False,
+        multi_face_mode: str = "family_group",
+        file_action: str = "move",
+        return_unselected: bool = True,
     ) -> dict[str, Any]:
-        """Return remaining moved photos back to source folder and delete redundant Output copies
+        """Return remaining moved photos back to source folder OR split selected groups into structured new folders
         STRICTLY within the Current Active Input/Output Folder ONLY, and sync cache.db + UI in real time.
         """
         with self.lock:
@@ -3848,10 +3936,73 @@ class MobileAppState:
                 return p_norm == base_norm or p_norm.startswith(base_norm + os.sep)
 
             dest_to_orig: dict[str, Path] = {}
+            record_lookup: dict[str, dict[str, Any]] = {}
             for od_map in self.gallery_items.values():
                 for rec in od_map.values():
+                    info = {
+                        "faces_detected": rec.faces_detected,
+                        "person_labels": list(getattr(rec, "person_labels", []) or []),
+                        "location_name": getattr(rec, "location_name", "") or "",
+                        "gps_lat": getattr(rec, "gps_lat", None),
+                        "gps_lon": getattr(rec, "gps_lon", None),
+                    }
+                    record_lookup[os.path.normcase(os.path.abspath(str(rec.path)))] = info
                     if rec.destination_path and _is_under(rec.destination_path, active_out_norm):
-                        dest_to_orig[os.path.normcase(os.path.abspath(str(rec.destination_path)))] = rec.path
+                        dnorm = os.path.normcase(os.path.abspath(str(rec.destination_path)))
+                        dest_to_orig[dnorm] = rec.path
+                        record_lookup[dnorm] = info
+
+            if str(strategy or "return_all").strip().lower() == "split_new_folder":
+                plan = build_finalize_plan(
+                    output_roots=[active_out],
+                    dest_to_orig=dest_to_orig,
+                    fallback_input=active_in,
+                    strategy="split_new_folder",
+                    split_categories=split_categories,
+                    target_new_folder=target_new_folder,
+                    use_date=bool(use_date),
+                    use_location=bool(use_location),
+                    use_person=bool(use_person),
+                    multi_face_mode=multi_face_mode,
+                    file_action=file_action,
+                    return_unselected=bool(return_unselected),
+                    record_lookup=record_lookup,
+                    cache_manager=self.cache_manager,
+                )
+                exec_res = execute_finalize_plan(plan, cache_manager=self.cache_manager)
+                cleared_count = 0
+                for cat_key in list(self.gallery_items.keys()):
+                    cat_map = self.gallery_items[cat_key]
+                    keys_to_remove = [
+                        k for k, rec in cat_map.items()
+                        if _is_under(rec.destination_path, active_out_norm)
+                        or (active_in_norm and _is_under(rec.path, active_in_norm))
+                    ]
+                    for k in keys_to_remove:
+                        cat_map.pop(k, None)
+                        self.checked_keys.get(cat_key, set()).discard(k)
+                        cleared_count += 1
+                self.counts = {k: len(self.gallery_items.get(k, {})) for k in config.OUTPUT_FOLDERS}
+                self._compute_live_storage_saved()
+                self.gallery_ver += 1
+                msg = exec_res["message"]
+                out = {
+                    "ok": True,
+                    "strategy": "split_new_folder",
+                    "moved_back": int(exec_res.get("moved", 0)),
+                    "copied": int(exec_res.get("copied", 0)),
+                    "redundant_deleted": int(exec_res.get("redundant_deleted", 0)),
+                    "skipped_count": int(exec_res.get("skipped", 0)),
+                    "created_folders": exec_res.get("created_folders", []),
+                    "permission_errors": exec_res.get("permission_errors", []),
+                    "errors": exec_res.get("errors", []),
+                    "bytes_freed_fmt": format_bytes(int(exec_res.get("bytes_freed", 0))),
+                    "cleared_count": cleared_count,
+                    "gallery_counts": dict(self.counts),
+                    "message": msg,
+                }
+                self.broadcast_sync("gallery_action", "all", msg)
+                return out
 
             moved_back = 0
             redundant_deleted = 0
@@ -6599,6 +6750,65 @@ MOBILE_HTML = r"""<!doctype html>
   </div>
 </div>
 
+<!-- Interactive Finalize & Metadata Folder Split Modal (v1.8.0.88) -->
+<div class="modal" id="finalizeOptionsModal" onclick="if(event.target===this)closeFinalizeOptionsModal()">
+  <div class="modal-card" style="max-width:560px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+      <strong style="font-size:1.02rem;color:#86efac;">🧹 เลือกวิธีเก็บงาน / ส่งรูปคืนโฟลเดอร์</strong>
+      <button type="button" class="btn btn-soft" style="width:auto;padding:4px 10px;" onclick="closeFinalizeOptionsModal()">✕</button>
+    </div>
+    <div style="font-size:0.82rem;color:var(--muted);margin-bottom:10px;">
+      กรุณาเลือกก่อนดำเนินการ — ระบบจะสรุปจำนวนไฟล์และโฟลเดอร์ปลายทางให้ตรวจสอบก่อนย้าย/คัดลอกจริงทุกครั้ง
+    </div>
+    <label style="display:flex;align-items:flex-start;gap:8px;padding:10px;border-radius:10px;border:1px solid var(--border);margin-bottom:8px;cursor:pointer;background:var(--surface2);">
+      <input type="radio" name="finStrategy" value="return_all" checked onchange="toggleFinalizeSplitOptions()" style="margin-top:3px;">
+      <div>
+        <div style="font-weight:700;font-size:0.88rem;">1. ส่งคืนโฟลเดอร์เดิมทั้งหมด (พร้อมจัดเรียงไฟล์)</div>
+        <div style="font-size:0.76rem;color:var(--muted);">ย้ายไฟล์กลับต้นทางและลบสำเนาซ้ำซ้อนในโฟลเดอร์ Output อย่างปลอดภัย</div>
+      </div>
+    </label>
+    <label style="display:flex;align-items:flex-start;gap:8px;padding:10px;border-radius:10px;border:1px solid var(--border);margin-bottom:8px;cursor:pointer;background:var(--surface2);">
+      <input type="radio" name="finStrategy" value="split_new_folder" onchange="toggleFinalizeSplitOptions()" style="margin-top:3px;">
+      <div>
+        <div style="font-weight:700;font-size:0.88rem;">2. แยกรูปบางกลุ่มออกไปสร้างโฟลเดอร์ใหม่</div>
+        <div style="font-size:0.76rem;color:var(--muted);">เลือกกลุ่มผลสแกน หรือแยกตามโครงสร้าง <code>[ปี-เดือน-วัน] / [สถานที่] / [ชื่อบุคคล]</code></div>
+      </div>
+    </label>
+    <div id="finSplitConfigBox" style="display:none;padding:10px 12px;border-radius:10px;border:1px solid rgba(96,165,250,0.35);background:rgba(30,41,59,0.55);margin-bottom:10px;font-size:0.8rem;">
+      <div style="font-weight:700;color:#93c5fd;margin-bottom:6px;">เลือกกลุ่มผลสแกนที่จะแยกออก:</div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px;margin-bottom:8px;">
+        <label><input type="checkbox" class="finCatChk" value="1_Best_Picks" checked> ⭐ 1_Best_Picks</label>
+        <label><input type="checkbox" class="finCatChk" value="2_Review_Sets"> 📸 2_Review_Sets</label>
+        <label><input type="checkbox" class="finCatChk" value="3_Duplicates"> 👯 3_Duplicates</label>
+        <label><input type="checkbox" class="finCatChk" value="4_Blurry_or_ClosedEyes"> 🌫 4_Blurry_or_ClosedEyes</label>
+      </div>
+      <div style="font-weight:700;color:#93c5fd;margin-bottom:6px;">โครงสร้างโฟลเดอร์ย่อยอัตโนมัติ (Metadata):</div>
+      <div style="display:flex;flex-direction:column;gap:4px;margin-bottom:8px;">
+        <label><input type="checkbox" id="finUseDate" checked> 📅 วัน (EXIF DateTimeOriginal → fallback mtime)</label>
+        <label><input type="checkbox" id="finUseLoc"> 📍 สถานที่ (EXIF GPS → แคชใน cache.db / ไม่ระบุสถานที่)</label>
+        <label><input type="checkbox" id="finUsePerson"> 👤 บุคคล / หน้าคน (Face Clustering / วิวและสิ่งของ)</label>
+      </div>
+      <div style="display:flex;gap:12px;margin-bottom:8px;font-size:0.76rem;color:#cbd5e1;">
+        <label><input type="radio" name="finFaceMode" value="family_group" checked> หลายคน → กลุ่มครอบครัว</label>
+        <label><input type="radio" name="finFaceMode" value="copy_per_person"> หลายคน → Copy แยกทุกชื่อ</label>
+      </div>
+      <div style="margin-bottom:6px;">
+        <div style="font-size:0.76rem;color:var(--muted);margin-bottom:3px;">โฟลเดอร์ปลายทางใหม่ (เว้นว่าง = สร้าง Organized_Export ในโฟลเดอร์ปัจจุบัน):</div>
+        <input type="text" id="finTargetFolder" placeholder="เช่น D:\Photos\Trip_Sorted" style="width:100%;padding:7px 10px;border-radius:8px;background:var(--surface2);color:var(--text);border:1px solid var(--border);font-size:0.8rem;">
+      </div>
+    </div>
+    <div id="finPreviewSummaryBox" style="display:none;padding:10px;border-radius:10px;background:rgba(16,185,129,0.12);border:1px solid rgba(52,211,153,0.4);margin-bottom:10px;font-size:0.8rem;">
+      <div id="finPreviewMsg" style="font-weight:700;color:#86efac;margin-bottom:6px;"></div>
+      <div id="finPreviewFolders" style="max-height:140px;overflow:auto;font-size:0.75rem;color:#cbd5e1;"></div>
+    </div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;">
+      <button type="button" class="btn btn-soft" style="width:auto;" onclick="closeFinalizeOptionsModal()">ยกเลิก</button>
+      <button type="button" class="btn btn-primary" id="btnFinPreview" style="width:auto;" onclick="previewFinalizeFromModal()">👁️ ดูสรุป Preview</button>
+      <button type="button" class="btn btn-amber" id="btnFinConfirm" style="width:auto;display:none;" onclick="confirmFinalizeFromModal()">✅ ยืนยันดำเนินการจริง</button>
+    </div>
+  </div>
+</div>
+
 <!-- AI Secretary Minimalist SVG + CSS Animated Widget (Bottom-Right) -->
 <div class="ai-sec-widget sec-welcome" id="aiSecWidget" aria-live="polite">
   <div class="tts-voice-banner" id="ttsVoiceBanner" role="status">
@@ -6618,6 +6828,13 @@ MOBILE_HTML = r"""<!doctype html>
       </div>
     </div>
     <div id="aiSecText"></div>
+    <div id="aiSecSearchBox" style="margin-top:8px;border-top:1px solid rgba(148,163,184,0.2);padding-top:8px;">
+      <div style="display:flex;gap:5px;align-items:center;">
+        <input type="text" id="aiSecSearchInput" placeholder="ถามเลขา เช่น หารูปโบเก้ที่ยังไม่เคยย้าย..." style="flex:1;min-width:0;padding:6px 9px;font-size:0.76rem;border-radius:8px;background:var(--surface2);color:var(--text);border:1px solid var(--border);" onkeydown="if(event.key==='Enter'){runSecretaryLocalSearch();}">
+        <button type="button" class="btn btn-primary" style="width:auto;padding:6px 10px;font-size:0.74rem;" onclick="runSecretaryLocalSearch()">🔍 ถาม</button>
+      </div>
+      <div id="aiSecSearchResults" style="display:none;margin-top:7px;max-height:240px;overflow-y:auto;"></div>
+    </div>
     <div class="sec-bubble-actions" id="aiSecActions"></div>
     <div class="sec-inline-rename" id="secInlineRenameWrap">
       <div style="font-size:0.7rem;color:#93c5fd;font-weight:700;" id="secInlineRenameLbl">✏️ ตั้งชื่อเลขา AI ของคุณ:</div>
@@ -6942,20 +7159,275 @@ function setMode(m) {
   }
 }
 
+let _secSearchSessionKey = 'sec_' + Date.now();
+let _secLastSearchItems = [];
+
+async function runSecretaryLocalSearch(overrideQuery) {
+  const inp = document.getElementById('aiSecSearchInput');
+  const q = (overrideQuery != null ? String(overrideQuery) : (inp ? inp.value : '')).trim();
+  if (!q) {
+    toast('กรุณาพิมพ์คำถามเพื่อค้นหารูปหรือโฟลเดอร์');
+    return;
+  }
+  if (inp && overrideQuery != null) inp.value = q;
+  const inEl = document.getElementById('inputDir');
+  const activeIn = inEl ? (inEl.value || '').trim() : '';
+  const resBox = document.getElementById('aiSecSearchResults');
+  if (resBox) {
+    resBox.style.display = 'block';
+    resBox.innerHTML = '<div style="font-size:0.74rem;color:var(--muted);">⏳ กำลังค้นหาจาก cache.db และโฟลเดอร์ในเครื่อง...</div>';
+  }
+  try {
+    const data = await api('/api/secretary/search', {
+      method: 'POST',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ query: q, session_key: _secSearchSessionKey, active_input_dir: activeIn }),
+    });
+    renderSecretarySearchResults(data);
+    if (data && data.reply && window.AiSecretary && AiSecretary.enabled) {
+      const txtEl = document.getElementById('aiSecText');
+      if (txtEl) txtEl.textContent = data.reply;
+    }
+  } catch (e) {
+    if (resBox) resBox.innerHTML = `<div style="font-size:0.74rem;color:#fca5a5;">ค้นหาไม่สำเร็จ: ${e.message || e}</div>`;
+  }
+}
+
+function renderSecretarySearchResults(data) {
+  const resBox = document.getElementById('aiSecSearchResults');
+  if (!resBox) return;
+  resBox.style.display = 'block';
+  const items = (data && data.items) || [];
+  const folders = (data && data.folders) || [];
+  const actions = (data && data.quick_actions) || [];
+  _secLastSearchItems = items;
+
+  let html = '';
+  if (data && data.reply) {
+    html += `<div style="font-size:0.74rem;color:#93c5fd;margin-bottom:6px;line-height:1.35;">${data.reply}</div>`;
+  }
+  if (folders.length) {
+    html += '<div style="display:flex;flex-direction:column;gap:4px;margin-bottom:6px;">';
+    folders.slice(0, 6).forEach(f => {
+      const fPath = (f.input_dir || f.folder || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+      const extra = f.blurry_count != null
+        ? `เบลอ ${f.blurry_count} / ทั้งหมด ${f.total_count} รูป`
+        : `${f.total_count} รูป`;
+      html += `<button type="button" class="btn btn-soft" style="text-align:left;padding:5px 8px;font-size:0.72rem;justify-content:space-between;display:flex;" onclick="openSecretaryFolder('${fPath}')"><span>📂 ${f.input_dir || f.folder}</span><span style="color:#fde68a;">${extra}</span></button>`;
+    });
+    html += '</div>';
+  }
+  if (items.length) {
+    html += '<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:5px;margin-bottom:6px;">';
+    items.slice(0, 12).forEach((it, idx) => {
+      const thumb = withPin('/api/thumb?size=200&path=' + encodeURIComponent(it.active_path || it.path));
+      const tip = `${it.filename} | ${it.blur_type_label || it.blur_type} | center=${it.center_sharpness}/border=${it.border_sharpness}/max=${it.max_patch_lap}`.replace(/"/g, '&quot;');
+      html += `<div style="cursor:pointer;border-radius:7px;overflow:hidden;border:1px solid var(--border);background:var(--surface2);" title="${tip}" onclick="previewSecretaryItem(${idx})">
+        <img src="${thumb}" loading="lazy" style="width:100%;height:56px;object-fit:cover;display:block;">
+        <div style="font-size:0.64rem;padding:2px 4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${it.filename}</div>
+      </div>`;
+    });
+    html += '</div>';
+  }
+  if (actions.length) {
+    html += '<div style="display:flex;flex-wrap:wrap;gap:4px;">';
+    actions.forEach((act, idx) => {
+      html += `<button type="button" class="btn btn-amber" style="width:auto;padding:4px 8px;font-size:0.7rem;" onclick="runSecretaryQuickAction(${idx})">${act.label}</button>`;
+    });
+    html += '</div>';
+  }
+  resBox._actions = actions;
+  resBox.innerHTML = html || '<div style="font-size:0.74rem;color:var(--muted);">ไม่พบผลลัพธ์</div>';
+}
+
+function openSecretaryFolder(folderPath) {
+  const inEl = document.getElementById('inputDir');
+  if (inEl && folderPath) {
+    inEl.value = folderPath;
+    if (typeof checkFolderResume === 'function') checkFolderResume();
+    toast('📂 เลือกโฟลเดอร์: ' + folderPath);
+    switchView('home');
+  }
+}
+
+function previewSecretaryItem(idx) {
+  const it = _secLastSearchItems[idx];
+  if (!it) return;
+  const zi = document.getElementById('zoomImg');
+  const zt = document.getElementById('zoomTitle');
+  const zs = document.getElementById('zoomSub');
+  if (zi && zt && zs) {
+    zt.textContent = it.filename;
+    zs.textContent = `${it.blur_type_label || it.blur_type} • center_lap ${it.center_sharpness} / border_lap ${it.border_sharpness} • max_patch ${it.max_patch_lap} • motion ${it.motion_ratio} • edge ${it.edge_sharpness}`;
+    zi.src = withPin('/api/thumb?size=1280&path=' + encodeURIComponent(it.active_path || it.path));
+    document.getElementById('zoomModal').classList.add('open');
+  }
+}
+
+async function runSecretaryQuickAction(idx) {
+  const resBox = document.getElementById('aiSecSearchResults');
+  const actions = (resBox && resBox._actions) || [];
+  const act = actions[idx];
+  if (!act) return;
+  if (act.id === 'open_folder' && act.folder) {
+    openSecretaryFolder(act.folder);
+    return;
+  }
+  if (act.id === 'compare_preview') {
+    if (_secLastSearchItems.length) previewSecretaryItem(0);
+    return;
+  }
+  if (act.id === 'return_to_source') {
+    finalizeOutputToSource();
+    return;
+  }
+  let targetFolder = act.target_folder || '';
+  if (!targetFolder && act.id === 'move_to_new_folder') {
+    const name = prompt('ระบุชื่อโฟลเดอร์ใหม่ (เช่น Best_Trip):', 'Best_Trip');
+    if (!name || !name.trim()) return;
+    const base = (document.getElementById('inputDir') && document.getElementById('inputDir').value.trim()) || (_secLastSearchItems[0] && _secLastSearchItems[0].folder) || '';
+    targetFolder = base ? (base.replace(/[\\/]$/, '') + '/' + name.trim()) : name.trim();
+  }
+  const r = await api('/api/secretary/action', {
+    method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({
+      action: act.id,
+      paths: act.paths || _secLastSearchItems.map(x => x.active_path || x.path),
+      target_folder: targetFolder,
+      action_mode: act.action_mode || 'copy',
+      session_key: _secSearchSessionKey,
+    }),
+  });
+  toast((r && r.message) || 'ดำเนินการเสร็จแล้ว');
+}
+
+let _lastFinalizePayload = null;
+
+function closeFinalizeOptionsModal() {
+  const m = document.getElementById('finalizeOptionsModal');
+  if (m) m.classList.remove('open');
+}
+
+function toggleFinalizeSplitOptions() {
+  const sel = document.querySelector('input[name="finStrategy"]:checked');
+  const box = document.getElementById('finSplitConfigBox');
+  if (box) box.style.display = (sel && sel.value === 'split_new_folder') ? 'block' : 'none';
+  const prevBox = document.getElementById('finPreviewSummaryBox');
+  if (prevBox) prevBox.style.display = 'none';
+  const btnC = document.getElementById('btnFinConfirm');
+  if (btnC) btnC.style.display = 'none';
+}
+
+function _collectFinalizePayload() {
+  const inEl = document.getElementById('inputDir');
+  const outEl = document.getElementById('outputDir');
+  const sel = document.querySelector('input[name="finStrategy"]:checked');
+  const strategy = sel ? sel.value : 'return_all';
+  const cats = Array.from(document.querySelectorAll('.finCatChk:checked')).map(el => el.value);
+  const faceSel = document.querySelector('input[name="finFaceMode"]:checked');
+  const targetEl = document.getElementById('finTargetFolder');
+  return {
+    input_dir: inEl ? (inEl.value || '').trim() : '',
+    output_dir: outEl ? (outEl.value || '').trim() : '',
+    strategy,
+    split_categories: cats,
+    target_new_folder: targetEl ? (targetEl.value || '').trim() : '',
+    use_date: !!(document.getElementById('finUseDate') && document.getElementById('finUseDate').checked),
+    use_location: !!(document.getElementById('finUseLoc') && document.getElementById('finUseLoc').checked),
+    use_person: !!(document.getElementById('finUsePerson') && document.getElementById('finUsePerson').checked),
+    multi_face_mode: faceSel ? faceSel.value : 'family_group',
+    file_action: 'move',
+    return_unselected: true,
+  };
+}
+
+async function previewFinalizeFromModal() {
+  const payload = _collectFinalizePayload();
+  _lastFinalizePayload = payload;
+  const btnP = document.getElementById('btnFinPreview');
+  if (btnP) { btnP.disabled = true; btnP.textContent = '⏳ กำลังคำนวณ Preview...'; }
+  try {
+    const preview = await api('/api/organize/finalize-preview', {
+      method: 'POST',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify(payload),
+    });
+    if (!preview || !preview.ok) {
+      toast((preview && preview.message) || 'ไม่สามารถแสดงตัวอย่างก่อนเก็บงานได้');
+      return;
+    }
+    const box = document.getElementById('finPreviewSummaryBox');
+    const msgEl = document.getElementById('finPreviewMsg');
+    const listEl = document.getElementById('finPreviewFolders');
+    if (box) box.style.display = 'block';
+    if (msgEl) {
+      msgEl.textContent = preview.message || `พบทั้งหมด ${preview.file_count || 0} ไฟล์ (ย้ายกลับ ${preview.moved_back_count || 0} • ลบสำเนาซ้ำ ${preview.redundant_delete_count || 0})`;
+    }
+    if (listEl) {
+      const folders = preview.target_folders_summary || [];
+      if (folders.length) {
+        listEl.innerHTML = folders.map(f => `<div style="padding:2px 0;">📁 <b>${f.folder}</b> — ${f.count} ไฟล์</div>`).join('');
+      } else {
+        const samples = preview.sample_files || [];
+        listEl.innerHTML = samples.length
+          ? samples.map(s => `<div style="padding:2px 0;">📄 ${s.name} → ${s.path} (${s.size_fmt || ''})</div>`).join('')
+          : '<div>ไม่มีไฟล์ค้างในโฟลเดอร์ Output</div>';
+      }
+    }
+    const btnC = document.getElementById('btnFinConfirm');
+    if (btnC) btnC.style.display = 'inline-flex';
+  } finally {
+    if (btnP) { btnP.disabled = false; btnP.textContent = '👁️ ดูสรุป Preview'; }
+  }
+}
+
+async function confirmFinalizeFromModal() {
+  const payload = _lastFinalizePayload || _collectFinalizePayload();
+  const btnC = document.getElementById('btnFinConfirm');
+  if (btnC) { btnC.disabled = true; btnC.textContent = '⏳ กำลังดำเนินการ...'; }
+  try {
+    const r = await api('/api/organize/finalize', {
+      method: 'POST',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify(payload),
+    });
+    closeFinalizeOptionsModal();
+    toast(r.message || 'เก็บงานเสร็จแล้ว');
+    handleActionPostResult(r);
+    if (r && r.async) {
+      bulkOpActive = true;
+      pollStatus();
+    } else {
+      if (r && r.gallery_counts && typeof renderCatChips === 'function') {
+        renderCatChips(r.gallery_counts);
+      }
+      galPage = 1;
+      await loadGallery();
+      pollStatus();
+    }
+  } finally {
+    if (btnC) { btnC.disabled = false; btnC.textContent = '✅ ยืนยันดำเนินการจริง'; }
+  }
+}
+
 async function finalizeOutputToSource() {
   if (bulkOpActive) {
     toast('กำลังทำงานชุดก่อนหน้าอยู่ กรุณารอสักครู่...');
     return;
   }
-  const inEl = document.getElementById('inputDir');
-  const outEl = document.getElementById('outputDir');
-  const curIn = inEl ? (inEl.value || '').trim() : '';
-  const curOut = outEl ? (outEl.value || '').trim() : '';
+  const modal = document.getElementById('finalizeOptionsModal');
+  if (modal) {
+    toggleFinalizeSplitOptions();
+    modal.classList.add('open');
+    return;
+  }
+  const payload = _collectFinalizePayload();
   try {
     const preview = await api('/api/organize/finalize-preview', {
       method: 'POST',
       headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({ input_dir: curIn, output_dir: curOut }),
+      body: JSON.stringify(payload),
     });
     if (!preview || !preview.ok) {
       toast((preview && preview.message) || 'ไม่สามารถแสดงตัวอย่างก่อนเก็บงานได้');
@@ -6965,7 +7437,7 @@ async function finalizeOutputToSource() {
       const r = await api('/api/organize/finalize', {
         method: 'POST',
         headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({ input_dir: curIn, output_dir: curOut }),
+        body: JSON.stringify(payload),
       });
       toast(r.message || 'เก็บงานเสร็จแล้ว');
       handleActionPostResult(r);
@@ -10606,33 +11078,35 @@ async function loadGallery() {
     card.className = 'pcard' + ((it.is_set_best || it.is_dup_original) ? ' is-best' : '') + (it.checked ? ' checked' : '');
     const thumbUrl = withPin('/api/thumb?size=300&path=' + encodeURIComponent(it.active_path));
 
+    const blurTip = (it.blur_metrics_tooltip || `blur_type=${it.blur_type || 'sharp'} | center_lap=${it.center_sharpness || 0}, border_lap=${it.border_sharpness || 0}, max_patch_lap=${it.max_patch_lap || 0}, motion_ratio=${it.motion_ratio || 1}, edge_sharpness=${it.edge_sharpness || 0}`).replace(/"/g, '&quot;');
     let badgeHtml = '';
     if (activeCat === '3_Duplicates') {
       if (it.is_dup_original) {
-        badgeHtml = `<div class="pcard-badge best-one">⭐ ต้นฉบับแนะนำเก็บ</div>`;
+        badgeHtml = `<div class="pcard-badge best-one" title="${blurTip}">⭐ ต้นฉบับแนะนำเก็บ</div>`;
       } else {
-        badgeHtml = `<div class="pcard-badge blur-warn">👯 ภาพซ้ำ</div>`;
+        badgeHtml = `<div class="pcard-badge blur-warn" title="${blurTip}">👯 ภาพซ้ำ</div>`;
       }
     } else if ((activeCat === '1_Best_Picks' || activeCat === '2_Review_Sets') && it.star_rating > 0) {
       if (it.is_set_best) {
-        badgeHtml = `<div class="pcard-badge best-one">⭐#1 ${renderStars(it.star_rating)}</div>`;
+        badgeHtml = `<div class="pcard-badge best-one" title="${blurTip}">⭐#1 ${renderStars(it.star_rating)}</div>`;
       } else {
         const rankTag = it.set_rank > 0 ? `#${it.set_rank} ` : '';
-        badgeHtml = `<div class="pcard-badge stars">${rankTag}${renderStars(it.star_rating)}</div>`;
+        badgeHtml = `<div class="pcard-badge stars" title="${blurTip}">${rankTag}${renderStars(it.star_rating)}</div>`;
       }
     } else {
       const bb = shortBlurBadge(it.blur_type);
-      if (bb) badgeHtml = `<div class="pcard-badge ${bb.cls}">${bb.txt}</div>`;
+      if (bb) badgeHtml = `<div class="pcard-badge ${bb.cls}" title="${blurTip}">${bb.txt}</div>`;
     }
 
     const metaExtra = (activeCat === '2_Review_Sets' || activeCat === '1_Best_Picks') && it.recommend_note
       ? it.recommend_note
-      : `คม ${it.sharpness}`;
+      : `คม ${it.sharpness} • C:${it.center_sharpness || 0}/B:${it.border_sharpness || 0}`;
+    card.title = it.blur_metrics_tooltip || '';
     card.innerHTML = `
       <img loading="lazy" decoding="async" src="${thumbUrl}" alt="">
       <div class="pcard-chk">${it.checked ? '✓' : ''}</div>
       ${badgeHtml}
-      <div class="pcard-meta">${it.filename} • ${metaExtra}</div>
+      <div class="pcard-meta" title="${blurTip}">${it.filename} • ${metaExtra}</div>
     `;
     card.querySelector('.pcard-chk').onclick = (ev) => {
       ev.stopPropagation();
@@ -11183,13 +11657,18 @@ function renderZoom() {
   document.getElementById('zoomTitle').textContent = `${zoomIndex + 1}/${galItems.length} • ${it.filename}${starsTxt}`;
   const parts = [`คม ${it.sharpness}`];
   if (it.center_sharpness > 0 || it.border_sharpness > 0) {
-    parts.push(`หน้า ${it.center_sharpness}/หลัง ${it.border_sharpness}`);
+    parts.push(`center_lap ${it.center_sharpness} / border_lap ${it.border_sharpness}`);
   }
-  if (it.blur_type_label) parts.push(it.blur_type_label);
+  if (it.max_patch_lap > 0) parts.push(`max_patch ${it.max_patch_lap}`);
+  if (it.motion_ratio != null) parts.push(`motion ${it.motion_ratio}`);
+  if (it.edge_sharpness > 0) parts.push(`edge ${it.edge_sharpness}`);
+  if (it.blur_type_label) parts.push(`${it.blur_type_label} [${it.blur_type || 'sharp'}]`);
   if (it.recommend_note) parts.push(it.recommend_note);
   else if (it.reject_reason) parts.push(it.reject_reason);
   parts.push(`${it.width}×${it.height} • ${it.file_size_fmt}`);
-  document.getElementById('zoomSub').textContent = parts.join(' • ');
+  const zSub = document.getElementById('zoomSub');
+  zSub.textContent = parts.join(' • ');
+  zSub.title = it.blur_metrics_tooltip || parts.join(' • ');
   document.getElementById('zoomImg').src = withPin('/api/thumb?size=1280&path=' + encodeURIComponent(it.active_path));
   const btn = document.getElementById('zoomToggleBtn');
   btn.textContent = it.checked ? '✓ เลือกอยู่ (แตะเพื่อยกเลิก)' : 'ติ๊กเลือกรูปนี้';
@@ -14325,10 +14804,38 @@ def make_handler(state: MobileAppState):
                 )
                 self._send_json(res, status=200 if res.get("ok") else 400)
                 return
+            if path == "/api/secretary/search":
+                res = state.secretary_search.search(
+                    query=str(body.get("query", "") or ""),
+                    session_key=str(body.get("session_key", "default") or "default"),
+                    active_input_dir=str(body.get("active_input_dir", "") or state.current_input_dir or ""),
+                    limit=int(body.get("limit", 80) or 80),
+                )
+                self._send_json(res, status=200 if res.get("ok") else 400)
+                return
+            if path == "/api/secretary/action":
+                res = state.secretary_search.execute_action(
+                    action=str(body.get("action", "") or ""),
+                    paths=body.get("paths"),
+                    target_folder=str(body.get("target_folder", "") or ""),
+                    action_mode=str(body.get("action_mode", "copy") or "copy"),
+                    session_key=str(body.get("session_key", "default") or "default"),
+                )
+                self._send_json(res, status=200 if res.get("ok") else 400)
+                return
             if path == "/api/organize/finalize-preview":
                 res = state.preview_finalize_output(
                     input_dir=str(body.get("input_dir", "") or ""),
                     output_dir=str(body.get("output_dir", "") or ""),
+                    strategy=str(body.get("strategy", "return_all") or "return_all"),
+                    split_categories=body.get("split_categories"),
+                    target_new_folder=body.get("target_new_folder"),
+                    use_date=bool(body.get("use_date", False)),
+                    use_location=bool(body.get("use_location", False)),
+                    use_person=bool(body.get("use_person", False)),
+                    multi_face_mode=str(body.get("multi_face_mode", "family_group") or "family_group"),
+                    file_action=str(body.get("file_action", "move") or "move"),
+                    return_unselected=bool(body.get("return_unselected", True)),
                 )
                 self._send_json(res, status=200 if res.get("ok") else 400)
                 return
@@ -14336,6 +14843,15 @@ def make_handler(state: MobileAppState):
                 res = state.finalize_output_to_source(
                     input_dir=str(body.get("input_dir", "") or ""),
                     output_dir=str(body.get("output_dir", "") or ""),
+                    strategy=str(body.get("strategy", "return_all") or "return_all"),
+                    split_categories=body.get("split_categories"),
+                    target_new_folder=body.get("target_new_folder"),
+                    use_date=bool(body.get("use_date", False)),
+                    use_location=bool(body.get("use_location", False)),
+                    use_person=bool(body.get("use_person", False)),
+                    multi_face_mode=str(body.get("multi_face_mode", "family_group") or "family_group"),
+                    file_action=str(body.get("file_action", "move") or "move"),
+                    return_unselected=bool(body.get("return_unselected", True)),
                 )
                 self._send_json(res, status=200 if res.get("ok") else 400)
                 return

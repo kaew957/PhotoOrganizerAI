@@ -1,0 +1,676 @@
+"""Smart Metadata Folder Organizer & Interactive Finalize Planner (v1.8.0.88).
+
+Supports:
+1. EXIF Date extraction (DateTimeOriginal -> fallback file mtime) -> `[YYYY-MM-DD]`
+2. EXIF GPS extraction + Reverse Geocoding with SQLite `geocode_cache` -> `[Location]` or `ไม่ระบุสถานที่`
+3. Lightweight Face Clustering -> `[Person_01]`, `กลุ่มครอบครัว`, multi-person copy, or `วิวและสิ่งของ`
+4. Interactive Finalize Plan Preview & Execution:
+   - `return_all`: Return all remaining files in Output back to source folder & clean redundant copies
+   - `split_new_folder`: Split selected categories into a new folder (by category or `[Date]/[Location]/[Person]`)
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import urllib.parse
+import urllib.request
+from datetime import datetime
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Callable, Optional
+
+import cv2
+import numpy as np
+from PIL import Image
+
+import config
+from core.image_loader import load_cv2_bgr
+
+if TYPE_CHECKING:
+    from core.cache_manager import CacheManager
+    from core.models import PhotoRecord
+
+DEFAULT_UNKNOWN_LOCATION = "ไม่ระบุสถานที่"
+DEFAULT_SCENERY_FOLDER = "วิวและสิ่งของ"
+DEFAULT_FAMILY_GROUP_FOLDER = "กลุ่มครอบครัว"
+
+_SAFE_FOLDER_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
+
+
+def sanitize_folder_segment(name: str, fallback: str = "Other") -> str:
+    """Sanitize a single folder name segment for Windows/macOS/Linux filesystems."""
+    cleaned = _SAFE_FOLDER_RE.sub("_", str(name or "")).strip(" .")
+    if not cleaned or cleaned in (".", ".."):
+        return fallback
+    return cleaned[:80]
+
+
+def _rational_to_float(val: Any) -> float:
+    """Convert PIL EXIF IFDRational / tuple / numeric value to float."""
+    try:
+        if isinstance(val, tuple) and len(val) == 2:
+            num, den = float(val[0]), float(val[1])
+            return num / den if den != 0 else 0.0
+        return float(val)
+    except Exception:
+        return 0.0
+
+
+def _dms_to_decimal(dms: Any, ref: str) -> Optional[float]:
+    """Convert GPS (degrees, minutes, seconds) + ref ('N'/'S'/'E'/'W') to signed decimal degrees."""
+    try:
+        if not dms or len(dms) < 3:
+            return None
+        d = _rational_to_float(dms[0])
+        m = _rational_to_float(dms[1])
+        s = _rational_to_float(dms[2])
+        dec = d + (m / 60.0) + (s / 3600.0)
+        if str(ref or "").strip().upper() in ("S", "W"):
+            dec = -abs(dec)
+        return round(dec, 6)
+    except Exception:
+        return None
+
+
+def extract_photo_date(image_path: Path) -> tuple[str, str]:
+    """Extract capture date `YYYY-MM-DD` from EXIF DateTimeOriginal, falling back to file mtime."""
+    try:
+        with Image.open(image_path) as img:
+            exif = img.getexif()
+            if exif:
+                # 36867=DateTimeOriginal, 36868=DateTimeDigitized, 306=DateTime
+                raw = None
+                try:
+                    exif_ifd = exif.get_ifd(0x8769)
+                    if exif_ifd:
+                        raw = exif_ifd.get(36867) or exif_ifd.get(36868)
+                except Exception:
+                    pass
+                if not raw:
+                    raw = exif.get(36867) or exif.get(36868) or exif.get(306)
+                if raw:
+                    txt = str(raw).strip().replace("\x00", "")
+                    m = re.match(r"(\d{4})[:\-](\d{2})[:\-](\d{2})", txt)
+                    if m:
+                        return f"{m.group(1)}-{m.group(2)}-{m.group(3)}", "exif"
+    except Exception:
+        pass
+
+    try:
+        dt = datetime.fromtimestamp(image_path.stat().st_mtime)
+        return dt.strftime("%Y-%m-%d"), "mtime"
+    except Exception:
+        return datetime.now().strftime("%Y-%m-%d"), "mtime"
+
+
+def extract_exif_gps(image_path: Path) -> Optional[tuple[float, float]]:
+    """Extract decimal (latitude, longitude) from EXIF GPSInfo IFD if available."""
+    try:
+        with Image.open(image_path) as img:
+            exif = img.getexif()
+            if not exif:
+                return None
+            gps_ifd = None
+            try:
+                gps_ifd = exif.get_ifd(0x8825)
+            except Exception:
+                gps_ifd = exif.get(34853)
+            if not isinstance(gps_ifd, dict) or not gps_ifd:
+                return None
+            lat_ref = gps_ifd.get(1)
+            lat_dms = gps_ifd.get(2)
+            lon_ref = gps_ifd.get(3)
+            lon_dms = gps_ifd.get(4)
+            lat = _dms_to_decimal(lat_dms, str(lat_ref or "N"))
+            lon = _dms_to_decimal(lon_dms, str(lon_ref or "E"))
+            if lat is None or lon is None:
+                return None
+            if -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0:
+                return (lat, lon)
+    except Exception:
+        return None
+    return None
+
+
+def reverse_geocode_location(
+    lat: Optional[float],
+    lon: Optional[float],
+    cache_manager: Optional["CacheManager"] = None,
+    allow_network: bool = True,
+    http_fetcher: Optional[Callable[[str], dict]] = None,
+) -> str:
+    """Resolve (lat, lon) to a clean Province/District/Landmark folder name with SQLite caching."""
+    if lat is None or lon is None:
+        return DEFAULT_UNKNOWN_LOCATION
+
+    if cache_manager is not None:
+        try:
+            cached = cache_manager.get_cached_geocode(lat, lon)
+            if cached:
+                return sanitize_folder_segment(cached, fallback=DEFAULT_UNKNOWN_LOCATION)
+        except Exception:
+            pass
+
+    if not allow_network and http_fetcher is None:
+        return DEFAULT_UNKNOWN_LOCATION
+
+    url = (
+        "https://nominatim.openstreetmap.org/reverse?"
+        + urllib.parse.urlencode(
+            {
+                "format": "jsonv2",
+                "lat": f"{float(lat):.5f}",
+                "lon": f"{float(lon):.5f}",
+                "zoom": "14",
+                "accept-language": "th,en",
+            }
+        )
+    )
+    data: Optional[dict] = None
+    try:
+        if http_fetcher is not None:
+            data = http_fetcher(url)
+        else:
+            req = urllib.request.Request(
+                url,
+                headers={"User-Agent": f"PhotoOrganizerAI/{config.APP_VERSION_NAME}"},
+            )
+            with urllib.request.urlopen(req, timeout=3.0) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except Exception:
+        data = None
+
+    if not isinstance(data, dict):
+        return DEFAULT_UNKNOWN_LOCATION
+
+    addr = data.get("address") if isinstance(data.get("address"), dict) else {}
+    province = (
+        addr.get("province")
+        or addr.get("state")
+        or addr.get("city")
+        or addr.get("region")
+        or ""
+    )
+    district = (
+        addr.get("tourism")
+        or addr.get("attraction")
+        or addr.get("national_park")
+        or addr.get("suburb")
+        or addr.get("county")
+        or addr.get("town")
+        or addr.get("district")
+        or addr.get("village")
+        or ""
+    )
+    parts: list[str] = []
+    if province:
+        parts.append(str(province).strip())
+    if district and str(district).strip() != str(province).strip():
+        parts.append(str(district).strip())
+    if not parts and data.get("name"):
+        parts.append(str(data["name"]).strip())
+
+    loc_name = sanitize_folder_segment("_".join(parts), fallback=DEFAULT_UNKNOWN_LOCATION) if parts else DEFAULT_UNKNOWN_LOCATION
+    if cache_manager is not None and loc_name != DEFAULT_UNKNOWN_LOCATION:
+        try:
+            cache_manager.save_cached_geocode(lat, lon, loc_name)
+        except Exception:
+            pass
+    return loc_name
+
+
+def _extract_face_descriptors(image_path: Path) -> list[np.ndarray]:
+    """Detect faces via OpenCV Haar cascade and compute lightweight normalized appearance descriptors."""
+    bgr = load_cv2_bgr(image_path)
+    if bgr is None or bgr.size == 0:
+        return []
+    h, w = bgr.shape[:2]
+    max_dim = 800
+    if max(h, w) > max_dim:
+        scale = max_dim / float(max(h, w))
+        bgr = cv2.resize(bgr, (max(1, int(w * scale)), max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
+
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    try:
+        cascade_path = os.path.join(cv2.data.haarcascades, "haarcascade_frontalface_default.xml")
+        if not os.path.isfile(cascade_path):
+            return []
+        cascade = cv2.CascadeClassifier(cascade_path)
+        boxes = cascade.detectMultiScale(gray, scaleFactor=1.12, minNeighbors=5, minSize=(32, 32))
+    except Exception:
+        return []
+
+    descriptors: list[np.ndarray] = []
+    for (x, y, fw, fh) in boxes:
+        crop = bgr[y : y + fh, x : x + fw]
+        if crop.size == 0:
+            continue
+        small_gray = cv2.resize(cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY), (24, 24), interpolation=cv2.INTER_AREA)
+        hsv = cv2.cvtColor(cv2.resize(crop, (32, 32), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2HSV)
+        hist = cv2.calcHist([hsv], [0, 1], None, [12, 8], [0, 180, 0, 256]).ravel()
+        vec = np.concatenate([small_gray.astype(np.float32).ravel() / 255.0, hist.astype(np.float32)])
+        norm = float(np.linalg.norm(vec))
+        if norm > 1e-6:
+            vec = vec / norm
+        descriptors.append(vec)
+    return descriptors
+
+
+def cluster_face_labels(
+    items: list[dict[str, Any]],
+    multi_face_mode: str = "family_group",
+    similarity_threshold: float = 0.84,
+    descriptor_extractor: Optional[Callable[[Path], list[np.ndarray]]] = None,
+) -> dict[str, list[str]]:
+    """Assign person/face folder labels to each photo path using lightweight face clustering.
+
+    - If a photo already has `person_labels`, those are respected.
+    - No face detected -> `[วิวและสิ่งของ]`.
+    - 1 face -> `[Person_01]` (clustered by cosine similarity across photos).
+    - >= 2 faces:
+      * `multi_face_mode == "family_group"` -> `[กลุ่มครอบครัว]`
+      * `multi_face_mode == "copy_per_person"` -> list of unique person labels in that photo
+    """
+    extractor = descriptor_extractor or _extract_face_descriptors
+    centroids: list[np.ndarray] = []
+    cluster_counts: list[int] = []
+    result: dict[str, list[str]] = {}
+
+    for item in items:
+        path = Path(item["path"])
+        key = os.path.normcase(os.path.abspath(str(path)))
+        preset = item.get("person_labels")
+        if preset:
+            clean_preset = [sanitize_folder_segment(p, fallback="Person") for p in preset if str(p).strip()]
+            if len(clean_preset) >= 2 and multi_face_mode == "family_group":
+                result[key] = [DEFAULT_FAMILY_GROUP_FOLDER]
+            elif clean_preset:
+                result[key] = list(dict.fromkeys(clean_preset))
+            else:
+                result[key] = [DEFAULT_SCENERY_FOLDER]
+            continue
+
+        descs = extractor(path) if path.is_file() else []
+        if not descs:
+            # Respect cached faces_detected if Haar missed a profile face
+            known_faces = int(item.get("faces_detected") or 0)
+            if known_faces >= 2 and multi_face_mode == "family_group":
+                result[key] = [DEFAULT_FAMILY_GROUP_FOLDER]
+            elif known_faces >= 1:
+                result[key] = ["Person_01"]
+            else:
+                result[key] = [DEFAULT_SCENERY_FOLDER]
+            continue
+
+        labels_in_photo: list[str] = []
+        for vec in descs:
+            best_idx = -1
+            best_sim = -1.0
+            for idx, centroid in enumerate(centroids):
+                if centroid.shape == vec.shape:
+                    sim = float(np.dot(centroid, vec))
+                    if sim > best_sim:
+                        best_sim = sim
+                        best_idx = idx
+            if best_idx >= 0 and best_sim >= similarity_threshold:
+                n = cluster_counts[best_idx]
+                updated = (centroids[best_idx] * n + vec) / float(n + 1)
+                norm = float(np.linalg.norm(updated))
+                centroids[best_idx] = updated / norm if norm > 1e-6 else updated
+                cluster_counts[best_idx] = n + 1
+                lbl = f"Person_{best_idx + 1:02d}"
+            else:
+                centroids.append(vec.copy())
+                cluster_counts.append(1)
+                lbl = f"Person_{len(centroids):02d}"
+            if lbl not in labels_in_photo:
+                labels_in_photo.append(lbl)
+
+        if len(labels_in_photo) >= 2 and multi_face_mode == "family_group":
+            result[key] = [DEFAULT_FAMILY_GROUP_FOLDER]
+        else:
+            result[key] = labels_in_photo
+
+    return result
+
+
+def _unique_dest_path(dest_dir: Path, filename: str, reserved: set[str]) -> Path:
+    """Compute a collision-free destination path, tracking reserved paths during preview."""
+    safe_name = sanitize_folder_segment(Path(filename).name, fallback="photo.jpg")
+    stem = Path(safe_name).stem
+    suffix = Path(safe_name).suffix
+    cand = dest_dir / safe_name
+    cand_key = os.path.normcase(os.path.abspath(str(cand)))
+    if not cand.exists() and cand_key not in reserved:
+        reserved.add(cand_key)
+        return cand
+    counter = 1
+    while True:
+        cand = dest_dir / f"{stem}_{counter}{suffix}"
+        cand_key = os.path.normcase(os.path.abspath(str(cand)))
+        if not cand.exists() and cand_key not in reserved:
+            reserved.add(cand_key)
+            return cand
+        counter += 1
+
+
+def build_finalize_plan(
+    output_roots: list[Path],
+    dest_to_orig: dict[str, Path],
+    fallback_input: Optional[Path] = None,
+    strategy: str = "return_all",
+    split_categories: Optional[list[str]] = None,
+    target_new_folder: Optional[Path | str] = None,
+    use_date: bool = False,
+    use_location: bool = False,
+    use_person: bool = False,
+    multi_face_mode: str = "family_group",
+    file_action: str = "move",
+    return_unselected: bool = True,
+    record_lookup: Optional[dict[str, Any]] = None,
+    cache_manager: Optional["CacheManager"] = None,
+    allow_geocode_network: bool = True,
+    http_fetcher: Optional[Callable[[str], dict]] = None,
+    descriptor_extractor: Optional[Callable[[Path], list[np.ndarray]]] = None,
+) -> dict[str, Any]:
+    """Build a complete dry-run preview plan for finalizing outputs to source or splitting into new folders."""
+    norm_strategy = (strategy or "return_all").strip().lower()
+    if norm_strategy not in ("return_all", "split_new_folder"):
+        norm_strategy = "return_all"
+    norm_action = "copy" if str(file_action or "move").strip().lower() == "copy" else "move"
+    norm_face_mode = "copy_per_person" if str(multi_face_mode or "").strip().lower() == "copy_per_person" else "family_group"
+    split_cat_set = set(split_categories) if split_categories is not None else set(config.OUTPUT_FOLDERS)
+
+    # Discover all active files under output_roots
+    discovered: list[dict[str, Any]] = []
+    for root in output_roots:
+        if root is None or not Path(root).is_dir():
+            continue
+        root_p = Path(root)
+        for cat in config.OUTPUT_FOLDERS:
+            cat_dir = root_p / cat
+            if not cat_dir.is_dir():
+                continue
+            for dirpath, _dnames, fnames in os.walk(cat_dir):
+                for fn in fnames:
+                    fp = Path(dirpath) / fn
+                    if not fp.is_file() or fp.is_symlink():
+                        continue
+                    try:
+                        sz = fp.stat().st_size
+                    except OSError:
+                        continue
+                    fp_norm = os.path.normcase(os.path.abspath(str(fp)))
+                    orig = dest_to_orig.get(fp_norm)
+                    from_fallback = False
+                    if orig is None and fallback_input is not None and Path(fallback_input).is_dir():
+                        orig = Path(fallback_input) / fn
+                        from_fallback = True
+                    rec_info = (record_lookup or {}).get(fp_norm) or {}
+                    if not rec_info and orig is not None:
+                        orig_norm = os.path.normcase(os.path.abspath(str(orig)))
+                        rec_info = (record_lookup or {}).get(orig_norm) or {}
+                    discovered.append(
+                        {
+                            "path": fp,
+                            "fp_norm": fp_norm,
+                            "filename": fn,
+                            "size": sz,
+                            "category": cat,
+                            "orig": orig,
+                            "from_fallback": from_fallback,
+                            "faces_detected": rec_info.get("faces_detected", 0),
+                            "person_labels": rec_info.get("person_labels") or [],
+                            "location_name": rec_info.get("location_name") or "",
+                            "gps_lat": rec_info.get("gps_lat"),
+                            "gps_lon": rec_info.get("gps_lon"),
+                        }
+                    )
+
+    # Determine target root when splitting to new folder
+    split_root: Optional[Path] = None
+    if norm_strategy == "split_new_folder":
+        if target_new_folder and str(target_new_folder).strip():
+            split_root = Path(str(target_new_folder).strip())
+        elif fallback_input is not None:
+            split_root = Path(fallback_input) / "Organized_Export"
+        elif output_roots:
+            split_root = Path(output_roots[0]).parent / "Organized_Export"
+
+    # Pre-cluster faces once for items being split with use_person=True
+    person_map: dict[str, list[str]] = {}
+    if norm_strategy == "split_new_folder" and use_person:
+        split_items = [it for it in discovered if it["category"] in split_cat_set]
+        person_map = cluster_face_labels(
+            split_items,
+            multi_face_mode=norm_face_mode,
+            descriptor_extractor=descriptor_extractor,
+        )
+
+    planned_ops: list[dict[str, Any]] = []
+    folder_buckets: dict[str, list[str]] = {}
+    reserved: set[str] = set()
+    return_count = 0
+    redundant_count = 0
+    split_count = 0
+    total_bytes = 0
+
+    for item in discovered:
+        fp: Path = item["path"]
+        cat: str = item["category"]
+        orig: Optional[Path] = item["orig"]
+        sz: int = item["size"]
+        total_bytes += sz
+
+        if norm_strategy == "split_new_folder" and cat in split_cat_set and split_root is not None:
+            sub_segments: list[str] = []
+            if not (use_date or use_location or use_person):
+                sub_segments.append(cat)
+            if use_date:
+                date_str, _src = extract_photo_date(fp)
+                sub_segments.append(date_str)
+            if use_location:
+                loc_name = item.get("location_name") or ""
+                if not loc_name:
+                    lat, lon = item.get("gps_lat"), item.get("gps_lon")
+                    if lat is None or lon is None:
+                        gps = extract_exif_gps(fp)
+                        if gps is not None:
+                            lat, lon = gps
+                    loc_name = reverse_geocode_location(
+                        lat,
+                        lon,
+                        cache_manager=cache_manager,
+                        allow_network=allow_geocode_network,
+                        http_fetcher=http_fetcher,
+                    )
+                sub_segments.append(sanitize_folder_segment(loc_name, fallback=DEFAULT_UNKNOWN_LOCATION))
+
+            person_folders: list[str] = (
+                person_map.get(item["fp_norm"], [DEFAULT_SCENERY_FOLDER]) if use_person else [""]
+            )
+            for idx_p, pf in enumerate(person_folders):
+                target_dir = split_root
+                for seg in sub_segments:
+                    target_dir = target_dir / seg
+                if pf:
+                    target_dir = target_dir / sanitize_folder_segment(pf, fallback=DEFAULT_SCENERY_FOLDER)
+                dst = _unique_dest_path(target_dir, item["filename"], reserved)
+                # For multi-person copy_per_person: copy for all except last (or copy for all if file_action=='copy')
+                op_kind = "copy" if (norm_action == "copy" or idx_p < len(person_folders) - 1) else "move"
+                planned_ops.append(
+                    {
+                        "src": str(fp),
+                        "dst": str(dst),
+                        "op": op_kind,
+                        "category": cat,
+                        "size": sz,
+                    }
+                )
+                folder_key = str(target_dir)
+                folder_buckets.setdefault(folder_key, []).append(item["filename"])
+                split_count += 1
+        elif norm_strategy == "return_all" or return_unselected:
+            if orig is not None and orig.is_file():
+                if item["from_fallback"]:
+                    try:
+                        if orig.stat().st_size != sz:
+                            continue
+                    except OSError:
+                        continue
+                planned_ops.append(
+                    {
+                        "src": str(fp),
+                        "dst": str(orig),
+                        "op": "delete_redundant",
+                        "category": cat,
+                        "size": sz,
+                    }
+                )
+                redundant_count += 1
+            elif orig is not None:
+                planned_ops.append(
+                    {
+                        "src": str(fp),
+                        "dst": str(orig),
+                        "op": "move",
+                        "category": cat,
+                        "size": sz,
+                    }
+                )
+                folder_key = str(orig.parent)
+                folder_buckets.setdefault(folder_key, []).append(item["filename"])
+                return_count += 1
+
+    folders_summary = [
+        {
+            "folder": fk,
+            "count": len(fnames),
+            "sample_files": fnames[:5],
+        }
+        for fk, fnames in sorted(folder_buckets.items(), key=lambda kv: (-len(kv[1]), kv[0]))[:30]
+    ]
+
+    if norm_strategy == "split_new_folder":
+        mode_desc = "แยกสร้างโฟลเดอร์ใหม่"
+        msg = (
+            f"สรุปแผนก่อนดำเนินการ ({mode_desc}): "
+            f"จัดเข้าโฟลเดอร์ใหม่ {split_count:,} รายการ ({len(folder_buckets):,} โฟลเดอร์)"
+            + (f" • ส่งคืนโฟลเดอร์เดิม {return_count:,} ไฟล์" if return_count else "")
+            + (f" • ลบสำเนาซ้ำซ้อน {redundant_count:,} ไฟล์" if redundant_count else "")
+        )
+    else:
+        msg = (
+            f"สรุปแผนก่อนเก็บงาน (ส่งคืนโฟลเดอร์เดิมทั้งหมด): "
+            f"ย้ายกลับต้นทาง {return_count:,} ไฟล์ • ลบสำเนาซ้ำซ้อน {redundant_count:,} ไฟล์"
+        )
+
+    return {
+        "ok": True,
+        "strategy": norm_strategy,
+        "total_files": len(discovered),
+        "total_bytes": total_bytes,
+        "return_count": return_count,
+        "redundant_delete_count": redundant_count,
+        "split_count": split_count,
+        "target_folder_count": len(folder_buckets),
+        "target_folders_summary": folders_summary,
+        "planned_operations": planned_ops,
+        "output_roots": [str(Path(r)) for r in output_roots if r is not None],
+        "message": msg,
+    }
+
+
+def execute_finalize_plan(
+    plan: dict[str, Any],
+    cache_manager: Optional["CacheManager"] = None,
+) -> dict[str, Any]:
+    """Execute a previously previewed finalize plan safely and clean up empty output folders."""
+    ops = list(plan.get("planned_operations") or [])
+    moved = 0
+    copied = 0
+    redundant_deleted = 0
+    bytes_freed = 0
+    skipped = 0
+    errors: list[str] = []
+    permission_errors: list[str] = []
+    created_folders: set[str] = set()
+
+    for op_item in ops:
+        src = Path(op_item["src"])
+        dst = Path(op_item["dst"])
+        op = str(op_item.get("op") or "move")
+        sz = int(op_item.get("size") or 0)
+        if not src.is_file() or src.is_symlink():
+            skipped += 1
+            continue
+        try:
+            if op == "delete_redundant":
+                os.remove(str(src))
+                redundant_deleted += 1
+                bytes_freed += sz
+            elif op == "copy":
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(str(src), str(dst))
+                copied += 1
+                created_folders.add(str(dst.parent))
+            else:
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(src), str(dst))
+                moved += 1
+                created_folders.add(str(dst.parent))
+        except PermissionError as exc:
+            skipped += 1
+            pe = f"Permission Error ({src.name}): {exc}"
+            permission_errors.append(pe)
+            errors.append(pe)
+        except OSError as exc:
+            skipped += 1
+            errors.append(f"{op} failed ({src.name}): {exc}")
+
+    # Clean empty directories inside output_roots
+    for root_str in plan.get("output_roots") or []:
+        root_p = Path(root_str)
+        if not root_p.is_dir():
+            continue
+        for cat in config.OUTPUT_FOLDERS:
+            cat_dir = root_p / cat
+            if not cat_dir.is_dir():
+                continue
+            for dirpath, _dn, _fn in os.walk(cat_dir, topdown=False):
+                try:
+                    if not any(Path(dirpath).iterdir()):
+                        Path(dirpath).rmdir()
+                except OSError:
+                    pass
+        try:
+            if not any(root_p.iterdir()):
+                root_p.rmdir()
+        except OSError:
+            pass
+
+    if cache_manager is not None and plan.get("output_roots"):
+        try:
+            cache_manager.mark_outputs_finalized([str(r) for r in plan["output_roots"]])
+            cache_manager.flush()
+        except Exception:
+            pass
+
+    return {
+        "ok": True,
+        "strategy": plan.get("strategy", "return_all"),
+        "moved": moved,
+        "copied": copied,
+        "redundant_deleted": redundant_deleted,
+        "bytes_freed": bytes_freed,
+        "skipped": skipped,
+        "created_folders": sorted(created_folders),
+        "permission_errors": permission_errors,
+        "errors": errors,
+        "message": (
+            f"ดำเนินการเสร็จแล้ว! ย้าย {moved:,} ไฟล์ • คัดลอก {copied:,} ไฟล์ • "
+            f"ลบสำเนาซ้ำ {redundant_deleted:,} ไฟล์"
+        ),
+    }

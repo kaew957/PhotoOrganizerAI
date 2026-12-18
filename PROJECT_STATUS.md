@@ -5,14 +5,14 @@
 ---
 
 ## 1. เวอร์ชันล่าสุด (Current Release)
-- **Version:** `v1.8.0.87` (`versionCode: 87`)
+- **Version:** `v1.8.0.88` (`versionCode: 88`)
 - **Repository:** `https://github.com/kaew957/PhotoOrganizerAI` (branch `main`)
 - **Supported Platforms (ครบทั้ง 5 แพลตฟอร์ม + Auto Platform & CPU Detection):**
-  1. **Windows 64-bit (`win64`)** — `PhotoOrganizerAI-v1.8.0.87-win64.zip` (Full AI Mode: SigLIP/ONNX + MUSIQ + OpenCV)
-  2. **Windows 32-bit (`win32`)** — `PhotoOrganizerAI-v1.8.0.87-win32.zip` (Lite Mode: OpenCV Fast, Windows 7/8/10/11 x86)
-  3. **Linux (`linux-x64` / `linux-arm64`)** — `PhotoOrganizerAI-v1.8.0.87-linux-x64.tar.gz` (Desktop Mode + Headless Personal Web App + Tailscale + `start_linux.sh` + `.desktop`)
-  4. **macOS (`macos-arm64` / `macos-x64`)** — `PhotoOrganizerAI-v1.8.0.87-macos-arm64.zip` & `PhotoOrganizerAI-v1.8.0.87-macos.dmg` (`PhotoOrganizerAI.app` universal bundle + `.dmg` installer)
-  5. **Android (`android`)** — `PhotoOrganizerAI-v1.8.0.87.apk` (Native Java `PhotoEngine` + `ScanService` + WebView UI + `librclone.so`)
+  1. **Windows 64-bit (`win64`)** — `PhotoOrganizerAI-v1.8.0.88-win64.zip` (Full AI Mode: SigLIP/ONNX + MUSIQ + OpenCV)
+  2. **Windows 32-bit (`win32`)** — `PhotoOrganizerAI-v1.8.0.88-win32.zip` (Lite Mode: OpenCV Fast, Windows 7/8/10/11 x86)
+  3. **Linux (`linux-x64` / `linux-arm64`)** — `PhotoOrganizerAI-v1.8.0.88-linux-x64.tar.gz` (Desktop Mode + Headless Personal Web App + Tailscale + `start_linux.sh` + `.desktop`)
+  4. **macOS (`macos-arm64` / `macos-x64`)** — `PhotoOrganizerAI-v1.8.0.88-macos-arm64.zip` & `PhotoOrganizerAI-v1.8.0.88-macos.dmg` (`PhotoOrganizerAI.app` universal bundle + `.dmg` installer)
+  5. **Android (`android`)** — `PhotoOrganizerAI-v1.8.0.88.apk` (Native Java `PhotoEngine` + `ScanService` + WebView UI + `librclone.so`)
 - **Universal Auto-Detect Installers:**
   - **Linux & macOS:** `curl -fsSL https://raw.githubusercontent.com/kaew957/PhotoOrganizerAI/main/install.sh | bash`
   - **Windows (PowerShell):** `irm https://raw.githubusercontent.com/kaew957/PhotoOrganizerAI/main/install.ps1 | iex` (คง `_app_profile` และ `cache.db` เดิมไว้ครบถ้วน)
@@ -22,26 +22,24 @@
 
 ---
 
-## 2. ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.0.87`
-1. **แก้บั๊ก `install.sh` (บรรทัด 65-70) การส่ง Release JSON ให้ Python**
-   - เปลี่ยนจากการใช้ `<< 'PYEOF'` ซ้อนกับ `<<< "$RELEASE_JSON"` (ซึ่งทำให้ stdin ทับกัน) มาใช้ pipe เดียว `printf '%s' "$RELEASE_JSON" | python3 -c '...' "$PLATFORM_KEY" "$OS_KEY" "$ARCH_KEY"`
-   - ทดสอบผ่านครบทั้ง 4 เป้าหมาย: `linux-x64`, `linux-arm64`, `macos-arm64`, `macos-x64` รวมถึงการเลือก `.dmg` และตรวจสอบ `bash -n` + Unix LF line endings
-2. **แก้ไข macOS CI (`build-macos`) และบิลด์ไฟล์ติดตั้ง `.dmg` ครบถ้วน**
-   - ตรวจพบว่า Job บน `macos-latest` (`macos-arm64`) ถูกยกเลิกหลังรอคิว 15 นาทีเนื่องจากปัญหา capacity constraints ของ GitHub-hosted macOS arm64 runner และมีการขอ 2 runner พร้อมกัน
-   - รวม macOS pytest และแพ็กเกจ `PhotoOrganizerAI.app` (`.zip` + `.dmg` ผ่าน `hdiutil`) เป็น Job เดียว `macOS Test & Build (.app & .dmg)` บน `macos-15-intel` เพื่อเลี่ยงคิวเต็มและผ่านสีเขียวได้เสถียร
-   - อัปโหลดทั้ง `PhotoOrganizerAI-v1.8.0.87-macos-arm64.zip` และ `PhotoOrganizerAI-v1.8.0.87-macos.dmg` ขึ้น GitHub Release `v1.8.0.87` ตรงตามเอกสาร
-3. **จัดการ Dependabot PR #27 (`scipy>=1.18.1`) และปิด Issue #28, #29**
-   - เพิ่ม environment marker ใน `requirements.txt` และ `requirements_win64.txt` (`scipy>=1.12.0,<1.14.0; python_version < "3.10"`, `scipy>=1.12.0,<1.17.0; python_version >= "3.10" and python_version < "3.12"`, `scipy>=1.12.0; python_version >= "3.12"`, และ `numpy` marker สำหรับ Python < 3.10)
-   - เพิ่มกฎ `ignore` สำหรับ `scipy >= 1.14.0` ใน `.github/dependabot.yml` และปิด PR #27
-   - ตรวจสอบและปิด Issue #28 (`test_multidevice_security.py` timeout) และ Issue #29 (`test_cache_and_pause.py` timeout ระหว่าง matplotlib font cache warmup) ซึ่งแก้ไข timeout และผ่าน CI แล้ว
-4. **ตรวจสอบยืนยัน Strict Bokeh Gate (`core/blur_detector.py`) และ Cache Schema Migration (`core/cache_manager.py`)**
-   - ยืนยันชุดทดสอบ `test_v1_8_0_82_nav_bokeh_cleanup_update_tts.py` และ `test_v1_8_0_83_cache_roundtrip_and_ci.py` ผ่าน 12/12 รายการ ทั้งฝั่ง Python และ Android parity ไม่มี regression
-5. **ตั้งค่าระบบซิงค์โค้ดและสถานะโปรเจกต์ขึ้น Google Drive อัตโนมัติ (`sync_to_gdrive.py`)**
-   - สร้างโฟลเดอร์ `G:\ไดรฟ์ของฉัน\PhotoOrganizerAI_Code` และอัปโหลดครบ 10 ไฟล์ (`PROJECT_STATUS.md`, `blur_detector.txt`, `cache_manager.txt`, `set_grouper.txt`, `web_app.txt`, `main.txt`, `platform_utils.txt`, `update.json.txt`, `install.sh.txt`, `install.ps1.txt`)
+## 2. ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.0.88`
+1. **จูนอัลกอริธึม Blur vs โบเก้ด้วย Face BBox + Metric Badges (`core/blur_detector.py`, `core/cache_manager.py`, `web_app.py`, `main.py`)**
+   - ใช้ตำแหน่งใบหน้า/ตัวแบบจริง (`face_boxes`) เป็นพื้นที่วัดความคมชัดหลักแทนกรอบกลางภาพ 44%x56% เมื่อตรวจพบใบหน้า แยก `portrait_dof` / `bokeh` ออกจาก `back_focus` ได้แม่นยำขึ้นแม้ตัวแบบไม่อยู่กลางเฟรม
+   - แยก `motion_blur` (เบลอจากการสั่น) และ `soft_blur` (เบลอทั้งภาพ) ออกจากโบเก้ชัดเจนโดยใช้ `max_patch_lap`, `motion_ratio`, และ `edge_sharpness` พร้อมบันทึกค่าลง `cache.db`
+   - เพิ่ม Badge และ Tooltip แสดงคะแนนจริง (`blur_type`, `center_lap`, `border_lap`, `max_patch_lap`, `motion_ratio`, `edge_sharpness`) ในหน้า Compare, Gallery และ Zoom Modal
+2. **ระบบส่งรูปคืนโฟลเดอร์ & กล่องแจ้งเตือนถามผู้ใช้พร้อมจัดโครงสร้าง Metadata (`core/smart_organizer.py`, `main.py`, `web_app.py`)**
+   - แสดงกล่องถามผู้ใช้ก่อนดำเนินการทุกครั้งว่าจะ **ส่งคืนโฟลเดอร์เดิมทั้งหมด** หรือ **แยกรูปกลุ่มที่เลือกออกไปสร้างโฟลเดอร์ใหม่** (ตามหมวดผลสแกน หรือโครงสร้าง `[ปี-เดือน-วัน] / [สถานที่] / [ชื่อบุคคล]`)
+   - รองรับ EXIF `DateTimeOriginal` (fallback mtime), EXIF GPS + Reverse Geocoding พร้อมแคชลงตาราง `geocode_cache` ใน `cache.db` (ไม่มี GPS ลง `ไม่ระบุสถานที่`), และ Face Clustering (เลือก `กลุ่มครอบครัว` หรือ Copy แยกทุกชื่อ; ไม่มีหน้าคนลง `วิวและสิ่งของ`)
+   - มีหน้าสรุป Preview จำนวนไฟล์และโฟลเดอร์ปลายทางให้ผู้ใช้กดยืนยันก่อนลงมือย้าย/คัดลอกจริงทุกครั้ง
+3. **ขยายระบบเลขา AI (Interactive Local Folder Search Assistant) (`core/secretary_search.py`, `web_app.py`)**
+   - ค้นหาข้ามโฟลเดอร์จาก `cache.db` และ Local Filesystem ด้วยภาษาธรรมชาติ (ชื่อไฟล์, วันที่, สถานที่, บุคคล/หน้าคน, ประเภทความเบลอ/โบเก้, หมวดหมู่, รูปที่ยังไม่เคยย้าย และอันดับโฟลเดอร์รูปเบลอเยอะที่สุด)
+   - แสดงผลเป็น Thumbnail Grid / รายการโฟลเดอร์ที่คลิกเปิดได้ทันที พร้อมปุ่มลัดโต้ตอบในแชต (*เปิดโฟลเดอร์*, *พรีวิวเปรียบเทียบ*, *ย้าย/คัดลอกไปโฟลเดอร์ใหม่*, *ส่งคืนโฟลเดอร์เดิม*)
+   - รองรับการถามต่อแบบ Multi-turn เช่น *"คัดเฉพาะรูปที่ชัดจากผลค้นหานี้แล้วสร้างโฟลเดอร์ชื่อ Best_Trip"*
 
 ---
 
 ## 3. สรุปประวัติเวอร์ชันก่อนหน้า (Recent Milestones)
+- **`v1.8.0.87`**: แก้บั๊ก `install.sh` single pipe, รวม macOS CI (`macos-15-intel` + `.dmg`), SciPy/NumPy Python 3.9/3.11 markers (PR #27 & Issues #28-#29), และตั้งค่าระบบซิงค์ขึ้น Google Drive อัตโนมัติ (`sync_to_gdrive.py`)
 - **`v1.8.0.86`**: Auto Platform & CPU Architecture Detection (`core/platform_utils.py`), จำ `lan_pin` + Wi-Fi Share ถาวร (`_app_profile/lan_profile.json`), Realtime Finalize Clear, Linux Desktop & Headless Personal Web App (`start_linux.sh`), Universal Installers (`install.sh`, `install.ps1`) และ Pillow/NumPy Python 3.9 Dependabot fix
 - **`v1.8.0.85`**: Exact Aspect-Ratio Bucketing (100% Recall), O(N) Same-Size SHA-256 Grouping, Safe Undo Collision Handling และแก้ไข Windows x86/x64 CI (Issue #22)
 - **`v1.8.0.84`**: Hash Bucketing & EXIF Time Indexing (10,000+ รูป), การนับจำนวนรูปโปร่งใส (`~1,500+ รูป`) + ปุ่ม Full Count, Preview Summary + Permission Error Report + 1-Click Undo และ `PROJECT_STATUS.md`

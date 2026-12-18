@@ -62,21 +62,56 @@ def get_bokeh_sensitivity_mult(level: str | None = None) -> float:
     return float(config.BOKEH_SENSITIVITY_MULT.get(key, 1.0))
 
 
-def analyze_photography_blur(bgr_image: np.ndarray, sensitivity_mult: float = 1.0) -> dict[str, float]:
-    """Compute subject-weighted sharpness, edge sharpness, motion shake, night bokeh orbs, and bokeh subject cues."""
+def analyze_photography_blur(
+    bgr_image: np.ndarray,
+    sensitivity_mult: float = 1.0,
+    face_boxes: Optional[list[tuple[int, int, int, int]]] = None,
+) -> dict[str, float]:
+    """Compute subject-weighted sharpness (Face BBox when available, else center box),
+    max patch sharpness, edge sharpness, motion shake, night bokeh orbs, and bokeh subject cues.
+    """
     gray = cv2.cvtColor(bgr_image, cv2.COLOR_BGR2GRAY)
     h, w = gray.shape[:2]
     lap = cv2.Laplacian(gray, cv2.CV_64F)
     global_lap = float(lap.var())
 
-    # Center / Subject box (inner 44% width x 56% height) vs Border / Background ring
-    x1, x2 = max(1, int(w * 0.28)), min(w - 1, int(w * 0.72))
-    y1, y2 = max(1, int(h * 0.22)), min(h - 1, int(h * 0.78))
+    # Subject mask: prefer actual detected Face BBox / Subject Zone when provided & valid;
+    # otherwise fall back to inner 44% width x 56% height center box.
     mask = np.zeros((h, w), dtype=bool)
-    mask[y1:y2, x1:x2] = True
+    bg_mask: Optional[np.ndarray] = None
+    used_face_mask = False
+    if face_boxes:
+        face_mask = np.zeros((h, w), dtype=bool)
+        face_outer = np.zeros((h, w), dtype=bool)
+        for box in face_boxes:
+            if not box or len(box) < 4:
+                continue
+            bx1, by1, bx2, by2 = int(box[0]), int(box[1]), int(box[2]), int(box[3])
+            bx1 = max(0, min(w - 1, bx1))
+            by1 = max(0, min(h - 1, by1))
+            bx2 = max(bx1 + 1, min(w, bx2))
+            by2 = max(by1 + 1, min(h, by2))
+            if (bx2 - bx1) >= 8 and (by2 - by1) >= 8:
+                # Exclude a 2px boundary ring from both foreground & background so sharp/blurry edge transitions never bleed
+                pad_x = 2 if (bx2 - bx1) >= 20 else 0
+                pad_y = 2 if (by2 - by1) >= 20 else 0
+                face_mask[by1 + pad_y : by2 - pad_y, bx1 + pad_x : bx2 - pad_x] = True
+                face_outer[max(0, by1 - 2) : min(h, by2 + 2), max(0, bx1 - 2) : min(w, bx2 + 2)] = True
+        fg_pixels = int(np.sum(face_mask))
+        bg_pixels = int(np.sum(~face_outer))
+        if fg_pixels >= 64 and bg_pixels >= 64 and (fg_pixels / float(max(1, h * w))) <= 0.85:
+            mask = face_mask
+            bg_mask = ~face_outer
+            used_face_mask = True
+
+    if not used_face_mask:
+        x1, x2 = max(1, int(w * 0.28)), min(w - 1, int(w * 0.72))
+        y1, y2 = max(1, int(h * 0.22)), min(h - 1, int(h * 0.78))
+        mask[y1:y2, x1:x2] = True
+        bg_mask = ~mask
 
     center_vals = lap[mask]
-    border_vals = lap[~mask]
+    border_vals = lap[bg_mask]
     center_lap = float(center_vals.var()) if center_vals.size > 16 else global_lap
     border_lap = float(border_vals.var()) if border_vals.size > 16 else global_lap
 
@@ -214,12 +249,18 @@ def analyze_photography_blur(bgr_image: np.ndarray, sensitivity_mult: float = 1.
         border_std = 0.0
         bokeh_score = 0.0
 
-    # Center/Subject-weighted sharpness so smooth sky/plain background doesn't cause false blur
-    subject_lap = max(center_lap, max_patch_lap * 0.90, 0.70 * center_lap + 0.30 * border_lap)
+    # Center/Subject-weighted sharpness:
+    # - When Face BBox is active, use the face zone directly so a sharp background never masks a blurry face (back_focus).
+    # - Otherwise, allow off-center subject via max_patch_lap so smooth sky/plain background doesn't cause false blur.
+    if used_face_mask:
+        subject_lap = center_lap
+    else:
+        subject_lap = max(center_lap, max_patch_lap * 0.90, 0.70 * center_lap + 0.30 * border_lap)
     return {
         "global_lap": global_lap,
         "center_lap": center_lap,
         "border_lap": border_lap,
+        "max_patch_lap": max_patch_lap,
         "subject_lap": subject_lap,
         "edge_sharpness": edge_sharpness,
         "motion_ratio": motion_ratio,
@@ -230,7 +271,25 @@ def analyze_photography_blur(bgr_image: np.ndarray, sensitivity_mult: float = 1.
         "night_bokeh_orbs": night_bokeh_orbs,
         "has_subject_cue": has_subject_cue,
         "is_landscape_scene": is_landscape_scene,
+        "used_face_mask": 1.0 if used_face_mask else 0.0,
     }
+
+
+def format_blur_metrics_tooltip(record: PhotoRecord) -> str:
+    """Build a human-readable metric tooltip explaining why a photo was classified as sharp, bokeh, or blurry."""
+    btype = getattr(record, "blur_type", "sharp") or "sharp"
+    blabel = getattr(record, "blur_type_label", "") or BLUR_TYPE_LABELS.get(btype, btype)
+    c_lap = float(getattr(record, "center_sharpness", 0.0) or 0.0)
+    b_lap = float(getattr(record, "border_sharpness", 0.0) or 0.0)
+    mp_lap = float(getattr(record, "max_patch_lap", 0.0) or 0.0)
+    m_ratio = float(getattr(record, "motion_ratio", 1.0) or 1.0)
+    e_sharp = float(getattr(record, "edge_sharpness", 0.0) or 0.0)
+    zone = "Face BBox" if getattr(record, "subject_zone_source", "center_box") == "face_bbox" else "Center Zone"
+    return (
+        f"{blabel} [{btype}] ({zone}) | "
+        f"center_lap={c_lap:.1f}, border_lap={b_lap:.1f}, max_patch_lap={mp_lap:.1f}, "
+        f"motion_ratio={m_ratio:.2f}, edge_sharpness={e_sharp:.1f}"
+    )
 
 
 def classify_blur_type(
@@ -249,10 +308,15 @@ def classify_blur_type(
     has_bokeh_subject: Optional[bool] = None,
     night_bokeh_orbs: Optional[bool] = None,
     is_landscape_scene: bool = False,
+    max_patch_lap: float = 0.0,
+    used_face_mask: bool = False,
 ) -> tuple[str, str]:
-    """Classify photo into one of 6 photography focus/blur categories with strict bokeh & smooth-sky protection."""
+    """Classify photo into one of 6 photography focus/blur categories with strict bokeh,
+    Face-BBox subject focus, motion-shake vs bokeh separation, and smooth-sky protection.
+    """
     t = max(10.0, float(threshold))
-    subj = max(center_lap, subject_lap)
+    subj = center_lap if used_face_mask else max(center_lap, subject_lap)
+    peak_patch = max(center_lap, max_patch_lap) if max_patch_lap > 0.0 else subj
     # Flat graphic / white studio background / screenshot / meme guard
     is_flat_graphic_bg = (
         border_flat_ratio >= 0.35
@@ -263,26 +327,42 @@ def classify_blur_type(
     border_cap = min(t * 1.4, 120.0) * sensitivity_mult
     bg_truly_blurred = border_lap < border_cap and border_lap < subj * 0.30
 
-    # 1. Back-focus (background genuinely sharp & textured, centre subject clearly soft)
+    # 1. Back-focus (background genuinely sharp & textured, subject/face clearly soft)
     if (
         not is_flat_graphic_bg
         and border_lap >= max(t * 1.2, 40.0)
         and border_std >= 18.0
-        and center_lap < t * 0.60
-        and center_lap < border_lap * 0.40
-        and subject_lap < border_lap * 0.80
+        and center_lap < t * (0.65 if used_face_mask else 0.60)
+        and center_lap < border_lap * (0.45 if used_face_mask else 0.40)
+        and (used_face_mask or subject_lap < border_lap * 0.80)
     ):
         return "back_focus", BLUR_TYPE_LABELS["back_focus"]
 
+    # Motion-shake & whole-frame soft-blur guards so smeared/soft images never leak into bokeh/portrait_dof
+    is_strong_motion_shake = (
+        motion_ratio >= 1.45
+        and peak_patch < max(t * 1.45, 155.0)
+        and (edge_sharpness <= 0.0 or edge_sharpness < t * 1.35)
+    )
+    no_crisp_patch = (
+        max_patch_lap > 0.0
+        and max_patch_lap < max(t * 1.15, 115.0)
+        and (edge_sharpness <= 0.0 or edge_sharpness < t * 1.15)
+    )
+    if is_strong_motion_shake and global_lap < t and subj < t * 1.25:
+        return "motion_blur", BLUR_TYPE_LABELS["motion_blur"]
+
     # 2. Intentional Bokeh — STRICT GATE:
-    #    (a) Portrait/Macro Bokeh: clear subject (person/animal/flower) AND genuinely crisp close-up center sharpness
-    #        above minimum threshold (blocks fog/mist/open sea/distant boat).
+    #    (a) Portrait/Macro Bokeh: clear subject (person/animal/flower) AND genuinely crisp close-up subject sharpness
+    #        above minimum threshold (blocks fog/mist/open sea/distant boat, motion shake, and whole-frame soft blur).
     #    (b) Night Bokeh: dark background + genuine circular bright specular highlights only.
     #    (c) NEVER classify Landscape / Wide Scene / Sea / Sky / Fog as bokeh!
     min_subject_sharpness = max(t * 1.35, 140.0)
     is_night_bokeh = (
         bool(night_bokeh_orbs)
         and not is_flat_graphic_bg
+        and not is_strong_motion_shake
+        and not no_crisp_patch
         and subj >= t * 1.05
         and bg_truly_blurred
         and 0.012 <= bokeh_score <= 0.25
@@ -293,6 +373,8 @@ def classify_blur_type(
     is_subject_bokeh = (
         not is_landscape_scene
         and not is_flat_graphic_bg
+        and not is_strong_motion_shake
+        and not no_crisp_patch
         and center_lap >= min_subject_sharpness
         and subj >= min_subject_sharpness
         and bg_truly_blurred
@@ -311,6 +393,8 @@ def classify_blur_type(
     if (
         not is_landscape_scene
         and not is_flat_graphic_bg
+        and not is_strong_motion_shake
+        and not no_crisp_patch
         and center_lap >= max(t * 1.15, 120.0)
         and subj >= max(t * 1.15, 120.0)
         and bg_truly_blurred
@@ -324,7 +408,7 @@ def classify_blur_type(
         global_lap >= t
         or subj >= t
         or (center_lap >= t * 0.85 and border_lap >= t * 0.55)
-        or (edge_sharpness >= t * 1.15 and subj >= t * 0.65)
+        or (edge_sharpness >= t * 1.15 and subj >= t * 0.65 and not is_strong_motion_shake)
         or (is_flat_graphic_bg and subj >= t * 0.85)
     ):
         return "sharp", BLUR_TYPE_LABELS["sharp"]
@@ -472,14 +556,14 @@ class BlurAndEyeDetector:
     def __exit__(self, exc_type, exc_val, exc_tb) -> None:
         self.close()
 
-    def _analyze_faces(
+    def _detect_faces_with_boxes(
         self,
         bgr_image: np.ndarray,
-    ) -> tuple[int, bool, Optional[float], Optional[float]]:
-        """Run MediaPipe face & eye analysis (lazy-loaded on first face check)."""
+    ) -> tuple[int, bool, Optional[float], Optional[float], list[tuple[int, int, int, int]]]:
+        """Run MediaPipe face & eye analysis and return face bounding boxes (x1, y1, x2, y2)."""
         self._ensure_mediapipe()
         if self._backend == "none":
-            return 0, False, None, None
+            return 0, False, None, None, []
 
         rgb = cv2.cvtColor(bgr_image, cv2.COLOR_BGR2RGB)
         h, w = bgr_image.shape[:2]
@@ -494,7 +578,7 @@ class BlurAndEyeDetector:
                 face_landmarks_list = list(result.face_landmarks or [])
                 blendshapes_list = list(result.face_blendshapes or [])
             except Exception:
-                return 0, False, None, None
+                return 0, False, None, None, []
 
         elif self._backend == "solutions" and self._face_mesh is not None:
             try:
@@ -502,15 +586,16 @@ class BlurAndEyeDetector:
                 if result.multi_face_landmarks:
                     face_landmarks_list = [fl.landmark for fl in result.multi_face_landmarks]
             except Exception:
-                return 0, False, None, None
+                return 0, False, None, None, []
 
         faces_detected = len(face_landmarks_list)
         if faces_detected == 0:
-            return 0, False, None, None
+            return 0, False, None, None, []
 
         any_eyes_closed = False
         max_blink_score: Optional[float] = None
         face_sharpness_values: list[float] = []
+        face_boxes: list[tuple[int, int, int, int]] = []
 
         for idx, landmarks in enumerate(face_landmarks_list):
             xs = [lm.x * w for lm in landmarks]
@@ -520,6 +605,7 @@ class BlurAndEyeDetector:
             x2 = min(w, int(max(xs)) + 10)
             y2 = min(h, int(max(ys)) + 10)
             if x2 - x1 >= 24 and y2 - y1 >= 24:
+                face_boxes.append((x1, y1, x2, y2))
                 face_crop = bgr_image[y1:y2, x1:x2]
                 face_sharpness_values.append(compute_laplacian_variance(face_crop))
 
@@ -549,18 +635,30 @@ class BlurAndEyeDetector:
                 any_eyes_closed = True
 
         best_face_lap = max(face_sharpness_values) if face_sharpness_values else None
-        return faces_detected, any_eyes_closed, max_blink_score, best_face_lap
+        return faces_detected, any_eyes_closed, max_blink_score, best_face_lap, face_boxes
+
+    def _analyze_faces(
+        self,
+        bgr_image: np.ndarray,
+    ) -> tuple[int, bool, Optional[float], Optional[float]]:
+        """Run MediaPipe face & eye analysis (lazy-loaded on first face check)."""
+        n_faces, eyes_closed, blink, face_lap, _boxes = self._detect_faces_with_boxes(bgr_image)
+        return n_faces, eyes_closed, blink, face_lap
 
     def _apply_thresholds(self, record: PhotoRecord) -> PhotoRecord:
         """Apply multi-level blur & closed-eye thresholds to already-computed measurements."""
         reasons: list[str] = []
-        subject_lap = max(
-            record.center_sharpness or 0.0,
-            record.face_laplacian_var or 0.0,
-            record.effective_sharpness or 0.0,
-        )
+        used_face_mask = getattr(record, "subject_zone_source", "center_box") == "face_bbox"
         c_lap = record.center_sharpness if record.center_sharpness > 0 else record.effective_sharpness
         b_lap = record.border_sharpness if record.border_sharpness > 0 else record.laplacian_var
+        if used_face_mask:
+            subject_lap = max(c_lap, record.face_laplacian_var or 0.0)
+        else:
+            subject_lap = max(
+                record.center_sharpness or 0.0,
+                record.face_laplacian_var or 0.0,
+                record.effective_sharpness or 0.0,
+            )
         btype, blabel = classify_blur_type(
             global_lap=record.laplacian_var,
             center_lap=c_lap,
@@ -577,6 +675,8 @@ class BlurAndEyeDetector:
             has_bokeh_subject=getattr(record, "has_bokeh_subject", None),
             night_bokeh_orbs=getattr(record, "night_bokeh_orbs", None),
             is_landscape_scene=bool(getattr(record, "is_landscape_scene", False)),
+            max_patch_lap=float(getattr(record, "max_patch_lap", 0.0) or 0.0),
+            used_face_mask=used_face_mask,
         )
         record.blur_type = btype
         record.blur_type_label = blabel
@@ -621,14 +721,20 @@ class BlurAndEyeDetector:
 
         try:
             resized = _resize_for_analysis(bgr, max_dim=1280)
-            metrics = analyze_photography_blur(resized, sensitivity_mult=self.sensitivity_mult)
+            faces_detected, eyes_closed, blink_score, face_lap, face_boxes = self._detect_faces_with_boxes(resized)
+            metrics = analyze_photography_blur(
+                resized,
+                sensitivity_mult=self.sensitivity_mult,
+                face_boxes=face_boxes if face_boxes else None,
+            )
             full_lap = metrics["global_lap"]
-            faces_detected, eyes_closed, blink_score, face_lap = self._analyze_faces(resized)
 
             record.laplacian_var = round(full_lap, 2)
             record.center_sharpness = round(metrics["center_lap"], 2)
             record.border_sharpness = round(metrics["border_lap"], 2)
             record.edge_sharpness = round(metrics.get("edge_sharpness", 0.0), 2)
+            record.max_patch_lap = round(metrics.get("max_patch_lap", 0.0), 2)
+            record.subject_zone_source = "face_bbox" if metrics.get("used_face_mask", 0.0) >= 0.5 else "center_box"
             record.motion_ratio = round(metrics["motion_ratio"], 3)
             record.bokeh_score = round(metrics["bokeh_score"], 4)
             record.border_flat_ratio = round(metrics["border_flat_ratio"], 4)
@@ -642,7 +748,11 @@ class BlurAndEyeDetector:
             )
             record.has_bokeh_subject = bool(face_close_up or metrics.get("has_subject_cue", 0.0) >= 0.5)
             record.face_laplacian_var = round(face_lap, 2) if face_lap is not None else None
-            effective = max(full_lap, metrics["subject_lap"], face_lap or 0.0)
+            effective = (
+                max(metrics["subject_lap"], face_lap or 0.0)
+                if record.subject_zone_source == "face_bbox"
+                else max(full_lap, metrics["subject_lap"], face_lap or 0.0)
+            )
             record.effective_sharpness = round(effective, 2)
             record.faces_detected = faces_detected
             record.eyes_closed = eyes_closed
@@ -673,6 +783,7 @@ class BlurAndEyeDetector:
             ("center_sharpness", 0.0),
             ("border_sharpness", 0.0),
             ("edge_sharpness", 0.0),
+            ("max_patch_lap", 0.0),
             ("motion_ratio", 1.0),
             ("bokeh_score", 0.0),
             ("border_flat_ratio", 0.0),
@@ -684,6 +795,12 @@ class BlurAndEyeDetector:
                 setattr(record, fld, float(val))
             elif not getattr(record, fld, None):
                 setattr(record, fld, default)
+        if cached_row.get("subject_zone_source"):
+            record.subject_zone_source = str(cached_row["subject_zone_source"])
+        elif record.faces_detected > 0:
+            record.subject_zone_source = "face_bbox"
+        else:
+            record.subject_zone_source = "center_box"
         has_subj_val = cached_row.get("has_bokeh_subject")
         record.has_bokeh_subject = bool(has_subj_val) if has_subj_val is not None else None
         night_orbs_val = cached_row.get("night_bokeh_orbs")

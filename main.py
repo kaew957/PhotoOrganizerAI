@@ -14,7 +14,9 @@ from typing import Optional
 from PIL import Image, ImageOps
 
 import config
+from core.blur_detector import format_blur_metrics_tooltip
 from core.cache_manager import CacheManager, normalize_path_key
+from core.smart_organizer import build_finalize_plan, execute_finalize_plan
 from core.telemetry import format_duration_short
 from core.image_loader import open_pil_image
 from core.models import (
@@ -1019,7 +1021,8 @@ class PhotoOrganizerApp(ctk.CTk):
         self._cmp_left_meta_lbl.configure(
             text=(
                 f"{pair.left_photo.path.name}  |  Sharp: {pair.left_photo.effective_sharpness:.1f}  |  "
-                f"Quality: {pair.left_photo.quality_score:.1f}"
+                f"Quality: {pair.left_photo.quality_score:.1f}\n"
+                f"{format_blur_metrics_tooltip(pair.left_photo)}"
             )
         )
         self._btn_cmp_zoom_left.configure(state="normal")
@@ -1037,7 +1040,8 @@ class PhotoOrganizerApp(ctk.CTk):
         self._cmp_right_meta_lbl.configure(
             text=(
                 f"{pair.right_photo.path.name}  |  Sharp: {pair.right_photo.effective_sharpness:.1f}  |  "
-                f"Quality: {pair.right_photo.quality_score:.1f}"
+                f"Quality: {pair.right_photo.quality_score:.1f}\n"
+                f"{format_blur_metrics_tooltip(pair.right_photo)}"
             )
         )
         self._btn_cmp_zoom_right.configure(state="normal")
@@ -1642,37 +1646,178 @@ class PhotoOrganizerApp(ctk.CTk):
         if res.errors:
             messagebox.showwarning("แจ้งเตือนบางรายการ", "\n".join(res.errors[:5]))
 
-    def action_finalize_output_to_source(self) -> None:
-        """Desktop equivalent of web finalize_output_to_source(): return files to source, clear UI + DB."""
+    def _prompt_finalize_options(self) -> Optional[dict]:
+        """Ask user whether to return all files to source or split selected groups into new folders."""
+        if IS_HEADLESS:
+            if not messagebox.askyesno(
+                "เลือกวิธีเก็บงาน / ส่งรูปคืนโฟลเดอร์",
+                "ต้องการส่งรูปทั้งหมดคืนโฟลเดอร์เดิม (ใช่) หรือยกเลิก (ไม่)?",
+            ):
+                return None
+            return {"strategy": "return_all"}
+
+        result_holder: dict = {"opts": None}
+        dlg = ctk.CTkToplevel(self)
+        dlg.title("เลือกวิธีเก็บงาน / จัดระเบียบโฟลเดอร์ (v1.8.0.88)")
+        dlg.geometry("560x560")
+        dlg.transient(self)
+        dlg.grab_set()
+
+        strategy_var = ctk.StringVar(value="return_all")
+        cat_vars = {cat: ctk.BooleanVar(value=(cat == config.FOLDER_BEST_PICKS)) for cat in config.OUTPUT_FOLDERS}
+        use_date_var = ctk.BooleanVar(value=True)
+        use_loc_var = ctk.BooleanVar(value=False)
+        use_person_var = ctk.BooleanVar(value=False)
+        multi_face_var = ctk.StringVar(value="family_group")
+        action_var = ctk.StringVar(value="move")
+        in_txt = self._input_var.get().strip()
+        default_new = str(Path(in_txt) / "Organized_Export") if in_txt else "Organized_Export"
+        target_var = ctk.StringVar(value=default_new)
+
+        ctk.CTkLabel(
+            dlg,
+            text="🧹 กรุณาเลือกรูปแบบการส่งรูปคืน / แยกโฟลเดอร์ใหม่ก่อนดำเนินการ",
+            font=font(15, bold=True),
+            text_color=PALETTE["text"],
+        ).pack(anchor="w", padx=16, pady=(14, 8))
+
+        ctk.CTkRadioButton(
+            dlg,
+            text="1. ส่งคืนโฟลเดอร์เดิมทั้งหมด (พร้อมจัดเรียงและลบสำเนาซ้ำซ้อน)",
+            variable=strategy_var,
+            value="return_all",
+            font=font(13, bold=True),
+        ).pack(anchor="w", padx=18, pady=4)
+
+        ctk.CTkRadioButton(
+            dlg,
+            text="2. แยกรูปกลุ่มที่เลือกออกไปสร้างโฟลเดอร์ใหม่ ([ปี-เดือน-วัน] / [สถานที่] / [บุคคล])",
+            variable=strategy_var,
+            value="split_new_folder",
+            font=font(13, bold=True),
+        ).pack(anchor="w", padx=18, pady=(6, 4))
+
+        opt_frame = create_card(dlg, corner_radius=10, alt=True, border=True)
+        opt_frame.pack(fill="x", padx=16, pady=6)
+
+        ctk.CTkLabel(opt_frame, text="เลือกกลุ่มผลสแกนที่ต้องการแยกออก:", font=font(12, bold=True)).pack(anchor="w", padx=12, pady=(8, 2))
+        cat_row = ctk.CTkFrame(opt_frame, fg_color="transparent")
+        cat_row.pack(fill="x", padx=12, pady=2)
+        for cat in config.OUTPUT_FOLDERS:
+            ctk.CTkCheckBox(cat_row, text=cat, variable=cat_vars[cat], font=font(11)).pack(anchor="w", pady=1)
+
+        ctk.CTkLabel(opt_frame, text="โครงสร้างโฟลเดอร์ย่อยอัตโนมัติ (Metadata):", font=font(12, bold=True)).pack(anchor="w", padx=12, pady=(8, 2))
+        ctk.CTkCheckBox(opt_frame, text="📅 แยกตามวัน (EXIF DateTimeOriginal -> fallback mtime)", variable=use_date_var, font=font(11)).pack(anchor="w", padx=16, pady=1)
+        ctk.CTkCheckBox(opt_frame, text="📍 แยกตามสถานที่ (EXIF GPS -> แคชใน cache.db / ไม่ระบุสถานที่)", variable=use_loc_var, font=font(11)).pack(anchor="w", padx=16, pady=1)
+        ctk.CTkCheckBox(opt_frame, text="👤 แยกตามบุคคล / หน้าคน (Face Clustering / วิวและสิ่งของ)", variable=use_person_var, font=font(11)).pack(anchor="w", padx=16, pady=1)
+
+        face_row = ctk.CTkFrame(opt_frame, fg_color="transparent")
+        face_row.pack(fill="x", padx=16, pady=(4, 4))
+        ctk.CTkRadioButton(face_row, text="หลายคน -> กลุ่มครอบครัว", variable=multi_face_var, value="family_group", font=font(11)).pack(side="left", padx=(0, 12))
+        ctk.CTkRadioButton(face_row, text="หลายคน -> Copy แยกทุกชื่อ", variable=multi_face_var, value="copy_per_person", font=font(11)).pack(side="left")
+
+        ctk.CTkLabel(opt_frame, text="โฟลเดอร์ปลายทางใหม่:", font=font(12, bold=True)).pack(anchor="w", padx=12, pady=(6, 2))
+        ctk.CTkEntry(opt_frame, textvariable=target_var, font=font(11)).pack(fill="x", padx=12, pady=(0, 10))
+
+        btn_row = ctk.CTkFrame(dlg, fg_color="transparent")
+        btn_row.pack(fill="x", padx=16, pady=(10, 14))
+
+        def _on_ok() -> None:
+            result_holder["opts"] = {
+                "strategy": strategy_var.get(),
+                "split_categories": [c for c, v in cat_vars.items() if v.get()],
+                "target_new_folder": target_var.get().strip(),
+                "use_date": bool(use_date_var.get()),
+                "use_location": bool(use_loc_var.get()),
+                "use_person": bool(use_person_var.get()),
+                "multi_face_mode": multi_face_var.get(),
+                "file_action": action_var.get(),
+            }
+            dlg.destroy()
+
+        ctk.CTkButton(btn_row, text="ยกเลิก", fg_color="gray35", command=dlg.destroy).pack(side="right", padx=(8, 0))
+        ctk.CTkButton(btn_row, text="ดูสรุป Preview ก่อนทำจริง →", command=_on_ok).pack(side="right")
+
+        self.wait_window(dlg)
+        return result_holder["opts"]
+
+    def action_finalize_output_to_source(self, finalize_options: Optional[dict] = None) -> None:
+        """Ask user how to finalize (return all or split into new metadata folders), preview, confirm, then execute."""
         if self._run_state in ("running", "paused"):
             messagebox.showwarning("ยังทำงานอยู่", "กรุณาหยุดการสแกนก่อนเก็บงาน")
             return
-        if not messagebox.askyesno(
-            "ยืนยันการเก็บงาน",
-            "ระบบจะย้ายไฟล์ที่เหลือในโฟลเดอร์ Output กลับไปโฟลเดอร์ต้นทาง\n"
-            "และลบสำเนาซ้ำซ้อน (เทียบขนาดไฟล์ก่อนลบ) ต้องการดำเนินการต่อหรือไม่?",
-        ):
+
+        opts = finalize_options if finalize_options is not None else self._prompt_finalize_options()
+        if not opts:
             return
 
         roots = self._collect_output_roots()
         dest_to_orig: dict[str, Path] = {}
+        record_lookup: dict[str, dict] = {}
         all_records: list[PhotoRecord] = []
         for items in self._gallery_items.values():
             for rec in items:
                 all_records.append(rec)
+                info = {
+                    "faces_detected": rec.faces_detected,
+                    "person_labels": list(getattr(rec, "person_labels", []) or []),
+                    "location_name": getattr(rec, "location_name", "") or "",
+                    "gps_lat": getattr(rec, "gps_lat", None),
+                    "gps_lon": getattr(rec, "gps_lon", None),
+                }
+                record_lookup[os.path.normcase(os.path.abspath(str(rec.path)))] = info
                 if rec.destination_path:
-                    dest_to_orig[os.path.normcase(str(rec.destination_path))] = rec.path
-        self._release_thumbnail_handles(all_records)
+                    dnorm = os.path.normcase(os.path.abspath(str(rec.destination_path)))
+                    dest_to_orig[dnorm] = rec.path
+                    record_lookup[dnorm] = info
 
         in_txt = self._input_var.get().strip()
         fallback_in = Path(in_txt) if in_txt else None
-        moved, deleted, freed = finalize_outputs_to_source(roots, dest_to_orig, fallback_in)
+        strategy = str(opts.get("strategy") or "return_all")
 
-        try:
-            self._cache_manager.mark_outputs_finalized([str(r) for r in roots])
-            self._cache_manager.flush()
-        except Exception:
-            pass
+        plan = build_finalize_plan(
+            output_roots=roots,
+            dest_to_orig=dest_to_orig,
+            fallback_input=fallback_in,
+            strategy=strategy,
+            split_categories=opts.get("split_categories"),
+            target_new_folder=opts.get("target_new_folder"),
+            use_date=bool(opts.get("use_date", False)),
+            use_location=bool(opts.get("use_location", False)),
+            use_person=bool(opts.get("use_person", False)),
+            multi_face_mode=str(opts.get("multi_face_mode") or "family_group"),
+            file_action=str(opts.get("file_action") or "move"),
+            record_lookup=record_lookup,
+            cache_manager=self._cache_manager,
+        )
+
+        # Always display Preview Summary and ask for explicit confirmation before moving/copying files
+        preview_lines = [plan["message"], ""]
+        for fb in plan.get("target_folders_summary", [])[:8]:
+            preview_lines.append(f"• {fb['folder']} ({fb['count']:,} ไฟล์)")
+        if plan.get("target_folder_count", 0) > 8:
+            preview_lines.append(f"... และอีก {plan['target_folder_count'] - 8} โฟลเดอร์")
+        preview_lines.append("\nต้องการยืนยันดำเนินการตามแผนนี้หรือไม่?")
+
+        if not messagebox.askyesno("สรุป Preview ก่อนดำเนินการจริง", "\n".join(preview_lines)):
+            return
+
+        self._release_thumbnail_handles(all_records)
+
+        if strategy == "return_all":
+            moved, deleted, freed = finalize_outputs_to_source(roots, dest_to_orig, fallback_in)
+            copied = 0
+            try:
+                self._cache_manager.mark_outputs_finalized([str(r) for r in roots])
+                self._cache_manager.flush()
+            except Exception:
+                pass
+        else:
+            exec_res = execute_finalize_plan(plan, cache_manager=self._cache_manager)
+            moved = int(exec_res.get("moved", 0))
+            copied = int(exec_res.get("copied", 0))
+            deleted = int(exec_res.get("redundant_deleted", 0))
+            freed = int(exec_res.get("bytes_freed", 0))
 
         self._reset_gallery()
         for cat in self._count_vars:
@@ -1684,8 +1829,9 @@ class PhotoOrganizerApp(ctk.CTk):
         self._update_selection_action_bar()
         self._refresh_trash_button()
         self._status_var.set(
-            f"เก็บงานเสร็จแล้ว! คืนไฟล์กลับต้นทาง {moved:,} ไฟล์ • "
-            f"ลบสำเนาซ้ำซ้อน {deleted:,} ไฟล์ (ประหยัดพื้นที่ {format_bytes(freed)})"
+            f"เก็บงานเสร็จแล้ว! ย้าย {moved:,} ไฟล์"
+            + (f" • คัดลอก {copied:,} ไฟล์" if copied else "")
+            + f" • ลบสำเนาซ้ำซ้อน {deleted:,} ไฟล์ (ประหยัดพื้นที่ {format_bytes(freed)})"
         )
 
     # ==================================================================

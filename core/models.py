@@ -32,6 +32,8 @@ class PhotoRecord:
     center_sharpness: float = 0.0
     border_sharpness: float = 0.0
     edge_sharpness: float = 0.0
+    max_patch_lap: float = 0.0
+    subject_zone_source: str = "center_box"  # "face_bbox" or "center_box"
     motion_ratio: float = 1.0
     bokeh_score: float = 0.0
     border_flat_ratio: float = 0.0
@@ -48,6 +50,12 @@ class PhotoRecord:
     is_blurry: bool = False
     is_blurry_or_closed_eyes: bool = False
     reject_reason: str = ""
+
+    # Extended metadata for smart folder organization & AI search (v1.8.0.88)
+    gps_lat: Optional[float] = None
+    gps_lon: Optional[float] = None
+    location_name: str = ""
+    person_labels: list[str] = field(default_factory=list)
 
     # Duplicate & Grouping analysis
     phash: Optional[str] = None

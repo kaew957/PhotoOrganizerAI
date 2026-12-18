@@ -25,6 +25,8 @@ def _load_blur_extras(record: PhotoRecord, row: dict) -> None:
     for field, default in (
         ("center_sharpness", 0.0),
         ("border_sharpness", 0.0),
+        ("edge_sharpness", 0.0),
+        ("max_patch_lap", 0.0),
         ("motion_ratio", 1.0),
         ("bokeh_score", 0.0),
         ("border_flat_ratio", 0.0),
@@ -33,6 +35,19 @@ def _load_blur_extras(record: PhotoRecord, row: dict) -> None:
     ):
         val = row.get(field)
         setattr(record, field, float(val) if val is not None else default)
+    if row.get("subject_zone_source"):
+        record.subject_zone_source = str(row["subject_zone_source"])
+    if row.get("blur_type"):
+        record.blur_type = str(row["blur_type"])
+    if row.get("gps_lat") is not None:
+        record.gps_lat = float(row["gps_lat"])
+    if row.get("gps_lon") is not None:
+        record.gps_lon = float(row["gps_lon"])
+    if row.get("location_name"):
+        record.location_name = str(row["location_name"])
+    if row.get("person_labels"):
+        raw_p = str(row["person_labels"]).strip()
+        record.person_labels = [p.strip() for p in raw_p.split(",") if p.strip()] if raw_p else []
 
 
 def _now_iso() -> str:
@@ -202,6 +217,17 @@ class CacheManager:
                 );
                 """
             )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS geocode_cache (
+                    lat_key TEXT NOT NULL,
+                    lon_key TEXT NOT NULL,
+                    location_name TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (lat_key, lon_key)
+                );
+                """
+            )
             # Safe schema migration for existing cache.db files (v1.8.0: musiq_score)
             existing_cols = {
                 row[1]
@@ -230,6 +256,14 @@ class CacheManager:
                 ("has_bokeh_subject", "INTEGER"),
                 ("night_bokeh_orbs", "INTEGER"),
                 ("is_landscape_scene", "INTEGER"),
+                # v1.8.0.88: Face BBox subject zone, max_patch_lap, blur_type, GPS/Location & Person tags
+                ("max_patch_lap", "REAL"),
+                ("subject_zone_source", "TEXT"),
+                ("blur_type", "TEXT"),
+                ("gps_lat", "REAL"),
+                ("gps_lon", "REAL"),
+                ("location_name", "TEXT"),
+                ("person_labels", "TEXT"),
             ):
                 if col not in existing_cols:
                     try:
@@ -359,8 +393,9 @@ class CacheManager:
                     category, reject_reason, updated_at,
                     center_sharpness, border_sharpness, motion_ratio, bokeh_score,
                     border_flat_ratio, border_white_ratio, border_std,
-                    edge_sharpness, has_bokeh_subject, night_bokeh_orbs, is_landscape_scene
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    edge_sharpness, has_bokeh_subject, night_bokeh_orbs, is_landscape_scene,
+                    max_patch_lap, subject_zone_source, blur_type
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(input_dir, file_path) DO UPDATE SET
                     file_size = excluded.file_size,
                     mtime_ns = excluded.mtime_ns,
@@ -388,7 +423,10 @@ class CacheManager:
                     edge_sharpness = excluded.edge_sharpness,
                     has_bokeh_subject = excluded.has_bokeh_subject,
                     night_bokeh_orbs = excluded.night_bokeh_orbs,
-                    is_landscape_scene = excluded.is_landscape_scene
+                    is_landscape_scene = excluded.is_landscape_scene,
+                    max_patch_lap = excluded.max_patch_lap,
+                    subject_zone_source = excluded.subject_zone_source,
+                    blur_type = excluded.blur_type
                 """,
                 (
                     in_key,
@@ -419,6 +457,9 @@ class CacheManager:
                     (1 if raw_has_subj else 0) if raw_has_subj is not None else None,
                     (1 if raw_night_orbs else 0) if raw_night_orbs is not None else None,
                     1 if raw_landscape else 0,
+                    float(getattr(record, "max_patch_lap", 0.0) or 0.0),
+                    str(getattr(record, "subject_zone_source", "center_box") or "center_box"),
+                    str(getattr(record, "blur_type", "sharp") or "sharp"),
                     config.FOLDER_BLURRY_OR_CLOSED_EYES,
                 ),
             )
@@ -1336,3 +1377,193 @@ class CacheManager:
                 (new_category, resolved_str),
             )
             self._conn.commit()
+
+    # ------------------------------------------------------------------
+    # Geocode Cache & Extended Metadata / Cross-Folder AI Search (v1.8.0.88)
+    # ------------------------------------------------------------------
+    def get_cached_geocode(self, lat: float, lon: float) -> Optional[str]:
+        """Look up a cached reverse-geocoded location name (rounded to ~110m grid)."""
+        lat_k = f"{float(lat):.3f}"
+        lon_k = f"{float(lon):.3f}"
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT location_name FROM geocode_cache WHERE lat_key = ? AND lon_key = ?",
+                (lat_k, lon_k),
+            ).fetchone()
+            return str(row["location_name"]) if row else None
+
+    def save_cached_geocode(self, lat: float, lon: float, location_name: str) -> None:
+        """Persist a reverse-geocoded location name into SQLite cache."""
+        lat_k = f"{float(lat):.3f}"
+        lon_k = f"{float(lon):.3f}"
+        now = _now_iso()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO geocode_cache (lat_key, lon_key, location_name, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(lat_key, lon_key) DO UPDATE SET
+                    location_name = excluded.location_name,
+                    updated_at = excluded.updated_at
+                """,
+                (lat_k, lon_k, str(location_name), now),
+            )
+            self._conn.commit()
+
+    def save_photo_metadata_tags(
+        self,
+        input_dir: Path | str,
+        file_path: Path | str,
+        gps_lat: Optional[float] = None,
+        gps_lon: Optional[float] = None,
+        location_name: str = "",
+        person_labels: Optional[list[str]] = None,
+    ) -> None:
+        """Persist extracted GPS, reverse-geocoded location, and person/face cluster tags."""
+        in_key = normalize_path_key(input_dir)
+        file_key = normalize_path_key(file_path)
+        now = _now_iso()
+        persons_str = ",".join(p.strip() for p in (person_labels or []) if p and p.strip())
+        with self._lock:
+            self._conn.execute(
+                """
+                UPDATE photo_cache
+                SET gps_lat = COALESCE(?, gps_lat),
+                    gps_lon = COALESCE(?, gps_lon),
+                    location_name = CASE WHEN ? != '' THEN ? ELSE location_name END,
+                    person_labels = CASE WHEN ? != '' THEN ? ELSE person_labels END,
+                    updated_at = ?
+                WHERE input_dir = ? AND file_path = ?
+                """,
+                (
+                    float(gps_lat) if gps_lat is not None else None,
+                    float(gps_lon) if gps_lon is not None else None,
+                    location_name,
+                    location_name,
+                    persons_str,
+                    persons_str,
+                    now,
+                    in_key,
+                    file_key,
+                ),
+            )
+            self._conn.commit()
+
+    def search_indexed_photos(
+        self,
+        query: str = "",
+        folder_filter: str = "",
+        date_from: str = "",
+        date_to: str = "",
+        location_filter: str = "",
+        person_filter: str = "",
+        blur_types: Optional[list[str]] = None,
+        categories: Optional[list[str]] = None,
+        unmoved_only: bool = False,
+        min_sharpness: Optional[float] = None,
+        limit: int = 200,
+    ) -> list[dict]:
+        """Cross-folder indexed search across photo_cache for the Interactive AI Secretary."""
+        clauses: list[str] = []
+        params: list[object] = []
+
+        if query.strip():
+            pat = f"%{query.strip()}%"
+            clauses.append(
+                "(file_path LIKE ? COLLATE NOCASE "
+                "OR input_dir LIKE ? COLLATE NOCASE "
+                "OR COALESCE(location_name, '') LIKE ? COLLATE NOCASE "
+                "OR COALESCE(person_labels, '') LIKE ? COLLATE NOCASE "
+                "OR COALESCE(category, '') LIKE ? COLLATE NOCASE "
+                "OR COALESCE(blur_type, '') LIKE ? COLLATE NOCASE)"
+            )
+            params.extend([pat, pat, pat, pat, pat, pat])
+
+        if folder_filter.strip():
+            fpat = f"%{folder_filter.strip()}%"
+            clauses.append("(input_dir LIKE ? COLLATE NOCASE OR file_path LIKE ? COLLATE NOCASE)")
+            params.extend([fpat, fpat])
+
+        if date_from.strip():
+            clauses.append("COALESCE(captured_at, '') >= ?")
+            params.append(date_from.strip())
+
+        if date_to.strip():
+            clauses.append("COALESCE(captured_at, '') <= ?")
+            params.append(date_to.strip() + "T23:59:59")
+
+        if location_filter.strip():
+            lpat = f"%{location_filter.strip()}%"
+            clauses.append(
+                "(COALESCE(location_name, '') LIKE ? COLLATE NOCASE "
+                "OR file_path LIKE ? COLLATE NOCASE "
+                "OR input_dir LIKE ? COLLATE NOCASE)"
+            )
+            params.extend([lpat, lpat, lpat])
+
+        if person_filter.strip():
+            ppat = f"%{person_filter.strip()}%"
+            clauses.append(
+                "(COALESCE(person_labels, '') LIKE ? COLLATE NOCASE "
+                "OR file_path LIKE ? COLLATE NOCASE)"
+            )
+            params.extend([ppat, ppat])
+
+        if blur_types:
+            bph = ",".join("?" for _ in blur_types)
+            clauses.append(f"COALESCE(blur_type, 'sharp') IN ({bph})")
+            params.extend([str(b).strip().lower() for b in blur_types])
+
+        if categories:
+            cph = ",".join("?" for _ in categories)
+            clauses.append(f"COALESCE(category, '') IN ({cph})")
+            params.extend([str(c).strip() for c in categories])
+
+        if unmoved_only:
+            clauses.append("(destination_path IS NULL OR destination_path = '')")
+
+        if min_sharpness is not None:
+            clauses.append("COALESCE(effective_sharpness, laplacian_var, 0.0) >= ?")
+            params.append(float(min_sharpness))
+
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(max(1, min(int(limit), 1000)))
+
+        with self._lock:
+            rows = self._conn.execute(
+                f"""
+                SELECT input_dir, file_path, file_size, captured_at, width, height,
+                       laplacian_var, center_sharpness, border_sharpness, max_patch_lap,
+                       motion_ratio, edge_sharpness, effective_sharpness,
+                       blur_type, subject_zone_source, faces_detected, eyes_closed,
+                       category, reject_reason, destination_path,
+                       location_name, person_labels, updated_at
+                FROM photo_cache
+                {where_sql}
+                ORDER BY captured_at DESC, updated_at DESC
+                LIMIT ?
+                """,
+                tuple(params),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_folder_blur_stats(self, limit: int = 20) -> list[dict]:
+        """Aggregate per-folder total, blurry, bokeh, and sharp counts from photo_cache."""
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT
+                    input_dir,
+                    COUNT(*) AS total_count,
+                    SUM(CASE WHEN category = ? OR blur_type IN ('back_focus', 'motion_blur', 'soft_blur') THEN 1 ELSE 0 END) AS blurry_count,
+                    SUM(CASE WHEN blur_type IN ('bokeh', 'portrait_dof') THEN 1 ELSE 0 END) AS bokeh_count,
+                    SUM(CASE WHEN blur_type = 'sharp' THEN 1 ELSE 0 END) AS sharp_count,
+                    SUM(COALESCE(file_size, 0)) AS total_bytes
+                FROM photo_cache
+                GROUP BY input_dir
+                ORDER BY blurry_count DESC, total_count DESC
+                LIMIT ?
+                """,
+                (config.FOLDER_BLURRY_OR_CLOSED_EYES, max(1, int(limit))),
+            ).fetchall()
+        return [dict(r) for r in rows]
