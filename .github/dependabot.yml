@@ -5,6 +5,12 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 10
+    ignore:
+      # Preserve Python 3.9 (Windows x86) compatibility: Pillow 12+ and NumPy 2.1+ require Python >=3.10
+      - dependency-name: "Pillow"
+        versions: [">=12.0.0"]
+      - dependency-name: "numpy"
+        versions: [">=2.1.0"]
     groups:
       python-dependencies:
         patterns:

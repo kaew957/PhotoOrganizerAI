@@ -1571,10 +1571,14 @@ class PhotoOrganizerApp(ctk.CTk):
         self._update_selection_action_bar()
 
     def _collect_output_roots(self) -> list[Path]:
-        """Current Output dir plus all Output folders from scan history (deduplicated)."""
+        """Current Output dir plus derived input/Output and all Output folders from scan history (deduplicated)."""
         roots: list[Path] = []
         seen: set[str] = set()
-        candidates = [self._output_var.get().strip()]
+        out_txt = self._output_var.get().strip()
+        in_txt = self._input_var.get().strip()
+        candidates = [out_txt]
+        if in_txt:
+            candidates.append(str(Path(in_txt) / config.OUTPUT_SUBDIR_NAME))
         try:
             candidates.extend(self._cache_manager.get_output_folder_history(limit=50))
         except Exception:

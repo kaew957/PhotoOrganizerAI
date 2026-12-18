@@ -433,8 +433,8 @@ class Test32BitPhashCompatibilityAndParity(unittest.TestCase):
         ):
             self.assertIn(token, pe_java, f"Missing Android parity token in PhotoEngine.java: {token}")
 
-        self.assertEqual(config.APP_VERSION_NAME, "1.8.0.85")
-        self.assertEqual(config.APP_VERSION_CODE, 85)
+        self.assertGreaterEqual(config.APP_VERSION_CODE, 85)
+        self.assertRegex(config.APP_VERSION_NAME, r"^1\.8\.0\.\d+$")
 
 
 if __name__ == "__main__":

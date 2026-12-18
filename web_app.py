@@ -48,6 +48,13 @@ from core.file_manager import normalize_grouping_mode
 from core.image_loader import LIVE_PHOTO_VIDEO_EXTENSIONS, open_pil_image
 from core.models import PhotoRecord, PipelineResult, TaskSelection
 from core.pipeline import PhotoPipeline
+from core.platform_utils import (
+    detect_platform_info,
+    match_release_asset_from_list,
+    normalize_arch as _normalize_cpu_arch,
+    normalize_os as _normalize_os_name,
+    resolve_platform_key,
+)
 from core.scanner import is_excluded_video_file, is_supported_image_file, is_video_mime
 from core.security import (
     MAX_IMAGE_FILE_BYTES,
@@ -140,27 +147,24 @@ def _build_ssl_context() -> ssl.SSLContext:
 
 
 def _detect_host_platform() -> str:
-    if os.name == "nt":
-        return "windows"
-    if sys.platform == "darwin":
-        return "macos"
-    if "ANDROID_ROOT" in os.environ or "ANDROID_DATA" in os.environ:
-        return "android"
-    return "linux"
+    return str(detect_platform_info()["os"])
+
+
+def _detect_host_arch() -> str:
+    return str(detect_platform_info()["arch"])
 
 
 def _detect_windows_os_arch() -> str:
     """Detect the true Windows OS architecture ('64bit' or '32bit') even when running a 32-bit binary under WOW64."""
     if os.name != "nt":
         return config.ARCH_BITS
+    env_arch = ""
     for env_key in ("PROCESSOR_ARCHITEW6432", "PROCESSOR_ARCHITECTURE"):
-        val = str(os.environ.get(env_key, "") or "").strip().upper()
-        if any(tok in val for tok in ("AMD64", "ARM64", "IA64", "X64", "64")):
-            return "64bit"
-    mach = str(platform.machine() or "").strip().upper()
-    if any(tok in mach for tok in ("AMD64", "ARM64", "X86_64", "64")):
-        return "64bit"
-    return "32bit"
+        env_arch = _normalize_cpu_arch(str(os.environ.get(env_key, "") or ""))
+        if env_arch:
+            break
+    mach = "" if env_arch else str(platform.machine() or "")
+    return str(detect_platform_info(os_name=os.name, machine=mach, env=os.environ)["arch_bits"])
 
 
 def _normalize_arch_bits(raw: str) -> str:
@@ -259,6 +263,11 @@ def _build_platforms_from_manifest(data: dict[str, Any], release_url: str) -> di
     raw_win32 = raw_plats.get("win32") if isinstance(raw_plats.get("win32"), dict) else {}
     raw_and = raw_plats.get("android") if isinstance(raw_plats.get("android"), dict) else {}
     raw_mac = raw_plats.get("macos") if isinstance(raw_plats.get("macos"), dict) else {}
+    raw_mac_arm64 = raw_plats.get("macos-arm64") if isinstance(raw_plats.get("macos-arm64"), dict) else (raw_plats.get("macos_arm64") if isinstance(raw_plats.get("macos_arm64"), dict) else {})
+    raw_mac_x64 = raw_plats.get("macos-x64") if isinstance(raw_plats.get("macos-x64"), dict) else (raw_plats.get("macos_x64") if isinstance(raw_plats.get("macos_x64"), dict) else {})
+    raw_linux = raw_plats.get("linux") if isinstance(raw_plats.get("linux"), dict) else {}
+    raw_linux_x64 = raw_plats.get("linux-x64") if isinstance(raw_plats.get("linux-x64"), dict) else (raw_plats.get("linux_x64") if isinstance(raw_plats.get("linux_x64"), dict) else raw_linux)
+    raw_linux_arm64 = raw_plats.get("linux-arm64") if isinstance(raw_plats.get("linux-arm64"), dict) else (raw_plats.get("linux_arm64") if isinstance(raw_plats.get("linux_arm64"), dict) else {})
     raw_ios = raw_plats.get("ios") if isinstance(raw_plats.get("ios"), dict) else {}
 
     vname = str(data.get("versionName") or "").lstrip("vV").strip()
@@ -332,7 +341,7 @@ def _build_platforms_from_manifest(data: dict[str, Any], release_url: str) -> di
     }
     win_entry = dict(win64_entry)
 
-    # macOS entry (NEVER allow .apk or .exe)
+    # macOS entries (Apple Silicon arm64 & Intel x64; NEVER allow .apk or .exe)
     mac_dl_cand = _sanitize_http_url(
         raw_mac.get("downloadUrl") or raw_mac.get("download_url") or data.get("macosDownloadUrl"),
         config.UPDATE_GITHUB_SOURCE_ZIP_URL,
@@ -342,9 +351,75 @@ def _build_platforms_from_manifest(data: dict[str, Any], release_url: str) -> di
     mac_entry: dict[str, Any] = {
         "fileName": str(raw_mac.get("fileName") or ""),
         "downloadUrl": mac_dl_cand,
+        "sha256": str(raw_mac.get("sha256") or ""),
+        "sizeBytes": int(raw_mac.get("sizeBytes") or 0),
+        "arch": str(raw_mac.get("arch") or "arm64"),
         "releaseUrl": _sanitize_http_url(raw_mac.get("releaseUrl"), tag_release_url),
-        "installMode": str(raw_mac.get("installMode") or "source_zip"),
+        "installMode": str(raw_mac.get("installMode") or "macos_bundle"),
     }
+    mac_arm64_dl = _sanitize_http_url(
+        raw_mac_arm64.get("downloadUrl") or raw_mac_arm64.get("download_url") or mac_dl_cand,
+        mac_dl_cand,
+    )
+    if _is_apk_url(mac_arm64_dl) or _is_windows_binary_url(mac_arm64_dl):
+        mac_arm64_dl = mac_dl_cand
+    mac_arm64_entry: dict[str, Any] = {
+        "fileName": str(raw_mac_arm64.get("fileName") or raw_mac.get("fileName") or ""),
+        "downloadUrl": mac_arm64_dl,
+        "sha256": str(raw_mac_arm64.get("sha256") or raw_mac.get("sha256") or ""),
+        "sizeBytes": int(raw_mac_arm64.get("sizeBytes") or raw_mac.get("sizeBytes") or 0),
+        "arch": "arm64",
+        "releaseUrl": _sanitize_http_url(raw_mac_arm64.get("releaseUrl"), tag_release_url),
+        "installMode": str(raw_mac_arm64.get("installMode") or mac_entry["installMode"]),
+    }
+    mac_x64_dl = _sanitize_http_url(
+        raw_mac_x64.get("downloadUrl") or raw_mac_x64.get("download_url") or mac_dl_cand,
+        mac_dl_cand,
+    )
+    if _is_apk_url(mac_x64_dl) or _is_windows_binary_url(mac_x64_dl):
+        mac_x64_dl = mac_dl_cand
+    mac_x64_entry: dict[str, Any] = {
+        "fileName": str(raw_mac_x64.get("fileName") or raw_mac.get("fileName") or ""),
+        "downloadUrl": mac_x64_dl,
+        "sha256": str(raw_mac_x64.get("sha256") or raw_mac.get("sha256") or ""),
+        "sizeBytes": int(raw_mac_x64.get("sizeBytes") or raw_mac.get("sizeBytes") or 0),
+        "arch": "x64",
+        "releaseUrl": _sanitize_http_url(raw_mac_x64.get("releaseUrl"), tag_release_url),
+        "installMode": str(raw_mac_x64.get("installMode") or mac_entry["installMode"]),
+    }
+
+    # Linux entries (x64 & arm64; NEVER allow .apk or .exe)
+    linux_x64_dl = _sanitize_http_url(
+        raw_linux_x64.get("downloadUrl") or raw_linux_x64.get("download_url") or raw_linux.get("downloadUrl") or data.get("linuxDownloadUrl"),
+        config.UPDATE_GITHUB_SOURCE_ZIP_URL,
+    )
+    if _is_apk_url(linux_x64_dl) or _is_windows_binary_url(linux_x64_dl):
+        linux_x64_dl = config.UPDATE_GITHUB_SOURCE_ZIP_URL
+    linux_x64_entry: dict[str, Any] = {
+        "fileName": str(raw_linux_x64.get("fileName") or raw_linux.get("fileName") or ""),
+        "downloadUrl": linux_x64_dl,
+        "sha256": str(raw_linux_x64.get("sha256") or raw_linux.get("sha256") or ""),
+        "sizeBytes": int(raw_linux_x64.get("sizeBytes") or raw_linux.get("sizeBytes") or 0),
+        "arch": "x64",
+        "releaseUrl": _sanitize_http_url(raw_linux_x64.get("releaseUrl") or raw_linux.get("releaseUrl"), tag_release_url),
+        "installMode": str(raw_linux_x64.get("installMode") or "linux_tarball"),
+    }
+    linux_arm64_dl = _sanitize_http_url(
+        raw_linux_arm64.get("downloadUrl") or raw_linux_arm64.get("download_url") or linux_x64_dl,
+        linux_x64_dl,
+    )
+    if _is_apk_url(linux_arm64_dl) or _is_windows_binary_url(linux_arm64_dl):
+        linux_arm64_dl = linux_x64_dl
+    linux_arm64_entry: dict[str, Any] = {
+        "fileName": str(raw_linux_arm64.get("fileName") or raw_linux_x64.get("fileName") or ""),
+        "downloadUrl": linux_arm64_dl,
+        "sha256": str(raw_linux_arm64.get("sha256") or ""),
+        "sizeBytes": int(raw_linux_arm64.get("sizeBytes") or 0),
+        "arch": "arm64",
+        "releaseUrl": _sanitize_http_url(raw_linux_arm64.get("releaseUrl"), tag_release_url),
+        "installMode": str(raw_linux_arm64.get("installMode") or "linux_tarball"),
+    }
+    linux_entry = dict(linux_x64_entry)
 
     # iOS entry (NEVER allow .apk or .exe)
     ios_dl_cand = _sanitize_http_url(
@@ -366,44 +441,45 @@ def _build_platforms_from_manifest(data: dict[str, Any], release_url: str) -> di
         "win32": win32_entry,
         "android": and_entry,
         "macos": mac_entry,
+        "macos-arm64": mac_arm64_entry,
+        "macos-x64": mac_x64_entry,
+        "linux": linux_entry,
+        "linux-x64": linux_x64_entry,
+        "linux-arm64": linux_arm64_entry,
         "ios": ios_entry,
     }
 
 
 def _build_platforms_from_github_release(data: dict[str, Any], release_url: str) -> dict[str, dict[str, Any]]:
-    """Build per-OS update entries from GitHub Releases API assets."""
-    assets = data.get("assets") or []
-    win64_dl, win64_name, win64_size = "", "", 0
-    win32_dl, win32_name, win32_size = "", "", 0
-    and_dl, and_name, and_size = "", "", 0
-    mac_dl, mac_name, mac_size = "", "", 0
-    ios_dl, ios_name, ios_size = "", "", 0
+    """Build per-OS & CPU-architecture update entries from GitHub Releases API assets."""
+    assets = [a for a in (data.get("assets") or []) if isinstance(a, dict)]
 
-    if isinstance(assets, list):
-        for a in assets:
-            if not isinstance(a, dict):
-                continue
-            raw_name = str(a.get("name") or "")
-            aname = raw_name.lower()
-            aurl = _sanitize_http_url(a.get("browser_download_url"), "")
-            asize = int(a.get("size") or 0)
-            if not aurl:
-                continue
-            if aname.endswith(".apk") and not and_dl:
-                and_dl, and_name, and_size = aurl, raw_name, asize
-            elif (aname.endswith(".exe") or aname.endswith(".msi") or (aname.endswith(".zip") and "win" in aname)):
-                if "win32" in aname or "32bit" in aname or "x86" in aname:
-                    if not win32_dl:
-                        win32_dl, win32_name, win32_size = aurl, raw_name, asize
-                else:
-                    if not win64_dl or ("win64" in aname and "win64" not in win64_name.lower()):
-                        win64_dl, win64_name, win64_size = aurl, raw_name, asize
-            elif aname.endswith((".dmg", ".pkg")) or (aname.endswith(".zip") and ("mac" in aname or "darwin" in aname)):
-                if not mac_dl:
-                    mac_dl, mac_name, mac_size = aurl, raw_name, asize
-            elif aname.endswith(".ipa"):
-                if not ios_dl:
-                    ios_dl, ios_name, ios_size = aurl, raw_name, asize
+    def _pick(key: str) -> tuple[str, str, int]:
+        a = match_release_asset_from_list(assets, key)
+        if not a:
+            return "", "", 0
+        return (
+            _sanitize_http_url(a.get("browser_download_url"), ""),
+            str(a.get("name") or ""),
+            int(a.get("size") or 0),
+        )
+
+    win64_dl, win64_name, win64_size = _pick("win64")
+    win32_dl, win32_name, win32_size = _pick("win32")
+    and_dl, and_name, and_size = _pick("android")
+    mac_arm64_dl, mac_arm64_name, mac_arm64_size = _pick("macos-arm64")
+    mac_x64_dl, mac_x64_name, mac_x64_size = _pick("macos-x64")
+    linux_x64_dl, linux_x64_name, linux_x64_size = _pick("linux-x64")
+    linux_arm64_dl, linux_arm64_name, linux_arm64_size = _pick("linux-arm64")
+
+    ios_dl, ios_name, ios_size = "", "", 0
+    for a in assets:
+        raw_name = str(a.get("name") or "")
+        if raw_name.lower().endswith(".ipa"):
+            ios_dl = _sanitize_http_url(a.get("browser_download_url"), "")
+            ios_name = raw_name
+            ios_size = int(a.get("size") or 0)
+            break
 
     win64_obj = {
         "fileName": win64_name,
@@ -425,6 +501,42 @@ def _build_platforms_from_github_release(data: dict[str, Any], release_url: str)
         "releaseUrl": release_url,
         "sourceZipUrl": config.UPDATE_GITHUB_SOURCE_ZIP_URL,
     }
+    mac_arm64_obj = {
+        "fileName": mac_arm64_name,
+        "downloadUrl": mac_arm64_dl or config.UPDATE_GITHUB_SOURCE_ZIP_URL,
+        "sha256": "",
+        "sizeBytes": mac_arm64_size,
+        "arch": "arm64",
+        "releaseUrl": release_url,
+        "installMode": "macos_bundle" if mac_arm64_dl else "source_zip",
+    }
+    mac_x64_obj = {
+        "fileName": mac_x64_name,
+        "downloadUrl": mac_x64_dl or mac_arm64_dl or config.UPDATE_GITHUB_SOURCE_ZIP_URL,
+        "sha256": "",
+        "sizeBytes": mac_x64_size or mac_arm64_size,
+        "arch": "x64",
+        "releaseUrl": release_url,
+        "installMode": "macos_bundle" if (mac_x64_dl or mac_arm64_dl) else "source_zip",
+    }
+    linux_x64_obj = {
+        "fileName": linux_x64_name,
+        "downloadUrl": linux_x64_dl or config.UPDATE_GITHUB_SOURCE_ZIP_URL,
+        "sha256": "",
+        "sizeBytes": linux_x64_size,
+        "arch": "x64",
+        "releaseUrl": release_url,
+        "installMode": "linux_tarball" if linux_x64_dl else "source_zip",
+    }
+    linux_arm64_obj = {
+        "fileName": linux_arm64_name,
+        "downloadUrl": linux_arm64_dl or linux_x64_dl or config.UPDATE_GITHUB_SOURCE_ZIP_URL,
+        "sha256": "",
+        "sizeBytes": linux_arm64_size or linux_x64_size,
+        "arch": "arm64",
+        "releaseUrl": release_url,
+        "installMode": "linux_tarball" if (linux_arm64_dl or linux_x64_dl) else "source_zip",
+    }
     return {
         "windows": dict(win64_obj),
         "win64": win64_obj,
@@ -436,12 +548,12 @@ def _build_platforms_from_github_release(data: dict[str, Any], release_url: str)
             "sizeBytes": and_size,
             "releaseUrl": release_url,
         },
-        "macos": {
-            "fileName": mac_name,
-            "downloadUrl": mac_dl or config.UPDATE_GITHUB_SOURCE_ZIP_URL,
-            "releaseUrl": release_url,
-            "installMode": "dmg" if mac_dl else "source_zip",
-        },
+        "macos": dict(mac_arm64_obj),
+        "macos-arm64": mac_arm64_obj,
+        "macos-x64": mac_x64_obj,
+        "linux": dict(linux_x64_obj),
+        "linux-x64": linux_x64_obj,
+        "linux-arm64": linux_arm64_obj,
         "ios": {
             "fileName": ios_name,
             "downloadUrl": ios_dl or release_url,
@@ -458,13 +570,26 @@ def _resolve_platform_update_info(
 ) -> dict[str, Any]:
     """Resolve the exact download URL & metadata for `target_platform` + `target_arch`, strictly preventing OS/arch mismatch."""
     plat = _normalize_platform_name(target_platform) or _detect_host_platform()
-    arch = _normalize_arch_bits(target_arch) or _detect_windows_os_arch()
-    plat_key = ("win32" if arch == "32bit" else "win64") if plat == "windows" else plat
+    raw_cpu_arch = _normalize_cpu_arch(target_arch)
+    arch_bits = _normalize_arch_bits(target_arch) or _detect_windows_os_arch()
+    if plat == "windows":
+        plat_key = "win32" if (raw_cpu_arch == "x86" or arch_bits == "32bit") else "win64"
+        eff_arch = "32bit" if plat_key == "win32" else "64bit"
+    elif plat == "macos":
+        eff_arch = raw_cpu_arch if raw_cpu_arch in ("arm64", "x64") else (_detect_host_arch() if _detect_host_platform() == "macos" else "arm64")
+        plat_key = resolve_platform_key("macos", eff_arch)
+    elif plat == "linux":
+        eff_arch = raw_cpu_arch if raw_cpu_arch in ("arm64", "x64") else (_detect_host_arch() if _detect_host_platform() == "linux" else "x64")
+        plat_key = resolve_platform_key("linux", eff_arch)
+    else:
+        plat_key = plat
+        eff_arch = raw_cpu_arch or ""
+
     if not latest:
         return {
             "platform": plat,
             "platform_key": plat_key,
-            "arch": arch if plat == "windows" else "",
+            "arch": eff_arch,
             "download_url": config.UPDATE_REPO_URL,
             "file_name": "",
             "sha256": "",
@@ -477,13 +602,12 @@ def _resolve_platform_update_info(
 
     release_url = _sanitize_http_url(latest.get("release_url"), config.UPDATE_REPO_URL)
     plats = latest.get("platforms") if isinstance(latest.get("platforms"), dict) else {}
-    if plat == "windows":
-        entry = plats.get(plat_key) if isinstance(plats.get(plat_key), dict) else {}
-        if not entry or not _sanitize_http_url(entry.get("downloadUrl") or entry.get("download_url"), ""):
-            if plat_key == "win64" and isinstance(plats.get("windows"), dict):
-                entry = plats["windows"]
-    else:
-        entry = plats.get(plat) if isinstance(plats.get(plat), dict) else {}
+    entry = plats.get(plat_key) if isinstance(plats.get(plat_key), dict) else {}
+    if not entry or not _sanitize_http_url(entry.get("downloadUrl") or entry.get("download_url"), ""):
+        if plat == "windows" and plat_key == "win64" and isinstance(plats.get("windows"), dict):
+            entry = plats["windows"]
+        elif plat in ("macos", "linux") and isinstance(plats.get(plat), dict):
+            entry = plats[plat]
 
     dl_url = _sanitize_http_url(entry.get("downloadUrl") or entry.get("download_url"), "")
     file_name = str(entry.get("fileName") or entry.get("file_name") or "")
@@ -509,6 +633,11 @@ def _resolve_platform_update_info(
             dl_url = config.UPDATE_GITHUB_SOURCE_ZIP_URL
         if _is_apk_url(dl_url) or _is_windows_binary_url(dl_url):
             dl_url = config.UPDATE_GITHUB_SOURCE_ZIP_URL
+    elif plat == "linux":
+        if not dl_url:
+            dl_url = config.UPDATE_GITHUB_SOURCE_ZIP_URL
+        if _is_apk_url(dl_url) or _is_windows_binary_url(dl_url):
+            dl_url = config.UPDATE_GITHUB_SOURCE_ZIP_URL
     elif plat == "ios":
         if not dl_url:
             dl_url = release_url
@@ -522,11 +651,11 @@ def _resolve_platform_update_info(
 
     is_apk = _is_apk_url(dl_url)
     is_win_pkg = _is_windows_binary_url(dl_url)
-    is_direct = bool(is_apk or is_win_pkg or dl_url.lower().endswith((".dmg", ".pkg", ".ipa", ".zip")))
+    is_direct = bool(is_apk or is_win_pkg or dl_url.lower().endswith((".dmg", ".pkg", ".ipa", ".zip", ".tar.gz", ".tgz", ".appimage", ".deb")))
     return {
         "platform": plat,
         "platform_key": plat_key,
-        "arch": arch if plat == "windows" else "",
+        "arch": eff_arch,
         "download_url": dl_url or release_url,
         "file_name": file_name,
         "sha256": sha256,
@@ -1385,14 +1514,14 @@ class MobileAppState:
         self.trash_ver: int = 0
         self._sse_lock = threading.Lock()
         self._sse_clients: list[queue.Queue] = []
-        self.lan_enabled = False
-        self.lan_pin = f"{secrets.randbelow(900000) + 100000}"
+        self.lan_enabled, self.lan_pin = self._load_lan_profile()
         self.port = 8080
         self.session_imported_paths: set[str] = set()
         self.external_import_ver: int = 0
         self.last_imported_path: str = ""
         self.last_imported_label: str = ""
-        self.is_desktop: bool = (os.name == "nt") or (sys.platform == "darwin")
+        self.platform_info: dict[str, Any] = detect_platform_info()
+        self.is_desktop: bool = bool(self.platform_info["is_desktop"])
         self.last_heartbeat: float = time.time()
         self.client_connected: bool = False
         self.shutdown_callback: Optional[Any] = None
@@ -1571,8 +1700,10 @@ class MobileAppState:
                 "can_install_packages": False,
                 "is_desktop": self.is_desktop,
                 "host_platform": host_plat,
+                "host_platform_info": self.platform_info,
                 "client_platform": eff_client,
                 "client_arch": eff_arch,
+                "client_platform_key": resolve_platform_key(eff_client, eff_arch),
                 "os_arch": os_arch,
                 "app_arch": app_arch,
                 "arch_mismatch": arch_mismatch,
@@ -1613,6 +1744,57 @@ class MobileAppState:
     def _profile_version_file(self) -> Path:
         p = config.BASE_DIR / "_app_profile" / "installed_version.json"
         return p
+
+    def _lan_profile_file(self) -> Path:
+        return config.BASE_DIR / "_app_profile" / "lan_profile.json"
+
+    def _load_lan_profile(self) -> tuple[bool, str]:
+        """Load persisted Wi-Fi Share state and 6-digit LAN PIN from _app_profile/lan_profile.json."""
+        fp = self._lan_profile_file()
+        lan_enabled = False
+        lan_pin = ""
+        needs_save = False
+        try:
+            if fp.is_file():
+                data = json.loads(fp.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    lan_enabled = bool(data.get("lan_enabled", False))
+                    raw_pin = str(data.get("lan_pin", "") or "").strip()
+                    if len(raw_pin) == 6 and raw_pin.isdigit():
+                        lan_pin = raw_pin
+        except Exception:
+            pass
+        if not lan_pin:
+            lan_pin = f"{secrets.randbelow(900000) + 100000}"
+            needs_save = True
+        if needs_save:
+            self._save_lan_profile(lan_enabled=lan_enabled, lan_pin=lan_pin)
+        return lan_enabled, lan_pin
+
+    def _save_lan_profile(self, lan_enabled: Optional[bool] = None, lan_pin: Optional[str] = None) -> None:
+        """Persist Wi-Fi Share enabled flag and LAN PIN so iPhone/iPad Shortcuts reconnect seamlessly."""
+        enabled_val = self.lan_enabled if lan_enabled is None else bool(lan_enabled)
+        pin_val = self.lan_pin if lan_pin is None else str(lan_pin).strip()
+        try:
+            fp = self._lan_profile_file()
+            fp.parent.mkdir(parents=True, exist_ok=True)
+            fp.write_text(
+                json.dumps({"lan_enabled": enabled_val, "lan_pin": pin_val}, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+
+    def set_lan_enabled(self, enabled: bool) -> dict[str, Any]:
+        with self.lock:
+            self.lan_enabled = bool(enabled)
+            self._save_lan_profile()
+            return {
+                "ok": True,
+                "lan_enabled": self.lan_enabled,
+                "pin": self.lan_pin,
+                "message": "เปิดรับเชื่อมต่อ LAN/Tailscale แล้ว" if self.lan_enabled else "ปิดรับเชื่อมต่อแล้ว",
+            }
 
     def _get_profile_installed_version(self) -> str:
         try:
@@ -1839,8 +2021,10 @@ class MobileAppState:
             "current_version_name": config.APP_VERSION_NAME,
             "current_version_code": config.APP_VERSION_CODE,
             "host_platform": host_plat,
+            "host_platform_info": self.platform_info,
             "client_platform": eff_client,
             "client_arch": eff_arch,
+            "client_platform_key": resolved.get("platform_key", resolve_platform_key(eff_client, eff_arch)),
             "os_arch": os_arch,
             "app_arch": config.ARCH_BITS,
             "arch_mismatch": arch_mismatch,
@@ -3757,13 +3941,19 @@ class MobileAppState:
                 undo_label = self.last_undo_batch["label"]
 
             # Remove ONLY items belonging to the finalized active folder from gallery & counts in real time
+            affected_orig_norms = {
+                os.path.normcase(os.path.abspath(str(p))) for p in affected_orig_paths if p
+            }
+            cleared_count = 0
             for cat_key in list(self.gallery_items.keys()):
                 cat_map = self.gallery_items[cat_key]
                 keys_to_remove: list[str] = []
                 for k, rec in cat_map.items():
+                    rec_orig_norm = os.path.normcase(os.path.abspath(str(rec.path)))
                     in_active = (
                         _is_under(rec.destination_path, active_out_norm)
                         or (active_in_norm and _is_under(rec.path, active_in_norm))
+                        or (rec_orig_norm in affected_orig_norms)
                     )
                     if in_active:
                         keys_to_remove.append(k)
@@ -3771,9 +3961,11 @@ class MobileAppState:
                 for k in keys_to_remove:
                     cat_map.pop(k, None)
                     self.checked_keys.get(cat_key, set()).discard(k)
+                    cleared_count += 1
 
-            # Recompute live counts from remaining gallery items & bump gallery_ver for instant UI refresh
+            # Recompute live counts & storage_saved from remaining gallery items & bump gallery_ver for instant UI refresh
             self.counts = {k: len(self.gallery_items.get(k, {})) for k in config.OUTPUT_FOLDERS}
+            self._compute_live_storage_saved()
             self.gallery_ver += 1
 
             try:
@@ -3802,6 +3994,7 @@ class MobileAppState:
                 "undo_available": undo_available,
                 "undo_label": undo_label,
                 "bytes_freed_fmt": format_bytes(bytes_freed),
+                "cleared_count": cleared_count,
                 "gallery_counts": dict(self.counts),
                 "message": msg,
             }
@@ -8128,31 +8321,53 @@ function detectClientPlatform() {
   if (/iPhone|iPad|iPod/i.test(ua) || (navPlat === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1)) return 'ios';
   if (/Windows/i.test(ua) || /Windows/i.test(uaPlat) || /^Win/i.test(navPlat)) return 'windows';
   if (/Macintosh|Mac OS X/i.test(ua) || /macOS|Mac/i.test(uaPlat) || /^Mac/i.test(navPlat)) return 'macos';
+  if (/Linux|X11/i.test(ua) || /Linux/i.test(uaPlat) || /Linux/i.test(navPlat)) return 'linux';
   if (updateState && updateState.client_platform) return updateState.client_platform;
-  if (updateState && updateState.host_platform === 'windows') return 'windows';
-  if (updateState && updateState.host_platform === 'macos') return 'macos';
+  if (updateState && updateState.host_platform) return updateState.host_platform;
   if (isDesktopHost) return 'windows';
   return 'pc';
 }
 
 function detectClientArch() {
   const ua = navigator.userAgent || '';
-  if (/Win64|x64|WOW64|AMD64|ARM64|x86_64/i.test(ua)) return '64bit';
-  if (/Windows|Win32/i.test(ua)) {
-    if (updateState && !updateState.is_remote_client && updateState.os_arch) return updateState.os_arch;
-    return '32bit';
+  const navPlat = String(navigator.platform || '');
+  const cPlat = detectClientPlatform();
+  if (cPlat === 'windows') {
+    if (/Win64|x64|WOW64|AMD64|ARM64|x86_64/i.test(ua)) return '64bit';
+    if (/Windows|Win32/i.test(ua)) {
+      if (updateState && !updateState.is_remote_client && updateState.os_arch) return updateState.os_arch;
+      return '32bit';
+    }
+    if (updateState && updateState.os_arch) return updateState.os_arch;
+    return '64bit';
+  }
+  if (cPlat === 'macos') {
+    if (updateState && !updateState.is_remote_client && updateState.host_platform_info && updateState.host_platform_info.arch) {
+      return updateState.host_platform_info.arch;
+    }
+    if (/arm64|aarch64/i.test(ua) || /arm/i.test(navPlat)) return 'arm64';
+    if (/intel|x86_64/i.test(ua)) return 'arm64'; // Modern Apple Silicon Safari/Chrome report MacIntel in UA; default to arm64 unless host reports x64
+    return 'arm64';
+  }
+  if (cPlat === 'linux') {
+    if (updateState && !updateState.is_remote_client && updateState.host_platform_info && updateState.host_platform_info.arch) {
+      return updateState.host_platform_info.arch;
+    }
+    if (/aarch64|arm64/i.test(ua) || /aarch64|arm64/i.test(navPlat)) return 'arm64';
+    return 'x64';
   }
   if (updateState && updateState.os_arch) return updateState.os_arch;
   return '64bit';
 }
 
 function getPlatformLabel(plat, arch) {
+  const a = String(arch || detectClientArch() || '').toLowerCase();
   if (plat === 'windows') {
-    const a = arch || detectClientArch();
-    return a === '32bit' ? 'Windows 32-bit (Lite)' : 'Windows 64-bit';
+    return (a === '32bit' || a === 'x86') ? 'Windows 32-bit (Lite)' : 'Windows 64-bit (x64)';
   }
-  if (plat === 'android') return 'Android';
-  if (plat === 'macos') return 'macOS';
+  if (plat === 'android') return 'Android (.apk)';
+  if (plat === 'macos') return a === 'x64' ? 'macOS Intel (x64)' : 'macOS Apple Silicon (arm64)';
+  if (plat === 'linux') return a === 'arm64' ? 'Linux (arm64)' : 'Linux (x64)';
   if (plat === 'ios') return 'iOS / iPadOS';
   return 'PC / Desktop';
 }
@@ -8169,7 +8384,14 @@ function isWindowsBinaryUrl(url) {
 function getPlatformUpdateInfo(latest, plat, arch) {
   const target = plat || detectClientPlatform();
   const targetArch = arch || detectClientArch();
-  const platKey = (target === 'windows') ? (targetArch === '32bit' ? 'win32' : 'win64') : target;
+  let platKey = target;
+  if (target === 'windows') {
+    platKey = (targetArch === '32bit' || targetArch === 'x86') ? 'win32' : 'win64';
+  } else if (target === 'macos') {
+    platKey = (targetArch === 'x64') ? 'macos-x64' : 'macos-arm64';
+  } else if (target === 'linux') {
+    platKey = (targetArch === 'arm64') ? 'linux-arm64' : 'linux-x64';
+  }
   const fallbackRepo = 'https://github.com/kaew957/PhotoOrganizerAI/releases';
   const relUrl = (latest && latest.release_url) || fallbackRepo;
   if (!latest) {
@@ -8179,6 +8401,8 @@ function getPlatformUpdateInfo(latest, plat, arch) {
   let entry = (plats[platKey] && typeof plats[platKey] === 'object') ? plats[platKey] : {};
   if (target === 'windows' && (!entry || !entry.downloadUrl) && platKey === 'win64' && plats.windows) {
     entry = plats.windows;
+  } else if ((target === 'macos' || target === 'linux') && (!entry || !entry.downloadUrl) && plats[target]) {
+    entry = plats[target];
   }
   let dl = String(entry.downloadUrl || entry.download_url || '').trim();
   let fname = String(entry.fileName || entry.file_name || '').trim();
@@ -8198,13 +8422,16 @@ function getPlatformUpdateInfo(latest, plat, arch) {
   } else if (target === 'macos') {
     if (!dl) dl = String(entry.sourceZipUrl || 'https://github.com/kaew957/PhotoOrganizerAI/archive/refs/heads/main.zip');
     if (isApkUrl(dl) || isWindowsBinaryUrl(dl)) dl = 'https://github.com/kaew957/PhotoOrganizerAI/archive/refs/heads/main.zip';
+  } else if (target === 'linux') {
+    if (!dl) dl = String(entry.sourceZipUrl || 'https://github.com/kaew957/PhotoOrganizerAI/archive/refs/heads/main.zip');
+    if (isApkUrl(dl) || isWindowsBinaryUrl(dl)) dl = 'https://github.com/kaew957/PhotoOrganizerAI/archive/refs/heads/main.zip';
   } else if (target === 'ios') {
     if (!dl) dl = relUrl;
     if (isApkUrl(dl) || isWindowsBinaryUrl(dl)) dl = relUrl;
   } else {
     if (!dl || isApkUrl(dl)) dl = relUrl;
   }
-  const isDirect = isApkUrl(dl) || isWindowsBinaryUrl(dl) || /\.(dmg|pkg|ipa|zip)(\?|$)/i.test(dl);
+  const isDirect = isApkUrl(dl) || isWindowsBinaryUrl(dl) || /\.(dmg|pkg|ipa|zip|tar\.gz|tgz|appimage|deb)(\?|$)/i.test(dl);
   return { platform: target, platformKey: platKey, arch: targetArch, downloadUrl: dl || relUrl, fileName: fname, sizeBytes, sha256, isDirect };
 }
 
@@ -8381,28 +8608,41 @@ function buildOsUpdateGuide(latest, cPlat, cArch) {
     };
   }
   if (cPlat === 'windows') {
-    const is32 = (String(cArch || '').toLowerCase() === '32bit');
-    if (is32) {
-      const zip32 = `PhotoOrganizerAI-v${ver}-win32.zip`;
-      return {
-        title: '💻 วิธีดาวน์โหลดและติดตั้งอัปเดตสำหรับ Windows 32-bit',
-        html: `1. กดปุ่มดาวน์โหลดด้านล่างเพื่อรับไฟล์ <code>${zip32}</code><br>`
-          + `2. ปิดโปรแกรม PhotoOrganizerAI (32-bit) ที่เปิดอยู่ก่อน<br>`
-          + `3. แตกไฟล์ <code>.zip</code> ทับโฟลเดอร์เดิม (โดยคงโฟลเดอร์ <code>_app_profile</code> และไฟล์ <code>cache.db</code> ไว้เพื่อรักษาประวัติและการตั้งค่า)<br>`
-          + `4. เปิด <code>PhotoOrganizerAI_32bit.exe</code> เพื่อใช้งานเวอร์ชันใหม่ได้ทันที`
-      };
-    }
-    const zip64 = `PhotoOrganizerAI-v${ver}-win64.zip`;
+    const is32 = (String(cArch || '').toLowerCase() === '32bit' || String(cArch || '').toLowerCase() === 'x86');
+    const zipName = is32 ? `PhotoOrganizerAI-v${ver}-win32.zip` : `PhotoOrganizerAI-v${ver}-win64.zip`;
+    const exeName = is32 ? 'PhotoOrganizerAI_32bit.exe' : 'PhotoOrganizerAI.exe';
     return {
-      title: '🖥 วิธีดาวน์โหลดและติดตั้งอัปเดตสำหรับ Windows 64-bit',
-      html: `1. กดปุ่มดาวน์โหลดด้านล่างเพื่อรับไฟล์ <code>${zip64}</code><br>`
+      title: is32
+        ? '💻 วิธีดาวน์โหลดและติดตั้งอัปเดตสำหรับ Windows 32-bit (Lite)'
+        : '🖥 วิธีดาวน์โหลดและติดตั้งอัปเดตสำหรับ Windows 64-bit (x64)',
+      html: `1. กดปุ่มดาวน์โหลดด้านล่างเพื่อรับไฟล์ <code>${zipName}</code> (หรือรันคำสั่งอัตโนมัติใน PowerShell: <code>irm https://raw.githubusercontent.com/kaew957/PhotoOrganizerAI/main/install.ps1 | iex</code>)<br>`
         + `2. ปิดโปรแกรม PhotoOrganizerAI ที่เปิดอยู่ก่อน<br>`
         + `3. แตกไฟล์ <code>.zip</code> ทับโฟลเดอร์เดิม (โดยคงโฟลเดอร์ <code>_app_profile</code> และไฟล์ <code>cache.db</code> เดิมไว้ครบถ้วน)<br>`
-        + `4. เปิด <code>PhotoOrganizerAI.exe</code> เพื่อใช้งานเวอร์ชันใหม่ได้ทันที`
+        + `4. เปิด <code>${exeName}</code> เพื่อใช้งานเวอร์ชันใหม่ได้ทันที`
+    };
+  }
+  if (cPlat === 'linux') {
+    const archTag = (String(cArch || '').toLowerCase() === 'arm64') ? 'arm64' : 'x64';
+    const pkgName = `PhotoOrganizerAI-v${ver}-linux-${archTag}.tar.gz`;
+    return {
+      title: `🐧 วิธีติดตั้งและอัปเดตสำหรับ Linux (${archTag})`,
+      html: `1. <strong>ติดตั้งอัตโนมัติ 1 บรรทัด:</strong> <code>curl -fsSL https://raw.githubusercontent.com/kaew957/PhotoOrganizerAI/main/install.sh | bash</code><br>`
+        + `2. หรือกดปุ่มด้านล่างเพื่อดาวน์โหลดไฟล์ <code>${pkgName}</code> แล้วแตกไฟล์ด้วย <code>tar -xzf ${pkgName}</code><br>`
+        + `3. รัน <code>./start_linux.sh</code> (โหมด Desktop) หรือ <code>./start_linux.sh --headless</code> (โหมด Personal Web App คู่กับ Tailscale)`
+    };
+  }
+  if (cPlat === 'macos') {
+    const archTag = (String(cArch || '').toLowerCase() === 'x64') ? 'x64' : 'arm64';
+    const cpuLabel = archTag === 'x64' ? 'Intel (x64)' : 'Apple Silicon (arm64)';
+    const pkgName = `PhotoOrganizerAI-v${ver}-macos-${archTag}.zip`;
+    return {
+      title: `🍎 วิธีติดตั้งและอัปเดตสำหรับ macOS ${cpuLabel}`,
+      html: `1. <strong>ติดตั้งอัตโนมัติ 1 บรรทัด:</strong> <code>curl -fsSL https://raw.githubusercontent.com/kaew957/PhotoOrganizerAI/main/install.sh | bash</code><br>`
+        + `2. หรือกดปุ่มด้านล่างเพื่อดาวน์โหลดไฟล์ <code>${pkgName}</code> แล้วแตกไฟล์ลาก <code>PhotoOrganizerAI.app</code> ไปยัง Applications (ข้อมูลใน <code>_app_profile</code> และ <code>cache.db</code> เดิมจะถูกคงไว้)`
     };
   }
   return {
-    title: `🌐 วิธีอัปเดตสำหรับ ${getPlatformLabel(cPlat)}`,
+    title: `🌐 วิธีอัปเดตสำหรับ ${getPlatformLabel(cPlat, cArch)}`,
     html: `กดปุ่มดาวน์โหลดด้านล่างเพื่อรับแพ็กเกจเวอร์ชัน <strong>v${ver}</strong> ล่าสุดจาก GitHub Releases`
   };
 }
@@ -8450,13 +8690,15 @@ function showUpdateAlertModal(latest, curVer, curCode, forceShow) {
   if (btnNow) {
     btnNow.disabled = false;
     if (!isAndroidClient) {
-      const pInfo = getPlatformUpdateInfo(latest, cPlat);
-      if (cPlat === 'windows' && pInfo.isDirect) {
-        btnNow.textContent = `⬇ ดาวน์โหลดสำหรับ Windows (${pInfo.fileName || '.zip'})`;
+      const pInfo = getPlatformUpdateInfo(latest, cPlat, cArch);
+      if (pInfo.isDirect && pInfo.fileName) {
+        btnNow.textContent = `⬇ ดาวน์โหลดสำหรับ ${getPlatformLabel(cPlat, cArch)} (${pInfo.fileName})`;
+      } else if (cPlat === 'windows' && pInfo.isDirect) {
+        btnNow.textContent = `⬇ ดาวน์โหลดสำหรับ ${getPlatformLabel(cPlat, cArch)} (.zip)`;
       } else if (cPlat === 'windows' && updateState && updateState.can_update_source) {
         btnNow.textContent = '🔄 อัปเดตซอร์สโค้ด (Windows)';
       } else {
-        btnNow.textContent = `⬇ ดาวน์โหลดสำหรับ ${getPlatformLabel(cPlat)}`;
+        btnNow.textContent = `⬇ ดาวน์โหลดสำหรับ ${getPlatformLabel(cPlat, cArch)}`;
       }
     } else {
       btnNow.textContent = needReinstall ? '⬇ ดาวน์โหลดไฟล์ APK ก่อน' : '⬇ ดาวน์โหลด / ติดตั้งอัปเดต (.apk)';
@@ -14012,12 +14254,8 @@ def make_handler(state: MobileAppState):
                 return
 
             if path == "/api/external/lan-toggle":
-                state.lan_enabled = bool(body.get("enabled", False))
-                self._send_json({
-                    "ok": True,
-                    "lan_enabled": state.lan_enabled,
-                    "message": "เปิดรับเชื่อมต่อ LAN/Tailscale แล้ว" if state.lan_enabled else "ปิดรับเชื่อมต่อแล้ว",
-                })
+                res = state.set_lan_enabled(bool(body.get("enabled", False)))
+                self._send_json(res)
                 return
             if path == "/api/external/webdav-pull":
                 res = state.pull_from_remote_http(

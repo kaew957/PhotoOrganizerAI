@@ -33,6 +33,11 @@ jobs:
             python-architecture: x64
             python-version: "3.11"
             requirements: requirements.txt
+          - os: macos-latest
+            arch: arm64
+            python-architecture: arm64
+            python-version: "3.11"
+            requirements: requirements_win64.txt
 
     steps:
       - uses: actions/checkout@v4
@@ -58,7 +63,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          if [[ "${{ matrix.arch }}" == "x86" ]]; then
+          if [[ "${{ matrix.arch }}" == "x86" || "${{ matrix.os }}" == "macos-latest" ]]; then
             python -m pytest -v --tb=short \
               tests/test_platform_fallback.py \
               tests/test_v1_8_0_76_blur_cache_trash.py \
@@ -69,6 +74,7 @@ jobs:
               tests/test_v1_8_0_83_cache_roundtrip_and_ci.py \
               tests/test_v1_8_0_84_perf_count_safety.py \
               tests/test_v1_8_0_85_bucketing_sha_undo_ci.py \
+              tests/test_v1_8_0_86_platform_and_features.py \
               2>&1 | tee error.log
           else
             python -m pytest -v --tb=short \
@@ -89,6 +95,7 @@ jobs:
               tests/test_v1_8_0_83_cache_roundtrip_and_ci.py \
               tests/test_v1_8_0_84_perf_count_safety.py \
               tests/test_v1_8_0_85_bucketing_sha_undo_ci.py \
+              tests/test_v1_8_0_86_platform_and_features.py \
               2>&1 | tee error.log
           fi
 
@@ -231,10 +238,161 @@ jobs:
             failure-meta.json
           if-no-files-found: ignore
 
+  build-linux:
+    name: Build Linux Package (ubuntu-latest, x64)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Package PhotoOrganizerAI Linux tarball (.tar.gz + start_linux.sh + .desktop)
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER="$(python3 -c 'import re; print(re.search(r"APP_VERSION_NAME\s*=\s*\"([^\"]+)\"", open("config.py", encoding="utf-8").read()).group(1))')"
+          PKG_ROOT="dist_linux/PhotoOrganizerAI-v${VER}-linux-x64"
+          rm -rf dist_linux
+          mkdir -p "$PKG_ROOT"
+          cp -a core web_app.py main.py desktop_launcher.py config.py requirements.txt requirements_win64.txt update.json README.md PROJECT_STATUS.md PhotoOrganizerAI.ico start_linux.sh install.sh "$PKG_ROOT/"
+          if [[ -d models ]]; then cp -a models "$PKG_ROOT/"; fi
+          chmod +x "$PKG_ROOT/start_linux.sh" "$PKG_ROOT/install.sh"
+          cat > "$PKG_ROOT/PhotoOrganizerAI.desktop" << 'DESKTOP'
+          [Desktop Entry]
+          Type=Application
+          Name=PhotoOrganizerAI
+          Comment=AI Photo Organizer (Desktop & Personal Web App)
+          Exec=sh -c 'cd "$(dirname "%k")" && ./start_linux.sh'
+          Icon=PhotoOrganizerAI.ico
+          Terminal=true
+          Categories=Graphics;Photography;Utility;
+          DESKTOP
+          chmod +x "$PKG_ROOT/PhotoOrganizerAI.desktop"
+          mkdir -p dist_linux_out
+          tar -czf "dist_linux_out/PhotoOrganizerAI-v${VER}-linux-x64.tar.gz" -C dist_linux "PhotoOrganizerAI-v${VER}-linux-x64"
+          ls -lh dist_linux_out/
+
+      - name: Upload Linux package artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: PhotoOrganizerAI-linux-x64
+          path: dist_linux_out/PhotoOrganizerAI-v*-linux-x64.tar.gz
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Record Linux build failure metadata
+        if: failure()
+        shell: bash
+        run: |
+          printf '{"os":"ubuntu-latest","arch":"linux-x64","runtime":"Linux Tarball","job":"Build Linux Package (ubuntu-latest, x64)"}\n' > failure-meta.json
+
+      - name: Upload Linux build failure log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-error-ubuntu-latest-linux-pkg
+          path: |
+            error.log
+            failure-meta.json
+          if-no-files-found: ignore
+
+  build-macos:
+    name: Build macOS App Bundle & DMG (macos-latest)
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Package PhotoOrganizerAI.app (.zip & .dmg)
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER="$(python3 -c 'import re; print(re.search(r"APP_VERSION_NAME\s*=\s*\"([^\"]+)\"", open("config.py", encoding="utf-8").read()).group(1))')"
+          ARCH_TAG="$(uname -m)"
+          if [[ "$ARCH_TAG" == "arm64" || "$ARCH_TAG" == "aarch64" ]]; then
+            MAC_ARCH="arm64"
+          else
+            MAC_ARCH="x64"
+          fi
+          APP_DIR="dist_macos/PhotoOrganizerAI.app"
+          rm -rf dist_macos dist_macos_out
+          mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources/app" dist_macos_out
+
+          cp -a core web_app.py main.py desktop_launcher.py config.py requirements.txt requirements_win64.txt update.json README.md PROJECT_STATUS.md PhotoOrganizerAI.ico Start_PhotoOrganizerAI_Mac.command install.sh "$APP_DIR/Contents/Resources/app/"
+          if [[ -d models ]]; then cp -a models "$APP_DIR/Contents/Resources/app/"; fi
+          chmod +x "$APP_DIR/Contents/Resources/app/Start_PhotoOrganizerAI_Mac.command"
+
+          cat > "$APP_DIR/Contents/Info.plist" << PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key>
+            <string>PhotoOrganizerAI</string>
+            <key>CFBundleDisplayName</key>
+            <string>PhotoOrganizerAI</string>
+            <key>CFBundleIdentifier</key>
+            <string>com.kaew957.photoorganizerai</string>
+            <key>CFBundleVersion</key>
+            <string>${VER}</string>
+            <key>CFBundleShortVersionString</key>
+            <string>${VER}</string>
+            <key>CFBundleExecutable</key>
+            <string>PhotoOrganizerAI</string>
+            <key>CFBundlePackageType</key>
+            <string>APPL</string>
+            <key>LSMinimumSystemVersion</key>
+            <string>12.0</string>
+          </dict>
+          </plist>
+          PLIST
+
+          cat > "$APP_DIR/Contents/MacOS/PhotoOrganizerAI" << 'LAUNCHER'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          RES_APP="$(cd "$(dirname "$0")/../Resources/app" && pwd)"
+          cd "$RES_APP"
+          exec bash "$RES_APP/Start_PhotoOrganizerAI_Mac.command"
+          LAUNCHER
+          chmod +x "$APP_DIR/Contents/MacOS/PhotoOrganizerAI"
+
+          (cd dist_macos && zip -rq "../dist_macos_out/PhotoOrganizerAI-v${VER}-macos-${MAC_ARCH}.zip" PhotoOrganizerAI.app)
+          hdiutil create -volname "PhotoOrganizerAI v${VER}" -srcfolder dist_macos -ov -format UDZO "dist_macos_out/PhotoOrganizerAI-v${VER}-macos.dmg"
+          ls -lh dist_macos_out/
+
+      - name: Upload macOS package artifacts
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: PhotoOrganizerAI-macos
+          path: |
+            dist_macos_out/PhotoOrganizerAI-v*-macos-*.zip
+            dist_macos_out/PhotoOrganizerAI-v*-macos.dmg
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Record macOS build failure metadata
+        if: failure()
+        shell: bash
+        run: |
+          printf '{"os":"macos-latest","arch":"arm64","runtime":"macOS App Bundle / DMG","job":"Build macOS App Bundle & DMG (macos-latest)"}\n' > failure-meta.json
+
+      - name: Upload macOS build failure log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-error-macos-latest-macos-pkg
+          path: |
+            error.log
+            failure-meta.json
+          if-no-files-found: ignore
+
   report-failure:
     name: Create CI Failure Issue
-    needs: [test, android-test]
-    if: ${{ always() && (needs.test.result == 'failure' || needs.android-test.result == 'failure') }}
+    needs: [test, android-test, build-linux, build-macos]
+    if: ${{ always() && (needs.test.result == 'failure' || needs.android-test.result == 'failure' || needs.build-linux.result == 'failure' || needs.build-macos.result == 'failure') }}
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -499,7 +657,7 @@ jobs:
 
   auto-close-ci-issues:
     name: Auto-close Resolved CI Issues
-    needs: [test, android-test]
+    needs: [test, android-test, build-linux, build-macos]
     if: ${{ success() && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     permissions:
