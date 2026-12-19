@@ -1,10 +1,27 @@
+
+from __future__ import annotations
+
+# --- v1.8.0.95 edge-tts API endpoint ---
+def _generate_edge_tts_mp3(text: str, gender: str = "female") -> bytes:
+    # แก้การออกเสียง "ผู้หญิง"/"ผู้ชาย" ที่บางครั้งเพี้ยนเป็น "พ่อ"
+    text = text.replace("ผู้หญิง", "ผู้ หญิง").replace("ผู้ชาย", "ผู้ ชาย").replace("เลขาหญิง", "เลขาหญิง").replace("เลขาชาย", "เลขาชาย")
+    import asyncio, edge_tts
+    voice = "th-TH-NiwatNeural" if str(gender).lower() == "male" else "th-TH-PremwadeeNeural"
+    async def _run():
+        comm = edge_tts.Communicate(text, voice)
+        data = bytearray()
+        async for chunk in comm.stream():
+            if chunk.get("type") == "audio":
+                data.extend(chunk["data"])
+        return bytes(data)
+    return asyncio.run(_run())
+
 """PhotoOrganizerAI Mobile-First Web App (PWA-style UI for Android & Desktop Browsers).
 
 Runs a lightweight local HTTP server backed directly by PhotoPipeline,
 CacheManager, and TrashManager — no external web framework required.
 """
 
-from __future__ import annotations
 
 import argparse
 import base64
@@ -4400,7 +4417,7 @@ class MobileAppState:
                 if len(raw_bytes) <= 0 or len(raw_bytes) > 2 * 1024 * 1024:
                     return {"ok": False, "message": "ขนาดรูป Avatar ต้องไม่เกิน 2 MB"}
                 try:
-                    validate_image_bytes(raw_bytes, max_bytes=2 * 1024 * 1024)
+                    validate_image_bytes(raw_bytes, max_size_bytes=2 * 1024 * 1024)
                 except SecurityPolicyError as exc:
                     return {"ok": False, "message": f"รูปภาพไม่ผ่านการตรวจสอบ: {exc}"}
                 mime_sub = "jpeg" if m.group(1).lower() == "jpg" else m.group(1).lower()
@@ -8211,7 +8228,17 @@ async function runSecretaryLocalSearch(overrideQuery) {
   }
 }
 
-function renderSecretarySearchResults(data) {
+window._secPage = 1;
+window._secData = null;
+window.setSecretaryPage = function(pg) {
+  window._secPage = Math.max(1, pg);
+  if (window._secData) renderSecretarySearchResults(window._secData, true);
+};
+function renderSecretarySearchResults(data, keepPage) {
+  if (!keepPage) window._secPage = 1;
+  window._secData = data;
+    window._secLastSearchData = data;
+    if (data && Array.isArray(data.items)) window._secLastSearchItems = data.items;
   const resBox = document.getElementById('aiSecSearchResults');
   if (!resBox) return;
   resBox.style.display = 'block';
@@ -8237,7 +8264,12 @@ function renderSecretarySearchResults(data) {
   }
   if (items.length) {
     html += '<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:5px;margin-bottom:6px;">';
-    items.slice(0, 12).forEach((it, idx) => {
+    const _secPerPage = 80;
+      const _secTotalPages = Math.max(1, Math.ceil(items.length / _secPerPage));
+      const _secCurPage = Math.min(Math.max(1, window._secPage || 1), _secTotalPages);
+      const _secStart = (_secCurPage - 1) * _secPerPage;
+      items.slice(_secStart, _secStart + _secPerPage).forEach((it, _i) => {
+        const idx = _secStart + _i;
       const thumb = withPin('/api/thumb?size=200&path=' + encodeURIComponent(it.active_path || it.path));
       const tip = `${it.filename} | ${it.blur_type_label || it.blur_type} | center=${it.center_sharpness}/border=${it.border_sharpness}/max=${it.max_patch_lap}`.replace(/"/g, '&quot;');
       html += `<div style="cursor:pointer;border-radius:7px;overflow:hidden;border:1px solid var(--border);background:var(--surface2);" title="${tip}" onclick="previewSecretaryItem(${idx})">
@@ -8246,7 +8278,18 @@ function renderSecretarySearchResults(data) {
       </div>`;
     });
     html += '</div>';
-  }
+  if (typeof _secTotalPages !== 'undefined' && _secTotalPages > 1) {
+        html += '<div style="display:flex;flex-wrap:wrap;gap:4px;align-items:center;margin:8px 0;">';
+        html += `<button type="button" class="btn btn-soft" style="padding:3px 8px;font-size:0.72rem;" ${_secCurPage<=1?'disabled':''} onclick="setSecretaryPage(${_secCurPage-1})">????????</button>`;
+        for (let _p = 1; _p <= _secTotalPages; _p++) {
+          const _act = _p === _secCurPage ? 'btn-amber' : 'btn-soft';
+          html += `<button type="button" class="btn ${_act}" style="padding:3px 8px;font-size:0.72rem;min-width:26px;" onclick="setSecretaryPage(${_p})">${_p}</button>`;
+        }
+        html += `<button type="button" class="btn btn-soft" style="padding:3px 8px;font-size:0.72rem;" ${_secCurPage>=_secTotalPages?'disabled':''} onclick="setSecretaryPage(${_secCurPage+1})">?????</button>`;
+        html += `<span style="font-size:0.7rem;opacity:0.8;margin-left:4px;">???? ${_secCurPage}/${_secTotalPages} (??????? ${items.length} ???)</span>`;
+        html += '</div>';
+      }
+      }
   if (actions.length) {
     html += '<div style="display:flex;flex-wrap:wrap;gap:4px;">';
     actions.forEach((act, idx) => {
@@ -8258,14 +8301,64 @@ function renderSecretarySearchResults(data) {
   resBox.innerHTML = html || '<div style="font-size:0.74rem;color:var(--muted);">ไม่พบผลลัพธ์</div>';
 }
 
-function openSecretaryFolder(folderPath) {
-  const inEl = document.getElementById('inputDir');
-  if (inEl && folderPath) {
-    inEl.value = folderPath;
-    if (typeof checkFolderResume === 'function') checkFolderResume();
-    toast('📂 เลือกโฟลเดอร์: ' + folderPath);
-    switchView('scan');
-  }
+function openSecretaryFolder(folderPath, keepPage) {
+  if (!keepPage) window._secFolderPage = 1;
+    const inEl = document.getElementById('inputDir');
+    if (inEl && folderPath) {
+        inEl.value = folderPath;
+        if (typeof checkFolderResume === 'function') checkFolderResume();
+    }
+    const targetLow = String(folderPath || '').split('\\').join('/').toLowerCase();
+    const allItems = Array.isArray(window._secLastSearchItems) ? window._secLastSearchItems
+                   : (Array.isArray(_secLastSearchItems) ? _secLastSearchItems : []);
+    const filtered = allItems.filter(it => {
+        const p = String((it && (it.folder || it.active_path || it.path)) || '').split('\\').join('/').toLowerCase();
+        return targetLow && p.includes(targetLow);
+    });
+    const resBox = document.getElementById('aiSecSearchResults') || document.getElementById('secSearchResults');
+    if (resBox && filtered.length) {
+        let html = `<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;font-size:0.75rem;color:#93c5fd;">
+            <span>📁 แสดงรปในฟลเดอร: <b>${folderPath}</b> (${filtered.length} รป)</span>
+            <button type="button" class="btn btn-soft" style="padding:2px 8px;font-size:0.68rem;" onclick="if(typeof renderSecretarySearchResults==='function' && window._secLastSearchData) renderSecretarySearchResults(window._secLastSearchData);">← ดทั้งหมด</button>
+        </div>`;
+        html += '<div style="display:grid;grid-template-columns:repeat(6,1fr);gap:5px;margin-bottom:6px;">';
+        window._secFolderPage = window._secFolderPage || 1;
+        const _fpPerPage = 80;
+        const _fpTotalPages = Math.max(1, Math.ceil(filtered.length / _fpPerPage));
+        const _fpCurPage = Math.min(Math.max(1, window._secFolderPage), _fpTotalPages);
+        const _fpStart = (_fpCurPage - 1) * _fpPerPage;
+        window._secFolderArgs = { filtered, allItems, folderPath };
+        window.setSecFolderPage = function(pg) {
+          window._secFolderPage = Math.max(1, Math.min(pg, _fpTotalPages));
+          const a = window._secFolderArgs;
+          if (a && typeof openSecretaryFolder === 'function') openSecretaryFolder(a.folderPath, true);
+        };
+        filtered.slice(_fpStart, _fpStart + _fpPerPage).forEach((it) => {
+            const origIdx = allItems.indexOf(it);
+            const thumb = withPin('/api/thumb?size=200&path=' + encodeURIComponent(it.active_path || it.path));
+            html += `<div style="cursor:pointer;border-radius:7px;overflow:hidden;border:1px solid var(--border);background:var(--surface2);" onclick="previewSecretaryItem(${origIdx})">
+                <img src="${thumb}" loading="lazy" style="width:100%;height:70px;object-fit:cover;display:block;">
+                <div style="font-size:0.64rem;padding:2px 4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${it.filename || ''}</div>
+            </div>`;
+        });
+        html += '</div>';
+                if (_fpTotalPages > 1) {
+          html += '<div style="display:flex;flex-wrap:wrap;gap:4px;align-items:center;margin:8px 0;">';
+          html += `<button type="button" class="btn btn-soft" style="padding:3px 8px;font-size:0.72rem;" ${_fpCurPage<=1?'disabled':''} onclick="setSecFolderPage(${_fpCurPage-1})">????????</button>`;
+          for (let _p = 1; _p <= _fpTotalPages; _p++) {
+            const _act = _p === _fpCurPage ? 'btn-amber' : 'btn-soft';
+            html += `<button type="button" class="btn ${_act}" style="padding:3px 8px;font-size:0.72rem;min-width:26px;" onclick="setSecFolderPage(${_p})">${_p}</button>`;
+          }
+          html += `<button type="button" class="btn btn-soft" style="padding:3px 8px;font-size:0.72rem;" ${_fpCurPage>=_fpTotalPages?'disabled':''} onclick="setSecFolderPage(${_fpCurPage+1})">?????</button>`;
+          html += `<span style="font-size:0.7rem;opacity:0.8;margin-left:4px;">???? ${_fpCurPage}/${_fpTotalPages} (??????? ${filtered.length} ???)</span>`;
+          html += '</div>';
+        }
+resBox.innerHTML = html;
+        resBox.style.display = 'block';
+        toast('📁 แสดงรปในฟลเดอร: ' + folderPath + ' (' + filtered.length + ' รป)');
+    } else {
+        toast('📁 พบฟลเดอร: ' + folderPath);
+    }
 }
 
 function previewSecretaryItem(idx) {
@@ -8301,7 +8394,7 @@ async function runSecretaryQuickAction(idx) {
   }
   let targetFolder = act.target_folder || '';
   if (!targetFolder && act.id === 'move_to_new_folder') {
-    const name = prompt('ระบุชื่อโฟลเดอร์ใหม่ (เช่น Best_Trip):', 'Best_Trip');
+    const name = prompt('ระบุชื่อโฟลเดอร์ใหม่ (เช่น ตามชื่อที่ค้นหา):', 'ตามชื่อที่ค้นหา');
     if (!name || !name.trim()) return;
     const base = (document.getElementById('inputDir') && document.getElementById('inputDir').value.trim()) || (_secLastSearchItems[0] && _secLastSearchItems[0].folder) || '';
     targetFolder = base ? (base.replace(/[\\/]$/, '') + '/' + name.trim()) : name.trim();
@@ -15607,19 +15700,50 @@ function renderTopSearchResults(data) {
     body.appendChild(b);
   });
   if (items.length) {
+    const _topPerPage = 80;
+    const _topTotalPages = Math.max(1, Math.ceil(items.length / _topPerPage));
     const grid = _mkEl('div', '', null, 'display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:8px;');
-    items.slice(0, 24).forEach((it, idx) => {
-      const card = _mkEl('div', '', null, 'cursor:pointer;border-radius:14px;overflow:hidden;border:1px solid var(--border);background:var(--surface2);');
-      const im = document.createElement('img');
-      im.loading = 'lazy';
-      im.src = withPin('/api/thumb?size=240&path=' + encodeURIComponent(it.active_path || it.path));
-      im.style.cssText = 'width:100%;height:92px;object-fit:cover;display:block;';
-      card.appendChild(im);
-      card.appendChild(_mkEl('div', '', it.filename || '', 'font-size:0.66rem;padding:3px 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;'));
-      card.onclick = () => previewSecretaryItem(idx);
-      grid.appendChild(card);
-    });
+    const pager = _mkEl('div', '', null, 'display:flex;flex-wrap:wrap;gap:5px;align-items:center;margin:10px 0 4px 0;');
+    const _renderTopPage = (pg) => {
+      const cur = Math.min(Math.max(1, pg), _topTotalPages);
+      const start = (cur - 1) * _topPerPage;
+      grid.innerHTML = '';
+      items.slice(start, start + _topPerPage).forEach((it, _i) => {
+        const idx = start + _i;
+        const card = _mkEl('div', '', null, 'cursor:pointer;border-radius:14px;overflow:hidden;border:1px solid var(--border);background:var(--surface2);');
+        const im = document.createElement('img');
+        im.loading = 'lazy';
+        im.src = withPin('/api/thumb?size=240&path=' + encodeURIComponent(it.active_path || it.path));
+        im.style.cssText = 'width:100%;height:92px;object-fit:cover;display:block;';
+        card.appendChild(im);
+        card.appendChild(_mkEl('div', '', it.filename || '', 'font-size:0.66rem;padding:3px 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;'));
+        card.onclick = () => previewSecretaryItem(idx);
+        grid.appendChild(card);
+      });
+      if (_topTotalPages > 1) {
+        pager.innerHTML = '';
+        const prevBtn = _mkEl('button', 'btn btn-soft', 'ก่อนหน้า', 'padding:4px 10px;font-size:0.74rem;');
+        prevBtn.type = 'button';
+        prevBtn.disabled = cur <= 1;
+        prevBtn.onclick = () => { _renderTopPage(cur - 1); grid.scrollIntoView({behavior:'smooth', block:'start'}); };
+        pager.appendChild(prevBtn);
+        for (let _p = 1; _p <= _topTotalPages; _p++) {
+          const pBtn = _mkEl('button', _p === cur ? 'btn btn-amber' : 'btn btn-soft', String(_p), 'padding:4px 9px;font-size:0.74rem;min-width:28px;');
+          pBtn.type = 'button';
+          pBtn.onclick = () => { _renderTopPage(_p); grid.scrollIntoView({behavior:'smooth', block:'start'}); };
+          pager.appendChild(pBtn);
+        }
+        const nextBtn = _mkEl('button', 'btn btn-soft', 'ถัดไป', 'padding:4px 10px;font-size:0.74rem;');
+        nextBtn.type = 'button';
+        nextBtn.disabled = cur >= _topTotalPages;
+        nextBtn.onclick = () => { _renderTopPage(cur + 1); grid.scrollIntoView({behavior:'smooth', block:'start'}); };
+        pager.appendChild(nextBtn);
+        pager.appendChild(_mkEl('span', '', 'หน้า ' + cur + '/' + _topTotalPages + ' (ทั้งหมด ' + items.length + ' รูป)', 'font-size:0.72rem;opacity:0.85;margin-left:6px;'));
+      }
+    };
     body.appendChild(grid);
+    if (_topTotalPages > 1) body.appendChild(pager);
+    _renderTopPage(1);
   }
   if (!items.length && !folders.length) body.appendChild(_mkEl('div', '', 'ไม่พบผลลัพธ์ที่ตรงกับคำค้นหา', 'color:var(--muted);font-size:0.8rem;'));
 }
@@ -15870,6 +15994,489 @@ init();
 AiSecretary.init();
 bootV89Ui();
 </script>
+
+<style id="v1890-secretary-style">
+/* --- v1.8.0.90 secretary voice & draggable patch --- */
+#secretaryFloating, .secretary-panel, .ai-secretary-panel {
+  min-width: 310px !important;
+  max-width: 380px !important;
+  resize: both;
+  overflow: auto;
+  z-index: 9500 !important;
+  box-shadow: 0 12px 32px rgba(0,0,0,0.45) !important;
+}
+#secretaryDragHandle, .secretary-header {
+  cursor: move !important;
+  user-select: none;
+}
+.v1890-gender-bar {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  margin-left: 6px;
+}
+.v1890-gender-btn {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255,255,255,0.28);
+  background: rgba(15,23,42,0.55);
+  color: #fff;
+  font-size: 12px;
+  cursor: pointer;
+}
+.v1890-gender-btn.active {
+  background: #3b82f6;
+  border-color: #60a5fa;
+  font-weight: 600;
+}
+</style>
+<script id="v1890-secretary-script">
+(function() {
+  const GENDER_KEY = "poai_tts_gender";
+  const POS_KEY = "poai_secretary_pos";
+  if (!localStorage.getItem(GENDER_KEY)) localStorage.setItem(GENDER_KEY, "female");
+
+  function pickVoiceByGender(gender) {
+    const voices = window.speechSynthesis ? window.speechSynthesis.getVoices() : [];
+    if (!voices || !voices.length) return null;
+    const th = voices.filter(v => (v.lang || "").toLowerCase().startsWith("th"));
+    const pool = th.length ? th : voices;
+    const femRe = /(premwadee|achara|female|woman|zira|aria|jenny|kanya|narisa|กานต)/i;
+    const maleRe = /(นิวัฒน์|niwat|male|man|david|mark|guy|pattara)/i;
+    const re = gender === "male" ? maleRe : femRe;
+    return pool.find(v => re.test(v.name)) || pool[0];
+  }
+
+  window.__poaiSpeakLocked = function(text) {
+    if (!window.speechSynthesis || !text) return;
+    const doSpeak = () => {
+      try {
+        const g = localStorage.getItem(GENDER_KEY) || "female";
+        const u = new SpeechSynthesisUtterance(String(text));
+        const v = pickVoiceByGender(g);
+        if (v) { u.voice = v; u.lang = v.lang || "th-TH"; } else { u.lang = "th-TH"; }
+        u.rate = 1.0;
+        u.pitch = g === "male" ? 0.92 : 1.08;
+        window.speechSynthesis.cancel();
+        window.speechSynthesis.speak(u);
+      } catch (e) {}
+    };
+    if (window.speechSynthesis.getVoices().length) doSpeak();
+    else window.speechSynthesis.onvoiceschanged = doSpeak;
+  };
+
+  function setupGenderButtons() {
+    const searchBar = document.querySelector("header, .top-search-bar, #topSearchBar") || document.body;
+    if (document.getElementById("v1890GenderBar")) return;
+    const bar = document.createElement("span");
+    bar.id = "v1890GenderBar";
+    bar.className = "v1890-gender-bar";
+    bar.innerHTML = '<button type="button" class="v1890-gender-btn" data-g="female">👩 หญิง</button><button type="button" class="v1890-gender-btn" data-g="male">👨 ชาย</button>';
+    searchBar.appendChild(bar);
+    const sync = () => {
+      const cur = localStorage.getItem(GENDER_KEY) || "female";
+      bar.querySelectorAll(".v1890-gender-btn").forEach(b => b.classList.toggle("active", b.dataset.g === cur));
+    };
+    bar.querySelectorAll(".v1890-gender-btn").forEach(b => {
+      b.addEventListener("click", () => {
+        localStorage.setItem(GENDER_KEY, b.dataset.g);
+        sync();
+        window.__poaiSpeakLocked(b.dataset.g === "male" ? "สลับเป็นเสียงเลขาชายเรียบร้อยครับ" : "สลับเป็นเสียงเลขาหญิงเรียบร้อยค่ะ");
+      });
+    });
+    sync();
+  }
+
+  function makeDraggable(el) {
+    if (!el || el.dataset.poaiDraggable) return;
+    el.dataset.poaiDraggable = "1";
+    const saved = localStorage.getItem(POS_KEY);
+    if (saved) {
+      try {
+        const p = JSON.parse(saved);
+        el.style.position = "fixed";
+        el.style.setProperty("position", "fixed", "important");
+        el.style.setProperty("right", "auto", "important");
+        el.style.setProperty("bottom", "auto", "important");
+        el.style.setProperty("transform", "none", "important");
+        el.style.setProperty("left", p.left + "px", "important");
+        el.style.setProperty("top", p.top + "px", "important");
+      } catch (e) {}
+    }
+    const handle = el.querySelector("#secretaryDragHandle, .secretary-header, h3, h4") || el;
+    let dragging = false, sx = 0, sy = 0, ox = 0, oy = 0;
+    handle.addEventListener("pointerdown", (ev) => {
+      if (["BUTTON", "INPUT", "SELECT", "TEXTAREA"].includes(ev.target.tagName)) return;
+      dragging = true;
+      const r = el.getBoundingClientRect();
+      sx = ev.clientX; sy = ev.clientY; ox = r.left; oy = r.top;
+      el.style.position = "fixed";
+      el.style.right = "auto";
+      el.style.bottom = "auto";
+      el.style.left = ox + "px";
+      el.style.top = oy + "px";
+    });
+    window.addEventListener("pointermove", (ev) => {
+      if (!dragging) return;
+      const nx = Math.max(0, Math.min(window.innerWidth - 120, ox + (ev.clientX - sx)));
+      const ny = Math.max(0, Math.min(window.innerHeight - 60, oy + (ev.clientY - sy)));
+      el.style.setProperty("position", "fixed", "important");
+      el.style.setProperty("right", "auto", "important");
+      el.style.setProperty("bottom", "auto", "important");
+      el.style.setProperty("transform", "none", "important");
+      el.style.setProperty("left", nx + "px", "important");
+      el.style.setProperty("top", ny + "px", "important");
+    });
+    window.addEventListener("pointerup", () => {
+      if (!dragging) return;
+      dragging = false;
+      const r = el.getBoundingClientRect();
+      localStorage.setItem(POS_KEY, JSON.stringify({ left: Math.round(r.left), top: Math.round(r.top) }));
+    });
+  }
+
+  function init() {
+    setupGenderButtons();
+    const panel = document.querySelector("#secretaryFloating, .secretary-panel, .ai-secretary-panel");
+    if (panel) makeDraggable(panel);
+    document.addEventListener("click", (ev) => {
+      const txt = (ev.target && ev.target.textContent || "").trim();
+      if (panel && (txt.includes("ค่มือ") || txt.includes("Guide"))) {
+        panel.style.display = "none";
+      }
+    });
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
+  else init();
+})();
+</script>
+
+
+<style id="v1890-g3-style">
+/* --- v1.8.0.90 group 3 modal & agy inbox patch --- */
+/* 1) จัดหน้าต่าง Finalize / คืนฟลเดอร ให้อย่กึ่งกลางหน้าจอ ไม่ดนเมน้ายตัดขอบ */
+#finalizeModal, .finalize-modal, #restoreModal, .modal-backdrop {
+  position: fixed !important;
+  inset: 0 !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  margin: 0 !important;
+  display: flex;
+  align-items: center !important;
+  justify-content: center !important;
+  z-index: 9999 !important;
+  padding: 16px !important;
+  box-sizing: border-box !important;
+}
+#finalizeModal > .modal-content,
+#finalizeModal > div,
+.finalize-modal > div {
+  max-width: min(720px, 92vw) !important;
+  max-height: 88vh !important;
+  overflow-y: auto !important;
+  margin: 0 auto !important;
+}
+/* 2) ย้ายปุ่ม AGY Inbox ไปมุมขวาบน ไม่ให้บังปุ่มล้างแคช */
+#agyInboxBtn, .agy-inbox-btn, .agy-inbox-fab {
+  position: fixed !important;
+  top: 12px !important;
+  right: 16px !important;
+  bottom: auto !important;
+  z-index: 9600 !important;
+}
+.v1890-cat-preview {
+  margin: 10px 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  font-size: 13px;
+  color: #e2e8f0;
+}
+.v1890-cat-preview label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: 14px;
+  cursor: pointer;
+}
+</style>
+<script id="v1890-g3-script">
+(function() {
+  function injectFinalizeCategories() {
+    const modal = document.querySelector("#finalizeModal, .finalize-modal");
+    if (!modal || modal.querySelector(".v1890-cat-preview")) return;
+    const box = document.createElement("div");
+    box.className = "v1890-cat-preview";
+    box.innerHTML =
+      '<div style="font-weight:600;margin-bottom:6px;">📂 ฟลเดอรที่คัดแยกแล้ว (ตรวจสอบก่อนคืนรป):</div>' +
+      '<label><input type="checkbox" checked data-cat="travel"> ✈️ ท่องเที่ยว</label>' +
+      '<label><input type="checkbox" checked data-cat="people"> 👤 บุคคล</label>' +
+      '<label><input type="checkbox" checked data-cat="other"> 📁 อื่น ๆ</label>';
+    const body = modal.querySelector(".modal-body, .modal-content") || modal;
+    body.appendChild(box);
+  }
+  function init() {
+    injectFinalizeCategories();
+    const obs = new MutationObserver(() => injectFinalizeCategories());
+    obs.observe(document.body, { childList: true, subtree: true });
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
+  else init();
+})();
+</script>
+
+
+<style id="v1891-drag-lock">
+/* --- v1.8.0.91 drag lock fix --- */
+#secretaryFloating, .secretary-panel, .ai-secretary-panel {
+  touch-action: none !important;
+}
+</style>
+<script id="v1891-drag-lock-js">
+(function() {
+  const POS_KEY = "poai_secretary_pos";
+  function enforceSavedPos() {
+    const saved = localStorage.getItem(POS_KEY);
+    if (!saved) return;
+    const el = document.querySelector("#secretaryFloating, .secretary-panel, .ai-secretary-panel");
+    if (!el) return;
+    try {
+      const p = JSON.parse(saved);
+      el.style.setProperty("position", "fixed", "important");
+      el.style.setProperty("right", "auto", "important");
+      el.style.setProperty("bottom", "auto", "important");
+      el.style.setProperty("transform", "none", "important");
+      el.style.setProperty("left", p.left + "px", "important");
+      el.style.setProperty("top", p.top + "px", "important");
+    } catch (e) {}
+  }
+  setInterval(enforceSavedPos, 400);
+})();
+</script>
+
+
+<script id="v1892-tts-hook">
+/* --- v1.8.0.92 global speechSynthesis.speak hook --- */
+(function() {
+  if (!window.speechSynthesis || window.__poaiSpeakHooked) return;
+  window.__poaiSpeakHooked = true;
+  const origSpeak = window.speechSynthesis.speak.bind(window.speechSynthesis);
+  const GENDER_KEY = "poai_tts_gender";
+
+  function chooseVoice(gender) {
+    const voices = window.speechSynthesis.getVoices() || [];
+    const th = voices.filter(v => (v.lang || "").toLowerCase().startsWith("th"));
+    const pool = th.length ? th : voices;
+    const femRe = /(เปรมวดี|premwadee|achara|female|woman|zira|aria|jenny|kanya|narisa|natural.*female)/i;
+    const maleRe = /(นิวัฒน์|niwat|male|man|david|mark|guy|pattara)/i;
+    const re = gender === "male" ? maleRe : femRe;
+    const found = pool.find(v => re.test(v.name));
+    if (found) return { voice: found, matched: true, thCount: th.length };
+    return { voice: pool[0] || null, matched: false, thCount: th.length };
+  }
+
+  window.speechSynthesis.speak = function(utterance) {
+    try {
+      const g = localStorage.getItem(GENDER_KEY) || "female";
+      const res = chooseVoice(g);
+      if (res.voice) {
+        utterance.voice = res.voice;
+        utterance.lang = res.voice.lang || "th-TH";
+      } else {
+        utterance.lang = "th-TH";
+      }
+      if (g === "male") {
+        utterance.pitch = 0.85;
+        utterance.rate = 0.96;
+      } else {
+        utterance.pitch = res.matched ? 1.12 : 1.7;
+        utterance.rate = 1.06;
+      }
+      console.log("[TTS HOOK]", g, "voice=", res.voice ? res.voice.name : "none", "matched=", res.matched, "pitch=", utterance.pitch);
+    } catch (e) {}
+    return origSpeak(utterance);
+  };
+})();
+</script>
+
+
+<script id="v1895-edge-tts-hook">
+/* --- v1.8.0.97 clean TTS hook --- */
+(function() {
+  if (!window.speechSynthesis) return;
+  const origSpeak = window.__poaiOrigSpeak || window.speechSynthesis.speak.bind(window.speechSynthesis);
+  const origCancel = window.__poaiOrigCancel || window.speechSynthesis.cancel.bind(window.speechSynthesis);
+  window.__poaiOrigSpeak = origSpeak;
+  window.__poaiOrigCancel = origCancel;
+  const GENDER_KEY = "poai_tts_gender";
+  let currentAudio = null;
+  let lastSpeakTime = 0;
+
+  function stopAllAudio() {
+    if (currentAudio) {
+      try { currentAudio.pause(); currentAudio.currentTime = 0; } catch (e) {}
+      currentAudio = null;
+    }
+    try { origCancel(); } catch (e) {}
+  }
+
+  function fixThaiPronunciation(t) {
+    return String(t || "")
+      .replace(/เลขาหญิง/g, "เลขาหญิง")
+      .replace(/เลขาชาย/g, "เลขาชาย")
+      .replace(/ผู้หญิง/g, "หญิง")
+      .replace(/ผู้ชาย/g, "ชาย");
+  }
+
+  window.speechSynthesis.cancel = stopAllAudio;
+
+  window.speechSynthesis.speak = function(utterance) {
+    try {
+      const now = Date.now();
+      // ถ้ามีเสียงถูกสั่งติด ๆ กันภายใน 150ms ให้ตัดเสียงเก่าทิ้งทันที
+      stopAllAudio();
+      lastSpeakTime = now;
+
+      if (utterance && utterance.text) {
+        utterance.text = fixThaiPronunciation(utterance.text);
+      }
+
+      const text = (utterance && utterance.text ? String(utterance.text) : "").trim();
+      if (!text) return;
+
+      const g = localStorage.getItem(GENDER_KEY) || "female";
+      const voices = window.speechSynthesis.getVoices() || [];
+      const hasEdgeThai = voices.some(v => /(เปรมวดี|premwadee|นิวัฒน์|niwat)/i.test(v.name || ""));
+
+      if (!hasEdgeThai) {
+        const url = "/api/tts?gender=" + encodeURIComponent(g) + "&text=" + encodeURIComponent(text);
+        const audio = new Audio(url);
+        currentAudio = audio;
+        audio.play().catch(err => {
+          console.warn("[EDGE-TTS FALLBACK]", err);
+        });
+        return;
+      }
+    } catch (e) {}
+    return origSpeak(utterance);
+  };
+})();
+</script>
+
+
+<script>
+// Real-time search under the top search box
+(function() {
+  let _rtTimer = null;
+  document.addEventListener("input", function(e) {
+    const el = e.target;
+    if (!el || el.tagName !== "INPUT") return;
+    const ph = (el.getAttribute("placeholder") || "").toLowerCase();
+    const isSearchBox = (el.id && el.id.toLowerCase().includes("search")) || ph.includes("ค้นหา") || ph.includes("บเก้");
+    if (!isSearchBox) return;
+    const q = (el.value || "").trim();
+    clearTimeout(_rtTimer);
+    if (!q) {
+      const box = document.getElementById("aiSecSearchResults");
+      if (box) box.style.display = "none";
+      return;
+    }
+    _rtTimer = setTimeout(() => {
+      if (typeof window.runSecretarySearch === "function") {
+        window.runSecretarySearch(q);
+      } else if (typeof window.askSecretarySearch === "function") {
+        window.askSecretarySearch(q);
+      }
+    }, 350);
+  });
+})();
+</script>
+
+
+<script>
+// Unified TTS & Floating Bubble Fix (prevents double-hook race, voice flip, cutoff & stuck bubble)
+(function() {
+  if (window.__poaiUnifiedTTSFixed) return;
+  window.__poaiUnifiedTTSFixed = true;
+
+  if (!window.speechSynthesis) return;
+  const origSpeak = (window.__poaiOrigSpeak || window.speechSynthesis.speak).bind(window.speechSynthesis);
+  const origCancel = (window.__poaiOrigCancel || window.speechSynthesis.cancel).bind(window.speechSynthesis);
+
+  let _speakTimer = null;
+  let _bubbleTimer = null;
+
+  function _pickConsistentThaiVoice(preferredGender) {
+    const voices = window.speechSynthesis.getVoices() || [];
+    const thVoices = voices.filter(v => (v.lang || "").toLowerCase().includes("th"));
+    if (!thVoices.length) return null;
+    const g = String(preferredGender || window._secVoiceGender || "female").toLowerCase();
+    if (g.includes("male") && !g.includes("female")) {
+      return thVoices.find(v => /niwat|male|pattara|ชาย/i.test(v.name)) || thVoices[0];
+    }
+    return thVoices.find(v => /premwadee|achara|female|หิง|kanya/i.test(v.name)) || thVoices[0];
+  }
+
+  function _autoHideBubble(durationMs) {
+    const b = document.getElementById("aiSecBubble");
+    if (!b) return;
+    clearTimeout(_bubbleTimer);
+    _bubbleTimer = setTimeout(() => {
+      b.style.display = "none";
+      b.classList.remove("show", "active", "open");
+    }, Math.max(2500, durationMs));
+  }
+
+  window.speechSynthesis.cancel = function() {
+    clearTimeout(_speakTimer);
+    try { origCancel(); } catch (e) {}
+  };
+
+  window.speechSynthesis.speak = function(utterance) {
+    if (!utterance) return;
+    clearTimeout(_speakTimer);
+    try { origCancel(); } catch (e) {}
+
+    // Pad ending slightly so the final Thai word doesn't drop off
+    if (typeof utterance.text === "string" && utterance.text.trim()) {
+      const t = utterance.text.trim();
+      if (!/[.!?…]$/.test(t)) {
+        utterance.text = t + "  ...";
+      }
+    }
+
+    // Lock voice consistently to avoid male/female alternating
+    const locked = _pickConsistentThaiVoice();
+    if (locked) utterance.voice = locked;
+    utterance.lang = "th-TH";
+
+    const estMs = Math.min(15000, Math.max(3000, ((utterance.text || "").length * 110)));
+    const prevOnEnd = utterance.onend;
+    const prevOnError = utterance.onerror;
+    utterance.onend = function(ev) {
+      _autoHideBubble(1200);
+      if (typeof prevOnEnd === "function") prevOnEnd.call(this, ev);
+    };
+    utterance.onerror = function(ev) {
+      _autoHideBubble(800);
+      if (typeof prevOnError === "function") prevOnError.call(this, ev);
+    };
+
+    // Resume if paused (common Chrome bug) and use 40ms gap for reliable playback
+    _speakTimer = setTimeout(() => {
+      try {
+        if (window.speechSynthesis.paused) window.speechSynthesis.resume();
+        origSpeak(utterance);
+        _autoHideBubble(estMs);
+      } catch (e) {
+        _autoHideBubble(1000);
+      }
+    }, 40);
+  };
+})();
+</script>
+
 </body>
 </html>
 """.replace("__CATEGORIES_JSON__", json.dumps(CATEGORY_META, ensure_ascii=False)).replace(
@@ -16024,6 +16631,26 @@ def make_handler(state: MobileAppState):
                     self._send_bytes(icon_file.read_bytes(), "image/png", cache_control="public, max-age=86400")
                 else:
                     self._send_json({"error": "not found"}, status=HTTPStatus.NOT_FOUND)
+                return
+            if path == "/api/tts":
+                try:
+                    tts_text = (qs.get("text", [""])[0] or "").strip()
+                    tts_gender = (qs.get("gender", ["female"])[0] or "female").strip()
+                    if not tts_text:
+                        self.send_response(400)
+                        self.end_headers()
+                        return
+                    mp3_bytes = _generate_edge_tts_mp3(tts_text, tts_gender)
+                    self.send_response(200)
+                    self.send_header("Content-Type", "audio/mpeg")
+                    self.send_header("Content-Length", str(len(mp3_bytes)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(mp3_bytes)
+                except Exception as e:
+                    print("[TTS API ERR]", e)
+                    self.send_response(500)
+                    self.end_headers()
                 return
             if path == "/api/health":
                 self._send_json({
@@ -16564,7 +17191,7 @@ def make_handler(state: MobileAppState):
                     query=str(body.get("query", "") or ""),
                     session_key=str(body.get("session_key", "default") or "default"),
                     active_input_dir=str(body.get("active_input_dir", "") or state.current_input_dir or ""),
-                    limit=int(body.get("limit", 80) or 80),
+                    limit=int(body.get("limit", 5000) or 5000),
                 )
                 self._send_json(res, status=200 if res.get("ok") else 400)
                 return
@@ -16794,6 +17421,117 @@ def main() -> None:
 
     server, state = create_server(host=args.host, port=args.port)
     print(f"PhotoOrganizerAI Mobile App listening on http://{args.host}:{args.port}", flush=True)
+
+    def _auto_sync_startup():
+        import os, sqlite3, time
+        time.sleep(2)
+        db_path = 'cache.db'
+
+        def _sync_gps():
+            if not os.path.exists(db_path):
+                return []
+            try:
+                con = sqlite3.connect(db_path)
+                cur = con.cursor()
+                cur.execute("""
+                    UPDATE photo_cache
+                    SET lat = gps_lat, lon = gps_lon
+                    WHERE (lat IS NULL OR lon IS NULL)
+                      AND gps_lat IS NOT NULL AND gps_lon IS NOT NULL
+                """)
+                synced = cur.rowcount
+                con.commit()
+                dirs = [r[0] for r in cur.execute(
+                    "SELECT DISTINCT input_dir FROM photo_cache WHERE input_dir IS NOT NULL AND input_dir != ''"
+                ).fetchall()]
+                con.close()
+                if synced:
+                    print(f"[AUTO-SYNC] Synced GPS coordinates (gps_lat/gps_lon -> lat/lon) for {synced} photos", flush=True)
+                return dirs
+            except Exception as e:
+                print(f"[AUTO-SYNC] GPS sync error: {e}", flush=True)
+                return []
+
+        # 1. Sync existing GPS coordinates first
+        dirs = _sync_gps()
+
+        # 2. Include user's Pictures folder & existing registered directories (deduplicated)
+        candidate_dirs = []
+        seen = set()
+        default_pics = os.path.join(os.path.expanduser('~'), 'Pictures')
+        for d in [default_pics] + dirs:
+            if not d:
+                continue
+            norm = os.path.normcase(os.path.abspath(d))
+            if os.path.isdir(d) and norm not in seen:
+                seen.add(norm)
+                candidate_dirs.append(d)
+
+        # 3. Sequentially auto-scan every folder so new photos/folders are indexed automatically
+        for d in candidate_dirs:
+            try:
+                ok, msg = state.start_scan({"input_dir": d, "recursive": True})
+                print(f"[AUTO-SYNC] Auto-scan '{d}': {ok} ({msg})", flush=True)
+                if ok:
+                    # Wait briefly until current scan finishes before starting next folder
+                    for _ in range(1800):
+                        time.sleep(2)
+                        worker = getattr(state, 'worker_thread', None)
+                        if worker is None or not worker.is_alive():
+                            break
+                    _sync_gps()
+            except Exception as e:
+                print(f"[AUTO-SYNC] Scan error for '{d}': {e}", flush=True)
+
+        # 4. Auto-enrich missing EXIF GPS & location_name for newly added photos
+        def _enrich_exif_gps():
+            try:
+                from pathlib import Path
+                from core.smart_organizer import extract_exif_gps, reverse_geocode_location
+                from core.cache_manager import CacheManager
+                cm = CacheManager(db_path)
+                con = sqlite3.connect(db_path)
+                cur = con.cursor()
+                rows = cur.execute("""
+                    SELECT rowid, file_path
+                    FROM photo_cache
+                    WHERE (lat IS NULL OR lon IS NULL OR COALESCE(location_name, '') = '')
+                      AND file_path IS NOT NULL
+                """).fetchall()
+                if not rows:
+                    con.close()
+                    return
+                updated = 0
+                for rid, fp_str in rows:
+                    fp = Path(fp_str)
+                    if not fp.is_file():
+                        continue
+                    gps = extract_exif_gps(fp)
+                    if gps is None:
+                        continue
+                    lat, lon = gps
+                    loc_name = reverse_geocode_location(lat, lon, cache_manager=cm, allow_network=True) or ""
+                    cur.execute("""
+                        UPDATE photo_cache
+                        SET lat = ?, lon = ?, gps_lat = ?, gps_lon = ?,
+                            location_name = CASE WHEN ? != '' THEN ? ELSE location_name END
+                        WHERE rowid = ?
+                    """, (lat, lon, lat, lon, loc_name, loc_name, rid))
+                    updated += 1
+                    if updated % 50 == 0:
+                        con.commit()
+                        print(f"[AUTO-SYNC] Enriched GPS & location for {updated} photos...", flush=True)
+                con.commit()
+                con.close()
+                if updated:
+                    print(f"[AUTO-SYNC] Finished enriching GPS & location for {updated} photos.", flush=True)
+            except Exception as e:
+                print(f"[AUTO-SYNC] GPS enrich error: {e}", flush=True)
+
+        _enrich_exif_gps()
+        print("[AUTO-SYNC] All folders checked & synced.", flush=True)
+
+    # [DISABLED AUTO-SYNC] threading.Thread(target=_auto_sync_startup, daemon=True).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
