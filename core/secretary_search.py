@@ -1,13 +1,319 @@
+from __future__ import annotations
+
+
+def _norm_thai_place(s: str) -> str:
+    """Strip spaces, dots, hyphens, and Thai tone/cancellation marks for flexible matching."""
+    return re.sub(r"[\s\.\-_่้]+", "", (s or "").lower())
+
+
+# --- Multilingual Year / Month / Day Normalizer ---
+import re as _re_date
+
+_MONTH_MAP = {
+    # ไทย
+    "มกราคม": 1, "ม.ค.": 1, "มค": 1,
+    "กุมภาพัน": 2, "ก.พ.": 2, "กพ": 2,
+    "มีนาคม": 3, "มี.ค.": 3, "มีค": 3,
+    "เมษายน": 4, "เม.ย.": 4, "เมย": 4,
+    "พษภาคม": 5, "พ.ค.": 5, "พค": 5,
+    "มิถุนายน": 6, "มิ.ย.": 6, "มิย": 6,
+    "กรกาคม": 7, "ก.ค.": 7, "กค": 7,
+    "สิงหาคม": 8, "ส.ค.": 8, "สค": 8,
+    "กันยายน": 9, "ก.ย.": 9, "กย": 9,
+    "ตุลาคม": 10, "ต.ค.": 10, "ตค": 10,
+    "พศจิกายน": 11, "พ.ย.": 11, "พย": 11,
+    "ันวาคม": 12, ".ค.": 12, "ค": 12,
+    # อังกษ
+    "january": 1, "jan": 1, "february": 2, "feb": 2, "march": 3, "mar": 3,
+    "april": 4, "apr": 4, "may": 5, "june": 6, "jun": 6, "july": 7, "jul": 7,
+    "august": 8, "aug": 8, "september": 9, "sep": 9, "sept": 9,
+    "october": 10, "oct": 10, "november": 11, "nov": 11, "december": 12, "dec": 12,
+}
+
+def normalize_year_token(text: str):
+    """แปลงปีจากหลายระบบ (พ.ศ., ค.ศ., ศักราชี่ปุ่น, ไต้หวัน, ทันกุน) เปนลิสตปี ค.ศ."""
+    years = set()
+    t = text.lower()
+    for m in _re_date.finditer(r'(?<!\d)(24\d{2}|25\d{2}|26\d{2})(?!\d)', t):
+        years.add(int(m.group(1)) - 543)
+    for m in _re_date.finditer(r'(?<!\d)(19\d{2}|20\d{2}|21\d{2})(?!\d)', t):
+        years.add(int(m.group(1)))
+    for m in _re_date.finditer(r'(?:令和|เรวะ|reiwa|\br)\s*(\d{1,2})(?!\d)', t):
+        years.add(2018 + int(m.group(1)))
+    for m in _re_date.finditer(r'(?:平成|เฮเ|heisei|\bh)\s*(\d{1,2})(?!\d)', t):
+        years.add(1988 + int(m.group(1)))
+    for m in _re_date.finditer(r'(?:昭和|ชวะ|showa|\bs)\s*(\d{1,2})(?!\d)', t):
+        years.add(1925 + int(m.group(1)))
+    for m in _re_date.finditer(r'(?:民國|民国|roc|minguo)\s*(\d{2,3})(?!\d)', t):
+        years.add(1911 + int(m.group(1)))
+    for m in _re_date.finditer(r'(?:단기|dangi)\s*(4\d{3})(?!\d)', t):
+        years.add(int(m.group(1)) - 2333)
+    return sorted(years)
+
+def parse_date_parts(text: str):
+    """ดึงเดือนและวันจากคำค้นหลายภาษา (ไทย/อังกษ/จีน/ี่ปุ่น/เกาหลี/ตัวเลข)"""
+    t = text.strip().lower()
+    result = {"month": None, "day": None}
+    m_cjk = _re_date.search(r'(\d{1,2})\s*(?:月|월)\s*(?:(\d{1,2})\s*(?:日|일))?', t)
+    if m_cjk:
+        mo = int(m_cjk.group(1))
+        if 1 <= mo <= 12:
+            result["month"] = mo
+        if m_cjk.group(2):
+            dy = int(m_cjk.group(2))
+            if 1 <= dy <= 31:
+                result["day"] = dy
+        return result
+    m_iso = _re_date.search(r'(?<!\d)(?:19|20|24|25)\d{2}[-/](\d{1,2})[-/](\d{1,2})(?!\d)', t)
+    if m_iso:
+        mo, dy = int(m_iso.group(1)), int(m_iso.group(2))
+        if 1 <= mo <= 12 and 1 <= dy <= 31:
+            result["month"], result["day"] = mo, dy
+            return result
+    m_dmy = _re_date.search(r'(?<!\d)(\d{1,2})[-/](\d{1,2})[-/](?:19|20|24|25)\d{2}(?!\d)', t)
+    if m_dmy:
+        a, b = int(m_dmy.group(1)), int(m_dmy.group(2))
+        if b > 12 and 1 <= a <= 12:
+            result["month"], result["day"] = a, b
+        elif 1 <= b <= 12 and 1 <= a <= 31:
+            result["day"], result["month"] = a, b
+        return result
+    for name, num in sorted(_MONTH_MAP.items(), key=lambda x: -len(x[0])):
+        if name in t:
+            result["month"] = num
+            m_day = _re_date.search(rf'(?:(\d{{1,2}})\s*{_re_date.escape(name)}|{_re_date.escape(name)}\s*(\d{{1,2}}))', t)
+            if m_day:
+                dy = int(m_day.group(1) or m_day.group(2))
+                if 1 <= dy <= 31:
+                    result["day"] = dy
+            break
+    return result
+# --- End Multilingual Date Normalizer ---
+
+def _parse_hybrid_intent(q: str):
+    """Offline Multi-Faceted Intent Parser: extracts landmark, year/range, month, and visual traits."""
+    intent = {
+        "gps": None,          # (lat, lon, radius, kw_fallback_list)
+        "district_kw": None,  # list of district/keyword aliases
+        "years": [],          # list of A.D. year ints
+        "month": None,        # '01'..'12'
+        "bokeh": False,
+        "sharp": False,
+        "person": False,
+    }
+    q_low = (q or "").lower()
+    q_norm = _norm_thai_place(q_low)
+
+    # 1. Exact GPS-radius Landmarks (with Thai normalization + keyword fallback)
+    gps_landmarks = {
+        "เนทรัลเวิลด": (13.7466, 100.5393, 0.0040, ["centralworld", "centralworld", "ctw", "ราชดำริ"]),
+        "เนทรัลเวิลด": (13.7466, 100.5393, 0.0040, ["centralworld", "centralworld", "ctw", "ราชดำริ"]),
+        "centralworld": (13.7466, 100.5393, 0.0040, ["centralworld", "centralworld", "ctw", "ราชดำริ"]),
+        "ctw": (13.7466, 100.5393, 0.0040, ["centralworld", "centralworld", "ctw", "ราชดำริ"]),
+        "สยามพารากอน": (13.7461, 100.5347, 0.0025, ["siam paragon", "paragon"]),
+        "พารากอน": (13.7461, 100.5347, 0.0025, ["siam paragon", "paragon"]),
+        "siamparagon": (13.7461, 100.5347, 0.0025, ["siam paragon", "paragon"]),
+        "paragon": (13.7461, 100.5347, 0.0025, ["siam paragon", "paragon"]),
+        "สวนหลวงร9": (13.6873, 100.6637, 0.0120, ["สวนหลวง", "ประเวศ", "หนองบอน", "suan luang", "rama ix"]),
+        "อิมแพค": (13.9116, 100.5480, 0.0100, ["impact", "muang thong", "เมืองทอง", "ปากเกรด"]),
+        "อิมแพค": (13.9116, 100.5480, 0.0100, ["impact", "muang thong", "เมืองทอง", "ปากเกรด"]),
+        "เมืองทอง": (13.9116, 100.5480, 0.0100, ["impact", "muang thong", "เมืองทอง", "ปากเกรด"]),
+        "impact": (13.9116, 100.5480, 0.0100, ["impact", "muang thong", "เมืองทอง", "ปากเกรด"]),
+    }
+    for lm_name, spec in gps_landmarks.items():
+        if _norm_thai_place(lm_name) in q_norm:
+            intent["gps"] = spec
+            break
+
+    # 2. Broad District / Province Aliases (if no exact GPS landmark matched)
+    if not intent["gps"]:
+        district_aliases = {
+            "บางป": ["bangpu", "bamgpoo", "สมุทรปราการ", "บางปใหม่", "samut prakan"],
+            "ไอคอนสยาม": ["คลองสาน", "เจรินคร", "iconsiam", "khlong san"],
+            "จตุจักร": ["chatuchak", "จตุจักร"],
+            "ดอนเมือง": ["don mueang", "ดอนเมือง"],
+            "สุวรรภมิ": ["บางพลี", "หนองปรือ", "suvarnabhumi", "bang phli"],
+            "เขาให่": ["ปากช่อง", "นครราชสีมา", "หมสี", "khao yai", "pak chong"],
+            "พัทยา": ["บางละมุง", "ชลบุรี", "pattaya", "bang lamung", "chonburi"],
+            "หัวหิน": ["ประจวบ", "hua hin"],
+            "เชียงใหม่": ["chiang mai", "เชียงใหม่"],
+            "ลาดพร้าว": ["ลาดพร้าว", "lat phrao"],
+            "ปทุมวัน": ["ปทุมวัน", "pathum wan"],
+        }
+        for d_name, kws in district_aliases.items():
+            if _norm_thai_place(d_name) in q_norm:
+                intent["district_kw"] = kws
+                break
+
+    # 3. Year Range (e.g. 2565-2569, 2020-2023, 2565 ถึง 2567) or Single Year
+    m_range = re.search(r"(25\d{2}|20\d{2}|19\d{2})\s*(?:-|–|ถึง|to)\s*(25\d{2}|20\d{2}|19\d{2})", q_low)
+    if m_range:
+        y1, y2 = int(m_range.group(1)), int(m_range.group(2))
+        y1 = y1 - 543 if y1 >= 2400 else y1
+        y2 = y2 - 543 if y2 >= 2400 else y2
+        intent["years"] = list(range(min(y1, y2), max(y1, y2) + 1))
+    else:
+        m_yr = re.search(r"(25\d{2}|20\d{2}|19\d{2})", q_low)
+        if m_yr:
+            yr = int(m_yr.group(1))
+            yr = yr - 543 if yr >= 2400 else yr
+            intent["years"] = [yr]
+
+    # 4. Month (Thai full/short)
+    thai_months = {
+        "มกราคม": "01", "ม.ค.": "01", "มค": "01",
+        "กุมภาพัน": "02", "ก.พ.": "02", "กพ": "02",
+        "มีนาคม": "03", "มี.ค.": "03", "มีค": "03",
+        "เมษายน": "04", "เม.ย.": "04", "เมย": "04",
+        "พษภาคม": "05", "พ.ค.": "05", "พค": "05",
+        "มิถุนายน": "06", "มิ.ย.": "06", "มิย": "06",
+        "กรกาคม": "07", "ก.ค.": "07", "กค": "07",
+        "สิงหาคม": "08", "ส.ค.": "08", "สค": "08",
+        "กันยายน": "09", "ก.ย.": "09", "กย": "09",
+        "ตุลาคม": "10", "ต.ค.": "10", "ตค": "10",
+        "พศจิกายน": "11", "พ.ย.": "11", "พย": "11",
+        "ันวาคม": "12", ".ค.": "12", "ค": "12",
+    }
+    for m_name, m_num in thai_months.items():
+        if m_name in q_low:
+            intent["month"] = m_num
+            break
+
+    # 5. Visual Traits
+    if any(k in q_low for k in ["บเก้", "หลังเบลอ", "หน้าชัดหลังเบลอ", "bokeh"]):
+        intent["bokeh"] = True
+    if any(k in q_low for k in ["คมชัด", "รปชัด", "คัดพิเศษ", "best", "sharp"]):
+        intent["sharp"] = True
+    if any(k in q_low for k in ["เลฟี่", "คน", "บุคคล", "portrait", "selfie", "รอยยิ้ม"]):
+        intent["person"] = True
+
+    return intent
+
+def _run_hybrid_query(cur, q: str, limit: int):
+    # Hybrid-level Thai -> English landmark alias normalization
+    _TH_ALIAS_H = {
+        "เนทรัลเวิลด": "centralworld",
+        "เนทรัลเวิล": "centralworld",
+        
+    }
+    if isinstance(q, str):
+        for _th, _en in _TH_ALIAS_H.items():
+            if _th in q:
+                q = q.replace(_th, _en)
+    q = q.replace('เซ็นทรัลเวิลด์', 'centralworld')
+    q = q.replace('เซ็นทรัล เวิลด์', 'centralworld')
+    q = q.replace('โคราช', 'นครราชสีมา')
+    q = str(q or '').replace('จิม ทอมป์สัน ฟาร์ม', 'jim thompson farm').replace('จิมทอมป์สันฟาร์ม', 'jim thompson farm').replace('จิม ทอมป์สัน', 'jim thompson').replace('จิมทอมป์สัน', 'jim thompson')
+    q = q.replace('bang poo', 'bamgpoo').replace('bangpoo', 'bamgpoo').replace('bamg poo', 'bamgpoo').replace('ko rat', 'นครราชสีมา').replace('korat', 'นครราชสีมา')
+    intent = _parse_hybrid_intent(q)
+    has_any = any([intent["gps"], intent["district_kw"], intent["years"], intent["month"], intent["bokeh"], intent["sharp"]])
+    if not has_any:
+        return None  # Fall through to normal search
+
+    cols = [r[1] for r in cur.execute("PRAGMA table_info(photo_cache)").fetchall()]
+    where = []
+    params = []
+
+    # Location filter (GPS radius OR district keyword)
+    gps_clause_idx = None
+    if intent["gps"]:
+        t_lat, t_lon, radius, kw_fb = intent["gps"]
+        gps_clause_idx = len(where)
+        where.append("(lat IS NOT NULL AND lon IS NOT NULL AND abs(lat - ?) <= ? AND abs(lon - ?) <= ?)")
+        params.extend([t_lat, radius, t_lon, radius])
+    elif intent["district_kw"]:
+        d_sub = []
+        for a in intent["district_kw"]:
+            la = f"%{a.lower()}%"
+            d_sub.append("(lower(coalesce(location_name,'')) LIKE ? OR lower(file_path) LIKE ?)")
+            params.extend([la, la])
+        where.append(f"({' OR '.join(d_sub)})")
+
+    else:
+        import re as _re_loc
+        _q_loc = _re_loc.sub(r'\b(19|20|25|26)\d{2}(\s*[-?]\s*(19|20|25|26)\d{2})?\b', '', str(q or ''))
+        _q_loc = _q_loc.replace(' ', '').strip().lower()
+        if _q_loc:
+            _lk = f"%{_q_loc}%"
+            where.append("(replace(lower(coalesce(location_name,'')),' ','') LIKE ? OR replace(lower(coalesce(file_path,'')),' ','') LIKE ? OR replace(lower(coalesce(destination_path,'')),' ','') LIKE ?)")
+            params.extend([_lk, _lk, _lk])
+
+    # Year, Month & Day filter (Multilingual)
+    _norm_years = intent.get('years') or []
+    _dp = parse_date_parts(q) if 'q' in locals() else {'month': None, 'day': None}
+    _m_val = intent.get('month')
+    _m_str = f"{int(_dp['month']):02d}" if _dp.get('month') else (_m_val if _m_val else None)
+    _d_str = f"{int(_dp['day']):02d}" if _dp.get('day') else None
+
+    if _norm_years and _m_str and _d_str:
+        ymd_sub = []
+        for yr in _norm_years:
+            p1, p2 = f'%{yr}{_m_str}{_d_str}%', f'%{yr}-{_m_str}-{_d_str}%'
+            ymd_sub.append("(file_path LIKE ? OR file_path LIKE ? OR coalesce(captured_at, '') LIKE ?)")
+            params.extend([p1, p2, p2])
+        where.append(f"({' OR '.join(ymd_sub)})")
+    elif _norm_years and _m_str:
+        ym_sub = []
+        for yr in _norm_years:
+            ym1, ym2 = f'%{yr}{_m_str}%', f'%{yr}-{_m_str}%'
+            ym_sub.append("(file_path LIKE ? OR file_path LIKE ? OR coalesce(captured_at, '') LIKE ?)")
+            params.extend([ym1, ym2, ym2])
+        where.append(f"({' OR '.join(ym_sub)})")
+    elif _norm_years:
+        y_sub = []
+        for yr in _norm_years:
+            ly = f'%{yr}%'
+            y_sub.append("(file_path LIKE ? OR coalesce(captured_at, '') LIKE ?)")
+            params.extend([ly, ly])
+        where.append(f"({' OR '.join(y_sub)})")
+
+    # Visual traits filter
+    if intent["bokeh"] and "has_bokeh_subject" in cols:
+        where.append("has_bokeh_subject = 1")
+    if intent["sharp"] and "quality_score" in cols:
+        where.append("quality_score >= 60")
+
+    order_col = "quality_score DESC" if "quality_score" in cols else "rowid DESC"
+    sql = f"SELECT * FROM photo_cache WHERE {' AND '.join(where)} ORDER BY {order_col} LIMIT ?"
+    try:
+        rows = [dict(r) for r in cur.execute(sql, params + [limit]).fetchall()]
+        if rows:
+            return rows
+    except Exception:
+        pass
+
+    # Fallback: if GPS radius returned 0 rows, retry with keyword fallback for that landmark
+    if intent["gps"] and gps_clause_idx is not None:
+        _, _, _, kw_fb = intent["gps"]
+        fb_sub = []
+        fb_params = []
+        for kw in kw_fb:
+            lk = f"%{kw.lower()}%"
+            fb_sub.append("(lower(coalesce(location_name,'')) LIKE ? OR lower(file_path) LIKE ?)")
+            fb_params.extend([lk, lk])
+        where_fb = where.copy()
+        where_fb[gps_clause_idx] = f"({' OR '.join(fb_sub)})"
+        # Rebuild params cleanly
+        p_rest = params[4:]
+        sql_fb = f"SELECT * FROM photo_cache WHERE {' AND '.join(where_fb)} ORDER BY {order_col} LIMIT ?"
+        try:
+            rows = [dict(r) for r in cur.execute(sql_fb, fb_params + p_rest + [limit]).fetchall()]
+            if rows:
+                return rows
+        except Exception:
+            pass
+    return []
+
 """Interactive Local Folder Search Assistant for AI Secretary (v1.8.0.88).
 
 Connects to `cache.db` (photo_cache) and local filesystem folders to support:
 - Natural-language Thai & English photo/folder search (filename, date, location, person/face, blur/bokeh type, category, unmoved)
 - Folder blur ranking ("แสดงโฟลเดอร์ที่มีรูปเบลอเยอะที่สุด")
-- Multi-turn conversational follow-ups ("คัดเฉพาะรูปที่ชัดจากผลค้นหานี้แล้วสร้างโฟลเดอร์ชื่อ Best_Trip")
+- Multi-turn conversational follow-ups ("คัดเฉพาะรูปที่ชัดจากผลค้นหานี้แล้วสร้างโฟลเดอร์ชื่อ ตามชื่อที่ค้นหา")
 - Quick interactive actions (open folder, compare preview, copy/move to new folder, return to source)
 """
 
-from __future__ import annotations
+import re
 
 import os
 import re
@@ -79,7 +385,7 @@ def parse_secretary_query(query: str, now: Optional[datetime] = None) -> dict[st
     ):
         parsed["use_previous_results"] = True
 
-    # 3. Create / Move to new folder intent (e.g. "สร้างโฟลเดอร์ชื่อ Best_Trip")
+    # 3. Create / Move to new folder intent (e.g. "สร้างโฟลเดอร์ชื่อ ตามชื่อที่ค้นหา")
     m_create = re.search(
         r"(?:สร้างโฟลเดอร์(?:ชื่อ)?|ย้ายไปโฟลเดอร์(?:ชื่อ)?|โฟลเดอร์ชื่อ|folder\s+(?:named|called))\s*[\"']?([A-Za-z0-9ก-๙_\- ]{1,50})[\"']?",
         q_raw,
@@ -245,13 +551,417 @@ def _row_to_search_item(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+
+_SIGLIP_TEXT_CACHE = {"model": None, "processor": None, "model_name": None, "failed": False}
+
+def _get_siglip_text_vec(prompt: str, model_name: str):
+    if _SIGLIP_TEXT_CACHE["failed"]:
+        return None
+    try:
+        import torch, numpy as np
+        from transformers import AutoProcessor, AutoModel
+        if _SIGLIP_TEXT_CACHE["model"] is None or _SIGLIP_TEXT_CACHE["model_name"] != model_name:
+            proc = AutoProcessor.from_pretrained(model_name)
+            mdl = AutoModel.from_pretrained(model_name)
+            mdl.eval()
+            _SIGLIP_TEXT_CACHE["processor"] = proc
+            _SIGLIP_TEXT_CACHE["model"] = mdl
+            _SIGLIP_TEXT_CACHE["model_name"] = model_name
+        proc = _SIGLIP_TEXT_CACHE["processor"]
+        mdl = _SIGLIP_TEXT_CACHE["model"]
+        inputs = proc(text=[prompt], padding="max_length", truncation=True, return_tensors="pt")
+        with torch.no_grad():
+            feat = mdl.get_text_features(**inputs)
+        if hasattr(feat, "pooler_output") and feat.pooler_output is not None:
+            vec = feat.pooler_output[0].detach().cpu().numpy().astype(np.float32)
+        else:
+            vec = feat[0].detach().cpu().numpy().astype(np.float32)
+        return vec
+    except Exception:
+        _SIGLIP_TEXT_CACHE["failed"] = True
+        return None
+
+def _query_photo_cache_keywords(cache_manager, query_text: str, limit: int = 5000):
+    import sqlite3, numpy as np
+    from pathlib import Path
+    q = (query_text or "").strip().lower()
+    if not q:
+        return []
+    db_path = getattr(cache_manager, "db_path", "cache.db")
+    if not Path(db_path).exists():
+        return []
+    con = sqlite3.connect(db_path)
+    con.row_factory = sqlite3.Row
+    cur = con.cursor()
+    # 00. Hybrid Multi-Faceted Intent Search (combines location + year/month + traits with AND)
+    _hybrid_res = _run_hybrid_query(cur, query_text, limit)
+    if _hybrid_res is not None:
+        con.close()
+        return _hybrid_res
+
+
+    # 0b. Exact GPS-radius Landmarks (separates CentralWorld vs Siam Paragon, IMPACT, Suan Luang R.9)
+    gps_landmarks = {
+        "เนทรัลเวิลด": (13.7466, 100.5393, 0.0030),
+        "เนทรัลเวิลด": (13.7466, 100.5393, 0.0030),
+        "เนทรัลเวิล": (13.7466, 100.5393, 0.0030),
+        "centralworld": (13.7466, 100.5393, 0.0030),
+        "centralworld": (13.7466, 100.5393, 0.0030),
+        "สยามพารากอน": (13.7461, 100.5347, 0.0025),
+        "พารากอน": (13.7461, 100.5347, 0.0025),
+        "siam paragon": (13.7461, 100.5347, 0.0025),
+        "paragon": (13.7461, 100.5347, 0.0025),
+        "สวนหลวงร.9": (13.6873, 100.6637, 0.0120),
+        "สวนหลวง ร.9": (13.6873, 100.6637, 0.0120),
+        "อิมแพค": (13.9116, 100.5480, 0.0100),
+        "อิมแพค": (13.9116, 100.5480, 0.0100),
+        "เมืองทอง": (13.9116, 100.5480, 0.0100),
+        "impact": (13.9116, 100.5480, 0.0100),
+        "หางโจว": (30.2741, 120.1551, 0.3500),
+        "hangzhou": (30.2741, 120.1551, 0.3500),
+        "杭州": (30.2741, 120.1551, 0.3500),
+        "ซีหู": (30.2431, 120.1400, 0.1500),
+        "west lake": (30.2431, 120.1400, 0.1500),
+        "บางปู": (13.5169, 100.6544, 0.0250),
+        "bangpu": (13.5169, 100.6544, 0.0250),
+        "bangpoo": (13.5169, 100.6544, 0.0250),
+        "bamgpoo": (13.5169, 100.6544, 0.0250),
+        "จิมทอมป์สัน": (14.5515, 101.7347, 0.0300),
+        "จิมทอมสัน": (14.5515, 101.7347, 0.0300),
+        "jim thompson farm": (14.5515, 101.7347, 0.0300),
+        "jimthompson": (14.5515, 101.7347, 0.0300),
+    }
+    q_norm = q.replace(" ", "").lower()
+    for lm_name, (t_lat, t_lon, radius) in gps_landmarks.items():
+        if lm_name.replace(" ", "").lower() in q_norm:
+            try:
+                rows = [dict(r) for r in cur.execute(
+                    "SELECT * FROM photo_cache WHERE lat IS NOT NULL AND lon IS NOT NULL AND abs(lat - ?) <= ? AND abs(lon - ?) <= ? ORDER BY quality_score DESC LIMIT ?",
+                    (t_lat, radius, t_lon, radius, limit)
+                ).fetchall()]
+                con.close()
+                return rows
+            except Exception:
+                pass
+
+    # 0c. Popular Thai Landmarks & Location Aliases (district/subdistrict fallback)
+    landmark_aliases = {
+        "สวนหลวงร.9": ["สวนหลวง", "ประเวศ", "หนองบอน", "suan luang", "rama ix", "prawet"],
+        "สวนหลวง ร.9": ["สวนหลวง", "ประเวศ", "หนองบอน", "suan luang", "rama ix", "prawet"],
+        "อิมแพค": ["อิมแพค", "เมืองทอง", "ปากเกรด", "บ้านใหม่", "นนทบุรี", "impact", "muang thong", "pak kret", "nonthaburi"],
+        "อิมแพค": ["อิมแพค", "เมืองทอง", "ปากเกรด", "บ้านใหม่", "นนทบุรี", "impact", "muang thong", "pak kret", "nonthaburi"],
+        "เมืองทอง": ["อิมแพค", "อิมแพค", "ปากเกรด", "บ้านใหม่", "muang thong", "impact", "pak kret"],
+        "สยามพารากอน": ["พารากอน", "ปทุมวัน", "สยาม", "siam paragon", "paragon", "pathum wan"],
+        "พารากอน": ["สยามพารากอน", "ปทุมวัน", "สยาม", "paragon", "pathum wan"],
+        "สยาม": ["ปทุมวัน", "siam", "pathum wan"],
+        "บางป": ["bangpu", "bamgpoo", "สมุทรปราการ", "บางปใหม่", "samut prakan"],
+        "เนทรัลเวิลด": ["ปทุมวัน", "ราชดำริ", "centralworld", "pathum wan"],
+        "ไอคอนสยาม": ["คลองสาน", "เจรินคร", "iconsiam", "khlong san"],
+        "จตุจักร": ["chatuchak", "จตุจักร"],
+        "ดอนเมือง": ["don mueang", "ดอนเมือง"],
+        "สุวรรภมิ": ["บางพลี", "หนองปรือ", "suvarnabhumi", "bang phli"],
+        "เขาให่": ["ปากช่อง", "นครราชสีมา", "หมสี", "khao yai", "pak chong"],
+        "พัทยา": ["บางละมุง", "ชลบุรี", "pattaya", "bang lamung", "chonburi"],
+        "หัวหิน": ["ประจวบ", "hua hin"],
+        "เชียงใหม่": ["chiang mai", "เชียงใหม่"],
+    }
+    q_norm = q.replace(" ", "").lower()
+    for landmark, aliases in landmark_aliases.items():
+        if landmark.replace(" ", "").lower() in q_norm:
+            clauses = []
+            params = []
+            for a in aliases:
+                like_a = f"%{a.lower()}%"
+                clauses.append("(lower(coalesce(location_name,'')) LIKE ? OR lower(file_path) LIKE ?)")
+                params.extend([like_a, like_a])
+            sql_lm = f"SELECT * FROM photo_cache WHERE {' OR '.join(clauses)} ORDER BY quality_score DESC LIMIT ?"
+            params.append(limit)
+            try:
+                rows = [dict(r) for r in cur.execute(sql_lm, params).fetchall()]
+                con.close()
+                return rows
+            except Exception:
+                pass
+
+    # 0a. Year Range search (e.g. 2555-2569, 2020-2023, 2565 ถึง 2567)
+    m_range = re.search(r"(25\d{2}|20\d{2}|19\d{2})\s*(?:-|–|ถึง|to)\s*(25\d{2}|20\d{2}|19\d{2})", q)
+    if m_range:
+        y1 = int(m_range.group(1))
+        y2 = int(m_range.group(2))
+        y1 = y1 - 543 if y1 >= 2400 else y1
+        y2 = y2 - 543 if y2 >= 2400 else y2
+        y_start, y_end = min(y1, y2), max(y1, y2)
+        clauses = []
+        params = []
+        for yr in range(y_start, y_end + 1):
+            clauses.append("(file_path LIKE ? OR coalesce(captured_at,'') LIKE ? OR coalesce(created_at,'') LIKE ?)")
+            like_yr = f"%{yr}%"
+            params.extend([like_yr, like_yr, like_yr])
+        sql_rng = f"SELECT * FROM photo_cache WHERE {' OR '.join(clauses)} ORDER BY quality_score DESC LIMIT ?"
+        params.append(limit)
+        try:
+            rows = [dict(r) for r in cur.execute(sql_rng, params).fetchall()]
+            con.close()
+            return rows
+        except Exception:
+            try:
+                c2 = [f"file_path LIKE '%{yr}%'" for yr in range(y_start, y_end + 1)]
+                rows = [dict(r) for r in cur.execute(f"SELECT * FROM photo_cache WHERE {' OR '.join(c2)} ORDER BY quality_score DESC LIMIT ?", (limit,)).fetchall()]
+                con.close()
+                return rows
+            except Exception:
+                pass
+
+    # 0. Flexible Date/Month/Year search (Thai BE/CE, any order: วัน-เดือน-ปี, ปี-เดือน-วัน, เดือน ปี, etc.)
+    thai_months = {
+        "มกราคม": 1, "ม.ค.": 1, "มค": 1, "jan": 1, "january": 1,
+        "กุมภาพัน": 2, "ก.พ.": 2, "กพ": 2, "feb": 2, "february": 2,
+        "มีนาคม": 3, "มี.ค.": 3, "มีค": 3, "mar": 3, "march": 3,
+        "เมษายน": 4, "เม.ย.": 4, "เมย": 4, "apr": 4, "april": 4,
+        "พษภาคม": 5, "พ.ค.": 5, "พค": 5, "may": 5,
+        "มิถุนายน": 6, "มิ.ย.": 6, "มิย": 6, "jun": 6, "june": 6,
+        "กรกาคม": 7, "ก.ค.": 7, "กค": 7, "jul": 7, "july": 7,
+        "สิงหาคม": 8, "ส.ค.": 8, "สค": 8, "aug": 8, "august": 8,
+        "กันยายน": 9, "ก.ย.": 9, "กย": 9, "sep": 9, "september": 9,
+        "ตุลาคม": 10, "ต.ค.": 10, "ตค": 10, "oct": 10, "october": 10,
+        "พศจิกายน": 11, "พ.ย.": 11, "พย": 11, "nov": 11, "november": 11,
+        "ันวาคม": 12, ".ค.": 12, "ค": 12, "dec": 12, "december": 12,
+    }
+    found_year = None
+    found_month = None
+    found_day = None
+
+    # Pattern A: numeric dates like 2023-01-12, 2023/01/12, 12/01/2566, 12-01-2023
+    m_num_ymd = re.search(r"\b(25\d{2}|20\d{2}|19\d{2})[/\-.](\d{1,2})[/\-.](\d{1,2})\b", q)
+    m_num_dmy = re.search(r"\b(\d{1,2})[/\-.](\d{1,2})[/\-.](25\d{2}|20\d{2}|19\d{2})\b", q)
+    if m_num_ymd:
+        yr = int(m_num_ymd.group(1))
+        found_year = yr - 543 if yr >= 2400 else yr
+        found_month = int(m_num_ymd.group(2))
+        found_day = int(m_num_ymd.group(3))
+    elif m_num_dmy:
+        found_day = int(m_num_dmy.group(1))
+        found_month = int(m_num_dmy.group(2))
+        yr = int(m_num_dmy.group(3))
+        found_year = yr - 543 if yr >= 2400 else yr
+    else:
+        # Pattern B: free-order text (Thai/English month names + optional day + optional year)
+        m_yr = re.search(r"(?:ปี\s*)?(25\d{2}|20\d{2}|19\d{2})", q)
+        if m_yr:
+            yr = int(m_yr.group(1))
+            found_year = yr - 543 if yr >= 2400 else yr
+        for m_name, m_val in thai_months.items():
+            if m_name in q:
+                found_month = m_val
+                break
+        if found_month or found_year:
+            # Remove year and month name before looking for a 1-2 digit day
+            q_rem = re.sub(r"(?:ปี\s*)?(25\d{2}|20\d{2}|19\d{2})", " ", q)
+            for m_name in thai_months:
+                if m_name in q_rem:
+                    q_rem = q_rem.replace(m_name, " ")
+            m_day = re.search(r"(?:วันที่\s*|วัน\s*)?\b(0?[1-9]|[12]\d|3[01])\b", q_rem)
+            if m_day and (found_month is not None):
+                found_day = int(m_day.group(1))
+
+    if found_year or found_month or found_day:
+        if found_year and found_month and found_day:
+            pat_fn = f"%{found_year}{found_month:02d}{found_day:02d}%"
+            pat_iso = f"%{found_year}-{found_month:02d}-{found_day:02d}%"
+        elif found_year and found_month:
+            pat_fn = f"%{found_year}{found_month:02d}%"
+            pat_iso = f"%{found_year}-{found_month:02d}%"
+        elif found_year:
+            pat_fn = f"%{found_year}%"
+            pat_iso = f"%{found_year}%"
+        elif found_month and found_day:
+            pat_fn = f"%_____{found_month:02d}{found_day:02d}%"
+            pat_iso = f"%-{found_month:02d}-{found_day:02d}%"
+        else:
+            pat_fn = f"%_____{found_month:02d}%"
+            pat_iso = f"%-{found_month:02d}-%"
+        try:
+            rows = [dict(r) for r in cur.execute(
+                "SELECT * FROM photo_cache WHERE (file_path LIKE ? OR coalesce(captured_at,'') LIKE ? OR coalesce(created_at,'') LIKE ?) ORDER BY quality_score DESC LIMIT ?",
+                (pat_fn, pat_iso, pat_iso, limit)
+            ).fetchall()]
+            con.close()
+            return rows
+        except Exception:
+            try:
+                rows = [dict(r) for r in cur.execute(
+                    "SELECT * FROM photo_cache WHERE file_path LIKE ? ORDER BY quality_score DESC LIMIT ?",
+                    (pat_fn, limit)
+                ).fetchall()]
+                con.close()
+                return rows
+            except Exception:
+                pass
+
+    # 1. Exact metadata queries for Bokeh & People (far more accurate than text guessing)
+    if any(k in q for k in ("บเก้", "bokeh", "หน้าชัดหลังเบลอ")):
+        try:
+            rows = [dict(r) for r in cur.execute(
+                "SELECT * FROM photo_cache WHERE (has_bokeh_subject = 1 OR bokeh_score >= 0.65) ORDER BY bokeh_score DESC LIMIT ?",
+                (limit,)
+            ).fetchall()]
+            con.close()
+            return rows
+        except Exception:
+            pass
+
+    if any(k in q for k in ("บุคคล", "คน", "เลฟี่", "selfie", "portrait")):
+        try:
+            rows = [dict(r) for r in cur.execute(
+                "SELECT * FROM photo_cache WHERE faces_detected >= 1 ORDER BY faces_detected DESC, quality_score DESC LIMIT ?",
+                (limit,)
+            ).fetchall()]
+            con.close()
+            return rows
+        except Exception:
+            pass
+
+    # 2. Location-first check: match location_name or folder/file_path directly for place names
+    q_raw = str(q or '').lower()
+    q_raw = q_raw.replace('bamg poo', 'bamgpoo')
+    q_raw = q_raw.replace('จิม ทอมป์สัน ฟาร์ม', 'jim thompson farm').replace('จิมทอมป์สันฟาร์ม', 'jim thompson farm').replace('จิม ทอมป์สัน', 'jim thompson').replace('จิมทอมป์สัน', 'jim thompson')
+    q_raw = q_raw.replace('bang poo', 'bamgpoo').replace('bangpoo', 'bamgpoo').replace('bamg poo', 'bamgpoo').replace('ko rat', 'นครราชสีมา').replace('korat', 'นครราชสีมา')
+    q = q_raw
+    location_aliases = {
+        'bamgpoo': ['bamgpoo'],
+        'jim thompson': ['jim thompson'],
+        'jim thompson farm': ['jim thompson'],
+
+        'bangpoo': ['bamgpoo'],
+        'bang poo': ['bamgpoo'],
+        'bamg poo': ['bamgpoo'],
+        'จิมทอมป์สัน': ['jim thompson'],
+        'จิม ทอมป์สัน': ['jim thompson'],
+
+        "กรุงเทพ": ["กรุงเทพ", "bangkok", "bkk", "krung thep"],
+        "กรุงเทพมหานคร": ["กรุงเทพ", "bangkok", "bkk", "krung thep"],
+        "บางป": ["บางป", "bangpu", "bamgpoo", "bang pu"],
+        "สมุทรปราการ": ["สมุทรปราการ", "samut prakan", "samutprakan", "bamgpoo", "bangpu"],
+        "เชียงใหม่": ["เชียงใหม่", "chiang mai", "chiangmai"],
+        "ระยอง": ["ระยอง", "rayong"],
+        "คราช": ["คราช", "korat", "nakhon ratchasima"],
+        "นครราชสีมา": ["นครราชสีมา", "korat", "nakhon ratchasima"],
+        "ภเกต": ["ภเกต", "phuket"],
+        "พัทยา": ["พัทยา", "pattaya"],
+    }
+  # รวมคำพ้องจาก location_aliases เดิม + core/search_synonyms.py
+    terms = []
+    if q in location_aliases:
+        terms.extend(location_aliases[q])
+    try:
+        from search_synonyms import expand_location_terms
+    except ImportError:
+        try:
+            from core.search_synonyms import expand_location_terms
+        except ImportError:
+            expand_location_terms = None
+
+    if expand_location_terms:
+        syn_terms = expand_location_terms(q)
+        if len(syn_terms) > 1:
+            for t in syn_terms:
+                if t not in terms:
+                    terms.append(t)
+
+    if terms:
+        clauses = []
+        params = []
+        for t in terms:
+            like_t = f"%{t}%"
+            clauses.append("(lower(coalesce(location_name, '')) LIKE ? OR lower(file_path) LIKE ?)")
+            params.extend([like_t, like_t])
+        sql_loc = f"SELECT * FROM photo_cache WHERE {' OR '.join(clauses)} ORDER BY quality_score DESC LIMIT ?"
+        params.append(limit)
+        try:
+            loc_rows = [dict(r) for r in cur.execute(sql_loc, params).fetchall()]
+            con.close()
+            return loc_rows
+        except Exception:
+            con.close()
+            return []
+    
+
+    # 3. Map Thai object/scene keywords to descriptive English prompts for SigLIP
+    thai_to_en = {
+        "ดอกไม้": "a photo of flowers, blossoms, petals",
+        "นก": "a photo of a bird or birds",
+        "วิว": "a scenic landscape view of nature",
+        "รรมชาติ": "a photo of nature, trees, plants, forest",
+        "ทะเล": "a photo of a beach, sea, ocean",
+        "ภเขา": "a photo of mountains and hills",
+        "อาหาร": "a photo of food, dish, meal",
+        "แมว": "a photo of a cat",
+        "หมา": "a photo of a dog",
+    }
+    if q in thai_to_en:
+        en_prompt = thai_to_en[q]
+    elif any("\u0e00" <= ch <= "\u0e7f" for ch in q):
+        # Raw Thai word not in dictionary (likely a place name/province not yet GPS-tagged):
+        # do exact metadata lookup only so SigLIP won't return random poster/outdoor photos
+        like_q = f"%{q}%"
+        try:
+            rows = [dict(r) for r in cur.execute(
+                "SELECT * FROM photo_cache WHERE (lower(coalesce(location_name,'')) LIKE ? OR lower(file_path) LIKE ? OR lower(coalesce(category,'')) LIKE ? OR lower(coalesce(person_labels,'')) LIKE ?) ORDER BY quality_score DESC LIMIT ?",
+                (like_q, like_q, like_q, like_q, limit)
+            ).fetchall()]
+        except Exception:
+            rows = []
+        con.close()
+        return rows
+    else:
+        en_prompt = f"a photo of {q}"
+
+    # 4. Real SigLIP semantic search against photo_cache.siglip_embedding
+    try:
+        rows_emb = cur.execute(
+            "SELECT * FROM photo_cache WHERE siglip_embedding IS NOT NULL AND length(siglip_embedding) > 0"
+        ).fetchall()
+        if rows_emb:
+            raw_name = (rows_emb[0]["embedding_model"] or "google/siglip-base-patch16-224")
+            base_model_name = raw_name.split("::")[0]
+            q_vec = _get_siglip_text_vec(en_prompt, base_model_name)
+            if q_vec is not None:
+                q_norm = float(np.linalg.norm(q_vec)) + 1e-8
+                scored = []
+                for r in rows_emb:
+                    emb = np.frombuffer(r["siglip_embedding"], dtype=np.float32)
+                    if emb.shape[0] == q_vec.shape[0]:
+                        sim = float(np.dot(emb, q_vec) / ((float(np.linalg.norm(emb)) + 1e-8) * q_norm))
+                        scored.append((sim, dict(r)))
+                if scored:
+                    scored.sort(key=lambda x: x[0], reverse=True)
+                    best = [d for s, d in scored if s >= 0.08][:limit]
+                    if not best:
+                        best = [d for _, d in scored[:min(24, limit)]]
+                    con.close()
+                    return best
+    except Exception:
+        pass
+
+    # 5. Fallback: metadata search
+    like_q = f"%{q}%"
+    sql = "SELECT * FROM photo_cache WHERE (lower(file_path) LIKE ? OR lower(category) LIKE ? OR lower(location_name) LIKE ? OR lower(person_labels) LIKE ?) ORDER BY quality_score DESC LIMIT ?"
+    params = (like_q, like_q, like_q, like_q, limit)
+    try:
+        rows = [dict(r) for r in cur.execute(sql, params).fetchall()]
+    except Exception:
+        rows = []
+    con.close()
+    return rows
+
+
 def _scan_local_folder_fallback(
     folder_hint: str,
     text_hint: str = "",
     date_from: str = "",
     date_to: str = "",
     extra_roots: Optional[list[Path]] = None,
-    limit: int = 80,
+    limit: int = 5000,
 ) -> list[dict[str, Any]]:
     """Scan local filesystem folders when cache.db has no indexed rows matching folder_hint."""
     candidates: list[Path] = []
@@ -338,8 +1048,18 @@ class SecretarySearchEngine:
         session_key: str = "default",
         active_input_dir: Optional[str] = None,
         now: Optional[datetime] = None,
-        limit: int = 80,
+        limit: int = 5000,
     ) -> dict[str, Any]:
+        # Top-level Thai -> English landmark alias normalization
+        _TH_ALIAS_TOP = {
+            "เนทรัลเวิลด": "centralworld",
+            "เนทรัลเวิล": "centralworld",
+            
+        }
+        if isinstance(query, str):
+            for _th, _en in _TH_ALIAS_TOP.items():
+                if _th in query:
+                    query = query.replace(_th, _en)
         """Execute a natural-language search or multi-turn follow-up filter."""
         sess = self._get_session(session_key)
         parsed = parse_secretary_query(query, now=now)
@@ -447,6 +1167,17 @@ class SecretarySearchEngine:
             }
 
         # Case 3: Cross-folder indexed search in cache.db (+ local filesystem fallback)
+        # Quick Thai -> English landmark alias normalization
+        _TH_ALIAS = {
+            "เซ็นทรัลเวิลด์": "centralworld",
+            "เซ็นทรัลเวิล": "centralworld",
+            
+        }
+        _tq = parsed.get("text_query") or ""
+        for _th, _en in _TH_ALIAS.items():
+            if _th in _tq:
+                _tq = _tq.replace(_th, _en)
+        parsed["text_query"] = _tq
         rows = self.cache_manager.search_indexed_photos(
             query=parsed["text_query"],
             folder_filter=parsed["folder_filter"],
@@ -459,13 +1190,42 @@ class SecretarySearchEngine:
             unmoved_only=parsed["unmoved_only"],
             limit=limit,
         )
+        # 00. Hybrid Multi-Faceted Offline Search (landmark / year / range / bokeh)
+        try:
+            import sqlite3 as _sq
+            _q_hybrid = query
+            _con = _sq.connect(self.cache_manager.db_path)
+            _con.row_factory = _sq.Row
+            _hrows = _run_hybrid_query(_con.cursor(), _q_hybrid, limit)
+            _con.close()
+            print(f"[HYBRID] q={_q_hybrid!r} -> {len(_hrows) if _hrows is not None else 'None'} rows")
+            if _hrows is not None:
+                rows = _hrows
+        except Exception as _he:
+            import traceback
+            print("[HYBRID ERROR]", _he)
+            traceback.print_exc()
         items = [_row_to_search_item(r) for r in rows]
 
         # Local filesystem fallback when cache.db has no matches and user specified a folder/text query
         if not items and (parsed["folder_filter"] or parsed["text_query"] or parsed["location_filter"] or parsed["person_filter"]):
-            extra_roots = [Path(active_input_dir)] if active_input_dir else []
+            home = Path.home()
+            default_roots = [
+                home / "Pictures",
+                home / "Desktop",
+                home / "Downloads",
+                home / "Documents",
+            ]
+            extra_roots = ([Path(active_input_dir)] if active_input_dir else []) + [r for r in default_roots if r.exists()]
             hint = parsed["location_filter"] or parsed["person_filter"] or parsed["text_query"]
-            items = _scan_local_folder_fallback(
+            # Try smart photo_cache lookup first when cache.db has indexed rows
+            if not rows:
+                _kw_rows = _query_photo_cache_keywords(self.cache_manager, hint or query, limit=limit)
+                if _kw_rows:
+                    rows = _kw_rows
+                    items = [_row_to_search_item(r) for r in rows]
+            if not rows:
+                items = _scan_local_folder_fallback(
                 folder_hint=parsed["folder_filter"],
                 text_hint=hint,
                 date_from=parsed["date_from"],
@@ -497,7 +1257,7 @@ class SecretarySearchEngine:
             ]
             reply = (
                 f"พบทั้งหมด {len(items):,} รูป จาก {len(found_folders):,} โฟลเดอร์ค่ะ — "
-                f"คลิกดูรูปหรือถามต่อได้เลย เช่น \"คัดเฉพาะรูปที่ชัดจากผลค้นหานี้แล้วสร้างโฟลเดอร์ชื่อ Best_Trip\""
+                f"คลิกดูรูปหรือถามต่อได้เลย เช่น \"คัดเฉพาะรูปที่ชัดจากผลค้นหานี้แล้วสร้างโฟลเดอร์ชื่อ ตามชื่อที่ค้นหา\""
             )
         else:
             reply = (
