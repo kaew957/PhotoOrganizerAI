@@ -867,3 +867,15 @@ class SigLIPSetGrouper:
                 set_counter += 1
 
         return sets
+
+# --- v1.8.0.90 exclude blurry from best pick ---
+def filter_best_pick_candidates(items):
+    bad_statuses = {"blurry", "soft_blur", "motion_blur", "shaky", "out_of_focus", "closed_eye"}
+    sharp_only = []
+    for it in items:
+        st = str(it.get("status", "") if isinstance(it, dict) else getattr(it, "status", "")).lower()
+        is_blur = bool(it.get("is_blurry", False) if isinstance(it, dict) else getattr(it, "is_blurry", False))
+        if not is_blur and st not in bad_statuses:
+            sharp_only.append(it)
+    return sharp_only
+

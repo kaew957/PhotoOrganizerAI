@@ -5,14 +5,14 @@
 ---
 
 ## 1. เวอร์ชันล่าสุด (Current Release)
-- **Version:** `v1.8.0.89` (`versionCode: 89`)
+- **Version:** `v1.8.0.90` (`versionCode: 90`)
 - **Repository:** `https://github.com/kaew957/PhotoOrganizerAI` (branch `main`)
 - **Supported Platforms (ครบทั้ง 5 แพลตฟอร์ม + Auto Platform & CPU Detection):**
-  1. **Windows 64-bit (`win64`)** — `PhotoOrganizerAI-v1.8.0.89-win64.zip` (Full AI Mode: SigLIP/ONNX + MUSIQ + OpenCV)
-  2. **Windows 32-bit (`win32`)** — `PhotoOrganizerAI-v1.8.0.89-win32.zip` (Lite Mode: OpenCV Fast, Windows 7/8/10/11 x86)
-  3. **Linux (`linux-x64` / `linux-arm64`)** — `PhotoOrganizerAI-v1.8.0.89-linux-x64.tar.gz` (Desktop Mode + Headless Personal Web App + Tailscale + `start_linux.sh` + `.desktop`)
-  4. **macOS (`macos-arm64` / `macos-x64`)** — `PhotoOrganizerAI-v1.8.0.89-macos-arm64.zip` & `PhotoOrganizerAI-v1.8.0.89-macos.dmg` (`PhotoOrganizerAI.app` universal bundle + `.dmg` installer)
-  5. **Android (`android`)** — `PhotoOrganizerAI-v1.8.0.89.apk` (Native Java `PhotoEngine` + `ScanService` + WebView UI + `librclone.so`)
+  1. **Windows 64-bit (`win64`)** — `PhotoOrganizerAI-v1.8.0.90-win64.zip` (Full AI Mode: SigLIP/ONNX + MUSIQ + OpenCV)
+  2. **Windows 32-bit (`win32`)** — `PhotoOrganizerAI-v1.8.0.90-win32.zip` (Lite Mode: OpenCV Fast, Windows 7/8/10/11 x86)
+  3. **Linux (`linux-x64` / `linux-arm64`)** — `PhotoOrganizerAI-v1.8.0.90-linux-x64.tar.gz` (Desktop Mode + Headless Personal Web App + Tailscale + `start_linux.sh` + `.desktop`)
+  4. **macOS (`macos-arm64` / `macos-x64`)** — `PhotoOrganizerAI-v1.8.0.90-macos-arm64.zip` & `PhotoOrganizerAI-v1.8.0.90-macos.dmg` (`PhotoOrganizerAI.app` universal bundle + `.dmg` installer)
+  5. **Android (`android`)** — `PhotoOrganizerAI-v1.8.0.90.apk` (Native Java `PhotoEngine` + `ScanService` + WebView UI + `librclone.so`)
 - **Universal Auto-Detect Installers:**
   - **Linux & macOS:** `curl -fsSL https://raw.githubusercontent.com/kaew957/PhotoOrganizerAI/main/install.sh | bash`
   - **Windows (PowerShell):** `irm https://raw.githubusercontent.com/kaew957/PhotoOrganizerAI/main/install.ps1 | iex` (คง `_app_profile` และ `cache.db` เดิมไว้ครบถ้วน)
@@ -22,7 +22,16 @@
 
 ---
 
-## 2. ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.0.89`
+## 2. ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.0.90`
+- **อัปเกรด Intent-based SQL Search (`core/secretary_search.py` & `core/search_synonyms.py`):**
+  - ย้ายบล็อก `# 2.5 Intent-based SQL filtering (detect_intent_sql)` ขึ้นเหนือ `terms = []` และปรับเงื่อนไข Hybrid Search จาก `if _hrows is not None:` เป็น `if _hrows:` เพื่อไม่ให้ผลลัพธ์ว่างทับผลจาก `detect_intent_sql`
+  - เพิ่มโมดูล `core/search_synonyms.py` สำหรับจับคู่คำพ้องสถานที่หลายภาษาและ Intent SQL (`หน้าชัด`, `หน้าชัดหลังเบลอ`, `หลังเบลอ`, `รูปวิว`, ฯลฯ)
+  - ลบบรรทัด `print(f"[DEBUG INTENT]...")` ทั้ง 4 บรรทัดออกเพื่อให้ log สะอาดพร้อมใช้งานจริง
+- **Trip Manifest Export (`export_trip_manifest.py`):** เพิ่มเครื่องมือส่งออกรายการภาพทริปพร้อมกรองตาม Intent และเรียงลำดับตามเวลาถ่ายภาพ
+- **Blur & Best-Pick Helpers (`core/blur_detector.py`, `core/set_grouper.py`):** เพิ่ม `_compute_smooth_exclusion_mask()` และ `filter_best_pick_candidates()` คัดกรองภาพเบลอออกจากตัวเลือก Best Pick
+- **Google Drive Sync (`sync_to_gdrive.py`):** เพิ่ม `search_synonyms.txt` และ `export_trip_manifest.txt` และแบ่ง `web_app.py` เป็น `web_app_part1.txt`, `web_app_part2.txt`, `web_app_part3.txt` (ทุกไฟล์ `.txt` ขนาด < 600 KB)
+
+## 2.1 ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.0.89`
 - **แก้บั๊ก Blur (`core/blur_detector.py`):** กันภาพโฟกัสหลุดไปฉากหลังไม่ให้เป็น `sharp` เมื่อใช้ face mask, ข้อความ `reject_reason` ตรงกับค่าที่เทียบจริง (`motion_ratio` / `c_lap`), และใช้ `bg_mask` แทน `~mask` ในค่าพื้นหลัง
 - **แก้บั๊ก Cache (`core/cache_manager.py`):** `_load_blur_extras()` โหลด `has_bokeh_subject`, `night_bokeh_orbs`, `is_landscape_scene` ครบ + ตาราง `app_settings` เก็บโปรไฟล์เลขา AI
 - **แก้ Update Modal โดนตัดขอบซ้าย:** overlay `position: fixed; inset: 0` กึ่งกลางจอ, กล่อง `width: min(560px, 92vw)`
@@ -32,7 +41,7 @@
 - **Drive Sync:** เพิ่ม `smart_organizer.txt` และ `secretary_search.txt` (รวม 12 ไฟล์)
 - **`reinstall_notice`:** ระบุว่าอัปเดตทับได้ ไม่ต้องถอนการติดตั้ง (เฉพาะเวอร์ชันเก่ากว่า v1.8.0.50)
 
-## 2.1 ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.0.88`
+## 2.2 ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.0.88`
 1. **จูนอัลกอริธึม Blur vs โบเก้ด้วย Face BBox + Metric Badges (`core/blur_detector.py`, `core/cache_manager.py`, `web_app.py`, `main.py`)**
    - ใช้ตำแหน่งใบหน้า/ตัวแบบจริง (`face_boxes`) เป็นพื้นที่วัดความคมชัดหลักแทนกรอบกลางภาพ 44%x56% เมื่อตรวจพบใบหน้า แยก `portrait_dof` / `bokeh` ออกจาก `back_focus` ได้แม่นยำขึ้นแม้ตัวแบบไม่อยู่กลางเฟรม
    - แยก `motion_blur` (เบลอจากการสั่น) และ `soft_blur` (เบลอทั้งภาพ) ออกจากโบเก้ชัดเจนโดยใช้ `max_patch_lap`, `motion_ratio`, และ `edge_sharpness` พร้อมบันทึกค่าลง `cache.db`

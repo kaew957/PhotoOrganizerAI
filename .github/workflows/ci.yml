@@ -71,6 +71,9 @@ jobs:
               tests/test_v1_8_0_85_bucketing_sha_undo_ci.py \
               tests/test_v1_8_0_86_platform_and_features.py \
               tests/test_v1_8_0_87_fixes_and_sync.py \
+              tests/test_v1_8_0_88_blur_finalize_secretary.py \
+              tests/test_v1_8_0_89_release.py \
+              tests/test_v1_8_0_90_intent_search_and_sync.py \
               2>&1 | tee error.log
           else
             python -m pytest -v --tb=short \
@@ -93,6 +96,9 @@ jobs:
               tests/test_v1_8_0_85_bucketing_sha_undo_ci.py \
               tests/test_v1_8_0_86_platform_and_features.py \
               tests/test_v1_8_0_87_fixes_and_sync.py \
+              tests/test_v1_8_0_88_blur_finalize_secretary.py \
+              tests/test_v1_8_0_89_release.py \
+              tests/test_v1_8_0_90_intent_search_and_sync.py \
               2>&1 | tee error.log
           fi
 
@@ -332,6 +338,9 @@ jobs:
             tests/test_v1_8_0_85_bucketing_sha_undo_ci.py \
             tests/test_v1_8_0_86_platform_and_features.py \
             tests/test_v1_8_0_87_fixes_and_sync.py \
+            tests/test_v1_8_0_88_blur_finalize_secretary.py \
+            tests/test_v1_8_0_89_release.py \
+            tests/test_v1_8_0_90_intent_search_and_sync.py \
             2>&1 | tee -a error.log
 
       - name: Package PhotoOrganizerAI.app (.zip & .dmg)

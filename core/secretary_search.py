@@ -850,6 +850,25 @@ def _query_photo_cache_keywords(cache_manager, query_text: str, limit: int = 500
         "พัทยา": ["พัทยา", "pattaya"],
     }
   # รวมคำพ้องจาก location_aliases เดิม + core/search_synonyms.py
+  # 2.5 Intent-based SQL filtering (เช่น "หน้าชัดหลังเบลอ", "รูปวิว", "คมชัด", "เบลอ")
+    try:
+        from search_synonyms import detect_intent_sql
+    except ImportError:
+        try:
+            from core.search_synonyms import detect_intent_sql
+        except ImportError:
+            detect_intent_sql = None
+
+    if detect_intent_sql:
+        intent_clauses = detect_intent_sql(q)
+        if intent_clauses:
+            sql_intent = f"SELECT * FROM photo_cache WHERE {' AND '.join(intent_clauses)} ORDER BY quality_score DESC LIMIT ?"
+            try:
+                intent_rows = [dict(r) for r in cur.execute(sql_intent, [limit]).fetchall()]
+                con.close()
+                return intent_rows
+            except Exception:
+                pass
     terms = []
     if q in location_aliases:
         terms.extend(location_aliases[q])
@@ -884,7 +903,7 @@ def _query_photo_cache_keywords(cache_manager, query_text: str, limit: int = 500
         except Exception:
             con.close()
             return []
-    
+
 
     # 3. Map Thai object/scene keywords to descriptive English prompts for SigLIP
     thai_to_en = {
@@ -1199,7 +1218,7 @@ class SecretarySearchEngine:
             _hrows = _run_hybrid_query(_con.cursor(), _q_hybrid, limit)
             _con.close()
             print(f"[HYBRID] q={_q_hybrid!r} -> {len(_hrows) if _hrows is not None else 'None'} rows")
-            if _hrows is not None:
+            if _hrows:
                 rows = _hrows
         except Exception as _he:
             import traceback

@@ -890,3 +890,19 @@ class BlurAndEyeDetector:
                 break
 
         return valid, rejected
+
+# --- v1.8.0.90 sky/water exclusion patch ---
+def _compute_smooth_exclusion_mask(gray_img):
+    try:
+        import cv2
+        import numpy as np
+        gx = cv2.Sobel(gray_img, cv2.CV_32F, 1, 0, ksize=3)
+        gy = cv2.Sobel(gray_img, cv2.CV_32F, 0, 1, ksize=3)
+        mag = cv2.magnitude(gx, gy)
+        textured = mag > 12.0
+        if np.count_nonzero(textured) >= max(50, int(gray_img.size * 0.015)):
+            return textured
+    except Exception:
+        pass
+    return None
+

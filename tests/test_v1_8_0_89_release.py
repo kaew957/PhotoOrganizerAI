@@ -101,10 +101,14 @@ def test_sync_to_gdrive_lists_new_modules_and_splits_web_app_losslessly() -> Non
         (dest / "web_app.txt").write_text("stale", encoding="utf-8")
         res = sync_to_gdrive.sync_files(src_root=ROOT, dest_dir=dest)
         assert res["ok"] is True
-        assert res["synced_count"] == 14
+        assert res["synced_count"] == 16
         assert not (dest / "web_app.txt").exists()
         assert (dest / "smart_organizer.txt").is_file()
         assert (dest / "secretary_search.txt").is_file()
+        assert (dest / "search_synonyms.txt").is_file()
+        assert (dest / "export_trip_manifest.txt").is_file()
+        for f in dest.iterdir():
+            assert f.stat().st_size < 600_000, f"{f.name} exceeds 600 KB"
         reconstructed = []
         for pname in ("web_app_part1.txt", "web_app_part2.txt", "web_app_part3.txt"):
             pfile = dest / pname
@@ -332,14 +336,16 @@ def test_secretary_profile_api_routes_exist() -> None:
 
 # ---------------------------------------------------------------- Part 5: version parity
 def test_version_parity_1_8_0_89() -> None:
-    assert config.APP_VERSION_NAME == "1.8.0.89"
-    assert config.APP_VERSION_CODE == 89
+    assert config.APP_VERSION_CODE >= 89
+    name = config.APP_VERSION_NAME
+    code = config.APP_VERSION_CODE
+    parts = name.split(".")
     manifest = (ROOT / "android-app" / "AndroidManifest.xml").read_text(encoding="utf-8")
-    assert 'android:versionCode="89"' in manifest and 'android:versionName="1.8.0.89"' in manifest
+    assert f'android:versionCode="{code}"' in manifest and f'android:versionName="{name}"' in manifest
     vi = (ROOT / "version_info.txt").read_text(encoding="utf-8")
-    assert "(1, 8, 0, 89)" in vi and "1.8.0.89" in vi
+    assert "(" + ", ".join(parts) + ")" in vi and name in vi
     upd = json.loads((ROOT / "update.json").read_text(encoding="utf-8"))
-    assert upd["versionCode"] == 89 and upd["versionName"] == "1.8.0.89"
+    assert upd["versionCode"] == code and upd["versionName"] == name
     assert upd["requires_reinstall"] is False
     assert "ไม่ต้องถอนการติดตั้ง" in upd["reinstall_notice"]
     assert "without needing to uninstall" in upd["reinstall_notice"]
