@@ -9180,7 +9180,7 @@ const UI_I18N = {
     tele_elapsed: '⏱ เวลาที่ใช้ไป', tele_remaining: '⏳ เหลืออีก', tele_est_total: '🕒 เวลารวม • เสร็จเวลา', tele_speed: '⚡ ความเร็ว', tele_avg_speed: '⚡ ความเร็วเฉลี่ย',
     tele_pps: 'รูป/วิ', tele_finish_at: 'เสร็จเวลา', tele_total_prefix: 'รวม', tele_done_summary: '✅ สแกนเสร็จสิ้น', tele_paused_tag: 'หยุดชั่วคราว',
     tele_unit_h: 'ชม.', tele_unit_m: 'นาที', tele_unit_s: 'วิ',
-    stat_blurry: 'เบลอ/หลับตา', stat_dup: 'รูปซ้ำ', stat_set: 'จัดชุด', stat_best: 'Best Picks',
+    stat_blurry: 'เบลอ/หลับตา', stat_dup: 'รูปซ้ำ', stat_set: 'จัดชุด', stat_best: 'คัดพิเศษ',
     cat_blurry: 'เบลอ', cat_dup: 'ซ้ำ', cat_set: 'จัดชุด', cat_best: 'Best',
     guide_title: '💡 วิธีใช้งานง่ายๆ ใน 3 ขั้นตอน',
     guide_s1_t: '1. เลือกโฟลเดอร์', guide_s1_d: 'กดปุ่ม "📂 เลือก" หรือเลือกโฟลเดอร์ด่วนด้านบน',
@@ -14819,7 +14819,7 @@ window.AiSecretary = {
             if (!started && !this._autoplayUnlocked && !(window.speechSynthesis && window.speechSynthesis.speaking)) {
               markPendingAutoplay();
             }
-          }, 620);
+          }, 1500);
         }
       } catch (e) {
         if (item.opts.isWelcome) markPendingAutoplay();
@@ -17187,12 +17187,36 @@ def make_handler(state: MobileAppState):
                 self._send_json(res, status=200 if res.get("ok") else 400)
                 return
             if path == "/api/secretary/search":
+                _raw_q = str(body.get("query", "") or "")
+                _sess = str(body.get("session_key", "default") or "default")
+                _act_dir = str(body.get("active_input_dir", "") or state.current_input_dir or "")
+                _lim = int(body.get("limit", 5000) or 5000)
                 res = state.secretary_search.search(
-                    query=str(body.get("query", "") or ""),
-                    session_key=str(body.get("session_key", "default") or "default"),
-                    active_input_dir=str(body.get("active_input_dir", "") or state.current_input_dir or ""),
-                    limit=int(body.get("limit", 5000) or 5000),
+                    query=_raw_q,
+                    session_key=_sess,
+                    active_input_dir=_act_dir,
+                    limit=_lim,
                 )
+                if not res.get("items"):
+                    try:
+                        from smart_search_helper import generate_candidate_queries, learn_alias, log_unmatched_query
+                        _found_alt = False
+                        for _cand in generate_candidate_queries(_raw_q, allow_online=True):
+                            _alt = state.secretary_search.search(
+                                query=_cand,
+                                session_key=_sess,
+                                active_input_dir=_act_dir,
+                                limit=_lim,
+                            )
+                            if _alt.get("items"):
+                                learn_alias(_raw_q, _cand)
+                                res = _alt
+                                _found_alt = True
+                                break
+                        if not _found_alt:
+                            log_unmatched_query(_raw_q)
+                    except Exception:
+                        pass
                 self._send_json(res, status=200 if res.get("ok") else 400)
                 return
             if path == "/api/secretary/action":

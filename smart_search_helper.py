@@ -1,0 +1,159 @@
+﻿import difflib
+import json
+import re
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent
+ALIAS_FILE = BASE_DIR / "smart_aliases.json"
+UNMATCHED_FILE = BASE_DIR / "unmatched_queries.json"
+
+BASE_ALIASES = {
+    "จิมทอมป์สัน": "jim thompson",
+    "จิม ทอมป์สัน": "jim thompson",
+    "จิมทอมสัน": "jim thompson",
+    "จิม ทอมสัน": "jim thompson",
+    "บางปู": "bangpoo",
+    "สถานตากอากาศบางปู": "bangpoo",
+    "เซ็นทรัลเวิลด์": "centralworld",
+    "เซ็นทรัล เวิลด์": "centralworld",
+    "เซ็นทรัลเวิล์ด": "centralworld",
+    "เซ็นทรัล": "central",
+    "สมุทรปราการ": "samut prakan",
+    "เบลอ": "blur",
+    "ภาพเบลอ": "blur",
+}
+
+KNOWN_KEYWORDS = [
+    "blur", "blurred", "blurry", "sharp", "best", "picks",
+    "central", "centralworld", "bangpoo", "bangpu", "bamgpoo",
+    "jim thompson", "jim", "thompson", "selfie", "portrait",
+    "golden hour", "sunset", "sunrise", "bokeh", "food",
+    "บางปู", "สมุทรปราการ", "เซ็นทรัลเวิลด์", "จิมทอมป์สัน",
+]
+
+TH_CHARS = "ๅ/-ภถุึคตจขชๆไำพะัีรนยบลฃฟหกดเ้่าสวงผปแอิืทมใฝ+๑๒๓๔ู฿๕๖๗๘๙๐\"ฎฑธํ๊ณฯญฐ,ฅฤฆฏโฌ็๋ษศซ.()ฉฮฺ์?ฒฬฦ"
+EN_CHARS = "1234567890-=qwertyuiop[]\\asdfghjkl;'zxcvbnm,./!@#$%^&*()_+QWERTYUIOP{}|ASDFGHJKL:\"ZXCVBNM<>?"
+TH_TO_EN = str.maketrans(TH_CHARS, EN_CHARS)
+EN_TO_TH = str.maketrans(EN_CHARS, TH_CHARS)
+
+
+def _norm(s: str) -> str:
+    return re.sub(r"\s+", " ", (s or "").strip().lower())
+
+
+def load_aliases() -> dict[str, str]:
+    merged = dict(BASE_ALIASES)
+    if ALIAS_FILE.exists():
+        try:
+            saved = json.loads(ALIAS_FILE.read_text(encoding="utf-8"))
+            if isinstance(saved, dict):
+                merged.update(saved)
+        except Exception:
+            pass
+    return merged
+
+
+def learn_alias(raw_query: str, resolved_query: str) -> None:
+    rq = _norm(raw_query)
+    res_q = _norm(resolved_query)
+    if not rq or not res_q or rq == res_q:
+        return
+    try:
+        saved = {}
+        if ALIAS_FILE.exists():
+            saved = json.loads(ALIAS_FILE.read_text(encoding="utf-8"))
+            if not isinstance(saved, dict):
+                saved = {}
+        if saved.get(rq) != res_q:
+            saved[rq] = res_q
+            ALIAS_FILE.write_text(
+                json.dumps(saved, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+    except Exception:
+        pass
+
+
+def log_unmatched_query(raw_query: str) -> None:
+    q = _norm(raw_query)
+    if not q or len(q) > 60:
+        return
+    try:
+        items = []
+        if UNMATCHED_FILE.exists():
+            items = json.loads(UNMATCHED_FILE.read_text(encoding="utf-8"))
+            if not isinstance(items, list):
+                items = []
+        if q not in items:
+            items.append(q)
+            UNMATCHED_FILE.write_text(
+                json.dumps(items, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+    except Exception:
+        pass
+
+
+def online_translate_fallback(raw_query: str, timeout: float = 2.5) -> str:
+    q = _norm(raw_query)
+    if not q or len(q) > 60:
+        return ""
+    try:
+        has_thai = any("\u0e00" <= ch <= "\u0e7f" for ch in q)
+        langpair = "th|en" if has_thai else "en|th"
+        url = (
+            "https://api.mymemory.translated.net/get?q="
+            + urllib.parse.quote(q)
+            + "&langpair="
+            + langpair
+        )
+        req = urllib.request.Request(url, headers={"User-Agent": "PhotoOrganizerAI/1.0"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            translated = _norm(data.get("responseData", {}).get("translatedText", ""))
+            if translated and translated != q:
+                return translated
+    except Exception:
+        pass
+    return ""
+
+
+def generate_candidate_queries(raw_query: str, allow_online: bool = True) -> list[str]:
+    q = _norm(raw_query)
+    if not q:
+        return []
+    candidates = []
+    aliases = load_aliases()
+
+    def add(v: str):
+        v = _norm(v)
+        if v and v != q and v not in candidates:
+            candidates.append(v)
+
+    q_nospace = q.replace(" ", "")
+    for k, v in aliases.items():
+        kn = _norm(k)
+        if q == kn or q_nospace == kn.replace(" ", ""):
+            add(v)
+
+    en_mapped = q.translate(TH_TO_EN)
+    th_mapped = q.translate(EN_TO_TH)
+    add(en_mapped)
+    add(th_mapped)
+
+    for target in (q, en_mapped, th_mapped):
+        matches = difflib.get_close_matches(target, KNOWN_KEYWORDS, n=2, cutoff=0.6)
+        for m in matches:
+            add(m)
+            if m in aliases:
+                add(aliases[m])
+
+    if allow_online:
+        tr = online_translate_fallback(q)
+        if tr:
+            add(tr)
+            add(tr.replace(" ", ""))
+
+    return candidates
