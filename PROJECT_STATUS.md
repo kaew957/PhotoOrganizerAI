@@ -67,9 +67,9 @@
 
 ---
 
-## 4. ผลการรันเทสต์และ CI (`v1.8.0.87`)
-- **New Unit Tests (`tests/test_v1_8_0_87_fixes_and_sync.py`):** 7 passed (ทดสอบ `install.sh` single pipe & 4 OS/CPU targets + `bash -n`, `scipy`/`numpy` markers & Dependabot ignore, `macos-15-intel` CI + `.dmg`, `sync_to_gdrive.py` 10 files, และ version parity `v1.8.0.87`)
-- **CI Workflows (`.github/workflows/ci.yml` — Run `#50228247239`):** **PASSED ครบทุก Job สีเขียว 100%**
+## 4. ผลการรันเทสต์และ CI (`v1.8.0.90`)
+- **Full Pytest Suite:** 176 passed, 1 skipped (รวม `test_v1_8_0_88_blur_finalize_secretary.py`, `test_v1_8_0_89_release.py`, และ `test_v1_8_0_90_intent_search_and_sync.py`)
+- **CI Workflows (`.github/workflows/ci.yml` — Run `#50748085905`, commit `25f51fd`):** **PASSED ครบทุก Job สีเขียว 100%**
   - `Tests (windows-latest, x64)` (Python 3.11) — **PASSED**
   - `Tests (windows-latest, x86)` (Python 3.9 + `requirements_win32.txt`) — **PASSED**
   - `Tests (ubuntu-latest, x64)` (Python 3.11) — **PASSED**
@@ -77,13 +77,13 @@
   - `Android Test & Build (ubuntu-latest, JDK 17)` — **PASSED**
   - `macOS Test & Build (.app & .dmg)` (`macos-15-intel`, Python 3.11 + `hdiutil`) — **PASSED**
   - `Auto-close Resolved CI Issues` — **PASSED**
-- **GitHub Release `v1.8.0.87` Verified Packages (ครบทั้ง 5 แพลตฟอร์ม + Universal Installers):**
-  - `PhotoOrganizerAI-v1.8.0.87-win64.zip` (82,547,482 B)
-  - `PhotoOrganizerAI-v1.8.0.87-win32.zip` (82,547,293 B)
-  - `PhotoOrganizerAI-v1.8.0.87.apk` (55,505,880 B — Universal APK รวม `lib/arm64-v8a/librclone.so` + `lib/armeabi-v7a/librclone.so`, `assets/index.html`, `user_guide_bundle.json`, เซ็น v1/v2/v3 ด้วย `photoorganizer_dev.jks`)
-  - `PhotoOrganizerAI-v1.8.0.87-linux-x64.tar.gz` (372,417 B)
-  - `PhotoOrganizerAI-v1.8.0.87-macos-arm64.zip` (651,604 B)
-  - `PhotoOrganizerAI-v1.8.0.87-macos.dmg` (954,103 B — บิลด์จริงด้วย `hdiutil` บน macOS CI)
+- **GitHub Release `v1.8.0.90` Verified Packages (ครบทั้ง 5 แพลตฟอร์ม + Universal Installers):**
+  - `PhotoOrganizerAI-v1.8.0.90-win64.zip` (93,828,360 B | SHA-256: `288227f0ae4a500efb685371c42c5eb3917e15ff270fc4995c65c3c00007d972`)
+  - `PhotoOrganizerAI-v1.8.0.90-win32.zip` (93,837,589 B | SHA-256: `d8d3ee109749bcce11197754ec2fab73c1cb7cfc945c36a8a232100e1e8f2c7b`)
+  - `PhotoOrganizerAI-v1.8.0.90.apk` (54,117,435 B | SHA-256: `0251bacfe7cc8d8ff41dda8a8449c528e24da3e355f0d58b6374b350baf8071d`)
+  - `PhotoOrganizerAI-v1.8.0.90-linux-x64.tar.gz` (441,097 B | SHA-256: `2dac90a3186744b09f39ec8cbd4005b0dc1046375f160a3c94331234d2c08348`)
+  - `PhotoOrganizerAI-v1.8.0.90-macos-arm64.zip` (788,712 B | SHA-256: `3de45024a867ed3473f5743dc8431c6780091056090b7e39daa5d9664ad650ff`)
+  - `PhotoOrganizerAI-v1.8.0.90-macos.dmg` (1,104,730 B | SHA-256: `ee28124f15be594de3bc3fdfd368fa2b13300a0137c386af28423aac6e1bf857`)
   - `install.sh` (7,030 B) & `install.ps1` (6,091 B)
 
 ---
