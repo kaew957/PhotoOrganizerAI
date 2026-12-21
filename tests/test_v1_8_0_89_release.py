@@ -56,7 +56,7 @@ def test_cache_manager_load_blur_extras_has_new_fields() -> None:
 
 
 def test_secretary_profile_persists_in_cache_db() -> None:
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+    with tempfile.TemporaryDirectory() as tmp:
         db = Path(tmp) / "cache.db"
         cm = CacheManager(db)
         assert cm.get_secretary_profile().get("name", "") == ""

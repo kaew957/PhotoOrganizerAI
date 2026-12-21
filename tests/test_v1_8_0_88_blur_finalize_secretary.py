@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import os
 from datetime import datetime
 from pathlib import Path
 
@@ -241,13 +242,14 @@ def test_geocode_cache_and_face_clustering_modes(tmp_path: Path) -> None:
         return [v1, v2]
 
     items = [{"path": p_scenery}, {"path": p_solo}, {"path": p_group}]
+    _k = lambda p: os.path.normcase(os.path.abspath(str(p)))
     fam = cluster_face_labels(items, multi_face_mode="family_group", descriptor_extractor=fake_extractor)
-    assert fam[str(p_scenery.resolve()).lower()] == [DEFAULT_SCENERY_FOLDER]
-    assert fam[str(p_solo.resolve()).lower()] == ["Person_01"]
-    assert fam[str(p_group.resolve()).lower()] == [DEFAULT_FAMILY_GROUP_FOLDER]
+    assert fam[_k(p_scenery)] == [DEFAULT_SCENERY_FOLDER]
+    assert fam[_k(p_solo)] == ["Person_01"]
+    assert fam[_k(p_group)] == [DEFAULT_FAMILY_GROUP_FOLDER]
 
     per_p = cluster_face_labels(items, multi_face_mode="copy_per_person", descriptor_extractor=fake_extractor)
-    assert per_p[str(p_group.resolve()).lower()] == ["Person_01", "Person_02"]
+    assert per_p[_k(p_group)] == ["Person_01", "Person_02"]
 
 
 def test_finalize_split_new_folder_preview_and_execute(tmp_path: Path) -> None:

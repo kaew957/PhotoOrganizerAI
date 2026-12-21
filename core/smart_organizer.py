@@ -408,10 +408,20 @@ def build_finalize_plan(
                     if orig is None and fallback_input is not None and Path(fallback_input).is_dir():
                         orig = Path(fallback_input) / fn
                         from_fallback = True
-                    rec_info = (record_lookup or {}).get(fp_norm) or {}
+                    rec_map = record_lookup or {}
+                    rec_info = (
+                        rec_map.get(fp_norm)
+                        or rec_map.get(fp_norm.lower())
+                        or rec_map.get(str(fp.resolve()).lower())
+                        or {}
+                    )
                     if not rec_info and orig is not None:
                         orig_norm = os.path.normcase(os.path.abspath(str(orig)))
-                        rec_info = (record_lookup or {}).get(orig_norm) or {}
+                        rec_info = (
+                            rec_map.get(orig_norm)
+                            or rec_map.get(orig_norm.lower())
+                            or {}
+                        )
                     discovered.append(
                         {
                             "path": fp,

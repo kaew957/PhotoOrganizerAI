@@ -198,7 +198,8 @@ def sync_files(
             src_path, part_names
         ):
             dst_path = target_dir / dst_name
-            dst_path.write_text(part_content, encoding="utf-8", newline="\n")
+            with dst_path.open("w", encoding="utf-8", newline="\n") as fh:
+                fh.write(part_content)
             synced.append(
                 {
                     "src": f"{rel_src} (lines {s_ln}-{e_ln}/{tot_ln})",
