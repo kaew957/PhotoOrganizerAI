@@ -6657,7 +6657,7 @@ MOBILE_HTML = r"""<!doctype html>
       <div class="field sec-settings-box" id="secSettingsBox">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
           <label id="lblSecSettingsTitle" style="font-weight:700;color:#93c5fd;margin:0;">👩‍💼 ตั้งชื่อเลขา AI, รูป Avatar &amp; เสียงพูด (AI Secretary Personalization)</label>
-          <button type="button" class="btn btn-soft" style="padding:4px 10px;font-size:0.72rem;border-radius:999px;border-color:rgba(236,72,153,0.45);" onclick="openSecPersonalizeModal()">🎨 เปิดหน้าตั้งค่าตัวตนเลขา</button>
+          <button type="button" class="btn btn-soft" style="padding:4px 10px;font-size:0.72rem;border-radius:999px;border-color:rgba(236,72,153,0.45);" onclick="openSecPersonalizeModal()" data-i18n="btn_sec_personalize">🎨 เปิดหน้าตั้งค่าตัวตนเลขา</button>
         </div>
         <div style="display:flex;gap:10px;align-items:center;margin-top:9px;flex-wrap:wrap;">
           <div id="secSettingsAvatarPreview" onclick="openSecPersonalizeModal()" title="คลิกเพื่อเปลี่ยนรูป Avatar เลขา AI" style="width:48px;height:48px;border-radius:50%;overflow:hidden;border:2px solid #38BDF8;background:linear-gradient(135deg,#2563EB,#38BDF8);display:flex;align-items:center;justify-content:center;cursor:pointer;flex:0 0 48px;font-size:1.35rem;">👩‍💼</div>
@@ -6669,8 +6669,8 @@ MOBILE_HTML = r"""<!doctype html>
         </div>
         <div style="display:flex;gap:6px;align-items:center;margin-top:8px;flex-wrap:wrap;">
           <input type="file" id="secAvatarFileInput" accept="image/jpeg,image/png,image/webp" style="display:none;" onchange="handleSecAvatarFileChange(this)">
-          <button type="button" class="btn btn-soft" id="btnUploadSecAvatar" style="width:auto;padding:6px 11px;font-size:0.74rem;border-color:rgba(56,189,248,0.45);" onclick="document.getElementById('secAvatarFileInput').click()">📷 อัปโหลดรูป Avatar (JPG/PNG/WebP)</button>
-          <button type="button" class="btn btn-soft" id="btnResetSecAvatar" style="width:auto;padding:6px 10px;font-size:0.73rem;" onclick="resetSecretaryAvatar()">↺ คืนค่ารูปเริ่มต้น</button>
+          <button type="button" class="btn btn-soft" id="btnUploadSecAvatar" style="width:auto;padding:6px 11px;font-size:0.74rem;border-color:rgba(56,189,248,0.45);" onclick="document.getElementById('secAvatarFileInput').click()" data-i18n="btn_upload_sec_avatar">📷 อัปโหลดรูป Avatar (JPG/PNG/WebP)</button>
+          <button type="button" class="btn btn-soft" id="btnResetSecAvatar" style="width:auto;padding:6px 10px;font-size:0.73rem;" onclick="resetSecretaryAvatar()" data-i18n="btn_reset_sec_avatar">↺ คืนค่ารูปเริ่มต้น</button>
         </div>
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:9px;flex-wrap:wrap;">
           <label style="display:inline-flex;align-items:center;gap:7px;font-size:0.76rem;color:var(--text);cursor:pointer;margin:0;">
@@ -6736,11 +6736,11 @@ MOBILE_HTML = r"""<!doctype html>
       <div class="field">
         <label data-i18n="lbl_set_time_gap">⏱ ช่วงเวลาห่างสูงสุดในการจัดชุด (Set Capture Time Window)</label>
         <select id="setTimeGapSelect" style="width:100%;font-size:0.84rem;font-weight:600;">
-          <option value="5">⚡ 5 นาที (ถ่ายรัว/ต่อเนื่องทันที)</option>
-          <option value="15">🕒 15 นาที (กิจกรรมเดียวกัน)</option>
-          <option value="20" selected>✨ 20 นาที (ค่าเริ่มต้นแนะนำ)</option>
-          <option value="30">🕓 30 นาที (สถานที่เดียวกัน)</option>
-          <option value="60">🕐 60 นาที (ช่วงเวลาเดียวกัน)</option>
+          <option value="5" data-i18n="set_gap_5">⚡ 5 นาที (ถ่ายรัว/ต่อเนื่องทันที)</option>
+          <option value="15" data-i18n="set_gap_15">🕒 15 นาที (กิจกรรมเดียวกัน)</option>
+          <option value="20" selected data-i18n="set_gap_20">✨ 20 นาที (ค่าเริ่มต้นแนะนำ)</option>
+          <option value="30" data-i18n="set_gap_30">🕓 30 นาที (สถานที่เดียวกัน)</option>
+          <option value="60" data-i18n="set_gap_60">🕐 60 นาที (ช่วงเวลาเดียวกัน)</option>
         </select>
       </div>
 
@@ -6757,12 +6757,12 @@ MOBILE_HTML = r"""<!doctype html>
       </div>
 
       <div class="field" id="exportGroupingField">
-        <label id="lblExportGrouping">🗂️ Smart Trip &amp; Event Grouping (Export Subfolders)</label>
+        <label id="lblExportGrouping" data-i18n="lbl_export_grouping">🗂️ Smart Trip &amp; Event Grouping (Export Subfolders)</label>
         <select id="exportGroupingSelect" style="width:100%;font-size:0.82rem;font-weight:600;">
-          <option value="flat">📁 Standard (Category Folders Only)</option>
-          <option value="date">📅 Group by Date (YYYY-MM-DD)</option>
-          <option value="month">🗓️ Group by Month (YYYY-MM)</option>
-          <option value="trip">✈️ Smart Trip &amp; Event Grouping (EXIF Time Gaps)</option>
+          <option value="flat" data-i18n="grp_flat">📁 Standard (Category Folders Only)</option>
+          <option value="date" data-i18n="grp_date">📅 Group by Date (YYYY-MM-DD)</option>
+          <option value="month" data-i18n="grp_month">🗓️ Group by Month (YYYY-MM)</option>
+          <option value="trip" data-i18n="grp_trip">✈️ Smart Trip &amp; Event Grouping (EXIF Time Gaps)</option>
         </select>
       </div>
     </div>
@@ -7814,8 +7814,8 @@ MOBILE_HTML = r"""<!doctype html>
       <div style="display:flex;flex-direction:column;align-items:center;gap:10px;margin-bottom:16px;">
         <div id="secModalAvatarPreview" style="width:96px;height:96px;border-radius:50%;overflow:hidden;border:3px solid #38BDF8;background:linear-gradient(135deg,#2563EB,#7C3AED);display:flex;align-items:center;justify-content:center;box-shadow:0 10px 26px rgba(37,99,235,0.3);font-size:2.4rem;">👩‍💼</div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;">
-          <button type="button" class="btn btn-primary" style="width:auto;padding:8px 14px;font-size:0.78rem;" onclick="document.getElementById('secAvatarFileInput').click()">📷 อัปโหลดรูป Avatar (JPG / PNG / WebP)</button>
-          <button type="button" class="btn btn-soft" style="width:auto;padding:8px 12px;font-size:0.76rem;" onclick="resetSecretaryAvatar()">↺ คืนค่ารูปเริ่มต้น</button>
+          <button type="button" class="btn btn-primary" style="width:auto;padding:8px 14px;font-size:0.78rem;" onclick="document.getElementById('secAvatarFileInput').click()" data-i18n="btn_upload_sec_avatar">📷 อัปโหลดรูป Avatar (JPG / PNG / WebP)</button>
+          <button type="button" class="btn btn-soft" style="width:auto;padding:8px 12px;font-size:0.76rem;" onclick="resetSecretaryAvatar()" data-i18n="btn_reset_sec_avatar">↺ คืนค่ารูปเริ่มต้น</button>
         </div>
         <div style="font-size:0.73rem;color:var(--muted);text-align:center;">รูปที่อัปโหลดจะแสดงพร้อมแอนิเมชันวงแหวนและคลื่นเสียงตรงจังหวะคำพูดอัตโนมัติ (บันทึกถาวรใน cache.db)</div>
       </div>
@@ -9165,7 +9165,21 @@ const UI_I18N = {
     mem_bokeh_title: 'Bokeh & Portrait DOF', mem_bokeh_sub: 'Artistic shallow depth of field',
     mem_places_title: 'Recent Places', mem_places_sub: '{n} mapped locations', mem_places_sub_default: 'Mapped trip locations',
     resume_unfinished: '⏸ Unfinished scan found ({cached}/{total} photos) — click "{resume}" to continue or "{rescan}" to restart.',
-    resume_cached: '💾 Cached scan found for this folder ({cached} photos) — click "{start}" to reuse cache or "{rescan}" to re-analyze.'
+    resume_cached: '💾 Cached scan found for this folder ({cached} photos) — click "{start}" to reuse cache or "{rescan}" to re-analyze.',
+    btn_sec_personalize: '🎨 Personalize AI Secretary',
+    btn_upload_sec_avatar: '📷 Upload Avatar (JPG/PNG/WebP)',
+    btn_reset_sec_avatar: '↺ Reset Avatar',
+    lbl_set_time_gap: '⏱ Set Capture Time Window',
+    set_gap_5: '⚡ 5 min (Rapid burst)',
+    set_gap_15: '🕒 15 min (Same activity)',
+    set_gap_20: '✨ 20 min (Recommended default)',
+    set_gap_30: '🕓 30 min (Same location)',
+    set_gap_60: '🕐 60 min (Same session)',
+    lbl_export_grouping: '🗂️ Smart Trip & Event Grouping (Export Subfolders)',
+    grp_flat: '📁 Standard (Category Folders Only)',
+    grp_date: '📅 Group by Date (YYYY-MM-DD)',
+    grp_month: '🗓️ Group by Month (YYYY-MM)',
+    grp_trip: '✈️ Smart Trip & Event Grouping (EXIF Time Gaps)'
   },
   th: {
     theme_light: '☀️ สว่าง', theme_dark: '🌙 มืด', quit_btn: 'ปิด',
@@ -9226,7 +9240,21 @@ const UI_I18N = {
     mem_bokeh_title: 'หน้าชัดหลังเบลอ (Bokeh)', mem_bokeh_sub: 'โบเก้ละลายหลังสวยงาม',
     mem_places_title: 'สถานที่ล่าสุด', mem_places_sub: '{n} พิกัดสถานที่ในคลัง', mem_places_sub_default: 'พิกัดทริปและสถานที่',
     resume_unfinished: '⏸ พบข้อมูลที่สแกนค้างไว้ ({cached}/{total} รูป) — กด "{resume}" เพื่อสแกนต่อทันที หรือ "{rescan}" เพื่อเริ่มใหม่',
-    resume_cached: '💾 พบแคชเดิมของโฟลเดอร์นี้ ({cached} รูป) — กด "{start}" เพื่อใช้แคช หรือ "{rescan}" เพื่อวิเคราะห์ใหม่ทั้งหมด'
+    resume_cached: '💾 พบแคชเดิมของโฟลเดอร์นี้ ({cached} รูป) — กด "{start}" เพื่อใช้แคช หรือ "{rescan}" เพื่อวิเคราะห์ใหม่ทั้งหมด',
+    btn_sec_personalize: '🎨 เปิดหน้าตั้งค่าตัวตนเลขา',
+    btn_upload_sec_avatar: '📷 อัปโหลดรูป Avatar (JPG/PNG/WebP)',
+    btn_reset_sec_avatar: '↺ คืนค่ารูปเริ่มต้น',
+    lbl_set_time_gap: '⏱ ช่วงเวลาห่างสูงสุดในการจัดชุด (Set Capture Time Window)',
+    set_gap_5: '⚡ 5 นาที (ถ่ายรัว/ต่อเนื่องทันที)',
+    set_gap_15: '🕒 15 นาที (กิจกรรมเดียวกัน)',
+    set_gap_20: '✨ 20 นาที (ค่าเริ่มต้นแนะนำ)',
+    set_gap_30: '🕓 30 นาที (สถานที่เดียวกัน)',
+    set_gap_60: '🕐 60 นาที (ช่วงเวลาเดียวกัน)',
+    lbl_export_grouping: '🗂️ การจัดกลุ่มโฟลเดอร์ตามวัน/ทริป (Export Subfolders)',
+    grp_flat: '📁 มาตรฐาน (แยกเฉพาะโฟลเดอร์หมวดหมู่)',
+    grp_date: '📅 จัดกลุ่มตามวันที่ (YYYY-MM-DD)',
+    grp_month: '🗓️ จัดกลุ่มตามเดือน (YYYY-MM)',
+    grp_trip: '✈️ จัดกลุ่มตามทริปอัจฉริยะ (EXIF Time Gaps)'
   },
   zh: {
     theme_light: '☀️ 浅色', theme_dark: '🌙 深色', quit_btn: '退出',
@@ -9240,7 +9268,7 @@ const UI_I18N = {
     task3_name: '3. 连拍分组与精选最佳', task3_desc: 'AI 自动归类连拍照片并评星推荐最清晰的一张',
     lbl_blur_thresh: '模糊阈值 (数值越高 = 筛选越严格)',
     preset_relaxed: '🟢 宽松 (60)', preset_standard: '🔵 标准 (100)', preset_strict: '🟠 严格 (160)',
-    lbl_blur_mode: '摄影模糊模式',
+    lbl_blur_mode: '摄影模糊模式', lbl_bokeh_sens: '散景灵敏度 (Bokeh Sensitivity)', bokeh_sens_low: '低 (宽松)', bokeh_sens_medium: '中 (默认)', bokeh_sens_high: '高 (严格)',
     blur_opt_bokeh: '✨ 保护散景与人像虚化 (推荐 — 仅筛选抖动/跑焦/失焦)',
     blur_opt_strict: '🎯 全面严格筛选', blur_opt_shake: '💨 仅筛选手抖与整体失焦',
     lbl_file_mode: '文件处理模式', mode_inplace: '⚡ 原地模式 (不复制)', mode_copy: '复制 (Copy)', mode_move: '移动 (Move)',
@@ -9281,7 +9309,21 @@ const UI_I18N = {
     mem_bokeh_title: '背景虚化 (Bokeh)', mem_bokeh_sub: '艺术级浅景深虚化效果',
     mem_places_title: '最近地点', mem_places_sub: '已标记 {n} 个地点', mem_places_sub_default: '已标记旅行地点',
     resume_unfinished: '⏸ 发现未完成的扫描 ({cached}/{total} 张) — 点击“{resume}”继续扫描，或点击“{rescan}”重新开始。',
-    resume_cached: '💾 发现此文件夹的历史缓存 ({cached} 张) — 点击“{start}”复用缓存，或点击“{rescan}”重新分析。'
+    resume_cached: '💾 发现此文件夹的历史缓存 ({cached} 张) — 点击“{start}”复用缓存，或点击“{rescan}”重新分析。',
+    btn_sec_personalize: '🎨 自定义 AI 秘书形象',
+    btn_upload_sec_avatar: '📷 上传头像 (JPG/PNG/WebP)',
+    btn_reset_sec_avatar: '↺ 恢复默认头像',
+    lbl_set_time_gap: '⏱ 连拍分组最大时间间隔',
+    set_gap_5: '⚡ 5 分钟 (连续抓拍)',
+    set_gap_15: '🕒 15 分钟 (同一活动)',
+    set_gap_20: '✨ 20 分钟 (推荐默认)',
+    set_gap_30: '🕓 30 分钟 (同一地点)',
+    set_gap_60: '🕐 60 分钟 (同一时段)',
+    lbl_export_grouping: '🗂️ 智能行程与日期分组 (导出子文件夹)',
+    grp_flat: '📁 标准模式 (仅按分类文件夹)',
+    grp_date: '📅 按日期分组 (YYYY-MM-DD)',
+    grp_month: '🗓️ 按月份分组 (YYYY-MM)',
+    grp_trip: '✈️ 智能行程分组 (EXIF 时间间隔)'
   },
   ja: {
     theme_light: '☀️ ライト', theme_dark: '🌙 ダーク', quit_btn: '終了',
@@ -9295,7 +9337,7 @@ const UI_I18N = {
     task3_name: '3. 連写グループ化＆ベスト選択', task3_desc: 'AI で連写をまとめ最も鮮明なベストショットを自動選定',
     lbl_blur_thresh: 'ボケ判定しきい値 (高いほど厳格)',
     preset_relaxed: '🟢 ゆるめ (60)', preset_standard: '🔵 標準 (100)', preset_strict: '🟠 厳格 (160)',
-    lbl_blur_mode: 'ボケ分類モード',
+    lbl_blur_mode: 'ボケ分類モード', lbl_bokeh_sens: 'ボケ検出感度 (Bokeh Sensitivity)', bokeh_sens_low: '低 (ゆるめ)', bokeh_sens_medium: '中 (デフォルト)', bokeh_sens_high: '高 (厳格)',
     blur_opt_bokeh: '✨ ボケ味・背景ぼかしを保護 (推奨)', blur_opt_strict: '🎯 すべて厳格に判定', blur_opt_shake: '💨 手ブレ・全体ピンボケのみ',
     lbl_file_mode: 'ファイル処理モード', mode_inplace: '⚡ コピーなし', mode_copy: 'コピー (Copy)', mode_move: '移動 (Move)',
     hint_inplace: '✨ おすすめ：コピーを作らず容量を 100% 節約し、不要な写真だけ削除できます。',
@@ -9335,7 +9377,21 @@ const UI_I18N = {
     mem_bokeh_title: 'ボケ味 (Bokeh)', mem_bokeh_sub: '美しい浅い被写界深度',
     mem_places_title: '最近の場所', mem_places_sub: '{n} 件のマップ地点', mem_places_sub_default: '旅行先のマップ地点',
     resume_unfinished: '⏸ 未完了のスキャンが見つかりました ({cached}/{total} 枚) — 「{resume}」で続行、または「{rescan}」でやり直せます。',
-    resume_cached: '💾 このフォルダのキャッシュが見つかりました ({cached} 枚) — 「{start}」で再利用、または「{rescan}」で再解析します。'
+    resume_cached: '💾 このフォルダのキャッシュが見つかりました ({cached} 枚) — 「{start}」で再利用、または「{rescan}」で再解析します。',
+    btn_sec_personalize: '🎨 AI 秘書プロフィール設定',
+    btn_upload_sec_avatar: '📷 アバター画像をアップロード (JPG/PNG/WebP)',
+    btn_reset_sec_avatar: '↺ 初期画像に戻す',
+    lbl_set_time_gap: '⏱ 連写グループ化の最大時間間隔',
+    set_gap_5: '⚡ 5分 (連続撮影)',
+    set_gap_15: '🕒 15分 (同じイベント)',
+    set_gap_20: '✨ 20分 (おすすめ・標準)',
+    set_gap_30: '🕓 30分 (同じ場所)',
+    set_gap_60: '🕐 60分 (同じ時間帯)',
+    lbl_export_grouping: '🗂️ スマート旅行・日付グループ分け (出力サブフォルダ)',
+    grp_flat: '📁 標準 (カテゴリフォルダのみ)',
+    grp_date: '📅 日付別グループ (YYYY-MM-DD)',
+    grp_month: '🗓️ 月別グループ (YYYY-MM)',
+    grp_trip: '✈️ スマート旅行グループ (EXIF 時間差)'
   },
   ko: {
     theme_light: '☀️ 라이트', theme_dark: '🌙 다크', quit_btn: '종료',
@@ -9349,7 +9405,7 @@ const UI_I18N = {
     task3_name: '3. 연사 그룹화 및 베스트 픽', task3_desc: 'AI로 연사 사진을 묶고 가장 선명한 베스트 샷 자동 추천',
     lbl_blur_thresh: '흐림 기준값 (높을수록 엄격)',
     preset_relaxed: '🟢 여유 (60)', preset_standard: '🔵 표준 (100)', preset_strict: '🟠 엄격 (160)',
-    lbl_blur_mode: '흐림 분류 모드',
+    lbl_blur_mode: '흐림 분류 모드', lbl_bokeh_sens: '보케 민감도 (Bokeh Sensitivity)', bokeh_sens_low: '낮음 (관대)', bokeh_sens_medium: '중간 (기본값)', bokeh_sens_high: '높음 (엄격)',
     blur_opt_bokeh: '✨ 보케·배경 흐림 보호 (권장)', blur_opt_strict: '🎯 모든 수준 엄격 분류', blur_opt_shake: '💨 흔들림·전체 초점 이탈만',
     lbl_file_mode: '파일 처리 모드', mode_inplace: '⚡ 복사 없음', mode_copy: '복사 (Copy)', mode_move: '이동 (Move)',
     hint_inplace: '✨ 권장: 복사본을 만들지 않아 용량을 100% 절약합니다.',
@@ -9389,7 +9445,21 @@ const UI_I18N = {
     mem_bokeh_title: '보케 & 인물 심도', mem_bokeh_sub: '아름다운 배경 흐림 효과',
     mem_places_title: '최근 장소', mem_places_sub: '{n}개 위치 기록됨', mem_places_sub_default: '기록된 여행 장소',
     resume_unfinished: '⏸ 중단된 스캔 발견 ({cached}/{total}장) — "{resume}"로 이어서 하거나 "{rescan}"으로 다시 시작하세요.',
-    resume_cached: '💾 캐시된 스캔 발견 ({cached}장) — "{start}"로 캐시를 사용하거나 "{rescan}"으로 다시 분석하세요.'
+    resume_cached: '💾 캐시된 스캔 발견 ({cached}장) — "{start}"로 캐시를 사용하거나 "{rescan}"으로 다시 분석하세요.',
+    btn_sec_personalize: '🎨 AI 비서 프로필 설정',
+    btn_upload_sec_avatar: '📷 아바타 업로드 (JPG/PNG/WebP)',
+    btn_reset_sec_avatar: '↺ 기본 이미지 복원',
+    lbl_set_time_gap: '⏱ 연사 그룹화 최대 시간 간격',
+    set_gap_5: '⚡ 5분 (연속 촬영)',
+    set_gap_15: '🕒 15분 (같은 활동)',
+    set_gap_20: '✨ 20분 (추천 기본값)',
+    set_gap_30: '🕓 30분 (같은 장소)',
+    set_gap_60: '🕐 60분 (같은 시간대)',
+    lbl_export_grouping: '🗂️ 스마트 여행·날짜 그룹화 (하위 폴더)',
+    grp_flat: '📁 기본 (카테고리 폴더만)',
+    grp_date: '📅 날짜별 그룹 (YYYY-MM-DD)',
+    grp_month: '🗓️ 월별 그룹 (YYYY-MM)',
+    grp_trip: '✈️ 스마트 여행 그룹화 (EXIF 시간 간격)'
   },
   es: {
     theme_light: '☀️ Claro', theme_dark: '🌙 Oscuro', quit_btn: 'Salir',
@@ -9403,7 +9473,7 @@ const UI_I18N = {
     task3_name: '3. Agrupar ráfagas y mejores fotos', task3_desc: 'Agrupa tomas similares y elige la foto más nítida',
     lbl_blur_thresh: 'Umbral de desenfoque (más alto = más estricto)',
     preset_relaxed: '🟢 Suave (60)', preset_standard: '🔵 Estándar (100)', preset_strict: '🟠 Estricto (160)',
-    lbl_blur_mode: 'Modo de desenfoque', blur_opt_bokeh: '✨ Proteger bokeh y retrato (Recomendado)',
+    lbl_blur_mode: 'Modo de desenfoque', lbl_bokeh_sens: 'Sensibilidad Bokeh', bokeh_sens_low: 'Baja (suave)', bokeh_sens_medium: 'Media (predeterminado)', bokeh_sens_high: 'Alta (estricta)', blur_opt_bokeh: '✨ Proteger bokeh y retrato (Recomendado)',
     blur_opt_strict: '🎯 Estricto en todos los niveles', blur_opt_shake: '💨 Solo movimiento y desenfoque total',
     lbl_file_mode: 'Modo de archivos', mode_inplace: '⚡ Sin copias', mode_copy: 'Copiar', mode_move: 'Mover',
     hint_inplace: '✨ Recomendado: ahorra 100% de espacio manteniendo las buenas en su carpeta original.',
@@ -9443,7 +9513,21 @@ const UI_I18N = {
     mem_bokeh_title: 'Bokeh y retrato', mem_bokeh_sub: 'Desenfoque artístico de fondo',
     mem_places_title: 'Lugares recientes', mem_places_sub: '{n} ubicaciones registradas', mem_places_sub_default: 'Ubicaciones de viaje',
     resume_unfinished: '⏸ Escaneo sin terminar ({cached}/{total} fotos) — pulsa "{resume}" para continuar o "{rescan}" para reiniciar.',
-    resume_cached: '💾 Caché encontrada ({cached} fotos) — pulsa "{start}" para reutilizar o "{rescan}" para reanalizar.'
+    resume_cached: '💾 Caché encontrada ({cached} fotos) — pulsa "{start}" para reutilizar o "{rescan}" para reanalizar.',
+    btn_sec_personalize: '🎨 Personalizar Asistente IA',
+    btn_upload_sec_avatar: '📷 Subir Avatar (JPG/PNG/WebP)',
+    btn_reset_sec_avatar: '↺ Restablecer Avatar',
+    lbl_set_time_gap: '⏱ Ventana máxima de ráfaga',
+    set_gap_5: '⚡ 5 min (Ráfaga rápida)',
+    set_gap_15: '🕒 15 min (Misma actividad)',
+    set_gap_20: '✨ 20 min (Recomendado)',
+    set_gap_30: '🕓 30 min (Mismo lugar)',
+    set_gap_60: '🕐 60 min (Misma sesión)',
+    lbl_export_grouping: '🗂️ Agrupación inteligente por viaje/fecha',
+    grp_flat: '📁 Estándar (Solo carpetas de categoría)',
+    grp_date: '📅 Agrupar por fecha (YYYY-MM-DD)',
+    grp_month: '🗓️ Agrupar por mes (YYYY-MM)',
+    grp_trip: '✈️ Agrupar por viaje inteligente (EXIF)'
   },
   fr: {
     theme_light: '☀️ Clair', theme_dark: '🌙 Sombre', quit_btn: 'Quitter',
@@ -9457,7 +9541,7 @@ const UI_I18N = {
     task3_name: '3. Grouper les rafales & Meilleurs choix', task3_desc: 'Regroupe les rafales et recommande la photo la plus nette',
     lbl_blur_thresh: 'Seuil de flou (plus haut = plus strict)',
     preset_relaxed: '🟢 Souple (60)', preset_standard: '🔵 Standard (100)', preset_strict: '🟠 Strict (160)',
-    lbl_blur_mode: 'Mode de détection du flou', blur_opt_bokeh: '✨ Protéger le bokeh & portrait (Recommandé)',
+    lbl_blur_mode: 'Mode de détection du flou', lbl_bokeh_sens: 'Sensibilité Bokeh', bokeh_sens_low: 'Faible (souple)', bokeh_sens_medium: 'Moyen (défaut)', bokeh_sens_high: 'Élevé (strict)', blur_opt_bokeh: '✨ Protéger le bokeh & portrait (Recommandé)',
     blur_opt_strict: '🎯 Strict à tous les niveaux', blur_opt_shake: '💨 Flou de bougé / hors focus uniquement',
     lbl_file_mode: 'Mode de fichiers', mode_inplace: '⚡ Sur place (Sans copie)', mode_copy: 'Copier', mode_move: 'Déplacer',
     hint_inplace: '✨ Recommandé : économise 100 % d’espace en gardant vos bonnes photos sur place.',
@@ -9497,7 +9581,21 @@ const UI_I18N = {
     mem_bokeh_title: 'Bokeh & Portrait', mem_bokeh_sub: 'Flou d’arrière-plan artistique',
     mem_places_title: 'Lieux récents', mem_places_sub: '{n} lieux cartographiés', mem_places_sub_default: 'Lieux de voyage',
     resume_unfinished: '⏸ Analyse inachevée ({cached}/{total} photos) — cliquez sur « {resume} » pour continuer ou « {rescan} ».',
-    resume_cached: '💾 Cache trouvé ({cached} photos) — cliquez sur « {start} » pour réutiliser ou « {rescan} ».'
+    resume_cached: '💾 Cache trouvé ({cached} photos) — cliquez sur « {start} » pour réutiliser ou « {rescan} ».',
+    btn_sec_personalize: '🎨 Personnaliser l’Assistant IA',
+    btn_upload_sec_avatar: '📷 Importer Avatar (JPG/PNG/WebP)',
+    btn_reset_sec_avatar: '↺ Réinitialiser Avatar',
+    lbl_set_time_gap: '⏱ Fenêtre temporelle des rafales',
+    set_gap_5: '⚡ 5 min (Rafale rapide)',
+    set_gap_15: '🕒 15 min (Même activité)',
+    set_gap_20: '✨ 20 min (Recommandé)',
+    set_gap_30: '🕓 30 min (Même lieu)',
+    set_gap_60: '🕐 60 min (Même session)',
+    lbl_export_grouping: '🗂️ Regroupement intelligent voyage/date',
+    grp_flat: '📁 Standard (Dossiers de catégorie uniquement)',
+    grp_date: '📅 Grouper par date (YYYY-MM-DD)',
+    grp_month: '🗓️ Grouper par mois (YYYY-MM)',
+    grp_trip: '✈️ Regroupement intelligent par voyage (EXIF)'
   },
   de: {
     theme_light: '☀️ Hell', theme_dark: '🌙 Dunkel', quit_btn: 'Beenden',
@@ -9511,7 +9609,7 @@ const UI_I18N = {
     task3_name: '3. Serienbilder gruppieren & Beste wählen', task3_desc: 'Gruppiert Serienaufnahmen und wählt automatisch das schärfste Foto',
     lbl_blur_thresh: 'Unschärfe-Schwelle (höher = strenger)',
     preset_relaxed: '🟢 Locker (60)', preset_standard: '🔵 Standard (100)', preset_strict: '🟠 Streng (160)',
-    lbl_blur_mode: 'Unschärfe-Modus', blur_opt_bokeh: '✨ Bokeh & Porträt schützen (Empfohlen)',
+    lbl_blur_mode: 'Unschärfe-Modus', lbl_bokeh_sens: 'Bokeh-Empfindlichkeit', bokeh_sens_low: 'Niedrig (locker)', bokeh_sens_medium: 'Mittel (Standard)', bokeh_sens_high: 'Hoch (streng)', blur_opt_bokeh: '✨ Bokeh & Porträt schützen (Empfohlen)',
     blur_opt_strict: '🎯 Alle Stufen streng prüfen', blur_opt_shake: '💨 Nur Verwacklung & total unscharf',
     lbl_file_mode: 'Dateimodus', mode_inplace: '⚡ Direkt (Ohne Kopie)', mode_copy: 'Kopieren', mode_move: 'Verschieben',
     hint_inplace: '✨ Empfohlen: spart 100 % Speicherplatz — gute Fotos bleiben im Originalordner.',
@@ -9551,7 +9649,21 @@ const UI_I18N = {
     mem_bokeh_title: 'Bokeh & Porträt', mem_bokeh_sub: 'Künstlerische Tiefenschärfe',
     mem_places_title: 'Letzte Orte', mem_places_sub: '{n} erfasste Orte', mem_places_sub_default: 'Erfasste Reiseorte',
     resume_unfinished: '⏸ Unvollständiger Scan ({cached}/{total} Fotos) — „{resume}“ zum Fortsetzen oder „{rescan}“ zum Neustart.',
-    resume_cached: '💾 Cache gefunden ({cached} Fotos) — „{start}“ zum Wiederverwenden oder „{rescan}“ zum Neu-Scannen.'
+    resume_cached: '💾 Cache gefunden ({cached} Fotos) — „{start}“ zum Wiederverwenden oder „{rescan}“ zum Neu-Scannen.',
+    btn_sec_personalize: '🎨 KI-Assistent anpassen',
+    btn_upload_sec_avatar: '📷 Avatar hochladen (JPG/PNG/WebP)',
+    btn_reset_sec_avatar: '↺ Avatar zurücksetzen',
+    lbl_set_time_gap: '⏱ Max. Zeitfenster für Serienbilder',
+    set_gap_5: '⚡ 5 Min. (Schnelle Serie)',
+    set_gap_15: '🕒 15 Min. (Gleiche Aktivität)',
+    set_gap_20: '✨ 20 Min. (Empfohlen)',
+    set_gap_30: '🕓 30 Min. (Gleicher Ort)',
+    set_gap_60: '🕐 60 Min. (Gleiche Sitzung)',
+    lbl_export_grouping: '🗂️ Intelligente Reise- & Datumsgruppierung',
+    grp_flat: '📁 Standard (Nur Kategorieordner)',
+    grp_date: '📅 Nach Datum gruppieren (YYYY-MM-DD)',
+    grp_month: '🗓️ Nach Monat gruppieren (YYYY-MM)',
+    grp_trip: '✈️ Intelligente Reisegruppierung (EXIF)'
   }
 };
 
