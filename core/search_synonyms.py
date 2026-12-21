@@ -27,7 +27,7 @@ LOCATION_SYNONYMS = {
 INTENT_SYNONYMS = {
     "blur": {
         "keywords": ["เบลอ", "มัว", "สั่น", "ไม่ชัด", "หลุดโฟกัส", "blur", "soft"],
-        "sql": "blur_type IN ('motion_blur', 'out_of_focus', 'soft_blur')",
+        "sql": "blur_type IN ('motion_blur', 'back_focus', 'soft_blur')",
     },
     "sharp_bokeh": {
         "keywords": ["หน้าชัดหลังเบลอ", "โบเก้", "bokeh", "ละลายหลัง", "พอร์ตเทรต"],

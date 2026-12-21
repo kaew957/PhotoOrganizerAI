@@ -112,6 +112,11 @@ def analyze_photography_blur(
 
     center_vals = lap[mask]
     border_vals = lap[bg_mask]
+    smooth_textured_mask = _compute_smooth_exclusion_mask(gray)
+    if not used_face_mask and smooth_textured_mask is not None:
+        subject_textured = mask & smooth_textured_mask
+        if int(np.count_nonzero(subject_textured)) > 16:
+            center_vals = lap[subject_textured]
     center_lap = float(center_vals.var()) if center_vals.size > 16 else global_lap
     border_lap = float(border_vals.var()) if border_vals.size > 16 else global_lap
 

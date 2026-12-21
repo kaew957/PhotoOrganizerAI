@@ -870,12 +870,21 @@ class SigLIPSetGrouper:
 
 # --- v1.8.0.90 exclude blurry from best pick ---
 def filter_best_pick_candidates(items):
-    bad_statuses = {"blurry", "soft_blur", "motion_blur", "shaky", "out_of_focus", "closed_eye"}
+    """Filter out blurry or closed-eye candidates using PhotoRecord fields (with status fallback)."""
+    bad_blur_types = {"blurry", "soft_blur", "motion_blur", "back_focus", "shaky", "out_of_focus", "closed_eye"}
     sharp_only = []
     for it in items:
-        st = str(it.get("status", "") if isinstance(it, dict) else getattr(it, "status", "")).lower()
-        is_blur = bool(it.get("is_blurry", False) if isinstance(it, dict) else getattr(it, "is_blurry", False))
-        if not is_blur and st not in bad_statuses:
+        if isinstance(it, dict):
+            bt = str(it.get("blur_type", "") or "").lower()
+            st = str(it.get("status", "") or "").lower()
+            is_blur = bool(it.get("is_blurry", False))
+            is_blur_or_eyes = bool(it.get("is_blurry_or_closed_eyes", False))
+        else:
+            bt = str(getattr(it, "blur_type", "") or "").lower()
+            st = str(getattr(it, "status", "") or "").lower()
+            is_blur = bool(getattr(it, "is_blurry", False))
+            is_blur_or_eyes = bool(getattr(it, "is_blurry_or_closed_eyes", False))
+        if not is_blur and not is_blur_or_eyes and bt not in bad_blur_types and st not in bad_blur_types:
             sharp_only.append(it)
     return sharp_only
 

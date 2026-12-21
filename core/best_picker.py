@@ -13,6 +13,7 @@ import numpy as np
 import config
 from core.image_loader import load_cv2_bgr, open_pil_image
 from core.models import ComparisonPair, PhotoRecord, PhotoSet
+from core.set_grouper import filter_best_pick_candidates
 
 if TYPE_CHECKING:
     from core.cache_manager import CacheManager
@@ -296,7 +297,20 @@ def pick_best_in_sets(
         if (cancel_check and cancel_check()) or (pause_check and pause_check()):
             break
 
-        ranked = sorted(
+        sharp_candidates = filter_best_pick_candidates(photo_set.photos)
+        pick_pool = sharp_candidates if sharp_candidates else photo_set.photos
+        ranked_pool = sorted(
+            pick_pool,
+            key=lambda r: (
+                r.quality_score if math.isfinite(r.quality_score) else 0.0,
+                r.effective_sharpness if math.isfinite(r.effective_sharpness) else 0.0,
+            ),
+            reverse=True,
+        )
+        if not ranked_pool:
+            continue
+        best = ranked_pool[0]
+        ranked_all = sorted(
             photo_set.photos,
             key=lambda r: (
                 r.quality_score if math.isfinite(r.quality_score) else 0.0,
@@ -304,10 +318,8 @@ def pick_best_in_sets(
             ),
             reverse=True,
         )
-        if not ranked:
-            continue
+        ranked = [best] + [r for r in ranked_all if r is not best]
         set_size = len(ranked)
-        best = ranked[0]
         best_score = max(1.0, best.quality_score)
         best.category = config.FOLDER_BEST_PICKS
         best.set_rank = 1

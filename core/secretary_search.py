@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+import logging
+import re
+
+logger = logging.getLogger(__name__)
+
 
 def _norm_thai_place(s: str) -> str:
     """Strip spaces, dots, hyphens, and Thai tone/cancellation marks for flexible matching."""
@@ -12,18 +17,18 @@ import re as _re_date
 _MONTH_MAP = {
     # ไทย
     "มกราคม": 1, "ม.ค.": 1, "มค": 1,
-    "กุมภาพัน": 2, "ก.พ.": 2, "กพ": 2,
+    "กุมภาพันธ์": 2, "ก.พ.": 2, "กพ": 2,
     "มีนาคม": 3, "มี.ค.": 3, "มีค": 3,
     "เมษายน": 4, "เม.ย.": 4, "เมย": 4,
-    "พษภาคม": 5, "พ.ค.": 5, "พค": 5,
+    "พฤษภาคม": 5, "พ.ค.": 5, "พค": 5,
     "มิถุนายน": 6, "มิ.ย.": 6, "มิย": 6,
-    "กรกาคม": 7, "ก.ค.": 7, "กค": 7,
+    "กรกฎาคม": 7, "ก.ค.": 7, "กค": 7,
     "สิงหาคม": 8, "ส.ค.": 8, "สค": 8,
     "กันยายน": 9, "ก.ย.": 9, "กย": 9,
     "ตุลาคม": 10, "ต.ค.": 10, "ตค": 10,
-    "พศจิกายน": 11, "พ.ย.": 11, "พย": 11,
-    "ันวาคม": 12, ".ค.": 12, "ค": 12,
-    # อังกษ
+    "พฤศจิกายน": 11, "พ.ย.": 11, "พย": 11,
+    "ธันวาคม": 12, "ธ.ค.": 12, "ธค": 12,
+    # อังกฤษ
     "january": 1, "jan": 1, "february": 2, "feb": 2, "march": 3, "mar": 3,
     "april": 4, "apr": 4, "may": 5, "june": 6, "jun": 6, "july": 7, "jul": 7,
     "august": 8, "aug": 8, "september": 9, "sep": 9, "sept": 9,
@@ -31,7 +36,7 @@ _MONTH_MAP = {
 }
 
 def normalize_year_token(text: str):
-    """แปลงปีจากหลายระบบ (พ.ศ., ค.ศ., ศักราชี่ปุ่น, ไต้หวัน, ทันกุน) เปนลิสตปี ค.ศ."""
+    """แปลงปีจากหลายระบบ (พ.ศ., ค.ศ., ศักราชญี่ปุ่น, ไต้หวัน, ทันกุน) เป็นลิสต์ปี ค.ศ."""
     years = set()
     t = text.lower()
     for m in _re_date.finditer(r'(?<!\d)(24\d{2}|25\d{2}|26\d{2})(?!\d)', t):
@@ -51,7 +56,7 @@ def normalize_year_token(text: str):
     return sorted(years)
 
 def parse_date_parts(text: str):
-    """ดึงเดือนและวันจากคำค้นหลายภาษา (ไทย/อังกษ/จีน/ี่ปุ่น/เกาหลี/ตัวเลข)"""
+    """ดึงเดือนและวันจากคำค้นหลายภาษา (ไทย/อังกฤษ/จีน/ญี่ปุ่น/เกาหลี/ตัวเลข)"""
     t = text.strip().lower()
     result = {"month": None, "day": None}
     m_cjk = _re_date.search(r'(\d{1,2})\s*(?:月|월)\s*(?:(\d{1,2})\s*(?:日|일))?', t)
@@ -106,19 +111,19 @@ def _parse_hybrid_intent(q: str):
 
     # 1. Exact GPS-radius Landmarks (with Thai normalization + keyword fallback)
     gps_landmarks = {
-        "เนทรัลเวิลด": (13.7466, 100.5393, 0.0040, ["centralworld", "centralworld", "ctw", "ราชดำริ"]),
-        "เนทรัลเวิลด": (13.7466, 100.5393, 0.0040, ["centralworld", "centralworld", "ctw", "ราชดำริ"]),
-        "centralworld": (13.7466, 100.5393, 0.0040, ["centralworld", "centralworld", "ctw", "ราชดำริ"]),
-        "ctw": (13.7466, 100.5393, 0.0040, ["centralworld", "centralworld", "ctw", "ราชดำริ"]),
+        "เซ็นทรัลเวิลด์": (13.7466, 100.5393, 0.0040, ["centralworld", "ctw", "ราชดำริ"]),
+        "เซ็นทรัลเวิล": (13.7466, 100.5393, 0.0040, ["centralworld", "ctw", "ราชดำริ"]),
+        "centralworld": (13.7466, 100.5393, 0.0040, ["centralworld", "ctw", "ราชดำริ"]),
+        "ctw": (13.7466, 100.5393, 0.0040, ["centralworld", "ctw", "ราชดำริ"]),
         "สยามพารากอน": (13.7461, 100.5347, 0.0025, ["siam paragon", "paragon"]),
         "พารากอน": (13.7461, 100.5347, 0.0025, ["siam paragon", "paragon"]),
         "siamparagon": (13.7461, 100.5347, 0.0025, ["siam paragon", "paragon"]),
         "paragon": (13.7461, 100.5347, 0.0025, ["siam paragon", "paragon"]),
         "สวนหลวงร9": (13.6873, 100.6637, 0.0120, ["สวนหลวง", "ประเวศ", "หนองบอน", "suan luang", "rama ix"]),
-        "อิมแพค": (13.9116, 100.5480, 0.0100, ["impact", "muang thong", "เมืองทอง", "ปากเกรด"]),
-        "อิมแพค": (13.9116, 100.5480, 0.0100, ["impact", "muang thong", "เมืองทอง", "ปากเกรด"]),
-        "เมืองทอง": (13.9116, 100.5480, 0.0100, ["impact", "muang thong", "เมืองทอง", "ปากเกรด"]),
-        "impact": (13.9116, 100.5480, 0.0100, ["impact", "muang thong", "เมืองทอง", "ปากเกรด"]),
+        "อิมแพ็ค": (13.9116, 100.5480, 0.0100, ["impact", "muang thong", "เมืองทอง", "ปากเกร็ด"]),
+        "อิมแพค": (13.9116, 100.5480, 0.0100, ["impact", "muang thong", "เมืองทอง", "ปากเกร็ด"]),
+        "เมืองทอง": (13.9116, 100.5480, 0.0100, ["impact", "muang thong", "เมืองทอง", "ปากเกร็ด"]),
+        "impact": (13.9116, 100.5480, 0.0100, ["impact", "muang thong", "เมืองทอง", "ปากเกร็ด"]),
     }
     for lm_name, spec in gps_landmarks.items():
         if _norm_thai_place(lm_name) in q_norm:
@@ -128,12 +133,12 @@ def _parse_hybrid_intent(q: str):
     # 2. Broad District / Province Aliases (if no exact GPS landmark matched)
     if not intent["gps"]:
         district_aliases = {
-            "บางป": ["bangpu", "bamgpoo", "สมุทรปราการ", "บางปใหม่", "samut prakan"],
-            "ไอคอนสยาม": ["คลองสาน", "เจรินคร", "iconsiam", "khlong san"],
+            "บางปู": ["bangpu", "bamgpoo", "สมุทรปราการ", "บางปูใหม่", "samut prakan"],
+            "ไอคอนสยาม": ["คลองสาน", "เจริญนคร", "iconsiam", "khlong san"],
             "จตุจักร": ["chatuchak", "จตุจักร"],
             "ดอนเมือง": ["don mueang", "ดอนเมือง"],
-            "สุวรรภมิ": ["บางพลี", "หนองปรือ", "suvarnabhumi", "bang phli"],
-            "เขาให่": ["ปากช่อง", "นครราชสีมา", "หมสี", "khao yai", "pak chong"],
+            "สุวรรณภูมิ": ["บางพลี", "หนองปรือ", "suvarnabhumi", "bang phli"],
+            "เขาใหญ่": ["ปากช่อง", "นครราชสีมา", "หมูสี", "khao yai", "pak chong"],
             "พัทยา": ["บางละมุง", "ชลบุรี", "pattaya", "bang lamung", "chonburi"],
             "หัวหิน": ["ประจวบ", "hua hin"],
             "เชียงใหม่": ["chiang mai", "เชียงใหม่"],
@@ -162,17 +167,17 @@ def _parse_hybrid_intent(q: str):
     # 4. Month (Thai full/short)
     thai_months = {
         "มกราคม": "01", "ม.ค.": "01", "มค": "01",
-        "กุมภาพัน": "02", "ก.พ.": "02", "กพ": "02",
+        "กุมภาพันธ์": "02", "ก.พ.": "02", "กพ": "02",
         "มีนาคม": "03", "มี.ค.": "03", "มีค": "03",
         "เมษายน": "04", "เม.ย.": "04", "เมย": "04",
-        "พษภาคม": "05", "พ.ค.": "05", "พค": "05",
+        "พฤษภาคม": "05", "พ.ค.": "05", "พค": "05",
         "มิถุนายน": "06", "มิ.ย.": "06", "มิย": "06",
-        "กรกาคม": "07", "ก.ค.": "07", "กค": "07",
+        "กรกฎาคม": "07", "ก.ค.": "07", "กค": "07",
         "สิงหาคม": "08", "ส.ค.": "08", "สค": "08",
         "กันยายน": "09", "ก.ย.": "09", "กย": "09",
         "ตุลาคม": "10", "ต.ค.": "10", "ตค": "10",
-        "พศจิกายน": "11", "พ.ย.": "11", "พย": "11",
-        "ันวาคม": "12", ".ค.": "12", "ค": "12",
+        "พฤศจิกายน": "11", "พ.ย.": "11", "พย": "11",
+        "ธันวาคม": "12", "ธ.ค.": "12", "ธค": "12",
     }
     for m_name, m_num in thai_months.items():
         if m_name in q_low:
@@ -180,11 +185,11 @@ def _parse_hybrid_intent(q: str):
             break
 
     # 5. Visual Traits
-    if any(k in q_low for k in ["บเก้", "หลังเบลอ", "หน้าชัดหลังเบลอ", "bokeh"]):
+    if any(k in q_low for k in ["โบเก้", "หลังเบลอ", "หน้าชัดหลังเบลอ", "bokeh"]):
         intent["bokeh"] = True
-    if any(k in q_low for k in ["คมชัด", "รปชัด", "คัดพิเศษ", "best", "sharp"]):
+    if any(k in q_low for k in ["คมชัด", "รูปชัด", "คัดพิเศษ", "best", "sharp"]):
         intent["sharp"] = True
-    if any(k in q_low for k in ["เลฟี่", "คน", "บุคคล", "portrait", "selfie", "รอยยิ้ม"]):
+    if any(k in q_low for k in ["เซลฟี่", "คน", "บุคคล", "portrait", "selfie", "รอยยิ้ม"]):
         intent["person"] = True
 
     return intent
@@ -192,9 +197,8 @@ def _parse_hybrid_intent(q: str):
 def _run_hybrid_query(cur, q: str, limit: int):
     # Hybrid-level Thai -> English landmark alias normalization
     _TH_ALIAS_H = {
-        "เนทรัลเวิลด": "centralworld",
-        "เนทรัลเวิล": "centralworld",
-        
+        "เซ็นทรัลเวิลด์": "centralworld",
+        "เซ็นทรัลเวิล": "centralworld",
     }
     if isinstance(q, str):
         for _th, _en in _TH_ALIAS_H.items():
@@ -230,8 +234,7 @@ def _run_hybrid_query(cur, q: str, limit: int):
         where.append(f"({' OR '.join(d_sub)})")
 
     else:
-        import re as _re_loc
-        _q_loc = _re_loc.sub(r'\b(19|20|25|26)\d{2}(\s*[-?]\s*(19|20|25|26)\d{2})?\b', '', str(q or ''))
+        _q_loc = re.sub(r'\b(19|20|25|26)\d{2}(\s*[-–]\s*(19|20|25|26)\d{2})?\b', '', str(q or ''))
         _q_loc = _q_loc.replace(' ', '').strip().lower()
         if _q_loc:
             _lk = f"%{_q_loc}%"
@@ -313,10 +316,7 @@ Connects to `cache.db` (photo_cache) and local filesystem folders to support:
 - Quick interactive actions (open folder, compare preview, copy/move to new folder, return to source)
 """
 
-import re
-
 import os
-import re
 import shutil
 from datetime import datetime
 from pathlib import Path
@@ -602,10 +602,8 @@ def _query_photo_cache_keywords(cache_manager, query_text: str, limit: int = 500
 
     # 0b. Exact GPS-radius Landmarks (separates CentralWorld vs Siam Paragon, IMPACT, Suan Luang R.9)
     gps_landmarks = {
-        "เนทรัลเวิลด": (13.7466, 100.5393, 0.0030),
-        "เนทรัลเวิลด": (13.7466, 100.5393, 0.0030),
-        "เนทรัลเวิล": (13.7466, 100.5393, 0.0030),
-        "centralworld": (13.7466, 100.5393, 0.0030),
+        "เซ็นทรัลเวิลด์": (13.7466, 100.5393, 0.0030),
+        "เซ็นทรัลเวิล": (13.7466, 100.5393, 0.0030),
         "centralworld": (13.7466, 100.5393, 0.0030),
         "สยามพารากอน": (13.7461, 100.5347, 0.0025),
         "พารากอน": (13.7461, 100.5347, 0.0025),
@@ -613,7 +611,7 @@ def _query_photo_cache_keywords(cache_manager, query_text: str, limit: int = 500
         "paragon": (13.7461, 100.5347, 0.0025),
         "สวนหลวงร.9": (13.6873, 100.6637, 0.0120),
         "สวนหลวง ร.9": (13.6873, 100.6637, 0.0120),
-        "อิมแพค": (13.9116, 100.5480, 0.0100),
+        "อิมแพ็ค": (13.9116, 100.5480, 0.0100),
         "อิมแพค": (13.9116, 100.5480, 0.0100),
         "เมืองทอง": (13.9116, 100.5480, 0.0100),
         "impact": (13.9116, 100.5480, 0.0100),
@@ -648,19 +646,18 @@ def _query_photo_cache_keywords(cache_manager, query_text: str, limit: int = 500
     landmark_aliases = {
         "สวนหลวงร.9": ["สวนหลวง", "ประเวศ", "หนองบอน", "suan luang", "rama ix", "prawet"],
         "สวนหลวง ร.9": ["สวนหลวง", "ประเวศ", "หนองบอน", "suan luang", "rama ix", "prawet"],
-        "อิมแพค": ["อิมแพค", "เมืองทอง", "ปากเกรด", "บ้านใหม่", "นนทบุรี", "impact", "muang thong", "pak kret", "nonthaburi"],
-        "อิมแพค": ["อิมแพค", "เมืองทอง", "ปากเกรด", "บ้านใหม่", "นนทบุรี", "impact", "muang thong", "pak kret", "nonthaburi"],
-        "เมืองทอง": ["อิมแพค", "อิมแพค", "ปากเกรด", "บ้านใหม่", "muang thong", "impact", "pak kret"],
+        "อิมแพ็ค": ["อิมแพ็ค", "อิมแพค", "เมืองทอง", "ปากเกร็ด", "บ้านใหม่", "นนทบุรี", "impact", "muang thong", "pak kret", "nonthaburi"],
+        "เมืองทอง": ["อิมแพ็ค", "อิมแพค", "ปากเกร็ด", "บ้านใหม่", "muang thong", "impact", "pak kret"],
         "สยามพารากอน": ["พารากอน", "ปทุมวัน", "สยาม", "siam paragon", "paragon", "pathum wan"],
         "พารากอน": ["สยามพารากอน", "ปทุมวัน", "สยาม", "paragon", "pathum wan"],
         "สยาม": ["ปทุมวัน", "siam", "pathum wan"],
-        "บางป": ["bangpu", "bamgpoo", "สมุทรปราการ", "บางปใหม่", "samut prakan"],
-        "เนทรัลเวิลด": ["ปทุมวัน", "ราชดำริ", "centralworld", "pathum wan"],
-        "ไอคอนสยาม": ["คลองสาน", "เจรินคร", "iconsiam", "khlong san"],
+        "บางปู": ["bangpu", "bamgpoo", "สมุทรปราการ", "บางปูใหม่", "samut prakan"],
+        "เซ็นทรัลเวิลด์": ["ปทุมวัน", "ราชดำริ", "centralworld", "pathum wan"],
+        "ไอคอนสยาม": ["คลองสาน", "เจริญนคร", "iconsiam", "khlong san"],
         "จตุจักร": ["chatuchak", "จตุจักร"],
         "ดอนเมือง": ["don mueang", "ดอนเมือง"],
-        "สุวรรภมิ": ["บางพลี", "หนองปรือ", "suvarnabhumi", "bang phli"],
-        "เขาให่": ["ปากช่อง", "นครราชสีมา", "หมสี", "khao yai", "pak chong"],
+        "สุวรรณภูมิ": ["บางพลี", "หนองปรือ", "suvarnabhumi", "bang phli"],
+        "เขาใหญ่": ["ปากช่อง", "นครราชสีมา", "หมูสี", "khao yai", "pak chong"],
         "พัทยา": ["บางละมุง", "ชลบุรี", "pattaya", "bang lamung", "chonburi"],
         "หัวหิน": ["ประจวบ", "hua hin"],
         "เชียงใหม่": ["chiang mai", "เชียงใหม่"],
@@ -715,17 +712,17 @@ def _query_photo_cache_keywords(cache_manager, query_text: str, limit: int = 500
     # 0. Flexible Date/Month/Year search (Thai BE/CE, any order: วัน-เดือน-ปี, ปี-เดือน-วัน, เดือน ปี, etc.)
     thai_months = {
         "มกราคม": 1, "ม.ค.": 1, "มค": 1, "jan": 1, "january": 1,
-        "กุมภาพัน": 2, "ก.พ.": 2, "กพ": 2, "feb": 2, "february": 2,
+        "กุมภาพันธ์": 2, "ก.พ.": 2, "กพ": 2, "feb": 2, "february": 2,
         "มีนาคม": 3, "มี.ค.": 3, "มีค": 3, "mar": 3, "march": 3,
         "เมษายน": 4, "เม.ย.": 4, "เมย": 4, "apr": 4, "april": 4,
-        "พษภาคม": 5, "พ.ค.": 5, "พค": 5, "may": 5,
+        "พฤษภาคม": 5, "พ.ค.": 5, "พค": 5, "may": 5,
         "มิถุนายน": 6, "มิ.ย.": 6, "มิย": 6, "jun": 6, "june": 6,
-        "กรกาคม": 7, "ก.ค.": 7, "กค": 7, "jul": 7, "july": 7,
+        "กรกฎาคม": 7, "ก.ค.": 7, "กค": 7, "jul": 7, "july": 7,
         "สิงหาคม": 8, "ส.ค.": 8, "สค": 8, "aug": 8, "august": 8,
         "กันยายน": 9, "ก.ย.": 9, "กย": 9, "sep": 9, "september": 9,
         "ตุลาคม": 10, "ต.ค.": 10, "ตค": 10, "oct": 10, "october": 10,
-        "พศจิกายน": 11, "พ.ย.": 11, "พย": 11, "nov": 11, "november": 11,
-        "ันวาคม": 12, ".ค.": 12, "ค": 12, "dec": 12, "december": 12,
+        "พฤศจิกายน": 11, "พ.ย.": 11, "พย": 11, "nov": 11, "november": 11,
+        "ธันวาคม": 12, "ธ.ค.": 12, "ธค": 12, "dec": 12, "december": 12,
     }
     found_year = None
     found_month = None
@@ -799,7 +796,7 @@ def _query_photo_cache_keywords(cache_manager, query_text: str, limit: int = 500
                 pass
 
     # 1. Exact metadata queries for Bokeh & People (far more accurate than text guessing)
-    if any(k in q for k in ("บเก้", "bokeh", "หน้าชัดหลังเบลอ")):
+    if any(k in q for k in ("โบเก้", "bokeh", "หน้าชัดหลังเบลอ")):
         try:
             rows = [dict(r) for r in cur.execute(
                 "SELECT * FROM photo_cache WHERE (has_bokeh_subject = 1 OR bokeh_score >= 0.65) ORDER BY bokeh_score DESC LIMIT ?",
@@ -810,7 +807,7 @@ def _query_photo_cache_keywords(cache_manager, query_text: str, limit: int = 500
         except Exception:
             pass
 
-    if any(k in q for k in ("บุคคล", "คน", "เลฟี่", "selfie", "portrait")):
+    if any(k in q for k in ("บุคคล", "คน", "เซลฟี่", "selfie", "portrait")):
         try:
             rows = [dict(r) for r in cur.execute(
                 "SELECT * FROM photo_cache WHERE faces_detected >= 1 ORDER BY faces_detected DESC, quality_score DESC LIMIT ?",
@@ -840,13 +837,13 @@ def _query_photo_cache_keywords(cache_manager, query_text: str, limit: int = 500
 
         "กรุงเทพ": ["กรุงเทพ", "bangkok", "bkk", "krung thep"],
         "กรุงเทพมหานคร": ["กรุงเทพ", "bangkok", "bkk", "krung thep"],
-        "บางป": ["บางป", "bangpu", "bamgpoo", "bang pu"],
+        "บางปู": ["บางปู", "bangpu", "bamgpoo", "bang pu"],
         "สมุทรปราการ": ["สมุทรปราการ", "samut prakan", "samutprakan", "bamgpoo", "bangpu"],
         "เชียงใหม่": ["เชียงใหม่", "chiang mai", "chiangmai"],
         "ระยอง": ["ระยอง", "rayong"],
-        "คราช": ["คราช", "korat", "nakhon ratchasima"],
+        "โคราช": ["โคราช", "korat", "nakhon ratchasima"],
         "นครราชสีมา": ["นครราชสีมา", "korat", "nakhon ratchasima"],
-        "ภเกต": ["ภเกต", "phuket"],
+        "ภูเก็ต": ["ภูเก็ต", "phuket"],
         "พัทยา": ["พัทยา", "pattaya"],
     }
   # รวมคำพ้องจาก location_aliases เดิม + core/search_synonyms.py
@@ -910,9 +907,9 @@ def _query_photo_cache_keywords(cache_manager, query_text: str, limit: int = 500
         "ดอกไม้": "a photo of flowers, blossoms, petals",
         "นก": "a photo of a bird or birds",
         "วิว": "a scenic landscape view of nature",
-        "รรมชาติ": "a photo of nature, trees, plants, forest",
+        "ธรรมชาติ": "a photo of nature, trees, plants, forest",
         "ทะเล": "a photo of a beach, sea, ocean",
-        "ภเขา": "a photo of mountains and hills",
+        "ภูเขา": "a photo of mountains and hills",
         "อาหาร": "a photo of food, dish, meal",
         "แมว": "a photo of a cat",
         "หมา": "a photo of a dog",
@@ -1071,9 +1068,8 @@ class SecretarySearchEngine:
     ) -> dict[str, Any]:
         # Top-level Thai -> English landmark alias normalization
         _TH_ALIAS_TOP = {
-            "เนทรัลเวิลด": "centralworld",
-            "เนทรัลเวิล": "centralworld",
-            
+            "เซ็นทรัลเวิลด์": "centralworld",
+            "เซ็นทรัลเวิล": "centralworld",
         }
         if isinstance(query, str):
             for _th, _en in _TH_ALIAS_TOP.items():
@@ -1217,13 +1213,11 @@ class SecretarySearchEngine:
             _con.row_factory = _sq.Row
             _hrows = _run_hybrid_query(_con.cursor(), _q_hybrid, limit)
             _con.close()
-            print(f"[HYBRID] q={_q_hybrid!r} -> {len(_hrows) if _hrows is not None else 'None'} rows")
+            logger.debug("HYBRID q=%r -> %s rows", _q_hybrid, len(_hrows) if _hrows is not None else None)
             if _hrows:
                 rows = _hrows
         except Exception as _he:
-            import traceback
-            print("[HYBRID ERROR]", _he)
-            traceback.print_exc()
+            logger.warning("HYBRID query failed: %s", _he, exc_info=True)
         items = [_row_to_search_item(r) for r in rows]
 
         # Local filesystem fallback when cache.db has no matches and user specified a folder/text query
