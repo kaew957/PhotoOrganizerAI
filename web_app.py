@@ -6398,6 +6398,7 @@ MOBILE_HTML = r"""<!doctype html>
         autocomplete="off"
         spellcheck="false"
         placeholder="ค้นหารูปภาพ, สถานที่, บุคคล, โบเก้, วันที่ หรือถามเลขา AI (กด Enter เพื่อค้นหา)..."
+        data-i18n-placeholder="top_search_ph"
         oninput="onTopSearchInput()"
         onkeydown="onTopSearchKeydown(event)"
         onfocus="AiSecretary.noteUserTyping()"
@@ -6405,11 +6406,11 @@ MOBILE_HTML = r"""<!doctype html>
       <button type="button" class="top-search-clear" id="btnTopSearchClear" onclick="clearTopSearch()" title="ล้างคำค้นหา" aria-label="Clear search">✕</button>
       <button type="button" class="top-search-icon-btn" id="btnTopSearchMic" onclick="startVoiceAsk('top')" title="ค้นหาด้วยเสียง (รอพูดจบประโยคแล้วค้นหาอัตโนมัติ)" aria-label="Voice Search">🎙️</button>
       <button type="button" class="top-search-submit-btn" id="btnTopSearchSubmit" onclick="submitTopSearch()" title="ค้นหา">
-        <span>🔍</span><span class="sub-lbl">ค้นหา</span>
+        <span>🔍</span><span class="sub-lbl" data-i18n="top_search_btn">ค้นหา</span>
       </button>
       <button type="button" class="top-sec-chat-pill" id="btnTopOpenSecChat" onclick="openSecretaryChatFromTop()" title="เปิดแชตเลขา AI / ตั้งค่าเลขา">
         <span class="top-sec-mini-avatar" id="topSecMiniAvatar">👩‍💼</span>
-        <span class="top-sec-pill-lbl" id="topSecPillName">แชตเลขา AI</span>
+        <span class="top-sec-pill-lbl" id="topSecPillName" data-i18n="top_sec_chat">แชตเลขา AI</span>
       </button>
     </div>
   </div>
@@ -6546,49 +6547,49 @@ MOBILE_HTML = r"""<!doctype html>
   <div class="memories-section" id="memoriesCarouselSection">
     <div class="memories-hdr">
       <div class="memories-title">
-        <span>🌈 ความทรงจำ &amp; ไฮไลต์ AI (Memories)</span>
+        <span data-i18n="memories_title">🌈 ความทรงจำ &amp; ไฮไลต์ AI (Memories)</span>
       </div>
-      <button type="button" class="btn btn-soft" style="padding:4px 10px;font-size:0.73rem;border-radius:999px;" onclick="switchView('collections')">ดูคอลเล็กชันทั้งหมด ➜</button>
+      <button type="button" class="btn btn-soft" style="padding:4px 10px;font-size:0.73rem;border-radius:999px;" onclick="switchView('collections')" data-i18n="memories_view_all">ดูคอลเล็กชันทั้งหมด ➜</button>
     </div>
     <div class="memories-carousel" id="memoriesCarousel">
       <div class="memory-card" style="background:linear-gradient(135deg,#2563EB,#38BDF8);" onclick="openMemoryHighlight('best_picks')">
         <div class="memory-card-overlay" style="background:linear-gradient(135deg,#2563EB,#38BDF8);"></div>
         <div class="memory-card-content">
           <div class="memory-badge">✨ Best Picks</div>
-          <div class="memory-name">ภาพสวยคัดพิเศษ</div>
-          <div class="memory-sub">ภาพคมชัดที่สุดจาก AI</div>
+          <div class="memory-name" data-i18n="mem_best_title">ภาพสวยคัดพิเศษ</div>
+          <div class="memory-sub" data-i18n="mem_best_sub">ภาพคมชัดที่สุดที่ AI คัดให้</div>
         </div>
       </div>
       <div class="memory-card" style="background:linear-gradient(135deg,#F59E0B,#EF4444);" onclick="openMemoryHighlight('golden_hour')">
         <div class="memory-card-overlay" style="background:linear-gradient(135deg,#F59E0B,#EF4444);"></div>
         <div class="memory-card-content">
           <div class="memory-badge">🌅 Golden Hour</div>
-          <div class="memory-name">แสงสีทองอบอุ่น</div>
-          <div class="memory-sub">ช่วงเช้าและยามเย็น</div>
+          <div class="memory-name" data-i18n="mem_golden_title">แสงสีทองอบอุ่น</div>
+          <div class="memory-sub" data-i18n="mem_golden_sub">ช่วงเช้าตรู่และยามเย็นแสนอบอุ่น</div>
         </div>
       </div>
       <div class="memory-card" style="background:linear-gradient(135deg,#F43F5E,#FB7185);" onclick="openMemoryHighlight('selfies')">
         <div class="memory-card-overlay" style="background:linear-gradient(135deg,#F43F5E,#FB7185);"></div>
         <div class="memory-card-content">
           <div class="memory-badge">🤳 Selfies</div>
-          <div class="memory-name">เซลฟี่ &amp; รอยยิ้ม</div>
-          <div class="memory-sub">ใบหน้าคมชัดตาไม่หลับ</div>
+          <div class="memory-name" data-i18n="mem_selfie_title">เซลฟี่ &amp; รอยยิ้ม</div>
+          <div class="memory-sub" data-i18n="mem_selfie_sub">ภาพบุคคลตาเปิดคมชัด</div>
         </div>
       </div>
       <div class="memory-card" style="background:linear-gradient(135deg,#7C3AED,#EC4899);" onclick="openMemoryHighlight('bokeh')">
         <div class="memory-card-overlay" style="background:linear-gradient(135deg,#7C3AED,#EC4899);"></div>
         <div class="memory-card-content">
           <div class="memory-badge">🎯 Bokeh</div>
-          <div class="memory-name">หน้าชัดหลังเบลอ</div>
-          <div class="memory-sub">โบเก้ละลายหลังสวยงาม</div>
+          <div class="memory-name" data-i18n="mem_bokeh_title">หน้าชัดหลังเบลอ</div>
+          <div class="memory-sub" data-i18n="mem_bokeh_sub">โบเก้ละลายหลังสวยงาม</div>
         </div>
       </div>
       <div class="memory-card" style="background:linear-gradient(135deg,#10B981,#06B6D4);" onclick="openMemoryHighlight('recent_places')">
         <div class="memory-card-overlay" style="background:linear-gradient(135deg,#10B981,#06B6D4);"></div>
         <div class="memory-card-content">
           <div class="memory-badge">📍 Places</div>
-          <div class="memory-name">สถานที่ล่าสุด</div>
-          <div class="memory-sub">พิกัดทริปและสถานที่</div>
+          <div class="memory-name" data-i18n="mem_places_title">สถานที่ล่าสุด</div>
+          <div class="memory-sub" data-i18n="mem_places_sub_default">พิกัดทริปและสถานที่</div>
         </div>
       </div>
     </div>
@@ -8022,42 +8023,42 @@ async function submitRemotePin() {
 const QUICK_NAV_LABELS = {
   th: {
     btn: 'เมนูหน้าหลัก', title: '☰ เมนูนำทางด่วน (เลือกหน้าทันที)',
-    scan: 'คัดแยก (Scan)', gallery: 'แกลเลอรี (Gallery)', connect: 'เชื่อมต่อ (Connect)',
+    scan: 'คัดแยก (Scan)', gallery: 'แกลเลอรี (Gallery)', collections: 'คอลเล็กชัน (Collections)', connect: 'เชื่อมต่อ (Connect)',
     trash: 'ถังขยะ 30 วัน (Trash)', history: 'ประวัติ (History)', guide: 'คู่มือใช้งาน (Guide)',
   },
   en: {
     btn: 'Main Menu', title: '☰ Quick Navigation Menu',
-    scan: 'Scan', gallery: 'Gallery', connect: 'Connect',
+    scan: 'Scan', gallery: 'Gallery', collections: 'Collections', connect: 'Connect',
     trash: '30-Day Trash', history: 'History', guide: 'User Guide',
   },
   zh: {
     btn: '主菜单', title: '☰ 快捷导航菜单',
-    scan: '扫描整理 (Scan)', gallery: '相册 (Gallery)', connect: '连接 (Connect)',
+    scan: '扫描整理 (Scan)', gallery: '相册 (Gallery)', collections: '合集 (Collections)', connect: '连接 (Connect)',
     trash: '30天回收站 (Trash)', history: '历史记录 (History)', guide: '使用指南 (Guide)',
   },
   ja: {
     btn: 'メインメニュー', title: '☰ クイックメニュー',
-    scan: 'スキャン (Scan)', gallery: 'ギャラリー (Gallery)', connect: '接続 (Connect)',
+    scan: 'スキャン (Scan)', gallery: 'ギャラリー (Gallery)', collections: 'コレクション (Collections)', connect: '接続 (Connect)',
     trash: '30日ゴミ箱 (Trash)', history: '履歴 (History)', guide: '使い方ガイド (Guide)',
   },
   ko: {
     btn: '메인 메뉴', title: '☰ 빠른 탐색 메뉴',
-    scan: '스캔 (Scan)', gallery: '갤러리 (Gallery)', connect: '연결 (Connect)',
+    scan: '스캔 (Scan)', gallery: '갤러리 (Gallery)', collections: '컬렉션 (Collections)', connect: '연결 (Connect)',
     trash: '30일 휴지통 (Trash)', history: '기록 (History)', guide: '사용 가이드 (Guide)',
   },
   es: {
     btn: 'Menú Principal', title: '☰ Navegación Rápida',
-    scan: 'Escanear (Scan)', gallery: 'Galería (Gallery)', connect: 'Conectar (Connect)',
+    scan: 'Escanear (Scan)', gallery: 'Galería (Gallery)', collections: 'Colecciones', connect: 'Conectar (Connect)',
     trash: 'Papelera 30d (Trash)', history: 'Historial (History)', guide: 'Guía (Guide)',
   },
   fr: {
     btn: 'Menu Principal', title: '☰ Navigation Rapide',
-    scan: 'Analyser (Scan)', gallery: 'Galerie (Gallery)', connect: 'Connecter (Connect)',
+    scan: 'Analyser (Scan)', gallery: 'Galerie (Gallery)', collections: 'Collections', connect: 'Connecter (Connect)',
     trash: 'Corbeille 30j (Trash)', history: 'Historique (History)', guide: 'Guide (Guide)',
   },
   de: {
     btn: 'Hauptmenü', title: '☰ Schnellnavigation',
-    scan: 'Scannen (Scan)', gallery: 'Galerie (Gallery)', connect: 'Verbinden (Connect)',
+    scan: 'Scannen (Scan)', gallery: 'Galerie (Gallery)', collections: 'Sammlungen', connect: 'Verbinden (Connect)',
     trash: 'Papierkorb 30T (Trash)', history: 'Verlauf (History)', guide: 'Anleitung (Guide)',
   },
 };
@@ -8070,7 +8071,7 @@ function syncQuickNavLabels(lang) {
   const titleEl = document.getElementById('quickNavTitle');
   if (titleEl) titleEl.textContent = L.title;
   const map = {
-    qnavLblScan: L.scan, qnavLblGallery: L.gallery, qnavLblConnect: L.connect,
+    qnavLblScan: L.scan, qnavLblGallery: L.gallery, qnavLblCollections: L.collections, qnavLblConnect: L.connect,
     qnavLblTrash: L.trash, qnavLblHistory: L.history, qnavLblGuide: L.guide,
   };
   Object.keys(map).forEach(id => {
@@ -9152,7 +9153,19 @@ const UI_I18N = {
     br_title: '📂 Select Photo Folder', br_this_pc: '💻 This PC (All Drives)', br_up: '⬆ Up One Level', br_win_dlg: '🖥 Windows Dialog', br_cancel: 'Cancel', br_use: '✓ Use This Folder',
     geo_switch_btn: 'Switch to English',
     font_group_label: 'Font Size', font_dec_title: 'Decrease text size (A-)', font_inc_title: 'Increase text size (A+)', font_reset_title: 'Tap to reset text size to 100%',
-    font_lvl_100: 'Normal', font_lvl_115: 'Large', font_lvl_130: 'Extra Large', font_lvl_150: 'Maximum', font_toast_prefix: '🔤 Text size'
+    font_lvl_100: 'Normal', font_lvl_115: 'Large', font_lvl_130: 'Extra Large', font_lvl_150: 'Maximum', font_toast_prefix: '🔤 Text size',
+    nav_collections: 'Collections',
+    top_search_ph: 'Search photos, places, people, bokeh, dates, or ask AI Secretary (Enter to search)...',
+    top_search_btn: 'Search', top_sec_chat: 'AI Secretary',
+    gender_female: '👩 Female', gender_male: '👨 Male',
+    memories_title: '🌈 Memories & AI Highlights', memories_view_all: 'View All Collections ➜',
+    mem_best_title: 'Best Picks', mem_best_sub: 'Sharpest AI-curated shots',
+    mem_golden_title: 'Golden Hour', mem_golden_sub: 'Warm sunrise & sunset moments',
+    mem_selfie_title: 'Selfies & Faces', mem_selfie_sub: 'Crisp portraits with open eyes',
+    mem_bokeh_title: 'Bokeh & Portrait DOF', mem_bokeh_sub: 'Artistic shallow depth of field',
+    mem_places_title: 'Recent Places', mem_places_sub: '{n} mapped locations', mem_places_sub_default: 'Mapped trip locations',
+    resume_unfinished: '⏸ Unfinished scan found ({cached}/{total} photos) — click "{resume}" to continue or "{rescan}" to restart.',
+    resume_cached: '💾 Cached scan found for this folder ({cached} photos) — click "{start}" to reuse cache or "{rescan}" to re-analyze.'
   },
   th: {
     theme_light: '☀️ สว่าง', theme_dark: '🌙 มืด', quit_btn: 'ปิด',
@@ -9201,7 +9214,19 @@ const UI_I18N = {
     br_title: '📂 เลือกโฟลเดอร์รูปภาพ', br_this_pc: '💻 This PC (ทุกไดรฟ์)', br_up: '⬆ ขึ้นไป 1 ชั้น', br_win_dlg: '🖥 หน้าต่าง Windows', br_cancel: 'ยกเลิก', br_use: '✓ ใช้โฟลเดอร์นี้',
     geo_switch_btn: '✓ เปลี่ยนเป็นภาษาไทย',
     font_group_label: 'ขนาดตัวอักษร', font_dec_title: 'ลดขนาดตัวอักษร (A-)', font_inc_title: 'ขยายขนาดตัวอักษร (A+)', font_reset_title: 'แตะเพื่อรีเซ็ตขนาดตัวอักษรกลับ 100%',
-    font_lvl_100: 'ปกติ', font_lvl_115: 'ใหญ่', font_lvl_130: 'ใหญ่มาก', font_lvl_150: 'ใหญ่พิเศษ', font_toast_prefix: '🔤 ขนาดตัวอักษร'
+    font_lvl_100: 'ปกติ', font_lvl_115: 'ใหญ่', font_lvl_130: 'ใหญ่มาก', font_lvl_150: 'ใหญ่พิเศษ', font_toast_prefix: '🔤 ขนาดตัวอักษร',
+    nav_collections: 'คอลเล็กชัน',
+    top_search_ph: 'ค้นหารูปภาพ, สถานที่, บุคคล, โบเก้, วันที่ หรือถามเลขา AI (กด Enter เพื่อค้นหา)...',
+    top_search_btn: 'ค้นหา', top_sec_chat: 'แชตเลขา AI',
+    gender_female: '👩 หญิง', gender_male: '👨 ชาย',
+    memories_title: '🌈 ความทรงจำ & ไฮไลต์ AI (Memories)', memories_view_all: 'ดูคอลเล็กชันทั้งหมด ➜',
+    mem_best_title: 'Best Picks คัดพิเศษ', mem_best_sub: 'ภาพคมชัดที่สุดที่ AI คัดให้',
+    mem_golden_title: 'แสงสีทอง (Golden Hour)', mem_golden_sub: 'ช่วงเช้าตรู่และยามเย็นแสนอบอุ่น',
+    mem_selfie_title: 'เซลฟี่ & รอยยิ้ม', mem_selfie_sub: 'ภาพบุคคลตาเปิดคมชัด',
+    mem_bokeh_title: 'หน้าชัดหลังเบลอ (Bokeh)', mem_bokeh_sub: 'โบเก้ละลายหลังสวยงาม',
+    mem_places_title: 'สถานที่ล่าสุด', mem_places_sub: '{n} พิกัดสถานที่ในคลัง', mem_places_sub_default: 'พิกัดทริปและสถานที่',
+    resume_unfinished: '⏸ พบข้อมูลที่สแกนค้างไว้ ({cached}/{total} รูป) — กด "{resume}" เพื่อสแกนต่อทันที หรือ "{rescan}" เพื่อเริ่มใหม่',
+    resume_cached: '💾 พบแคชเดิมของโฟลเดอร์นี้ ({cached} รูป) — กด "{start}" เพื่อใช้แคช หรือ "{rescan}" เพื่อวิเคราะห์ใหม่ทั้งหมด'
   },
   zh: {
     theme_light: '☀️ 浅色', theme_dark: '🌙 深色', quit_btn: '退出',
@@ -9244,7 +9269,19 @@ const UI_I18N = {
     br_title: '📂 选择照片文件夹', br_this_pc: '💻 此电脑 (所有磁盘)', br_up: '⬆ 上一级', br_win_dlg: '🖥 Windows 对话框', br_cancel: '取消', br_use: '✓ 使用此文件夹',
     geo_switch_btn: '✓ 切换为简体中文',
     font_group_label: '字体大小', font_dec_title: '缩小字体 (A-)', font_inc_title: '放大字体 (A+)', font_reset_title: '点击重置字体为 100%',
-    font_lvl_100: '标准', font_lvl_115: '大', font_lvl_130: '特大', font_lvl_150: '超大', font_toast_prefix: '🔤 字体大小'
+    font_lvl_100: '标准', font_lvl_115: '大', font_lvl_130: '特大', font_lvl_150: '超大', font_toast_prefix: '🔤 字体大小',
+    nav_collections: '合集',
+    top_search_ph: '搜索照片、地点、人物、散景、日期或向 AI 秘书提问（按 Enter 搜索）...',
+    top_search_btn: '搜索', top_sec_chat: 'AI 秘书聊天',
+    gender_female: '👩 女', gender_male: '👨 男',
+    memories_title: '🌈 回忆与 AI 精选 (Memories)', memories_view_all: '查看全部合集 ➜',
+    mem_best_title: 'AI 最佳精选', mem_best_sub: 'AI 精选最清晰照片',
+    mem_golden_title: '黄金时刻', mem_golden_sub: '温暖的日出与日落瞬间',
+    mem_selfie_title: '自拍与人像', mem_selfie_sub: '清晰睁眼人像特写',
+    mem_bokeh_title: '背景虚化 (Bokeh)', mem_bokeh_sub: '艺术级浅景深虚化效果',
+    mem_places_title: '最近地点', mem_places_sub: '已标记 {n} 个地点', mem_places_sub_default: '已标记旅行地点',
+    resume_unfinished: '⏸ 发现未完成的扫描 ({cached}/{total} 张) — 点击“{resume}”继续扫描，或点击“{rescan}”重新开始。',
+    resume_cached: '💾 发现此文件夹的历史缓存 ({cached} 张) — 点击“{start}”复用缓存，或点击“{rescan}”重新分析。'
   },
   ja: {
     theme_light: '☀️ ライト', theme_dark: '🌙 ダーク', quit_btn: '終了',
@@ -9286,7 +9323,19 @@ const UI_I18N = {
     br_title: '📂 写真フォルダを選択', br_this_pc: '💻 PC (すべてのドライブ)', br_up: '⬆ 上の階層へ', br_win_dlg: '🖥 Windows 選択画面', br_cancel: 'キャンセル', br_use: '✓ このフォルダを使用',
     geo_switch_btn: '✓ 日本語に切り替え',
     font_group_label: '文字サイズ', font_dec_title: '文字を小さくする (A-)', font_inc_title: '文字を大きくする (A+)', font_reset_title: 'タップで 100% にリセット',
-    font_lvl_100: '標準', font_lvl_115: '大', font_lvl_130: '特大', font_lvl_150: '最大', font_toast_prefix: '🔤 文字サイズ'
+    font_lvl_100: '標準', font_lvl_115: '大', font_lvl_130: '特大', font_lvl_150: '最大', font_toast_prefix: '🔤 文字サイズ',
+    nav_collections: 'コレクション',
+    top_search_ph: '写真・場所・人物・ボケ・日付を検索、または AI 秘書に質問 (Enter で検索)...',
+    top_search_btn: '検索', top_sec_chat: 'AI 秘書',
+    gender_female: '👩 女性', gender_male: '👨 男性',
+    memories_title: '🌈 メモリー & AI ハイライト', memories_view_all: 'すべてのコレクションを見る ➜',
+    mem_best_title: 'ベストピック', mem_best_sub: 'AI が厳選した最も鮮明な写真',
+    mem_golden_title: 'ゴールデンアワー', mem_golden_sub: '温かな朝焼け・夕焼けの瞬間',
+    mem_selfie_title: 'セルフィー & 笑顔', mem_selfie_sub: '目を開けた鮮明なポートレート',
+    mem_bokeh_title: 'ボケ味 (Bokeh)', mem_bokeh_sub: '美しい浅い被写界深度',
+    mem_places_title: '最近の場所', mem_places_sub: '{n} 件のマップ地点', mem_places_sub_default: '旅行先のマップ地点',
+    resume_unfinished: '⏸ 未完了のスキャンが見つかりました ({cached}/{total} 枚) — 「{resume}」で続行、または「{rescan}」でやり直せます。',
+    resume_cached: '💾 このフォルダのキャッシュが見つかりました ({cached} 枚) — 「{start}」で再利用、または「{rescan}」で再解析します。'
   },
   ko: {
     theme_light: '☀️ 라이트', theme_dark: '🌙 다크', quit_btn: '종료',
@@ -9328,7 +9377,19 @@ const UI_I18N = {
     br_title: '📂 사진 폴더 선택', br_this_pc: '💻 내 PC (모든 드라이브)', br_up: '⬆ 상위 폴더', br_win_dlg: '🖥 Windows 창', br_cancel: '취소', br_use: '✓ 이 폴더 사용',
     geo_switch_btn: '✓ 한국어로 변경',
     font_group_label: '글자 크기', font_dec_title: '글자 축소 (A-)', font_inc_title: '글자 확대 (A+)', font_reset_title: '탭하여 100%로 초기화',
-    font_lvl_100: '보통', font_lvl_115: '크게', font_lvl_130: '아주 크게', font_lvl_150: '최대', font_toast_prefix: '🔤 글자 크기'
+    font_lvl_100: '보통', font_lvl_115: '크게', font_lvl_130: '아주 크게', font_lvl_150: '최대', font_toast_prefix: '🔤 글자 크기',
+    nav_collections: '컬렉션',
+    top_search_ph: '사진, 장소, 인물, 보케, 날짜 검색 또는 AI 비서에게 질문 (Enter)...',
+    top_search_btn: '검색', top_sec_chat: 'AI 비서',
+    gender_female: '👩 여성', gender_male: '👨 남성',
+    memories_title: '🌈 추억 & AI 하이라이트', memories_view_all: '전체 컬렉션 보기 ➜',
+    mem_best_title: '베스트 픽', mem_best_sub: 'AI가 선별한 가장 선명한 사진',
+    mem_golden_title: '골든 아워', mem_golden_sub: '따뜻한 일출과 일몰의 순간',
+    mem_selfie_title: '셀피 & 미소', mem_selfie_sub: '눈을 뜬 선명한 인물 사진',
+    mem_bokeh_title: '보케 & 인물 심도', mem_bokeh_sub: '아름다운 배경 흐림 효과',
+    mem_places_title: '최근 장소', mem_places_sub: '{n}개 위치 기록됨', mem_places_sub_default: '기록된 여행 장소',
+    resume_unfinished: '⏸ 중단된 스캔 발견 ({cached}/{total}장) — "{resume}"로 이어서 하거나 "{rescan}"으로 다시 시작하세요.',
+    resume_cached: '💾 캐시된 스캔 발견 ({cached}장) — "{start}"로 캐시를 사용하거나 "{rescan}"으로 다시 분석하세요.'
   },
   es: {
     theme_light: '☀️ Claro', theme_dark: '🌙 Oscuro', quit_btn: 'Salir',
@@ -9370,7 +9431,19 @@ const UI_I18N = {
     br_title: '📂 Seleccionar carpeta', br_this_pc: '💻 Este equipo', br_up: '⬆ Subir nivel', br_win_dlg: '🖥 Diálogo Windows', br_cancel: 'Cancelar', br_use: '✓ Usar esta carpeta',
     geo_switch_btn: '✓ Cambiar a Español',
     font_group_label: 'Tamaño de texto', font_dec_title: 'Reducir texto (A-)', font_inc_title: 'Aumentar texto (A+)', font_reset_title: 'Toca para restablecer al 100%',
-    font_lvl_100: 'Normal', font_lvl_115: 'Grande', font_lvl_130: 'Muy grande', font_lvl_150: 'Extra grande', font_toast_prefix: '🔤 Tamaño de texto'
+    font_lvl_100: 'Normal', font_lvl_115: 'Grande', font_lvl_130: 'Muy grande', font_lvl_150: 'Extra grande', font_toast_prefix: '🔤 Tamaño de texto',
+    nav_collections: 'Colecciones',
+    top_search_ph: 'Buscar fotos, lugares, personas, bokeh, fechas o preguntar al Asistente IA...',
+    top_search_btn: 'Buscar', top_sec_chat: 'Asistente IA',
+    gender_female: '👩 Mujer', gender_male: '👨 Hombre',
+    memories_title: '🌈 Recuerdos y destacados IA', memories_view_all: 'Ver todas las colecciones ➜',
+    mem_best_title: 'Mejores fotos', mem_best_sub: 'Las tomas más nítidas seleccionadas por IA',
+    mem_golden_title: 'Hora dorada', mem_golden_sub: 'Momentos cálidos de amanecer y atardecer',
+    mem_selfie_title: 'Selfies y rostros', mem_selfie_sub: 'Retratos nítidos con ojos abiertos',
+    mem_bokeh_title: 'Bokeh y retrato', mem_bokeh_sub: 'Desenfoque artístico de fondo',
+    mem_places_title: 'Lugares recientes', mem_places_sub: '{n} ubicaciones registradas', mem_places_sub_default: 'Ubicaciones de viaje',
+    resume_unfinished: '⏸ Escaneo sin terminar ({cached}/{total} fotos) — pulsa "{resume}" para continuar o "{rescan}" para reiniciar.',
+    resume_cached: '💾 Caché encontrada ({cached} fotos) — pulsa "{start}" para reutilizar o "{rescan}" para reanalizar.'
   },
   fr: {
     theme_light: '☀️ Clair', theme_dark: '🌙 Sombre', quit_btn: 'Quitter',
@@ -9412,7 +9485,19 @@ const UI_I18N = {
     br_title: '📂 Choisir un dossier', br_this_pc: '💻 Ce PC (Disques)', br_up: '⬆ Niveau parent', br_win_dlg: '🖥 Fenêtre Windows', br_cancel: 'Annuler', br_use: '✓ Utiliser ce dossier',
     geo_switch_btn: '✓ Passer en Français',
     font_group_label: 'Taille du texte', font_dec_title: 'Réduire le texte (A-)', font_inc_title: 'Agrandir le texte (A+)', font_reset_title: 'Appuyez pour réinitialiser à 100 %',
-    font_lvl_100: 'Normal', font_lvl_115: 'Grand', font_lvl_130: 'Très grand', font_lvl_150: 'Extra grand', font_toast_prefix: '🔤 Taille du texte'
+    font_lvl_100: 'Normal', font_lvl_115: 'Grand', font_lvl_130: 'Très grand', font_lvl_150: 'Extra grand', font_toast_prefix: '🔤 Taille du texte',
+    nav_collections: 'Collections',
+    top_search_ph: 'Rechercher photos, lieux, personnes, bokeh, dates ou demander à l’Assistant IA...',
+    top_search_btn: 'Rechercher', top_sec_chat: 'Assistant IA',
+    gender_female: '👩 Femme', gender_male: '👨 Homme',
+    memories_title: '🌈 Souvenirs & Temps forts IA', memories_view_all: 'Voir toutes les collections ➜',
+    mem_best_title: 'Meilleurs choix', mem_best_sub: 'Les photos les plus nettes choisies par l’IA',
+    mem_golden_title: 'Heure dorée', mem_golden_sub: 'Doux moments de lever et coucher du soleil',
+    mem_selfie_title: 'Selfies & Visages', mem_selfie_sub: 'Portraits nets les yeux ouverts',
+    mem_bokeh_title: 'Bokeh & Portrait', mem_bokeh_sub: 'Flou d’arrière-plan artistique',
+    mem_places_title: 'Lieux récents', mem_places_sub: '{n} lieux cartographiés', mem_places_sub_default: 'Lieux de voyage',
+    resume_unfinished: '⏸ Analyse inachevée ({cached}/{total} photos) — cliquez sur « {resume} » pour continuer ou « {rescan} ».',
+    resume_cached: '💾 Cache trouvé ({cached} photos) — cliquez sur « {start} » pour réutiliser ou « {rescan} ».'
   },
   de: {
     theme_light: '☀️ Hell', theme_dark: '🌙 Dunkel', quit_btn: 'Beenden',
@@ -9454,7 +9539,19 @@ const UI_I18N = {
     br_title: '📂 Foto-Ordner wählen', br_this_pc: '💻 Dieser PC (Laufwerke)', br_up: '⬆ Eine Ebene hoch', br_win_dlg: '🖥 Windows-Dialog', br_cancel: 'Abbrechen', br_use: '✓ Diesen Ordner nutzen',
     geo_switch_btn: '✓ Auf Deutsch umstellen',
     font_group_label: 'Schriftgröße', font_dec_title: 'Text verkleinern (A-)', font_inc_title: 'Text vergrößern (A+)', font_reset_title: 'Tippen zum Zurücksetzen auf 100 %',
-    font_lvl_100: 'Normal', font_lvl_115: 'Groß', font_lvl_130: 'Sehr groß', font_lvl_150: 'Extra groß', font_toast_prefix: '🔤 Schriftgröße'
+    font_lvl_100: 'Normal', font_lvl_115: 'Groß', font_lvl_130: 'Sehr groß', font_lvl_150: 'Extra groß', font_toast_prefix: '🔤 Schriftgröße',
+    nav_collections: 'Sammlungen',
+    top_search_ph: 'Fotos, Orte, Personen, Bokeh, Daten suchen oder KI-Assistent fragen...',
+    top_search_btn: 'Suchen', top_sec_chat: 'KI-Assistent',
+    gender_female: '👩 Weiblich', gender_male: '👨 Männlich',
+    memories_title: '🌈 Erinnerungen & KI-Highlights', memories_view_all: 'Alle Sammlungen ansehen ➜',
+    mem_best_title: 'Beste Auswahl', mem_best_sub: 'Schärfste KI-kuratierte Aufnahmen',
+    mem_golden_title: 'Goldene Stunde', mem_golden_sub: 'Warme Sonnenauf- und -untergänge',
+    mem_selfie_title: 'Selfies & Gesichter', mem_selfie_sub: 'Scharfe Porträts mit offenen Augen',
+    mem_bokeh_title: 'Bokeh & Porträt', mem_bokeh_sub: 'Künstlerische Tiefenschärfe',
+    mem_places_title: 'Letzte Orte', mem_places_sub: '{n} erfasste Orte', mem_places_sub_default: 'Erfasste Reiseorte',
+    resume_unfinished: '⏸ Unvollständiger Scan ({cached}/{total} Fotos) — „{resume}“ zum Fortsetzen oder „{rescan}“ zum Neustart.',
+    resume_cached: '💾 Cache gefunden ({cached} Fotos) — „{start}“ zum Wiederverwenden oder „{rescan}“ zum Neu-Scannen.'
   }
 };
 
@@ -9758,6 +9855,8 @@ function setLanguage(lang, silent) {
   renderCatChips(window._lastGalleryCounts || {});
   if (typeof renderScanTelemetry === 'function') renderScanTelemetry(window._lastTelemetry || null, lastRunState);
   renderResumeBanner();
+  if (typeof renderMemoriesCarousel === 'function' && window._lastMemoriesData) renderMemoriesCarousel(window._lastMemoriesData);
+  if (typeof window._syncGenderBarLabels === 'function') window._syncGenderBarLabels();
   renderInstallPlatformCard();
   if (typeof syncUserGuideLanguage === 'function') syncUserGuideLanguage(lang);
   if (window.AiSecretary) {
@@ -11685,14 +11784,17 @@ async function checkFolderResume() {
 function renderResumeBanner() {
   const banner = document.getElementById('resumeBanner');
   if (folderResumeInfo && folderResumeInfo.is_unfinished) {
-    banner.textContent = currentLang === 'th'
-      ? `⏸ พบข้อมูลที่สแกนค้างไว้ (${folderResumeInfo.cached_count}/${folderResumeInfo.total_files} รูป) — กด "ทำต่อ" เพื่อสแกนต่อทันที หรือ "สแกนใหม่" เพื่อเริ่มใหม่`
-      : `⏸ Unfinished scan found (${folderResumeInfo.cached_count}/${folderResumeInfo.total_files} photos) — click "${tr('btn_resume')}" to continue or "${tr('btn_rescan')}" to restart.`;
+    banner.textContent = tr('resume_unfinished')
+      .replace('{cached}', folderResumeInfo.cached_count)
+      .replace('{total}', folderResumeInfo.total_files)
+      .replace('{resume}', tr('btn_resume'))
+      .replace('{rescan}', tr('btn_rescan'));
     banner.style.display = 'block';
   } else if (folderResumeInfo && folderResumeInfo.has_cache) {
-    banner.textContent = currentLang === 'th'
-      ? `💾 พบแคชเดิมของโฟลเดอร์นี้ (${folderResumeInfo.cached_count} รูป) — กด "เริ่มสแกน" เพื่อใช้แคช หรือ "สแกนใหม่" เพื่อวิเคราะห์ใหม่ทั้งหมด`
-      : `💾 Cached scan found for this folder (${folderResumeInfo.cached_count} photos) — click "${tr('btn_start')}" to reuse cache or "${tr('btn_rescan')}" to re-analyze.`;
+    banner.textContent = tr('resume_cached')
+      .replace('{cached}', folderResumeInfo.cached_count)
+      .replace('{start}', tr('btn_start'))
+      .replace('{rescan}', tr('btn_rescan'));
     banner.style.display = 'block';
   } else {
     banner.style.display = 'none';
@@ -15817,9 +15919,17 @@ async function loadCollectionsView() {
   } catch (e) {}
 }
 function renderMemoriesCarousel(memories) {
+  window._lastMemoriesData = memories;
   const wrap = document.getElementById('memoriesCarousel');
   if (!wrap || !memories || !memories.length) return;
   wrap.textContent = '';
+  const memKeyMap = {
+    best_picks: ['mem_best_title', 'mem_best_sub'],
+    golden_hour: ['mem_golden_title', 'mem_golden_sub'],
+    selfies: ['mem_selfie_title', 'mem_selfie_sub'],
+    bokeh: ['mem_bokeh_title', 'mem_bokeh_sub'],
+    recent_places: ['mem_places_title', 'mem_places_sub'],
+  };
   memories.forEach((m) => {
     const card = _mkEl('div', 'memory-card' + (m.cover_path ? ' has-cover' : ''), null, 'background:' + (m.gradient || '#2563EB') + ';');
     if (m.cover_path) {
@@ -15833,8 +15943,15 @@ function renderMemoriesCarousel(memories) {
     card.appendChild(ov);
     const ct = _mkEl('div', 'memory-card-content');
     const th = currentLang === 'th';
-    ct.appendChild(_mkEl('div', 'memory-badge', (th ? m.title_th : m.title_en) + ' • ' + (m.count || 0)));
-    ct.appendChild(_mkEl('div', 'memory-sub', th ? m.subtitle_th : m.subtitle_en));
+    const keys = memKeyMap[m.id];
+    const titleTxt = keys ? tr(keys[0]) : (th ? m.title_th : m.title_en);
+    let subTxt = keys ? tr(keys[1]) : (th ? m.subtitle_th : m.subtitle_en);
+    if (m.id === 'recent_places' && subTxt.includes('{n}')) {
+      const nPlaces = parseInt(m.subtitle_en || m.subtitle_th || '0', 10) || 0;
+      subTxt = subTxt.replace('{n}', nPlaces);
+    }
+    ct.appendChild(_mkEl('div', 'memory-badge', titleTxt + ' • ' + (m.count || 0)));
+    ct.appendChild(_mkEl('div', 'memory-sub', subTxt));
     card.appendChild(ct);
     card.onclick = () => openMemoryHighlight(m.id);
     wrap.appendChild(card);
@@ -16071,8 +16188,15 @@ bootV89Ui();
     const bar = document.createElement("span");
     bar.id = "v1890GenderBar";
     bar.className = "v1890-gender-bar";
-    bar.innerHTML = '<button type="button" class="v1890-gender-btn" data-g="female">👩 หญิง</button><button type="button" class="v1890-gender-btn" data-g="male">👨 ชาย</button>';
+    bar.innerHTML = '<button type="button" class="v1890-gender-btn" data-g="female"></button><button type="button" class="v1890-gender-btn" data-g="male"></button>';
     searchBar.appendChild(bar);
+    const syncLabels = () => {
+      const fBtn = bar.querySelector('.v1890-gender-btn[data-g="female"]');
+      const mBtn = bar.querySelector('.v1890-gender-btn[data-g="male"]');
+      if (fBtn) fBtn.textContent = (typeof tr === "function") ? tr("gender_female") : "👩 หญิง";
+      if (mBtn) mBtn.textContent = (typeof tr === "function") ? tr("gender_male") : "👨 ชาย";
+    };
+    window._syncGenderBarLabels = syncLabels;
     const sync = () => {
       const cur = localStorage.getItem(GENDER_KEY) || "female";
       bar.querySelectorAll(".v1890-gender-btn").forEach(b => b.classList.toggle("active", b.dataset.g === cur));
@@ -16084,6 +16208,7 @@ bootV89Ui();
         window.__poaiSpeakLocked(b.dataset.g === "male" ? "สลับเป็นเสียงเลขาชายเรียบร้อยครับ" : "สลับเป็นเสียงเลขาหญิงเรียบร้อยค่ะ");
       });
     });
+    syncLabels();
     sync();
   }
 
