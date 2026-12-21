@@ -63,6 +63,53 @@ TH_TO_EN = str.maketrans(TH_CHARS, EN_CHARS)
 EN_TO_TH = str.maketrans(EN_CHARS, TH_CHARS)
 
 
+_THAI_CHAR_RE = re.compile(r"[\u0E00-\u0E7F]")
+_THAI_CONSONANT_RE = re.compile(r"[\u0E01-\u0E2E]")
+_THAI_LEADING_MARK_RE = re.compile(r"(?:^|\s)[\u0E30-\u0E3A\u0E45-\u0E4E]")
+_THAI_STACKED_VOWEL_RE = re.compile(r"[\u0E31\u0E34-\u0E3A]{2,}|[\u0E47-\u0E4E]{2,}")
+_ASCII_WORD_RE = re.compile(r"^[a-zA-Z0-9\s\-_']+$")
+_GIBBERISH_PUNCT_RE = re.compile(r"[\[\]{}|\\^~<>`@#$%*=+;:\"/]")
+
+
+def has_thai(s: str) -> bool:
+    return bool(_THAI_CHAR_RE.search(s or ""))
+
+
+def is_pure_english_ascii(s: str) -> bool:
+    txt = (s or "").strip()
+    return bool(txt) and not has_thai(txt) and bool(re.search(r"[a-zA-Z]", txt)) and not bool(_GIBBERISH_PUNCT_RE.search(txt))
+
+
+def is_valid_thai_text(s: str) -> bool:
+    """Return True only when Thai text has consonants and no orphaned/floating vowels or tone marks."""
+    txt = (s or "").strip()
+    if not txt or not _THAI_CONSONANT_RE.search(txt):
+        return False
+    if _THAI_LEADING_MARK_RE.search(txt):
+        return False
+    if _THAI_STACKED_VOWEL_RE.search(txt):
+        return False
+    if re.search(r"[a-zA-Z]", txt) or _GIBBERISH_PUNCT_RE.search(txt):
+        return False
+    # Every combining vowel/tone mark must follow a Thai character (consonant or vowel)
+    for i, ch in enumerate(txt):
+        if "\u0E31" <= ch <= "\u0E3A" or "\u0E47" <= ch <= "\u0E4E":
+            if i == 0 or not ("\u0E01" <= txt[i - 1] <= "\u0E3A"):
+                return False
+    return True
+
+
+def is_valid_english_text(s: str) -> bool:
+    """Return True only for clean English/ASCII query text without Thai or keyboard gibberish."""
+    txt = (s or "").strip()
+    if not txt or has_thai(txt) or _GIBBERISH_PUNCT_RE.search(txt):
+        return False
+    if not _ASCII_WORD_RE.match(txt):
+        return False
+    letters = re.findall(r"[a-zA-Z]", txt)
+    return len(letters) >= 2
+
+
 def compact_thai_spaces(s: str) -> str:
     """Remove whitespace between adjacent Thai characters without altering Thai-English or multi-term spaces."""
     return re.sub(r"(?<=[\u0E00-\u0E7F])\s+(?=[\u0E00-\u0E7F])", "", s or "")
@@ -101,6 +148,13 @@ def learn_alias(raw_query: str, resolved_query: str) -> None:
     rq = _norm(raw_query)
     res_q = _norm(resolved_query)
     if not rq or not res_q or rq == res_q:
+        return
+    if "mymemory warning" in res_q or "invalid language" in res_q:
+        return
+    if has_thai(res_q):
+        if not is_valid_thai_text(res_q):
+            return
+    elif not is_valid_english_text(res_q):
         return
     try:
         saved = {}
@@ -142,9 +196,13 @@ def online_translate_fallback(raw_query: str, timeout: float = 2.5) -> str:
     q = _norm(raw_query)
     if not q or len(q) > 60:
         return ""
+    if has_thai(q):
+        langpair = "th|en"
+    elif is_pure_english_ascii(q):
+        langpair = "en|th"
+    else:
+        return ""
     try:
-        has_thai = any("\u0e00" <= ch <= "\u0e7f" for ch in q)
-        langpair = "th|en" if has_thai else "en|th"
         url = (
             "https://api.mymemory.translated.net/get?q="
             + urllib.parse.quote(q)
@@ -155,7 +213,13 @@ def online_translate_fallback(raw_query: str, timeout: float = 2.5) -> str:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))
             translated = _norm(data.get("responseData", {}).get("translatedText", ""))
-            if translated and translated != q:
+            if not translated or translated == q:
+                return ""
+            if any(err in translated for err in ("mymemory warning", "invalid language", "please select")):
+                return ""
+            if langpair == "th|en" and is_valid_english_text(translated):
+                return translated
+            if langpair == "en|th" and is_valid_thai_text(translated):
                 return translated
     except Exception:
         pass
@@ -163,6 +227,7 @@ def online_translate_fallback(raw_query: str, timeout: float = 2.5) -> str:
 
 
 def generate_candidate_queries(raw_query: str, allow_online: bool = True) -> list[str]:
+    raw_preserved = re.sub(r"\s+", " ", (raw_query or "").strip())
     q = _norm(raw_query)
     if not q:
         return []
@@ -186,12 +251,19 @@ def generate_candidate_queries(raw_query: str, allow_online: bool = True) -> lis
         if q == kn or q_th_compact == kn or q_nospace == kn.replace(" ", ""):
             add(v)
 
-    en_mapped = q.translate(TH_TO_EN)
-    th_mapped = q.translate(EN_TO_TH)
-    add(en_mapped)
-    add(th_mapped)
+    fuzzy_targets = [q, q_th_compact]
+    if has_thai(raw_preserved):
+        en_mapped = _norm(raw_preserved.translate(TH_TO_EN))
+        if is_valid_english_text(en_mapped) and (re.search(r"[aeiouy]", en_mapped) or en_mapped in KNOWN_KEYWORDS):
+            add(en_mapped)
+            fuzzy_targets.append(en_mapped)
+    elif not has_thai(raw_preserved) and bool(re.search(r"[a-zA-Z]", raw_preserved)):
+        th_mapped = _norm(raw_preserved.translate(EN_TO_TH))
+        if is_valid_thai_text(th_mapped):
+            add(th_mapped)
+            fuzzy_targets.append(th_mapped)
 
-    for target in (q, q_th_compact, en_mapped, th_mapped):
+    for target in fuzzy_targets:
         matches = difflib.get_close_matches(target, KNOWN_KEYWORDS, n=2, cutoff=0.72)
         for m in matches:
             add(m)
@@ -202,6 +274,7 @@ def generate_candidate_queries(raw_query: str, allow_online: bool = True) -> lis
         tr = online_translate_fallback(q)
         if tr:
             add(tr)
-            add(tr.replace(" ", ""))
+            if is_valid_english_text(tr):
+                add(tr.replace(" ", ""))
 
     return candidates
