@@ -4943,7 +4943,7 @@ MOBILE_HTML = r"""<!doctype html>
     word-break: break-word; overflow-wrap: break-word;
   }
 
-  .chips { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 6px; scrollbar-width: none; touch-action: pan-x pan-y; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; overflow-x: auto; padding-bottom: 6px; scrollbar-width: none; touch-action: pan-x pan-y; }
   .chips::-webkit-scrollbar { display: none; }
   .chip {
     flex: 0 0 auto; border: 1px solid var(--border); background: var(--surface2);
@@ -6633,7 +6633,7 @@ MOBILE_HTML = r"""<!doctype html>
         </div>
       </div>
       <div class="chips" id="externalChips" style="display:none;margin-bottom:4px;"></div>
-      <div class="chips" id="quickFolders"></div>
+      <div class="chips" id="quickFolders" style="flex-wrap:wrap;"></div>
       <div class="field">
         <label data-i18n="lbl_input_dir">Source Photo Folder (Input)</label>
         <div class="input-row">
@@ -9111,7 +9111,7 @@ const UI_I18N = {
     state_idle: 'Ready', state_running: 'Scanning...', state_paused: 'Paused', state_stopping: 'Stopping...',
     sec_folder: '📁 1. Select Photo Folder', btn_browse: '📂 Browse', btn_choose: '📂 Choose',
     lbl_input_dir: 'Source Photo Folder (Input)', ph_input_dir: 'Select a photo folder, e.g. C:\\Users\\...\\Pictures',
-    lbl_output_dir: 'Output Folder (used for Copy / Move mode)',
+    lbl_output_dir: 'Output Folder (Copy / Move)',
     sec_ai: '⚡ 2. AI Tasks & Settings',
     task1_name: '1. Detect Blurry & Closed-Eye Photos', task1_desc: 'Analyze sharpness with OpenCV & detect closed eyes with MediaPipe AI',
     task2_name: '2. Find Duplicate Photos', task2_desc: 'Detect exact and near-duplicate photos using Perceptual Hash',
@@ -9186,7 +9186,7 @@ const UI_I18N = {
     state_idle: 'พร้อม', state_running: 'กำลังสแกน...', state_paused: 'หยุดชั่วคราว', state_stopping: 'กำลังหยุด...',
     sec_folder: '📁 1. เลือกโฟลเดอร์รูปภาพ', btn_browse: '📂 เรียกดู', btn_choose: '📂 เลือก',
     lbl_input_dir: 'โฟลเดอร์ต้นทางที่เก็บรูป (Input)', ph_input_dir: 'เลือกโฟลเดอร์รูปภาพ เช่น C:\\Users\\...\\Pictures',
-    lbl_output_dir: 'โฟลเดอร์ปลายทาง (Output — ใช้เมื่อเลือกโหมด Copy / Move)',
+    lbl_output_dir: 'โฟลเดอร์ปลายทาง (Copy / Move)',
     sec_ai: '⚡ 2. ขั้นตอนและการตั้งค่า AI',
     task1_name: '1. คัดแยกภาพเบลอ / หลับตา', task1_desc: 'วิเคราะห์ความคมชัดด้วย OpenCV และตรวจจับดวงตาด้วย MediaPipe AI',
     task2_name: '2. ค้นหารูปซ้ำ (Duplicates)', task2_desc: 'ตรวจจับภาพซ้ำและภาพคล้ายกันด้วย Perceptual Hash',
@@ -9261,7 +9261,7 @@ const UI_I18N = {
     state_idle: '就绪', state_running: '扫描中...', state_paused: '已暂停', state_stopping: '正在停止...',
     sec_folder: '📁 1. 选择照片文件夹', btn_browse: '📂 浏览', btn_choose: '📂 选择',
     lbl_input_dir: '源照片文件夹 (Input)', ph_input_dir: '选择照片文件夹，例如 C:\\Users\\...\\Pictures',
-    lbl_output_dir: '输出文件夹 (用于 Copy / Move 模式)',
+    lbl_output_dir: '输出文件夹 (Copy / Move)',
     sec_ai: '⚡ 2. AI 任务与设置',
     task1_name: '1. 检测模糊与闭眼照片', task1_desc: '使用 OpenCV 分析清晰度，MediaPipe AI 检测闭眼',
     task2_name: '2. 查找重复照片', task2_desc: '使用感知哈希 (pHash) 检测完全相同或相似照片',
@@ -9330,7 +9330,7 @@ const UI_I18N = {
     state_idle: '待機中', state_running: 'スキャン中...', state_paused: '一時停止', state_stopping: '停止中...',
     sec_folder: '📁 1. 写真フォルダを選択', btn_browse: '📂 参照', btn_choose: '📂 選択',
     lbl_input_dir: '元の写真フォルダ (Input)', ph_input_dir: '写真フォルダを選択 例: C:\\Users\\...\\Pictures',
-    lbl_output_dir: '出力フォルダ (Copy / Move モード用)',
+    lbl_output_dir: '出力フォルダ (Copy / Move)',
     sec_ai: '⚡ 2. AI タスクと設定',
     task1_name: '1. ピンボケ・目つぶり検出', task1_desc: 'OpenCV で鮮明度を解析し MediaPipe AI で目つぶりを判定',
     task2_name: '2. 重複写真の検出', task2_desc: 'Perceptual Hash で重複・類似写真を検出',
@@ -9398,7 +9398,7 @@ const UI_I18N = {
     state_idle: '준비됨', state_running: '스캔 중...', state_paused: '일시정지', state_stopping: '중지 중...',
     sec_folder: '📁 1. 사진 폴더 선택', btn_browse: '📂 찾아보기', btn_choose: '📂 선택',
     lbl_input_dir: '원본 사진 폴더 (Input)', ph_input_dir: '사진 폴더 선택 예: C:\\Users\\...\\Pictures',
-    lbl_output_dir: '출력 폴더 (Copy / Move 모드용)',
+    lbl_output_dir: '출력 폴더 (Copy / Move)',
     sec_ai: '⚡ 2. AI 작업 및 설정',
     task1_name: '1. 흐림 / 눈감음 사진 감지', task1_desc: 'OpenCV 선명도 분석 및 MediaPipe AI 눈감음 감지',
     task2_name: '2. 중복 사진 찾기', task2_desc: 'Perceptual Hash로 중복/유사 사진 감지',
@@ -14472,9 +14472,19 @@ window.AiSecretary = {
   _promptedCheckpointKey: '',
   _bubbleTimer: null,
 
+  isDefaultSecretaryName(name) {
+    const t = String(name || '').trim();
+    return t === 'กานต์ธิดา' || t.toLowerCase() === 'kantida';
+  },
+
   getName(lang) {
-    if (this.customName && this.customName.trim()) return this.customName.trim();
-    const p = getSecPack(lang || currentLang);
+    const activeLang = lang || currentLang;
+    const raw = (this.customName || '').trim();
+    if (this.isDefaultSecretaryName(raw)) {
+      return activeLang === 'th' ? 'กานต์ธิดา' : 'Kantida';
+    }
+    if (raw) return raw;
+    const p = getSecPack(activeLang);
     return p.defaultName || 'Mina';
   },
 
@@ -14698,12 +14708,16 @@ window.AiSecretary = {
     const inpSet = document.getElementById('secCustomNameInput');
     if (inpSet) {
       inpSet.placeholder = p.namePlaceholder || nm;
-      if (document.activeElement !== inpSet) inpSet.value = this.customName || '';
+      if (document.activeElement !== inpSet) {
+        inpSet.value = this.isDefaultSecretaryName(this.customName) ? nm : this.customName;
+      }
     }
     const inpInline = document.getElementById('secInlineNameInput');
     if (inpInline) {
       inpInline.placeholder = nm;
-      if (document.activeElement !== inpInline) inpInline.value = this.customName || '';
+      if (document.activeElement !== inpInline) {
+        inpInline.value = this.isDefaultSecretaryName(this.customName) ? nm : this.customName;
+      }
     }
     const inlineLbl = document.getElementById('secInlineRenameLbl');
     if (inlineLbl && p.renameInlineLbl) inlineLbl.textContent = p.renameInlineLbl;
@@ -15780,7 +15794,7 @@ function openSecPersonalizeModal() {
   const m = document.getElementById('secPersonalizeModal');
   if (!m) return;
   const inp = document.getElementById('secModalNameInput');
-  if (inp) inp.value = AiSecretary.customName || '';
+  if (inp) inp.value = AiSecretary.isDefaultSecretaryName(AiSecretary.customName) ? AiSecretary.getName(currentLang) : AiSecretary.customName;
   AiSecretary.syncAvatarDom();
   m.classList.add('open');
 }
