@@ -15,15 +15,38 @@ BASE_ALIASES = {
     "จิมทอมสัน": "jim thompson",
     "จิม ทอมสัน": "jim thompson",
     "บางปู": "bangpoo",
+    "บาง ปู": "bangpoo",
     "สถานตากอากาศบางปู": "bangpoo",
+    "bang poo": "bangpoo",
+    "bamg poo": "bamgpoo",
     "เซ็นทรัลเวิลด์": "centralworld",
     "เซ็นทรัล เวิลด์": "centralworld",
     "เซ็นทรัลเวิล์ด": "centralworld",
     "เซ็นทรัล": "central",
     "สมุทรปราการ": "samut prakan",
+    "สมุทร ปราการ": "samut prakan",
+    "โคราช": "นครราชสีมา",
+    "นคร ราชสีมา": "นครราชสีมา",
+    "korat": "นครราชสีมา",
+    "nakhon ratchasima": "นครราชสีมา",
+    "nakhon ratchasima province": "นครราชสีมา",
+    "ฮ่องกง": "hong kong",
+    "ฮ่อง กง": "hong kong",
+    "จิมซาจุ่ย": "tsim sha tsui",
+    "จิม ซา จุ่ย": "tsim sha tsui",
     "เบลอ": "blur",
     "ภาพเบลอ": "blur",
 }
+
+ALIAS_GROUPS: list[list[str]] = [
+    ["บางปู", "บาง ปู", "bangpoo", "bang poo", "bamgpoo", "bamg poo", "bangpu"],
+    ["จิมซาจุ่ย", "จิม ซา จุ่ย", "tsim sha tsui", "tsimshatsui", "yau tsim mong", "tst", "anita mui"],
+    ["ฮ่องกง", "ฮ่อง กง", "hong kong", "hongkong"],
+    ["สมุทรปราการ", "สมุทร ปราการ", "samut prakan", "samutprakan"],
+    ["โคราช", "นครราชสีมา", "นคร ราชสีมา", "korat", "nakhon ratchasima"],
+    ["เซ็นทรัลเวิลด์", "เซ็นทรัล เวิลด์", "เซ็นทรัลเวิล์ด", "centralworld", "central world", "ctw"],
+    ["จิมทอมป์สัน", "จิม ทอมป์สัน", "จิมทอมสัน", "จิม ทอมสัน", "jim thompson", "jim thompson farm"],
+]
 
 KNOWN_KEYWORDS = [
     "blur", "blurred", "blurry", "sharp", "best", "picks",
@@ -31,6 +54,7 @@ KNOWN_KEYWORDS = [
     "jim thompson", "jim", "thompson", "selfie", "portrait",
     "golden hour", "sunset", "sunrise", "bokeh", "food",
     "บางปู", "สมุทรปราการ", "เซ็นทรัลเวิลด์", "จิมทอมป์สัน",
+    "โคราช", "นครราชสีมา", "ฮ่องกง", "จิมซาจุ่ย",
 ]
 
 TH_CHARS = "ๅ/-ภถุึคตจขชๆไำพะัีรนยบลฃฟหกดเ้่าสวงผปแอิืทมใฝ+๑๒๓๔ู฿๕๖๗๘๙๐\"ฎฑธํ๊ณฯญฐ,ฅฤฆฏโฌ็๋ษศซ.()ฉฮฺ์?ฒฬฦ"
@@ -39,8 +63,26 @@ TH_TO_EN = str.maketrans(TH_CHARS, EN_CHARS)
 EN_TO_TH = str.maketrans(EN_CHARS, TH_CHARS)
 
 
+def compact_thai_spaces(s: str) -> str:
+    """Remove whitespace between adjacent Thai characters without altering Thai-English or multi-term spaces."""
+    return re.sub(r"(?<=[\u0E00-\u0E7F])\s+(?=[\u0E00-\u0E7F])", "", s or "")
+
+
 def _norm(s: str) -> str:
     return re.sub(r"\s+", " ", (s or "").strip().lower())
+
+
+def get_alias_group(raw_query: str) -> list[str]:
+    """Return all normalized synonyms in the matching alias group for Multi-Alias Union Search."""
+    q = _norm(raw_query)
+    q_th = _norm(compact_thai_spaces(q))
+    q_nospace = q_th.replace(" ", "")
+    for group in ALIAS_GROUPS:
+        for alias in group:
+            an = _norm(alias)
+            if q == an or q_th == _norm(compact_thai_spaces(an)) or q_nospace == an.replace(" ", ""):
+                return list(dict.fromkeys(_norm(a) for a in group))
+    return []
 
 
 def load_aliases() -> dict[str, str]:
@@ -132,10 +174,16 @@ def generate_candidate_queries(raw_query: str, allow_online: bool = True) -> lis
         if v and v != q and v not in candidates:
             candidates.append(v)
 
-    q_nospace = q.replace(" ", "")
+    q_th_compact = _norm(compact_thai_spaces(q))
+    add(q_th_compact)
+
+    for grp_alias in get_alias_group(q):
+        add(grp_alias)
+
+    q_nospace = q_th_compact.replace(" ", "")
     for k, v in aliases.items():
         kn = _norm(k)
-        if q == kn or q_nospace == kn.replace(" ", ""):
+        if q == kn or q_th_compact == kn or q_nospace == kn.replace(" ", ""):
             add(v)
 
     en_mapped = q.translate(TH_TO_EN)
@@ -143,14 +191,14 @@ def generate_candidate_queries(raw_query: str, allow_online: bool = True) -> lis
     add(en_mapped)
     add(th_mapped)
 
-    for target in (q, en_mapped, th_mapped):
-        matches = difflib.get_close_matches(target, KNOWN_KEYWORDS, n=2, cutoff=0.6)
+    for target in (q, q_th_compact, en_mapped, th_mapped):
+        matches = difflib.get_close_matches(target, KNOWN_KEYWORDS, n=2, cutoff=0.72)
         for m in matches:
             add(m)
             if m in aliases:
                 add(aliases[m])
 
-    if allow_online:
+    if allow_online and not candidates:
         tr = online_translate_fallback(q)
         if tr:
             add(tr)

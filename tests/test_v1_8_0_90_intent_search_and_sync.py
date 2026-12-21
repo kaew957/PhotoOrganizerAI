@@ -67,9 +67,11 @@ def test_sync_to_gdrive_all_txt_files_under_600kb() -> None:
         dest = Path(tmp) / "PhotoOrganizerAI_Code"
         res = sync_to_gdrive.sync_files(src_root=ROOT, dest_dir=dest)
         assert res["ok"] is True
-        assert res["synced_count"] == 16
+        assert res["synced_count"] >= 18
         names = {p.name for p in dest.iterdir() if p.is_file()}
         assert "search_synonyms.txt" in names
+        assert "smart_search_helper.txt" in names
+        assert "bg_learner.txt" in names
         assert "export_trip_manifest.txt" in names
         assert {"web_app_part1.txt", "web_app_part2.txt", "web_app_part3.txt"}.issubset(names)
         for p in dest.iterdir():

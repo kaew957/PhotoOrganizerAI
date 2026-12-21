@@ -1,16 +1,35 @@
 # core/search_synonyms.py
+import re
 
 LOCATION_SYNONYMS = {
     # ฮ่องกง
-    "จิมซาจุ่ย": ["tsim sha tsui", "yau tsim mong", "tst", "anita mui"],
-    "tsim sha tsui": ["จิมซาจุ่ย", "yau tsim mong", "tst"],
+    "จิมซาจุ่ย": ["tsim sha tsui", "tsimshatsui", "yau tsim mong", "tst", "anita mui"],
+    "tsim sha tsui": ["จิมซาจุ่ย", "tsimshatsui", "yau tsim mong", "tst", "anita mui"],
+    "tsimshatsui": ["จิมซาจุ่ย", "tsim sha tsui", "yau tsim mong", "tst", "anita mui"],
     "วิคตอเรียพีค": ["victoria peak", "the peak", "central and western"],
     "victoria peak": ["วิคตอเรียพีค", "the peak", "central and western"],
     "เดอะพีค": ["victoria peak", "the peak"],
     "เซ็นทรัล": ["central", "hong kong"],
+    "เซ็นทรัลเวิลด์": ["centralworld", "central world", "ctw"],
+    "centralworld": ["เซ็นทรัลเวิลด์", "central world", "ctw"],
     "มงก๊ก": ["mong kok", "yau tsim mong"],
-    "ฮ่องกง": ["hong kong", "ฮ่องกง", "kowloon", "yau tsim mong", "tsim sha tsui"],
+    "ฮ่องกง": ["hong kong", "hongkong", "ฮ่องกง", "kowloon", "yau tsim mong", "tsim sha tsui"],
+    "hong kong": ["ฮ่องกง", "hongkong"],
+    "hongkong": ["ฮ่องกง", "hong kong"],
     "เกาลูน": ["kowloon", "yau tsim mong", "tsim sha tsui"],
+
+    # ไทย
+    "โคราช": ["นครราชสีมา", "korat", "nakhon ratchasima"],
+    "นครราชสีมา": ["โคราช", "korat", "nakhon ratchasima"],
+    "korat": ["โคราช", "นครราชสีมา", "nakhon ratchasima"],
+    "nakhon ratchasima": ["โคราช", "นครราชสีมา", "korat"],
+    "บางปู": ["bangpoo", "bangpu", "bamgpoo", "bang poo", "bamg poo"],
+    "bangpoo": ["บางปู", "bangpu", "bamgpoo", "bang poo", "bamg poo"],
+    "bamgpoo": ["บางปู", "bangpoo", "bangpu", "bang poo", "bamg poo"],
+    "bangpu": ["บางปู", "bangpoo", "bamgpoo", "bang poo", "bamg poo"],
+    "สมุทรปราการ": ["samut prakan", "samutprakan"],
+    "samut prakan": ["สมุทรปราการ", "samutprakan"],
+    "samutprakan": ["สมุทรปราการ", "samut prakan"],
 
     # เวียดนาม
     "โฮจิมินห์": ["ho chi minh", "saigon", "ไซ่ง่อน", "โฮจิมินห์"],
@@ -47,9 +66,12 @@ def expand_location_terms(query: str) -> list[str]:
     q = (query or "").strip().lower()
     if not q:
         return []
+    q_th = re.sub(r"(?<=[\u0E00-\u0E7F])\s+(?=[\u0E00-\u0E7F])", "", q)
     terms = {q}
+    if q_th != q:
+        terms.add(q_th)
     for key, synonyms in LOCATION_SYNONYMS.items():
-        if key in q or q in key:
+        if key in q or q in key or key in q_th or q_th in key:
             terms.add(key)
             for s in synonyms:
                 terms.add(s.lower())

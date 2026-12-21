@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 import threading
 from datetime import datetime
@@ -1547,8 +1548,10 @@ class CacheManager:
         params: list[object] = []
 
         if query.strip():
-            pat = f"%{query.strip()}%"
-            clauses.append(
+            q_clean = query.strip()
+            q_compact = re.sub(r"(?<=[\u0E00-\u0E7F])\s+(?=[\u0E00-\u0E7F])", "", q_clean)
+            pat = f"%{q_clean}%"
+            sub_q = (
                 "(file_path LIKE ? COLLATE NOCASE "
                 "OR input_dir LIKE ? COLLATE NOCASE "
                 "OR COALESCE(location_name, '') LIKE ? COLLATE NOCASE "
@@ -1556,7 +1559,15 @@ class CacheManager:
                 "OR COALESCE(category, '') LIKE ? COLLATE NOCASE "
                 "OR COALESCE(blur_type, '') LIKE ? COLLATE NOCASE)"
             )
-            params.extend([pat, pat, pat, pat, pat, pat])
+            if q_compact != q_clean:
+                pat_c = f"%{q_compact}%"
+                clauses.append(
+                    f"({sub_q} OR file_path LIKE ? COLLATE NOCASE OR COALESCE(location_name, '') LIKE ? COLLATE NOCASE)"
+                )
+                params.extend([pat, pat, pat, pat, pat, pat, pat_c, pat_c])
+            else:
+                clauses.append(sub_q)
+                params.extend([pat, pat, pat, pat, pat, pat])
 
         if folder_filter.strip():
             fpat = f"%{folder_filter.strip()}%"
@@ -1572,13 +1583,26 @@ class CacheManager:
             params.append(date_to.strip() + "T23:59:59")
 
         if location_filter.strip():
-            lpat = f"%{location_filter.strip()}%"
-            clauses.append(
-                "(COALESCE(location_name, '') LIKE ? COLLATE NOCASE "
-                "OR file_path LIKE ? COLLATE NOCASE "
-                "OR input_dir LIKE ? COLLATE NOCASE)"
-            )
-            params.extend([lpat, lpat, lpat])
+            l_clean = location_filter.strip()
+            l_compact = re.sub(r"(?<=[\u0E00-\u0E7F])\s+(?=[\u0E00-\u0E7F])", "", l_clean)
+            lpat = f"%{l_clean}%"
+            if l_compact != l_clean:
+                lpat_c = f"%{l_compact}%"
+                clauses.append(
+                    "(COALESCE(location_name, '') LIKE ? COLLATE NOCASE "
+                    "OR file_path LIKE ? COLLATE NOCASE "
+                    "OR input_dir LIKE ? COLLATE NOCASE "
+                    "OR COALESCE(location_name, '') LIKE ? COLLATE NOCASE "
+                    "OR file_path LIKE ? COLLATE NOCASE)"
+                )
+                params.extend([lpat, lpat, lpat, lpat_c, lpat_c])
+            else:
+                clauses.append(
+                    "(COALESCE(location_name, '') LIKE ? COLLATE NOCASE "
+                    "OR file_path LIKE ? COLLATE NOCASE "
+                    "OR input_dir LIKE ? COLLATE NOCASE)"
+                )
+                params.extend([lpat, lpat, lpat])
 
         if person_filter.strip():
             ppat = f"%{person_filter.strip()}%"
@@ -1606,7 +1630,7 @@ class CacheManager:
             params.append(float(min_sharpness))
 
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-        params.append(max(1, min(int(limit), 1000)))
+        params.append(max(1, min(int(limit), 10000)))
 
         with self._lock:
             rows = self._conn.execute(

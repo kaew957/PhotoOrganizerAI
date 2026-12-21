@@ -32,6 +32,8 @@ SYNC_FILE_MAP: List[Tuple[str, str]] = [
     ("core/smart_organizer.py", "smart_organizer.txt"),
     ("core/secretary_search.py", "secretary_search.txt"),
     ("core/search_synonyms.py", "search_synonyms.txt"),
+    ("smart_search_helper.py", "smart_search_helper.txt"),
+    ("bg_learner.py", "bg_learner.txt"),
     ("export_trip_manifest.py", "export_trip_manifest.txt"),
     ("main.py", "main.txt"),
     ("core/platform_utils.py", "platform_utils.txt"),

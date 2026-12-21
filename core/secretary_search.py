@@ -6,6 +6,11 @@ import re
 logger = logging.getLogger(__name__)
 
 
+def _compact_thai_spaces(s: str) -> str:
+    """Remove whitespace between adjacent Thai characters without altering Thai-English or multi-term spaces."""
+    return re.sub(r"(?<=[\u0E00-\u0E7F])\s+(?=[\u0E00-\u0E7F])", "", s or "")
+
+
 def _norm_thai_place(s: str) -> str:
     """Strip spaces, dots, hyphens, and Thai tone/cancellation marks for flexible matching."""
     return re.sub(r"[\s\.\-_่้]+", "", (s or "").lower())
@@ -581,7 +586,7 @@ def _get_siglip_text_vec(prompt: str, model_name: str):
         _SIGLIP_TEXT_CACHE["failed"] = True
         return None
 
-def _query_photo_cache_keywords(cache_manager, query_text: str, limit: int = 5000):
+def _query_photo_cache_keywords(cache_manager, query_text: str, limit: int = 5000, allow_siglip: bool = True):
     import sqlite3, numpy as np
     from pathlib import Path
     q = (query_text or "").strip().lower()
@@ -841,8 +846,8 @@ def _query_photo_cache_keywords(cache_manager, query_text: str, limit: int = 500
         "สมุทรปราการ": ["สมุทรปราการ", "samut prakan", "samutprakan", "bamgpoo", "bangpu"],
         "เชียงใหม่": ["เชียงใหม่", "chiang mai", "chiangmai"],
         "ระยอง": ["ระยอง", "rayong"],
-        "โคราช": ["โคราช", "korat", "nakhon ratchasima"],
-        "นครราชสีมา": ["นครราชสีมา", "korat", "nakhon ratchasima"],
+        "โคราช": ["โคราช", "นครราชสีมา", "korat", "nakhon ratchasima"],
+        "นครราชสีมา": ["โคราช", "นครราชสีมา", "korat", "nakhon ratchasima"],
         "ภูเก็ต": ["ภูเก็ต", "phuket"],
         "พัทยา": ["พัทยา", "pattaya"],
     }
@@ -933,31 +938,31 @@ def _query_photo_cache_keywords(cache_manager, query_text: str, limit: int = 500
         en_prompt = f"a photo of {q}"
 
     # 4. Real SigLIP semantic search against photo_cache.siglip_embedding
-    try:
-        rows_emb = cur.execute(
-            "SELECT * FROM photo_cache WHERE siglip_embedding IS NOT NULL AND length(siglip_embedding) > 0"
-        ).fetchall()
-        if rows_emb:
-            raw_name = (rows_emb[0]["embedding_model"] or "google/siglip-base-patch16-224")
-            base_model_name = raw_name.split("::")[0]
-            q_vec = _get_siglip_text_vec(en_prompt, base_model_name)
-            if q_vec is not None:
-                q_norm = float(np.linalg.norm(q_vec)) + 1e-8
-                scored = []
-                for r in rows_emb:
-                    emb = np.frombuffer(r["siglip_embedding"], dtype=np.float32)
-                    if emb.shape[0] == q_vec.shape[0]:
-                        sim = float(np.dot(emb, q_vec) / ((float(np.linalg.norm(emb)) + 1e-8) * q_norm))
-                        scored.append((sim, dict(r)))
-                if scored:
-                    scored.sort(key=lambda x: x[0], reverse=True)
-                    best = [d for s, d in scored if s >= 0.08][:limit]
-                    if not best:
-                        best = [d for _, d in scored[:min(24, limit)]]
-                    con.close()
-                    return best
-    except Exception:
-        pass
+    if allow_siglip:
+        try:
+            rows_emb = cur.execute(
+                "SELECT * FROM photo_cache WHERE siglip_embedding IS NOT NULL AND length(siglip_embedding) > 0"
+            ).fetchall()
+            if rows_emb:
+                raw_name = (rows_emb[0]["embedding_model"] or "google/siglip-base-patch16-224")
+                base_model_name = raw_name.split("::")[0]
+                q_vec = _get_siglip_text_vec(en_prompt, base_model_name)
+                if q_vec is not None:
+                    q_norm = float(np.linalg.norm(q_vec)) + 1e-8
+                    scored = []
+                    for r in rows_emb:
+                        emb = np.frombuffer(r["siglip_embedding"], dtype=np.float32)
+                        if emb.shape[0] == q_vec.shape[0]:
+                            sim = float(np.dot(emb, q_vec) / ((float(np.linalg.norm(emb)) + 1e-8) * q_norm))
+                            scored.append((sim, dict(r)))
+                    if scored:
+                        scored.sort(key=lambda x: x[0], reverse=True)
+                        best = [d for s, d in scored if s >= 0.18][:limit]
+                        if best:
+                            con.close()
+                            return best
+        except Exception:
+            pass
 
     # 5. Fallback: metadata search
     like_q = f"%{q}%"
@@ -1065,6 +1070,102 @@ class SecretarySearchEngine:
         active_input_dir: Optional[str] = None,
         now: Optional[datetime] = None,
         limit: int = 5000,
+    ) -> dict[str, Any]:
+        """Execute a natural-language search or multi-turn follow-up filter (with Multi-Alias Union Search)."""
+        q_str = str(query or "").strip()
+        q_compact = _compact_thai_spaces(q_str)
+        parsed_probe = parse_secretary_query(q_compact or q_str, now=now)
+        if (
+            parsed_probe.get("intent") == "photo_search"
+            and not parsed_probe.get("use_previous_results")
+            and not parsed_probe.get("folder_filter")
+            and not parsed_probe.get("create_folder_name")
+        ):
+            alias_candidates: list[str] = [q_str]
+            if q_compact and q_compact != q_str:
+                alias_candidates.append(q_compact)
+            try:
+                from smart_search_helper import get_alias_group
+                for a in get_alias_group(q_str):
+                    if a not in alias_candidates:
+                        alias_candidates.append(a)
+            except Exception:
+                pass
+            if len(alias_candidates) > 1:
+                seen_paths: set[str] = set()
+                merged_items: list[dict[str, Any]] = []
+                last_res: dict[str, Any] | None = None
+                for idx, cand_q in enumerate(alias_candidates):
+                    sub_res = self._search_single(
+                        cand_q,
+                        session_key=f"__union_{session_key}_{idx}",
+                        active_input_dir=active_input_dir,
+                        now=now,
+                        limit=limit,
+                        allow_siglip=False,
+                    )
+                    if last_res is None:
+                        last_res = sub_res
+                    for it in sub_res.get("items") or []:
+                        dedup_key = str(it.get("path") or it.get("active_path") or "")
+                        if dedup_key and dedup_key not in seen_paths:
+                            seen_paths.add(dedup_key)
+                            merged_items.append(it)
+                sess = self._get_session(session_key)
+                sess["last_results"] = merged_items
+                sess["last_query"] = query
+                sess["history"].append({"query": query, "intent": "photo_search", "count": len(merged_items)})
+                folder_counts: dict[str, int] = {}
+                for it in merged_items:
+                    folder_counts[it["folder"]] = folder_counts.get(it["folder"], 0) + 1
+                found_folders = [
+                    {"folder": fk, "total_count": cnt}
+                    for fk, cnt in sorted(folder_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:10]
+                ]
+                quick_actions = []
+                if merged_items:
+                    quick_actions = [
+                        {"id": "open_folder", "label": "📂 เปิดโฟลเดอร์", "folder": merged_items[0]["folder"]},
+                        {"id": "compare_preview", "label": "🔍 พรีวิวเปรียบเทียบ"},
+                        {"id": "move_to_new_folder", "label": "📁 ย้าย/คัดลอกไปโฟลเดอร์ใหม่"},
+                        {"id": "return_to_source", "label": "🧹 ส่งคืนโฟลเดอร์เดิม"},
+                    ]
+                    reply = (
+                        f"พบทั้งหมด {len(merged_items):,} รูป จาก {len(found_folders):,} โฟลเดอร์ค่ะ — "
+                        f"คลิกดูรูปหรือถามต่อได้เลย เช่น \"คัดเฉพาะรูปที่ชัดจากผลค้นหานี้แล้วสร้างโฟลเดอร์ชื่อ ตามชื่อที่ค้นหา\""
+                    )
+                else:
+                    reply = (
+                        f"ไม่พบรูปภาพที่ตรงกับ \"{query}\" ในดัชนี cache.db หรือโฟลเดอร์ที่ค้นหาค่ะ "
+                        "ลองเปลี่ยนคำค้นหา หรือสแกนโฟลเดอร์เป้าหมายเพิ่มเติมนะคะ"
+                    )
+                return {
+                    "ok": True,
+                    "session_key": session_key,
+                    "result_type": "photos",
+                    "reply": reply,
+                    "parsed": parsed_probe,
+                    "items": merged_items[:limit],
+                    "folders": found_folders,
+                    "total": len(merged_items),
+                    "quick_actions": quick_actions,
+                }
+        return self._search_single(
+            query=query,
+            session_key=session_key,
+            active_input_dir=active_input_dir,
+            now=now,
+            limit=limit,
+        )
+
+    def _search_single(
+        self,
+        query: str,
+        session_key: str = "default",
+        active_input_dir: Optional[str] = None,
+        now: Optional[datetime] = None,
+        limit: int = 5000,
+        allow_siglip: bool = True,
     ) -> dict[str, Any]:
         # Top-level Thai -> English landmark alias normalization
         _TH_ALIAS_TOP = {
@@ -1233,7 +1334,7 @@ class SecretarySearchEngine:
             hint = parsed["location_filter"] or parsed["person_filter"] or parsed["text_query"]
             # Try smart photo_cache lookup first when cache.db has indexed rows
             if not rows:
-                _kw_rows = _query_photo_cache_keywords(self.cache_manager, hint or query, limit=limit)
+                _kw_rows = _query_photo_cache_keywords(self.cache_manager, hint or query, limit=limit, allow_siglip=allow_siglip)
                 if _kw_rows:
                     rows = _kw_rows
                     items = [_row_to_search_item(r) for r in rows]

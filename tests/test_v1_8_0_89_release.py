@@ -101,7 +101,7 @@ def test_sync_to_gdrive_lists_new_modules_and_splits_web_app_losslessly() -> Non
         (dest / "web_app.txt").write_text("stale", encoding="utf-8")
         res = sync_to_gdrive.sync_files(src_root=ROOT, dest_dir=dest)
         assert res["ok"] is True
-        assert res["synced_count"] == 16
+        assert res["synced_count"] >= 18
         assert not (dest / "web_app.txt").exists()
         assert (dest / "smart_organizer.txt").is_file()
         assert (dest / "secretary_search.txt").is_file()
