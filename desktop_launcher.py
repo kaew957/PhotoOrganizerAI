@@ -194,6 +194,7 @@ def _launch_app_window(url: str) -> Optional[subprocess.Popen]:
             f"--app={url}",
             f"--user-data-dir={profile_dir}",
             "--window-size=1360,860",
+            "--autoplay-policy=no-user-gesture-required",
             "--no-first-run",
             "--no-default-browser-check",
             "--disable-fre",

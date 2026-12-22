@@ -68,6 +68,10 @@ UPDATE_GITHUB_SOURCE_ZIP_URL = "https://github.com/kaew957/PhotoOrganizerAI/arch
 UPDATE_GITHUB_API_ZIPBALL_URL = "https://api.github.com/repos/kaew957/PhotoOrganizerAI/zipball/main"
 UPDATE_REPO_URL = "https://github.com/kaew957/PhotoOrganizerAI/releases"
 
+# Developer Feedback / Bug Report routing
+FEEDBACK_DEVELOPER_EMAIL = os.environ.get("PHOTOAI_FEEDBACK_EMAIL", "kaew957@gmail.com")
+FEEDBACK_WEBHOOK_URL = os.environ.get("PHOTOAI_FEEDBACK_WEBHOOK", "")
+
 # Supported image extensions (lowercase, case-insensitive matching across all scanners)
 SUPPORTED_EXTENSIONS = (
     ".jpg",

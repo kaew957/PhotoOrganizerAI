@@ -6270,26 +6270,27 @@ MOBILE_HTML = r"""<!doctype html>
     background: var(--surface2); border: 1px solid var(--border); font-size: 0.76rem;
   }
 
-  /* AI Secretary Floating Widget (bottom-right, minimalist SVG + CSS) */
+  /* AI Secretary Top-Right Unified Dock (minimalist SVG + CSS) */
   .ai-sec-widget {
-    position: fixed; right: 12px; bottom: calc(4.85rem + var(--safe-bottom)); z-index: 9400;
-    display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
+    position: fixed; top: 10px; right: 14px; bottom: auto; z-index: 9400;
+    display: flex; flex-direction: column-reverse; align-items: flex-end; gap: 8px;
     pointer-events: none; transition: opacity 0.25s ease, transform 0.3s ease;
   }
   @media (min-width: 900px) {
-    .ai-sec-widget { bottom: 16px; right: 18px; }
+    .ai-sec-widget { top: 12px; right: 18px; bottom: auto; }
+    .topbar { padding-right: 175px !important; }
   }
-  .ai-sec-widget.sec-hidden { opacity: 0; pointer-events: none !important; transform: translateY(40px) scale(0.8); }
+  .ai-sec-widget.sec-hidden { opacity: 0; pointer-events: none !important; transform: translateY(-28px) scale(0.85); }
   .sec-bubble {
-    pointer-events: auto; max-width: min(330px, calc(100vw - 28px));
+    pointer-events: auto; max-width: min(340px, calc(100vw - 28px));
     background: rgba(15, 23, 42, 0.96);
     backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
     color: #f8fafc;
     border: 1.5px solid rgba(96,165,250,0.62);
-    border-radius: 16px 16px 4px 16px;
+    border-radius: 16px 4px 16px 16px;
     padding: 11px 14px; box-shadow: 0 16px 40px rgba(2,6,23,0.72);
     font-size: 0.82rem; line-height: 1.5;
-    opacity: 0; transform: translateY(10px) scale(0.95);
+    opacity: 0; transform: translateY(-8px) scale(0.95);
     transition: opacity 0.25s ease, transform 0.28s cubic-bezier(.22,1,.36,1);
     display: none;
   }
@@ -6313,10 +6314,10 @@ MOBILE_HTML = r"""<!doctype html>
     transition: transform 0.35s cubic-bezier(.22,1,.36,1), opacity 0.25s ease;
   }
   .ai-sec-widget.sec-idle .sec-avatar-dock {
-    transform: translateY(22px) scale(0.88); opacity: 0.86;
+    transform: translateY(0) scale(0.9); opacity: 0.92;
   }
   .ai-sec-widget.sec-idle .sec-avatar-dock:hover {
-    transform: translateY(0) scale(0.98); opacity: 1;
+    transform: translateY(0) scale(1); opacity: 1;
   }
   .ai-sec-widget.sec-welcome .sec-avatar-dock,
   .ai-sec-widget.sec-speaking .sec-avatar-dock,
@@ -6783,7 +6784,7 @@ MOBILE_HTML = r"""<!doctype html>
     transform: scaleY(var(--sec-mouth-scale, 1.15));
   }
   @media (max-width: 959px) {
-    .ai-sec-widget { bottom: calc(5.2rem + var(--safe-bottom)); }
+    .ai-sec-widget { top: 8px; right: 10px; bottom: auto; }
   }
   body.printing-guide .ai-sec-widget,
   body.printing-guide .floating-assistant-orb,
@@ -8280,13 +8281,14 @@ MOBILE_HTML = r"""<!doctype html>
       <button type="button" class="btn btn-soft" onclick="closeFeedbackModal()" data-i18n="fb_close_btn">ปิด</button>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
         <button type="button" class="btn btn-soft" onclick="copyFeedbackReport()" data-i18n="fb_copy_btn">📋 คัดลอกข้อความ</button>
-        <button type="button" class="btn btn-primary" style="width:auto;padding:8px 16px;" onclick="saveFeedbackReport()" data-i18n="fb_save_btn">💾 บันทึกไฟล์ JSON/Log</button>
+        <button type="button" class="btn btn-soft" onclick="sendFeedbackByEmail()" data-i18n="fb_email_btn">✉️ ส่งอีเมล</button>
+        <button type="button" class="btn btn-primary" style="width:auto;padding:8px 16px;" onclick="saveFeedbackReport()" data-i18n="fb_save_btn">📨 ส่งถึงผู้พัฒนา</button>
       </div>
     </div>
   </div>
 </div>
 
-<!-- AI Secretary Minimalist SVG + CSS Animated Widget (Bottom-Right) -->
+<!-- AI Secretary Minimalist SVG + CSS Animated Widget (Top-Right Unified Dock) -->
 <div class="ai-sec-widget sec-welcome" id="aiSecWidget" aria-live="polite" data-viseme="closed">
   <div class="tts-voice-banner" id="ttsVoiceBanner" role="status">
     <div id="ttsVoiceBannerText"></div>
@@ -9648,10 +9650,11 @@ const UI_I18N = {
     fb_include_sys: 'Attach basic system diagnostics (version, language, status)',
     fb_sys_preview: 'System Diagnostics:',
     fb_copy_btn: '📋 Copy Report',
-    fb_save_btn: '💾 Save JSON/Log',
+    fb_email_btn: '✉️ Email',
+    fb_save_btn: '📨 Send to Developer',
     fb_close_btn: 'Close',
     fb_copied_toast: 'Feedback report copied to clipboard',
-    fb_saved_toast: 'Feedback saved locally',
+    fb_saved_toast: 'Feedback sent to developer',
     score_sharpness: 'Sharpness',
     score_eyes: 'Eyes',
     score_eye_open: 'Open',
@@ -9752,10 +9755,11 @@ const UI_I18N = {
     fb_include_sys: 'แนบข้อมูลระบบพื้นฐานอัตโนมัติ (เวอร์ชัน, ภาษา, สถานะระบบ)',
     fb_sys_preview: 'ข้อมูลระบบที่จะแนบ (System Diagnostics):',
     fb_copy_btn: '📋 คัดลอกข้อความ',
-    fb_save_btn: '💾 บันทึกไฟล์ JSON/Log',
+    fb_email_btn: '✉️ ส่งอีเมล',
+    fb_save_btn: '📨 ส่งถึงผู้พัฒนา',
     fb_close_btn: 'ปิด',
     fb_copied_toast: 'คัดลอกข้อความแจ้งปัญหาเรียบร้อยแล้ว',
-    fb_saved_toast: 'บันทึกไฟล์แจ้งปัญหาลงเครื่องแล้ว',
+    fb_saved_toast: 'ส่งข้อเสนอแนะถึงผู้พัฒนาเรียบร้อยแล้ว',
     score_sharpness: 'ความคมชัด',
     score_eyes: 'ดวงตา',
     score_eye_open: 'ลืมตาปกติ',
@@ -9850,10 +9854,11 @@ const UI_I18N = {
     fb_include_sys: '自动附加系统诊断信息（版本、语言、状态）',
     fb_sys_preview: '系统诊断信息：',
     fb_copy_btn: '📋 复制报告',
-    fb_save_btn: '💾 保存 JSON/Log',
+    fb_email_btn: '✉️ 邮件发送',
+    fb_save_btn: '📨 发送给开发者',
     fb_close_btn: '关闭',
     fb_copied_toast: '已复制反馈报告',
-    fb_saved_toast: '已保存反馈文件',
+    fb_saved_toast: '已发送反馈给开发者',
     score_sharpness: '清晰度',
     score_eyes: '眼睛',
     score_eye_open: '睁眼',
@@ -9947,10 +9952,11 @@ const UI_I18N = {
     fb_include_sys: 'システム診断情報を自動添付（バージョン・言語・状態）',
     fb_sys_preview: 'システム診断情報：',
     fb_copy_btn: '📋 コピー',
-    fb_save_btn: '💾 JSON/Log保存',
+    fb_email_btn: '✉️ メール',
+    fb_save_btn: '📨 開発者に送信',
     fb_close_btn: '閉じる',
     fb_copied_toast: 'レポートをコピーしました',
-    fb_saved_toast: 'フィードバックを保存しました',
+    fb_saved_toast: '開発者にフィードバックを送信しました',
     score_sharpness: '鮮明度',
     score_eyes: '目',
     score_eye_open: '開眼',
@@ -10044,10 +10050,11 @@ const UI_I18N = {
     fb_include_sys: '기본 시스템 진단 정보 자동 첨부 (버전, 언어, 상태)',
     fb_sys_preview: '시스템 진단 정보:',
     fb_copy_btn: '📋 내용 복사',
-    fb_save_btn: '💾 JSON/Log 저장',
+    fb_email_btn: '✉️ 이메일',
+    fb_save_btn: '📨 개발자에게 전송',
     fb_close_btn: '닫기',
     fb_copied_toast: '보고서가 복사되었습니다',
-    fb_saved_toast: '피드백 파일이 저장되었습니다',
+    fb_saved_toast: '개발자에게 피드백이 전송되었습니다',
     score_sharpness: '선명도',
     score_eyes: '눈 상태',
     score_eye_open: '눈 뜸',
@@ -10141,10 +10148,11 @@ const UI_I18N = {
     fb_include_sys: 'Adjuntar diagnóstico del sistema (versión, idioma, estado)',
     fb_sys_preview: 'Diagnóstico del sistema:',
     fb_copy_btn: '📋 Copiar informe',
-    fb_save_btn: '💾 Guardar JSON/Log',
+    fb_email_btn: '✉️ Correo',
+    fb_save_btn: '📨 Enviar al desarrollador',
     fb_close_btn: 'Cerrar',
     fb_copied_toast: 'Informe copiado al portapapeles',
-    fb_saved_toast: 'Informe guardado localmente',
+    fb_saved_toast: 'Comentarios enviados al desarrollador',
     score_sharpness: 'Nitidez',
     score_eyes: 'Ojos',
     score_eye_open: 'Abiertos',
@@ -10238,10 +10246,11 @@ const UI_I18N = {
     fb_include_sys: 'Joindre le diagnostic système (version, langue, état)',
     fb_sys_preview: 'Diagnostic système :',
     fb_copy_btn: '📋 Copier le rapport',
-    fb_save_btn: '💾 Enregistrer JSON/Log',
+    fb_email_btn: '✉️ E-mail',
+    fb_save_btn: '📨 Envoyer au développeur',
     fb_close_btn: 'Fermer',
     fb_copied_toast: 'Rapport copié dans le presse-papiers',
-    fb_saved_toast: 'Rapport enregistré localement',
+    fb_saved_toast: 'Commentaires envoyés au développeur',
     score_sharpness: 'Netteté',
     score_eyes: 'Yeux',
     score_eye_open: 'Ouverts',
@@ -10335,10 +10344,11 @@ const UI_I18N = {
     fb_include_sys: 'Systemdiagnose anhängen (Version, Sprache, Status)',
     fb_sys_preview: 'Systemdiagnose:',
     fb_copy_btn: '📋 Kopieren',
-    fb_save_btn: '💾 JSON/Log speichern',
+    fb_email_btn: '✉️ E-Mail',
+    fb_save_btn: '📨 An Entwickler senden',
     fb_close_btn: 'Schließen',
     fb_copied_toast: 'Bericht in die Zwischenablage kopiert',
-    fb_saved_toast: 'Bericht lokal gespeichert',
+    fb_saved_toast: 'Feedback an Entwickler gesendet',
     score_sharpness: 'Schärfe',
     score_eyes: 'Augen',
     score_eye_open: 'Offen',
@@ -15729,14 +15739,25 @@ window.AiSecretary = {
       finished = true;
       doneCb();
     };
+    const isDesktopAppMode = () => {
+      try {
+        if (window.location.search.includes('desktop=1')) return true;
+        if (typeof lastStatus === 'object' && lastStatus && lastStatus.desktop_mode) return true;
+        return (location.hostname === '127.0.0.1' || location.hostname === 'localhost') && !('ontouchstart' in window);
+      } catch (e) { return false; }
+    };
     const markPendingAutoplay = () => {
       if (started || this._autoplayUnlocked || this.muted) return;
       this._pendingAutoplayText = item.text;
       this._pendingAutoplayState = item.state || 'welcome';
       if (item.opts.isWelcome) {
-        const p = getSecPack(currentLang);
-        const btnHtml = `<button type="button" class="btn btn-primary" style="padding:5px 10px;font-size:0.73rem;" onclick="AiSecretary.playPendingGreeting()">${p.tapForSound || '🔊 Tap for voice'}</button>`;
-        this.showBubble(item.text, btnHtml, 0);
+        if (isDesktopAppMode()) {
+          this.showBubble(item.text, '', 0);
+        } else {
+          const p = getSecPack(currentLang);
+          const btnHtml = `<button type="button" class="btn btn-primary" style="padding:5px 10px;font-size:0.73rem;" onclick="AiSecretary.playPendingGreeting()">${p.tapForSound || '🔊 Tap for voice'}</button>`;
+          this.showBubble(item.text, btnHtml, 0);
+        }
       }
     };
 
@@ -16788,28 +16809,36 @@ async function copyFeedbackReport() {
     toast('Copy failed: ' + (e && e.message ? e.message : e));
   }
 }
+function sendFeedbackByEmail() {
+  const p = _collectFeedbackPayload();
+  const devEmail = 'kaew957@gmail.com';
+  const subj = encodeURIComponent(`[PhotoOrganizerAI ${p.category}] ${p.title || 'Feedback'}`);
+  const diagTxt = p.diagnostics ? `\n\n---\nVersion: ${p.diagnostics.app_version}\nLang: ${p.diagnostics.language}\nPlatform: ${p.diagnostics.platform}\nState: ${p.diagnostics.run_state}` : '';
+  const body = encodeURIComponent(`${p.description || ''}${diagTxt}`);
+  window.location.href = `mailto:${devEmail}?subject=${subj}&body=${body}`;
+}
 async function saveFeedbackReport() {
   const p = _collectFeedbackPayload();
   try {
-    const r = await api('/api/feedback/save', {
+    const r = await api('/api/feedback/send', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify(p),
     });
     if (r && r.ok) {
-      toast(`${tr('fb_saved_toast')}: ${r.filename}`);
+      if (r.delivered_via === 'webhook' || r.delivered_via === 'gdrive_inbox') {
+        toast(`${tr('fb_saved_toast')} (${r.delivered_via})`);
+      } else {
+        toast(r.message || tr('fb_saved_toast'));
+        if (r.mailto_url && confirm('ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์กลางได้ ต้องการเปิดอีเมลเพื่อส่งถึงผู้พัฒนาโดยตรงหรือไม่?')) {
+          window.location.href = r.mailto_url;
+        }
+      }
       closeFeedbackModal();
       return;
     }
   } catch (e) {}
-  // Fallback client-side JSON download
-  const blob = new Blob([JSON.stringify(p, null, 2)], { type: 'application/json' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = `PhotoOrganizerAI_feedback_${Date.now()}.json`;
-  a.click();
-  URL.revokeObjectURL(a.href);
-  toast(tr('fb_saved_toast'));
+  sendFeedbackByEmail();
 }
 function focusTopSearchOrAssistant() {
   closeQuickNavMenu();
@@ -17527,14 +17556,19 @@ bootV89Ui();
           if (err && err.name === "AbortError" && currentAbort !== controller) return;
           if (err && err.name === "NotAllowedError") {
             console.info("[EDGE-TTS] Autoplay blocked until first user gesture; queuing greeting.");
+            const isDesktopApp = (window.location.search.includes("desktop=1") || ((location.hostname === "127.0.0.1" || location.hostname === "localhost") && !("ontouchstart" in window)));
             if (typeof AiSecretary !== "undefined" && AiSecretary) {
               AiSecretary._pendingAutoplayText = text;
               AiSecretary._pendingAutoplayState = AiSecretary._pendingAutoplayState || "welcome";
-              const p = (typeof getSecPack === "function") ? getSecPack(lang) : null;
-              const btnLabel = (p && p.tapForSound) ? p.tapForSound : (lang === "th" ? "🔊 แตะเพื่อเปิดเสียง" : "🔊 Tap for voice");
-              const btnHtml = `<button type="button" class="btn btn-primary" style="padding:5px 10px;font-size:0.73rem;" onclick="AiSecretary.playPendingGreeting()">${btnLabel}</button>`;
               if (typeof AiSecretary.showBubble === "function") {
-                AiSecretary.showBubble(text, btnHtml, 0);
+                if (isDesktopApp) {
+                  AiSecretary.showBubble(text, "", 0);
+                } else {
+                  const p = (typeof getSecPack === "function") ? getSecPack(lang) : null;
+                  const btnLabel = (p && p.tapForSound) ? p.tapForSound : (lang === "th" ? "🔊 แตะเพื่อเปิดเสียง" : "🔊 Tap for voice");
+                  const btnHtml = `<button type="button" class="btn btn-primary" style="padding:5px 10px;font-size:0.73rem;" onclick="AiSecretary.playPendingGreeting()">${btnLabel}</button>`;
+                  AiSecretary.showBubble(text, btnHtml, 0);
+                }
               }
             }
             if (typeof utterance.onerror === "function") {
@@ -18389,9 +18423,11 @@ def make_handler(state: MobileAppState):
                     } if tx else None,
                 })
                 return
-            if path == "/api/feedback/save":
+            if path in ("/api/feedback/save", "/api/feedback/send"):
                 try:
                     import re as _fb_re
+                    import urllib.parse as _fb_parse
+                    import urllib.request as _fb_req
 
                     def _clean_fb_text(val: Any, max_len: int) -> str:
                         s = str(val or "")
@@ -18399,10 +18435,7 @@ def make_handler(state: MobileAppState):
                         s = _fb_re.sub(r"<[^>]+>", "", s)
                         return s.strip()[:max_len]
 
-                    fb_dir = (getattr(config, "APP_PROFILE_DIR", None) or (Path.cwd() / "_app_profile")) / "feedback"
-                    fb_dir.mkdir(parents=True, exist_ok=True)
                     ts = time.strftime("%Y%m%d_%H%M%S")
-                    out_file = fb_dir / f"feedback_{ts}.json"
                     raw_cat = str(body.get("category", "bug") or "bug").strip().lower()
                     safe_cat = raw_cat if raw_cat in ("bug", "feature", "other") else "other"
                     include_diag = bool(body.get("include_diagnostics", True))
@@ -18428,8 +18461,54 @@ def make_handler(state: MobileAppState):
                         "include_diagnostics": include_diag,
                         "diagnostics": safe_diag,
                     }
+
+                    delivered_via = "local_queue"
+                    # 1. Try Developer Webhook if configured
+                    webhook_url = str(getattr(config, "FEEDBACK_WEBHOOK_URL", "") or "").strip()
+                    if webhook_url.startswith("https://"):
+                        try:
+                            req = _fb_req.Request(
+                                webhook_url,
+                                data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                                headers={"Content-Type": "application/json", "User-Agent": "PhotoOrganizerAI"},
+                                method="POST",
+                            )
+                            with _fb_req.urlopen(req, timeout=6) as resp:
+                                if 200 <= getattr(resp, "status", 200) < 300:
+                                    delivered_via = "webhook"
+                        except Exception:
+                            pass
+
+                    # 2. Try Google Drive Developer Feedback Inbox if mounted
+                    if delivered_via == "local_queue":
+                        for gd_root in (Path("G:/ไดรฟ์ของฉัน/PhotoOrganizerAI_Feedback"), Path("G:/My Drive/PhotoOrganizerAI_Feedback")):
+                            if gd_root.parent.exists():
+                                try:
+                                    gd_root.mkdir(parents=True, exist_ok=True)
+                                    (gd_root / f"feedback_{ts}.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+                                    delivered_via = "gdrive_inbox"
+                                    break
+                                except Exception:
+                                    pass
+
+                    # 3. Always keep internal queue copy + build mailto fallback
+                    fb_dir = (getattr(config, "APP_PROFILE_DIR", None) or (Path.cwd() / "_app_profile")) / "feedback"
+                    fb_dir.mkdir(parents=True, exist_ok=True)
+                    out_file = fb_dir / f"feedback_{ts}.json"
                     out_file.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-                    self._send_json({"ok": True, "path": str(out_file), "filename": out_file.name})
+
+                    dev_email = str(getattr(config, "FEEDBACK_DEVELOPER_EMAIL", "kaew957@gmail.com") or "kaew957@gmail.com")
+                    subj = _fb_parse.quote(f"[PhotoOrganizerAI {safe_cat}] {payload['title'] or 'Feedback'}")
+                    body_txt = _fb_parse.quote(f"{payload['description']}\n\nVersion: {payload['app_version']}")
+                    mailto_url = f"mailto:{dev_email}?subject={subj}&body={body_txt}"
+
+                    self._send_json({
+                        "ok": True,
+                        "delivered_via": delivered_via,
+                        "filename": out_file.name,
+                        "mailto_url": mailto_url,
+                        "message": "ส่งข้อเสนอแนะถึงผู้พัฒนาเรียบร้อยแล้ว" if delivered_via != "local_queue" else "บันทึกคิวส่งข้อเสนอแนะแล้ว (สามารถกดส่งอีเมลเพิ่มเติมได้)",
+                    })
                 except Exception as exc:
                     self._send_json({"ok": False, "message": str(exc)}, status=500)
                 return

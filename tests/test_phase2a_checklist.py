@@ -37,6 +37,13 @@ class TestPhase2AChecklist(unittest.TestCase):
         self.assertNotIn('id="floatingGuideSearch"', html)
         self.assertNotIn('id="guideSearchInput"', html)
         self.assertIn("return submitTopSearch(overrideQuery);", html)
+        # AI Secretary must be docked at top-right, NOT bottom-right
+        self.assertIn("top: 10px; right: 14px; bottom: auto;", html)
+        self.assertIn("flex-direction: column-reverse;", html)
+        # Desktop launcher must enable immediate autoplay without user gesture
+        launcher_src = (ROOT / "desktop_launcher.py").read_text(encoding="utf-8")
+        self.assertIn("--autoplay-policy=no-user-gesture-required", launcher_src)
+        self.assertIn("isDesktopAppMode()", html)
 
         for lang in ("en", "th", "zh", "ja", "ko", "es", "fr", "de"):
             self.assertIn(f"  {lang}: {{", html)
@@ -51,7 +58,11 @@ class TestPhase2AChecklist(unittest.TestCase):
         self.assertIn("function openFeedbackModal()", html)
         self.assertIn("function copyFeedbackReport()", html)
         self.assertIn("function saveFeedbackReport()", html)
-        self.assertIn("/api/feedback/save", html)
+        self.assertIn("function sendFeedbackByEmail()", html)
+        self.assertIn("/api/feedback/send", html)
+        # Must NOT download .json file to user's Downloads folder
+        self.assertNotIn("PhotoOrganizerAI_feedback_", html)
+        self.assertNotIn("a.download =", html)
 
         # Verify all 8 languages have feedback + scoring + conflict i18n keys
         for key in (
