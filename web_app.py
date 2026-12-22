@@ -13798,13 +13798,28 @@ async function restoreTrash(id) {
 
 async function emptyTrash() {
   if (!confirm('ยืนยันล้างถังขยะทั้งหมดแบบถาวร?')) return;
-  const r = await api('/api/trash/empty', {method:'POST'});
-  toast(r.message || 'ล้างถังขยะแล้ว');
-  if (r && r.ok && window.AiSecretary) {
-    AiSecretary.announceTrashEmptied(Number(r.succeeded || 0), r.bytes_fmt || '');
+  const btn = document.getElementById('btnEmptyTrash');
+  if (btn) btn.disabled = true;
+  try {
+    const r = await api('/api/trash/empty', {method:'POST'});
+    toast((r && r.message) || 'ล้างถังขยะแล้ว');
+    if (r && r.trash_summary) {
+      const tc = Number(r.trash_summary.item_count || 0);
+      const badge = document.getElementById('trashNavBadge');
+      if (badge) { badge.textContent = tc; badge.classList.toggle('show', tc > 0); }
+      const qbadge = document.getElementById('qnavTrashBadge');
+      if (qbadge) { qbadge.textContent = tc; qbadge.classList.toggle('show', tc > 0); }
+    }
+    if (r && r.ok && window.AiSecretary) {
+      AiSecretary.announceTrashEmptied(Number(r.succeeded || 0), r.bytes_fmt || '');
+    }
+    await loadTrash();
+    await pollStatus();
+  } catch (e) {
+    toast('ล้างถังขยะไม่สำเร็จ: ' + (e && e.message ? e.message : e));
+  } finally {
+    if (btn) btn.disabled = false;
   }
-  loadTrash();
-  pollStatus();
 }
 
 async function loadHistory() {
@@ -18554,13 +18569,26 @@ def make_handler(state: MobileAppState):
                 return
             if path == "/api/trash/empty":
                 res = state.trash_manager.empty_trash()
+                summary = state.trash_manager.get_trash_summary()
                 bytes_fmt = format_bytes(res.bytes_affected)
-                msg = f"ล้างถังขยะแล้ว {res.succeeded_count} ไฟล์ ({bytes_fmt})"
+                deleted_on_disk = max(0, res.succeeded_count - res.missing_count)
+                if res.missing_count > 0:
+                    msg = f"ล้างถังขยะแล้ว {res.succeeded_count} รายการ (ลบไฟล์จริง {deleted_on_disk} • ไม่พบไฟล์ต้นฉบับ/ไดรฟ์ไม่เชื่อมต่อ {res.missing_count} รายการ • {bytes_fmt})"
+                else:
+                    msg = f"ล้างถังขยะแล้ว {res.succeeded_count} ไฟล์ ({bytes_fmt})"
+                if res.errors:
+                    msg += f" • ข้าม {len(res.errors)} รายการ"
                 state.broadcast_sync("trash_update", "all", msg)
                 self._send_json({
                     "ok": True,
                     "succeeded": res.succeeded_count,
+                    "missing_count": res.missing_count,
+                    "errors": list(res.errors),
                     "bytes_fmt": bytes_fmt,
+                    "trash_summary": {
+                        "item_count": summary.item_count,
+                        "total_bytes": summary.total_bytes,
+                    },
                     "message": msg,
                 })
                 return

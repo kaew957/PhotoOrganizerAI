@@ -104,6 +104,35 @@ class TestPhase2BFaceEmbeddingAndUI(unittest.TestCase):
             finally:
                 cm.close()
 
+    def test_4_empty_trash_clears_missing_files_and_updates_summary(self) -> None:
+        import config
+        from core.trash_manager import TrashManager
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cm = CacheManager(root / "cache.db")
+            tm = TrashManager(cache_manager=cm, trash_dir=root / "_Trash_30Days")
+            try:
+                # Insert a trash record pointing to a missing/disconnected drive path (e.g. Z:\missing\DSCF2081.JPG)
+                cm.insert_trash_item(
+                    original_filename="DSCF2081.JPG",
+                    original_path="Z:\\1\\DSCF2081.JPG",
+                    trash_path="Z:\\1\\_Trash_30Days\\DSCF2081.JPG",
+                    category=config.FOLDER_BLURRY_OR_CLOSED_EYES,
+                    file_size=123456,
+                    trashed_at="2026-12-01T10:00:00",
+                    expires_at="2026-12-31T10:00:00",
+                )
+                self.assertEqual(tm.get_trash_summary().item_count, 1)
+
+                res = tm.empty_trash()
+                self.assertEqual(res.succeeded_count, 1)
+                self.assertEqual(res.missing_count, 1)
+                self.assertEqual(res.errors, [])
+                self.assertEqual(tm.get_trash_summary().item_count, 0)
+            finally:
+                cm.close()
+
 
 if __name__ == "__main__":
     unittest.main()
