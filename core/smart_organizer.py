@@ -469,6 +469,7 @@ def build_finalize_plan(
 
     planned_ops: list[dict[str, Any]] = []
     folder_buckets: dict[str, list[str]] = {}
+    conflicts: list[dict[str, Any]] = []
     reserved: set[str] = set()
     return_count = 0
     redundant_count = 0
@@ -516,6 +517,15 @@ def build_finalize_plan(
                 if pf:
                     target_dir = target_dir / sanitize_folder_segment(pf, fallback=DEFAULT_SCENERY_FOLDER)
                 dst = _unique_dest_path(target_dir, item["filename"], reserved)
+                has_conflict = dst.name != item["filename"]
+                if has_conflict:
+                    conflicts.append({
+                        "filename": item["filename"],
+                        "resolved_name": dst.name,
+                        "src": str(fp),
+                        "dst": str(dst),
+                        "reason": "filename_collision",
+                    })
                 # For multi-person copy_per_person: copy for all except last (or copy for all if file_action=='copy')
                 op_kind = "copy" if (norm_action == "copy" or idx_p < len(person_folders) - 1) else "move"
                 planned_ops.append(
@@ -525,6 +535,8 @@ def build_finalize_plan(
                         "op": op_kind,
                         "category": cat,
                         "size": sz,
+                        "conflict": has_conflict,
+                        "resolved_name": dst.name,
                     }
                 )
                 folder_key = str(target_dir)
@@ -535,6 +547,13 @@ def build_finalize_plan(
                 if item["from_fallback"]:
                     try:
                         if orig.stat().st_size != sz:
+                            conflicts.append({
+                                "filename": item["filename"],
+                                "resolved_name": item["filename"],
+                                "src": str(fp),
+                                "dst": str(orig),
+                                "reason": "different_size_exists",
+                            })
                             continue
                     except OSError:
                         continue
@@ -545,6 +564,7 @@ def build_finalize_plan(
                         "op": "delete_redundant",
                         "category": cat,
                         "size": sz,
+                        "conflict": False,
                     }
                 )
                 redundant_count += 1
@@ -556,6 +576,7 @@ def build_finalize_plan(
                         "op": "move",
                         "category": cat,
                         "size": sz,
+                        "conflict": False,
                     }
                 )
                 folder_key = str(orig.parent)
@@ -595,6 +616,8 @@ def build_finalize_plan(
         "split_count": split_count,
         "target_folder_count": len(folder_buckets),
         "target_folders_summary": folders_summary,
+        "conflict_count": len(conflicts),
+        "conflicts": conflicts[:50],
         "planned_operations": planned_ops,
         "output_roots": [str(Path(r)) for r in output_roots if r is not None],
         "message": msg,
@@ -628,9 +651,117 @@ def safe_move_file(src: Path | str, dst: Path | str) -> Path:
         return dst_p
 
 
+def _default_tx_log_path() -> Path:
+    base = getattr(config, "APP_PROFILE_DIR", None) or (Path.cwd() / "_app_profile")
+    return Path(base) / "last_organize_tx.json"
+
+
+def save_organize_transaction(
+    tx_data: dict[str, Any],
+    tx_log_path: Optional[Path] = None,
+) -> Path:
+    """Persist the most recent organize/finalize transaction log for temporary Undo."""
+    p = Path(tx_log_path) if tx_log_path else _default_tx_log_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "timestamp": datetime.now().isoformat(timespec="seconds"),
+        **tx_data,
+    }
+    p.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    return p
+
+
+def load_last_organize_transaction(
+    tx_log_path: Optional[Path] = None,
+) -> Optional[dict[str, Any]]:
+    """Load the persisted last organize transaction log if present."""
+    p = Path(tx_log_path) if tx_log_path else _default_tx_log_path()
+    if not p.is_file():
+        return None
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def clear_organize_transaction(tx_log_path: Optional[Path] = None) -> None:
+    """Remove the persisted transaction log after Undo or expiration."""
+    p = Path(tx_log_path) if tx_log_path else _default_tx_log_path()
+    try:
+        if p.is_file():
+            p.unlink()
+    except OSError:
+        pass
+
+
+def undo_organize_transaction(
+    tx_data: dict[str, Any],
+    tx_log_path: Optional[Path] = None,
+) -> dict[str, Any]:
+    """Revert reversible operations (move / copy) recorded in an organize transaction."""
+    ops = list(tx_data.get("ops") or [])
+    restored = 0
+    removed_copies = 0
+    skipped = 0
+    permission_errors: list[str] = []
+    errors: list[str] = []
+    touched_parents: set[Path] = set()
+
+    for item in reversed(ops):
+        op = str(item.get("op") or "move")
+        src = Path(item["src"])
+        dst = Path(item["dst"])
+        try:
+            if op == "move":
+                if not dst.is_file():
+                    skipped += 1
+                    errors.append(f"ไม่พบไฟล์ปลายทางเพื่อย้อนกลับ: {dst.name}")
+                    continue
+                touched_parents.add(dst.parent)
+                safe_move_file(dst, src)
+                restored += 1
+            elif op == "copy":
+                if dst.is_file():
+                    touched_parents.add(dst.parent)
+                    os.remove(str(dst))
+                    removed_copies += 1
+        except PermissionError as exc:
+            skipped += 1
+            pe = f"ติดสิทธิ์การเข้าถึง (Permission Error) ({dst.name}): {exc}"
+            permission_errors.append(pe)
+            errors.append(pe)
+        except OSError as exc:
+            skipped += 1
+            errors.append(f"ย้อนกลับไม่สำเร็จ ({dst.name}): {exc}")
+
+    for pdir in sorted(touched_parents, key=lambda d: len(str(d)), reverse=True):
+        try:
+            if pdir.is_dir() and not any(pdir.iterdir()):
+                pdir.rmdir()
+        except OSError:
+            pass
+
+    clear_organize_transaction(tx_log_path=tx_log_path)
+    return {
+        "ok": True,
+        "restored": restored,
+        "removed_copies": removed_copies,
+        "skipped_count": skipped,
+        "permission_errors": permission_errors,
+        "errors": errors,
+        "message": (
+            f"↩️ ย้อนกลับการจัดระเบียบสำเร็จ! ย้ายคืน {restored:,} ไฟล์"
+            + (f" • ลบสำเนาที่คัดลอก {removed_copies:,} ไฟล์" if removed_copies else "")
+            + (f" • ⚠️ ข้าม {skipped:,} ไฟล์" if skipped else "")
+        ),
+    }
+
+
 def execute_finalize_plan(
     plan: dict[str, Any],
     cache_manager: Optional["CacheManager"] = None,
+    tx_log_path: Optional[Path] = None,
 ) -> dict[str, Any]:
     """Execute a previously previewed finalize plan safely and clean up empty output folders."""
     ops = list(plan.get("planned_operations") or [])
@@ -642,6 +773,7 @@ def execute_finalize_plan(
     errors: list[str] = []
     permission_errors: list[str] = []
     created_folders: set[str] = set()
+    executed_ops: list[dict[str, Any]] = []
 
     for op_item in ops:
         src = Path(op_item["src"])
@@ -661,10 +793,12 @@ def execute_finalize_plan(
                 shutil.copy2(str(src), str(dst))
                 copied += 1
                 created_folders.add(str(dst.parent))
+                executed_ops.append({"op": "copy", "src": str(src), "dst": str(dst)})
             else:
                 safe_move_file(src, dst)
                 moved += 1
                 created_folders.add(str(dst.parent))
+                executed_ops.append({"op": "move", "src": str(src), "dst": str(dst)})
         except PermissionError as exc:
             skipped += 1
             pe = f"Permission Error ({src.name}): {exc}"
@@ -702,6 +836,19 @@ def execute_finalize_plan(
         except Exception:
             pass
 
+    if executed_ops:
+        try:
+            save_organize_transaction(
+                {
+                    "type": "finalize_split" if plan.get("strategy") == "split_new_folder" else "finalize",
+                    "strategy": plan.get("strategy", "return_all"),
+                    "ops": executed_ops,
+                },
+                tx_log_path=tx_log_path,
+            )
+        except Exception:
+            pass
+
     return {
         "ok": True,
         "strategy": plan.get("strategy", "return_all"),
@@ -711,6 +858,8 @@ def execute_finalize_plan(
         "bytes_freed": bytes_freed,
         "skipped": skipped,
         "created_folders": sorted(created_folders),
+        "executed_ops": executed_ops,
+        "undo_available": bool(executed_ops),
         "permission_errors": permission_errors,
         "errors": errors,
         "message": (

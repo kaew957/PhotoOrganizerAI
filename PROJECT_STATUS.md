@@ -22,7 +22,12 @@
 
 ---
 
-## 2. ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.0.90` (+ Phase 1 Hardening)
+## 2. ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.0.90` (+ Phase 1 & Phase 2A)
+- **Phase 2A UX, Transparency & Safety Upgrades:**
+  - **Unified AI Secretary Bar (`web_app.py`):** รวมช่องค้นหาด้านบนและช่องแชตเลขา AI เป็นแถบเดียว (`#topGlobalSearchBar`) ลบช่องซ้ำซ้อนใน Bubble มุมขวาล่าง รองรับทั้งการค้นหารูปภาพ สั่งงาน/ถามเลขา AI, Quick Actions และเสียงพูดครบ 8 ภาษา
+  - **Feedback / Bug Report Modal (`web_app.py`):** เพิ่มปุ่มและ Modal แจ้งปัญหา/เสนอไอเดียพร้อมแนบข้อมูลวินิจฉัยระบบอัตโนมัติ (เวอร์ชัน, ภาษา, สถานะระบบ), ปุ่มคัดลอกข้อความ และบันทึกไฟล์ JSON ลงเครื่องผ่าน `/api/feedback/save` (i18n ครบ 8 ภาษา)
+  - **Transparent Scoring & Squint/Smile Distinction (`core/models.py`, `core/blur_detector.py`, `web_app.py`):** เพิ่ม `evaluate_eye_state()` และ `_compute_smile_from_landmarks()` แยกกรณี "ยิ้มตาหยี" (`is_smiling_squint`) ออกจาก "หลับตาจริง" เพื่อไม่ให้รูปยิ้มสวยๆ ถูกปัดตก พร้อมแสดงแผงคะแนนโปร่งใส (`#zoomScoreBreakdown` — ความคมชัด, สถานะดวงตา/รอยยิ้ม, ความสว่าง, คุณภาพ, เกณฑ์คัดแยก) ในหน้าต่างรายละเอียดรูป
+  - **Conflict & Undo Manager (`core/smart_organizer.py`, `web_app.py`):** ปรับปรุง Dry Run Preview ให้แสดงการชนกันของชื่อไฟล์ (`conflict_count`, `conflicts`) และปลายทางชัดเจนขึ้น พร้อมบันทึก Transaction Log (`last_organize_tx.json`) และปุ่ม Undo (`undo_organize_transaction` / `/api/organize/last-transaction`) สำหรับย้อนกลับการจัดระเบียบครั้งล่าสุด
 - **Phase 1 Reliability, Neural TTS & Plugin Locales Hardening:**
   - **GUI Thread Safety (`main.py`, `desktop_launcher.py`):** เพิ่ม `_is_ui_alive()` และ `_safe_after_ui()` แบบ guarded callback ป้องกัน `TclError`/`RuntimeError` เมื่อปิดหน้าต่างระหว่างเธรดเบื้องหลังหรือ Telemetry timer กำลังทำงาน พร้อมยกเลิก `_telemetry_after_id` ใน `_on_close()`
   - **Cross-Filesystem Move (`core/smart_organizer.py`):** เพิ่ม `safe_move_file()` สำหรับย้ายไฟล์ข้ามไดรฟ์/พาร์ติชัน (ลอง `shutil.move` ก่อน และ fallback เป็น `shutil.copy2` + ตรวจสอบขนาดไฟล์ก่อนลบต้นทาง)

@@ -187,7 +187,14 @@ from core.models import PhotoRecord, PipelineResult, TaskSelection
 from core.blur_detector import BLUR_TYPE_LABELS, format_blur_metrics_tooltip
 from core.pipeline import PhotoPipeline
 from core.secretary_search import SecretarySearchEngine
-from core.smart_organizer import build_finalize_plan, execute_finalize_plan
+from core.smart_organizer import (
+    build_finalize_plan,
+    clear_organize_transaction,
+    execute_finalize_plan,
+    load_last_organize_transaction,
+    save_organize_transaction,
+    undo_organize_transaction,
+)
 from core.platform_utils import (
     detect_platform_info,
     match_release_asset_from_list,
@@ -1554,6 +1561,17 @@ def _get_local_ips() -> tuple[str, str]:
 
 def _record_to_dict(rec: PhotoRecord, checked: bool = False) -> dict[str, Any]:
     active_path = rec.destination_path if (rec.destination_path and rec.destination_path.exists()) else rec.path
+    blink_sc = getattr(rec, "eye_blink_score", None)
+    smile_sc = getattr(rec, "smile_score", None)
+    squint_ok = bool(getattr(rec, "is_smiling_squint", False))
+    faces_n = int(getattr(rec, "faces_detected", 0) or 0)
+    eyes_cl = bool(getattr(rec, "eyes_closed", False))
+    exp_sc = round(float(getattr(rec, "exposure_score", 0.0) or 0.0) * 100.0, 1)
+    con_sc = round(float(getattr(rec, "contrast_score", 0.0) or 0.0) * 100.0, 1)
+    eye_open_pct = round(max(0.0, min(100.0, (1.0 - float(blink_sc)) * 100.0)), 1) if blink_sc is not None else (0.0 if eyes_cl else 100.0)
+    smile_pct = round(max(0.0, min(100.0, float(smile_sc) * 100.0)), 1) if smile_sc is not None else None
+    eye_status = "smiling_squint" if squint_ok else ("closed" if eyes_cl else ("open" if faces_n > 0 else "no_face"))
+    decision_reason = rec.recommend_note or rec.reject_reason or rec.blur_type_label or rec.category or "sharp"
     return {
         "key": normalize_path_key(rec.path),
         "filename": rec.path.name,
@@ -1572,6 +1590,27 @@ def _record_to_dict(rec: PhotoRecord, checked: bool = False) -> dict[str, Any]:
         "blur_type_label": rec.blur_type_label or "",
         "blur_metrics_tooltip": format_blur_metrics_tooltip(rec),
         "quality_score": round(float(rec.quality_score or 0.0), 2),
+        "musiq_score": round(float(rec.musiq_score), 1) if getattr(rec, "musiq_score", None) is not None else None,
+        "quality_engine": str(getattr(rec, "quality_engine", "") or ""),
+        "exposure_score": round(float(getattr(rec, "exposure_score", 0.0) or 0.0), 3),
+        "contrast_score": round(float(getattr(rec, "contrast_score", 0.0) or 0.0), 3),
+        "faces_detected": faces_n,
+        "eyes_closed": eyes_cl,
+        "eye_blink_score": round(float(blink_sc), 3) if blink_sc is not None else None,
+        "smile_score": round(float(smile_sc), 3) if smile_sc is not None else None,
+        "is_smiling_squint": squint_ok,
+        "score_breakdown": {
+            "sharpness": round(float(rec.effective_sharpness or 0.0), 1),
+            "center_sharpness": round(float(rec.center_sharpness or 0.0), 1),
+            "border_sharpness": round(float(rec.border_sharpness or 0.0), 1),
+            "eye_status": eye_status,
+            "eye_open_pct": eye_open_pct if faces_n > 0 or blink_sc is not None else None,
+            "smile_pct": smile_pct,
+            "exposure_pct": exp_sc,
+            "contrast_pct": con_sc,
+            "quality_score": round(float(rec.quality_score or 0.0), 1),
+            "decision_reason": decision_reason,
+        },
         "file_size": int(rec.file_size or 0),
         "file_size_fmt": format_bytes(int(rec.file_size or 0)),
         "width": int(rec.width or 0),
@@ -3859,12 +3898,15 @@ class MobileAppState:
                 sample_files = [
                     {
                         "name": Path(op["src"]).name,
+                        "src": op["src"],
                         "path": op["dst"],
                         "action_type": op["op"],
                         "size_fmt": format_bytes(int(op.get("size") or 0)),
-                        "warning": "",
+                        "conflict": bool(op.get("conflict", False)),
+                        "resolved_name": op.get("resolved_name", Path(op["dst"]).name),
+                        "warning": f"ชื่อไฟล์ซ้ำ → เปลี่ยนเป็น {op.get('resolved_name', '')}" if op.get("conflict") else "",
                     }
-                    for op in (plan.get("planned_operations") or [])[:12]
+                    for op in (plan.get("planned_operations") or [])[:15]
                 ]
                 return {
                     "ok": True,
@@ -3876,12 +3918,14 @@ class MobileAppState:
                     "redundant_delete_count": int(plan.get("redundant_delete_count", 0)),
                     "target_folder_count": int(plan.get("target_folder_count", 0)),
                     "target_folders_summary": plan.get("target_folders_summary", []),
+                    "conflict_count": int(plan.get("conflict_count", 0)),
+                    "conflicts": list(plan.get("conflicts") or []),
                     "bytes_freed": 0,
                     "bytes_fmt": format_bytes(int(plan.get("total_bytes", 0))),
                     "skipped_count": 0,
                     "permission_warnings": [],
                     "sample_files": sample_files,
-                    "can_undo": False,
+                    "can_undo": True,
                     "input_dir": active_in_str,
                     "output_dir": active_out_str,
                     "message": plan.get("message", ""),
@@ -3892,6 +3936,7 @@ class MobileAppState:
             bytes_freed = 0
             skipped_count = 0
             permission_warnings: list[str] = []
+            conflicts: list[dict[str, Any]] = []
             sample_files: list[dict[str, Any]] = []
 
             if active_out.is_dir():
@@ -3924,28 +3969,39 @@ class MobileAppState:
                                 try:
                                     if from_fallback and orig.stat().st_size != sz:
                                         skipped_count += 1
+                                        conflicts.append({
+                                            "filename": fn,
+                                            "resolved_name": fn,
+                                            "src": str(fp),
+                                            "dst": str(orig),
+                                            "reason": "different_size_exists",
+                                        })
                                         continue
                                 except OSError:
                                     skipped_count += 1
                                     continue
                                 redundant_delete_count += 1
                                 bytes_freed += sz
-                                if len(sample_files) < 12:
+                                if len(sample_files) < 15:
                                     sample_files.append({
                                         "name": fn,
+                                        "src": str(fp),
                                         "path": str(fp),
                                         "action_type": "delete_copy",
                                         "size_fmt": format_bytes(sz),
+                                        "conflict": False,
                                         "warning": warn,
                                     })
                             elif orig is not None:
                                 moved_back_count += 1
-                                if len(sample_files) < 12:
+                                if len(sample_files) < 15:
                                     sample_files.append({
                                         "name": fn,
+                                        "src": str(fp),
                                         "path": str(orig),
                                         "action_type": "move_back",
                                         "size_fmt": format_bytes(sz),
+                                        "conflict": False,
                                         "warning": warn,
                                     })
 
@@ -3955,6 +4011,8 @@ class MobileAppState:
                 "file_count": moved_back_count + redundant_delete_count,
                 "moved_back_count": moved_back_count,
                 "redundant_delete_count": redundant_delete_count,
+                "conflict_count": len(conflicts),
+                "conflicts": conflicts[:50],
                 "bytes_freed": bytes_freed,
                 "bytes_fmt": format_bytes(bytes_freed),
                 "skipped_count": skipped_count,
@@ -3966,9 +4024,13 @@ class MobileAppState:
             }
 
     def undo_last_action(self) -> dict[str, Any]:
-        """Undo the most recent reversible action (30-Day Trash batch or Finalize move-back)."""
+        """Undo the most recent reversible action (30-Day Trash batch, Finalize move-back, or Split organize)."""
         with self.lock:
             batch = self.last_undo_batch
+            if not batch:
+                persisted = load_last_organize_transaction()
+                if persisted and persisted.get("ops"):
+                    batch = persisted
             if not batch:
                 return {"ok": False, "message": "ไม่มีรายการล่าสุดที่สามารถเลิกทำ (Undo) ได้"}
 
@@ -3986,42 +4048,52 @@ class MobileAppState:
                     "errors": list(res.errors),
                     "message": msg,
                 }
+            elif btype == "finalize_split":
+                out = undo_organize_transaction(batch)
+                self.last_undo_batch = None
+                msg = out["message"]
             elif btype == "finalize":
                 moves = list(batch.get("moves") or [])
-                restored = 0
-                skipped = 0
-                perm_errors: list[str] = []
-                errors: list[str] = []
-                for orig_str, out_str in moves:
-                    src_p = Path(orig_str)
-                    dst_p = Path(out_str)
-                    if not src_p.is_file():
-                        skipped += 1
-                        errors.append(f"ไม่พบไฟล์ต้นทางเพื่อย้อนกลับ: {src_p.name}")
-                        continue
-                    try:
-                        safe_restore_move(src_p, dst_p)
-                        restored += 1
-                    except PermissionError as exc:
-                        skipped += 1
-                        pe = f"ติดสิทธิ์การเข้าถึง (Permission Error) ({src_p.name}): {exc}"
-                        perm_errors.append(pe)
-                        errors.append(pe)
-                    except OSError as exc:
-                        skipped += 1
-                        errors.append(f"ย้อนกลับไม่สำเร็จ ({src_p.name}): {exc}")
-                self.last_undo_batch = None
-                msg = f"↩️ เลิกทำการเก็บงานสำเร็จ! ย้ายไฟล์กลับโฟลเดอร์ Output {restored} ไฟล์"
-                if skipped > 0:
-                    msg += f" • ⚠️ ข้าม/ติดสิทธิ์ {skipped} ไฟล์"
-                out = {
-                    "ok": True,
-                    "restored": restored,
-                    "skipped_count": skipped,
-                    "permission_errors": perm_errors,
-                    "errors": errors,
-                    "message": msg,
-                }
+                if not moves and batch.get("ops"):
+                    out = undo_organize_transaction(batch)
+                    self.last_undo_batch = None
+                    msg = out["message"]
+                else:
+                    restored = 0
+                    skipped = 0
+                    perm_errors: list[str] = []
+                    errors: list[str] = []
+                    for orig_str, out_str in moves:
+                        src_p = Path(orig_str)
+                        dst_p = Path(out_str)
+                        if not src_p.is_file():
+                            skipped += 1
+                            errors.append(f"ไม่พบไฟล์ต้นทางเพื่อย้อนกลับ: {src_p.name}")
+                            continue
+                        try:
+                            safe_restore_move(src_p, dst_p)
+                            restored += 1
+                        except PermissionError as exc:
+                            skipped += 1
+                            pe = f"ติดสิทธิ์การเข้าถึง (Permission Error) ({src_p.name}): {exc}"
+                            perm_errors.append(pe)
+                            errors.append(pe)
+                        except OSError as exc:
+                            skipped += 1
+                            errors.append(f"ย้อนกลับไม่สำเร็จ ({src_p.name}): {exc}")
+                    self.last_undo_batch = None
+                    clear_organize_transaction()
+                    msg = f"↩️ เลิกทำการเก็บงานสำเร็จ! ย้ายไฟล์กลับโฟลเดอร์ Output {restored} ไฟล์"
+                    if skipped > 0:
+                        msg += f" • ⚠️ ข้าม/ติดสิทธิ์ {skipped} ไฟล์"
+                    out = {
+                        "ok": True,
+                        "restored": restored,
+                        "skipped_count": skipped,
+                        "permission_errors": perm_errors,
+                        "errors": errors,
+                        "message": msg,
+                    }
             else:
                 return {"ok": False, "message": "ไม่รองรับการเลิกทำสำหรับคำสั่งนี้"}
         self.broadcast_sync("gallery_action", "all", msg)
@@ -4107,6 +4179,16 @@ class MobileAppState:
                     cache_manager=self.cache_manager,
                 )
                 exec_res = execute_finalize_plan(plan, cache_manager=self.cache_manager)
+                exec_ops = list(exec_res.get("executed_ops") or [])
+                undo_available = bool(exec_ops)
+                undo_label = f"จัดระเบียบ {len(exec_ops)} ไฟล์" if exec_ops else ""
+                if exec_ops:
+                    self.last_undo_batch = {
+                        "type": "finalize_split",
+                        "ops": exec_ops,
+                        "count": len(exec_ops),
+                        "label": undo_label,
+                    }
                 cleared_count = 0
                 for cat_key in list(self.gallery_items.keys()):
                     cat_map = self.gallery_items[cat_key]
@@ -4136,6 +4218,8 @@ class MobileAppState:
                     "bytes_freed_fmt": format_bytes(int(exec_res.get("bytes_freed", 0))),
                     "cleared_count": cleared_count,
                     "gallery_counts": dict(self.counts),
+                    "undo_available": undo_available,
+                    "undo_label": undo_label,
                     "message": msg,
                 }
                 self.broadcast_sync("gallery_action", "all", msg)
@@ -4225,6 +4309,14 @@ class MobileAppState:
                     "count": len(moved_pairs),
                     "label": f"เก็บงานคืนต้นทาง {len(moved_pairs)} ไฟล์",
                 }
+                try:
+                    save_organize_transaction({
+                        "type": "finalize",
+                        "strategy": "return_all",
+                        "ops": [{"op": "move", "src": out_s, "dst": orig_s} for orig_s, out_s in moved_pairs],
+                    })
+                except Exception:
+                    pass
                 undo_available = True
                 undo_label = self.last_undo_batch["label"]
 
@@ -6751,9 +6843,9 @@ MOBILE_HTML = r"""<!doctype html>
       <button type="button" class="top-search-submit-btn" id="btnTopSearchSubmit" onclick="submitTopSearch()" title="ค้นหา">
         <span>🔍</span><span class="sub-lbl" data-i18n="top_search_btn">ค้นหา</span>
       </button>
-      <button type="button" class="top-sec-chat-pill" id="btnTopOpenSecChat" onclick="openSecretaryChatFromTop()" title="เปิดแชตเลขา AI / ตั้งค่าเลขา">
+      <button type="button" class="top-sec-chat-pill" id="btnTopOpenSecChat" onclick="openSecretaryChatFromTop()" title="เปิดเลขา AI / ตั้งค่าเลขา">
         <span class="top-sec-mini-avatar" id="topSecMiniAvatar">👩‍💼</span>
-        <span class="top-sec-pill-lbl" id="topSecPillName" data-i18n="top_sec_chat">แชตเลขา AI</span>
+        <span class="top-sec-pill-lbl" id="topSecPillName" data-i18n="top_sec_chat">เลขา AI</span>
       </button>
     </div>
   </div>
@@ -6811,6 +6903,7 @@ MOBILE_HTML = r"""<!doctype html>
     </div>
     <button class="btn btn-soft" style="padding:0.42rem 0.7rem;font-size:0.76rem;border-radius:10px;flex:1 1 auto;" onclick="openInstallModal()" id="btnTopInstall">📲 Install / Update</button>
     <button class="btn btn-soft" style="padding:0.42rem 0.65rem;font-size:0.76rem;border-radius:10px;flex:0 0 auto;border-color:rgba(96,165,250,0.42);" onclick="toggleUserGuide()" id="btnTopGuide" title="Interactive Visual User Guide">📖 คู่มือ / Guide</button>
+    <button class="btn btn-soft" style="padding:0.42rem 0.65rem;font-size:0.75rem;border-radius:10px;flex:0 0 auto;border-color:rgba(251,191,36,0.42);color:#fde68a;" onclick="openFeedbackModal()" id="btnTopFeedback" data-i18n="feedback_btn" title="Report Bug / Suggest Idea">🐛 แจ้งปัญหา / ไอเดีย</button>
     <button class="btn btn-soft" style="padding:0.42rem 0.65rem;font-size:0.75rem;border-radius:10px;flex:0 0 auto;border-color:rgba(52,211,153,0.45);color:#6ee7b7;" onclick="toggleAiSecretary()" id="btnSecToggle" title="AI Secretary ON/OFF">👩‍💼 เลขา AI: ON</button>
     <button class="btn btn-soft" style="padding:0.42rem 0.6rem;font-size:0.75rem;border-radius:10px;flex:0 0 auto;border-color:rgba(96,165,250,0.45);color:#93c5fd;" onclick="toggleAiSecretaryMute()" id="btnSecMuteTop" title="Mute / Unmute AI Secretary Voice">🔊 เสียง: ON</button>
     <select id="langSelect" onchange="setLanguage(this.value)" style="width:auto;background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:0.42rem 0.6rem;font-size:0.76rem;font-weight:600;outline:none;flex:0 0 auto;">
@@ -7927,6 +8020,7 @@ MOBILE_HTML = r"""<!doctype html>
     <div style="min-width:0;padding-right:10px;">
       <div style="font-weight:700;font-size:0.9rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" id="zoomTitle"></div>
       <div style="font-size:0.74rem;color:var(--muted);" id="zoomSub"></div>
+      <div id="zoomScoreBreakdown" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;font-size:0.72rem;"></div>
     </div>
     <button class="btn btn-soft" style="padding:7px 12px;" onclick="closeZoom()" data-i18n="zoom_close">✕ Close</button>
   </div>
@@ -8136,12 +8230,16 @@ MOBILE_HTML = r"""<!doctype html>
     </div>
     <div id="finPreviewSummaryBox" style="display:none;padding:10px;border-radius:10px;background:rgba(16,185,129,0.12);border:1px solid rgba(52,211,153,0.4);margin-bottom:10px;font-size:0.8rem;">
       <div id="finPreviewMsg" style="font-weight:700;color:#86efac;margin-bottom:6px;"></div>
-      <div id="finPreviewFolders" style="max-height:140px;overflow:auto;font-size:0.75rem;color:#cbd5e1;"></div>
+      <div id="finPreviewConflicts" style="display:none;margin-bottom:8px;padding:8px;border-radius:8px;background:rgba(245,158,11,0.14);border:1px solid rgba(251,191,36,0.45);color:#fde68a;font-size:0.74rem;"></div>
+      <div id="finPreviewFolders" style="max-height:160px;overflow:auto;font-size:0.75rem;color:#cbd5e1;"></div>
     </div>
-    <div style="display:flex;gap:8px;justify-content:flex-end;">
-      <button type="button" class="btn btn-soft" style="width:auto;" onclick="closeFinalizeOptionsModal()">ยกเลิก</button>
-      <button type="button" class="btn btn-primary" id="btnFinPreview" style="width:auto;" onclick="previewFinalizeFromModal()">👁️ ดูสรุป Preview</button>
-      <button type="button" class="btn btn-amber" id="btnFinConfirm" style="width:auto;display:none;" onclick="confirmFinalizeFromModal()">✅ ยืนยันดำเนินการจริง</button>
+    <div style="display:flex;gap:8px;justify-content:space-between;align-items:center;flex-wrap:wrap;">
+      <button type="button" class="btn btn-soft" id="btnFinUndoLast" style="width:auto;display:none;border-color:rgba(56,189,248,0.45);color:#93c5fd;" onclick="undoLastOrganizeFromModal()" data-i18n="fin_undo_last">↩️ ย้อนกลับครั้งล่าสุด (Undo)</button>
+      <div style="display:flex;gap:8px;justify-content:flex-end;margin-left:auto;">
+        <button type="button" class="btn btn-soft" style="width:auto;" onclick="closeFinalizeOptionsModal()">ยกเลิก</button>
+        <button type="button" class="btn btn-primary" id="btnFinPreview" style="width:auto;" onclick="previewFinalizeFromModal()">👁️ ดูสรุป Preview</button>
+        <button type="button" class="btn btn-amber" id="btnFinConfirm" style="width:auto;display:none;" onclick="confirmFinalizeFromModal()">✅ ยืนยันดำเนินการจริง</button>
+      </div>
     </div>
   </div>
 </div>
@@ -8183,6 +8281,49 @@ MOBILE_HTML = r"""<!doctype html>
   </div>
 </div>
 
+<!-- Feedback / Bug Report Modal -->
+<div class="modal update-modal-overlay" id="feedbackModal" onclick="if(event.target===this)closeFeedbackModal()" style="z-index:9998;">
+  <div class="update-modal-box" style="max-width:540px;">
+    <div class="modal-head">
+      <div style="font-weight:800;font-size:0.98rem;" data-i18n="fb_modal_title">🐛 แจ้งปัญหา / เสนอไอเดีย (Feedback)</div>
+      <button type="button" class="btn btn-soft" style="width:auto;padding:4px 10px;" onclick="closeFeedbackModal()">✕</button>
+    </div>
+    <div class="modal-body" style="display:block;padding:12px 16px;max-height:70vh;overflow-y:auto;">
+      <div style="margin-bottom:10px;">
+        <label style="font-size:0.76rem;color:var(--muted);display:block;margin-bottom:4px;" data-i18n="fb_category">ประเภท (Category)</label>
+        <select id="fbCategory" style="width:100%;padding:8px 10px;border-radius:8px;background:var(--surface2);color:var(--text);border:1px solid var(--border);font-size:0.82rem;">
+          <option value="bug" data-i18n="fb_cat_bug">🐞 แจ้งปัญหา / บั๊ก (Bug Report)</option>
+          <option value="feature" data-i18n="fb_cat_idea">💡 เสนอไอเดีย / ฟีเจอร์ใหม่ (Feature Idea)</option>
+          <option value="other" data-i18n="fb_cat_other">💬 อื่นๆ (Other)</option>
+        </select>
+      </div>
+      <div style="margin-bottom:10px;">
+        <label style="font-size:0.76rem;color:var(--muted);display:block;margin-bottom:4px;" data-i18n="fb_subject">หัวข้อ (Subject)</label>
+        <input type="text" id="fbSubject" data-i18n-placeholder="fb_subject_ph" placeholder="สรุปปัญหาหรือไอเดียสั้นๆ..." style="width:100%;padding:8px 10px;border-radius:8px;background:var(--surface2);color:var(--text);border:1px solid var(--border);font-size:0.82rem;">
+      </div>
+      <div style="margin-bottom:10px;">
+        <label style="font-size:0.76rem;color:var(--muted);display:block;margin-bottom:4px;" data-i18n="fb_desc">รายละเอียด (Details)</label>
+        <textarea id="fbDesc" rows="4" data-i18n-placeholder="fb_desc_ph" placeholder="อธิบายขั้นตอนที่พบปัญหา หรือสิ่งที่อยากให้เพิ่ม..." style="width:100%;padding:8px 10px;border-radius:8px;background:var(--surface2);color:var(--text);border:1px solid var(--border);font-size:0.82rem;resize:vertical;"></textarea>
+      </div>
+      <label style="display:flex;align-items:center;gap:8px;font-size:0.78rem;margin-bottom:8px;cursor:pointer;">
+        <input type="checkbox" id="fbIncludeSys" checked onchange="toggleFeedbackSysPreview()">
+        <span data-i18n="fb_include_sys">แนบข้อมูลระบบพื้นฐานอัตโนมัติ (เวอร์ชัน, ภาษา, สถานะระบบ)</span>
+      </label>
+      <div id="fbSysWrap" style="margin-bottom:6px;">
+        <div style="font-size:0.72rem;color:var(--muted);margin-bottom:3px;" data-i18n="fb_sys_preview">ข้อมูลระบบที่จะแนบ (System Diagnostics):</div>
+        <pre id="feedbackSysInfo" style="margin:0;padding:8px 10px;border-radius:8px;background:var(--surface2);border:1px solid var(--border);font-size:0.7rem;color:#93c5fd;max-height:120px;overflow:auto;white-space:pre-wrap;word-break:break-word;"></pre>
+      </div>
+    </div>
+    <div class="modal-foot" style="justify-content:space-between;gap:8px;flex-wrap:wrap;">
+      <button type="button" class="btn btn-soft" onclick="closeFeedbackModal()" data-i18n="fb_close_btn">ปิด</button>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-soft" onclick="copyFeedbackReport()" data-i18n="fb_copy_btn">📋 คัดลอกข้อความ</button>
+        <button type="button" class="btn btn-primary" style="width:auto;padding:8px 16px;" onclick="saveFeedbackReport()" data-i18n="fb_save_btn">💾 บันทึกไฟล์ JSON/Log</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <!-- AI Secretary Minimalist SVG + CSS Animated Widget (Bottom-Right) -->
 <div class="ai-sec-widget sec-welcome" id="aiSecWidget" aria-live="polite" data-viseme="closed">
   <div class="tts-voice-banner" id="ttsVoiceBanner" role="status">
@@ -8203,13 +8344,6 @@ MOBILE_HTML = r"""<!doctype html>
       </div>
     </div>
     <div id="aiSecText"></div>
-    <div id="aiSecSearchBox" style="margin-top:8px;border-top:1px solid rgba(148,163,184,0.2);padding-top:8px;">
-      <div style="display:flex;gap:5px;align-items:center;">
-        <input type="text" id="aiSecSearchInput" placeholder="ถามเลขา เช่น หารูปโบเก้ที่ยังไม่เคยย้าย..." style="flex:1;min-width:0;padding:6px 9px;font-size:0.76rem;border-radius:8px;background:var(--surface2);color:var(--text);border:1px solid var(--border);" oninput="AiSecretary.noteUserTyping()" onkeydown="if(event.key==='Enter'&&!event.isComposing){runSecretaryLocalSearch();}">
-        <button type="button" class="btn btn-primary" style="width:auto;padding:6px 10px;font-size:0.74rem;" onclick="runSecretaryLocalSearch()">🔍 ถาม</button>
-      </div>
-      <div id="aiSecSearchResults" style="display:none;margin-top:7px;max-height:240px;overflow-y:auto;"></div>
-    </div>
     <div class="sec-bubble-actions" id="aiSecActions"></div>
     <div class="sec-inline-rename" id="secInlineRenameWrap">
       <div style="font-size:0.7rem;color:#93c5fd;font-weight:700;" id="secInlineRenameLbl">✏️ ตั้งชื่อเลขา AI ของคุณ:</div>
@@ -8541,35 +8675,7 @@ let _secSearchSessionKey = 'sec_' + Date.now();
 let _secLastSearchItems = [];
 
 async function runSecretaryLocalSearch(overrideQuery) {
-  const inp = document.getElementById('aiSecSearchInput');
-  const q = (overrideQuery != null ? String(overrideQuery) : (inp ? inp.value : '')).trim();
-  if (!q) {
-    toast('กรุณาพิมพ์คำถามเพื่อค้นหารูปหรือโฟลเดอร์');
-    return;
-  }
-  if (inp && overrideQuery != null) inp.value = q;
-  const inEl = document.getElementById('inputDir');
-  const activeIn = inEl ? (inEl.value || '').trim() : '';
-  const resBox = document.getElementById('aiSecSearchResults');
-  if (resBox) {
-    resBox.style.display = 'block';
-    resBox.innerHTML = '<div style="font-size:0.74rem;color:var(--muted);">⏳ กำลังค้นหาจาก cache.db และโฟลเดอร์ในเครื่อง...</div>';
-  }
-  try {
-    const data = await api('/api/secretary/search', {
-      method: 'POST',
-      headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({ query: q, session_key: _secSearchSessionKey, active_input_dir: activeIn }),
-    });
-    renderSecretarySearchResults(data);
-    if (data && data.reply && window.AiSecretary && AiSecretary.enabled) {
-      AiSecretary.noteUserSubmitted();
-      const txtEl = document.getElementById('aiSecText');
-      if (txtEl) txtEl.textContent = data.reply;
-    }
-  } catch (e) {
-    if (resBox) resBox.innerHTML = `<div style="font-size:0.74rem;color:#fca5a5;">ค้นหาไม่สำเร็จ: ${e.message || e}</div>`;
-  }
+  return submitTopSearch(overrideQuery);
 }
 
 window._secPage = 1;
@@ -8814,21 +8920,43 @@ async function previewFinalizeFromModal() {
     }
     const box = document.getElementById('finPreviewSummaryBox');
     const msgEl = document.getElementById('finPreviewMsg');
+    const confEl = document.getElementById('finPreviewConflicts');
     const listEl = document.getElementById('finPreviewFolders');
     if (box) box.style.display = 'block';
     if (msgEl) {
       msgEl.textContent = preview.message || `พบทั้งหมด ${preview.file_count || 0} ไฟล์ (ย้ายกลับ ${preview.moved_back_count || 0} • ลบสำเนาซ้ำ ${preview.redundant_delete_count || 0})`;
     }
+    if (confEl) {
+      const confCount = Number(preview.conflict_count || 0);
+      const confList = preview.conflicts || [];
+      if (confCount > 0) {
+        confEl.style.display = 'block';
+        const rowsHtml = confList.slice(0, 8).map(c => {
+          const arrow = c.resolved_name && c.resolved_name !== c.filename ? ` → <b>${c.resolved_name}</b>` : ` (${c.reason || 'conflict'})`;
+          return `<div style="padding:1px 0;">• ${c.filename}${arrow}</div>`;
+        }).join('');
+        confEl.innerHTML = `<div style="font-weight:700;margin-bottom:4px;">${tr('fin_conflicts_title')} (${confCount})</div>${rowsHtml}`;
+      } else {
+        confEl.style.display = 'block';
+        confEl.style.background = 'rgba(16,185,129,0.1)';
+        confEl.style.borderColor = 'rgba(52,211,153,0.35)';
+        confEl.style.color = '#86efac';
+        confEl.textContent = tr('fin_no_conflicts');
+      }
+    }
     if (listEl) {
       const folders = preview.target_folders_summary || [];
+      const samples = preview.sample_files || [];
+      let htmlOut = '';
       if (folders.length) {
-        listEl.innerHTML = folders.map(f => `<div style="padding:2px 0;">📁 <b>${f.folder}</b> — ${f.count} ไฟล์</div>`).join('');
-      } else {
-        const samples = preview.sample_files || [];
-        listEl.innerHTML = samples.length
-          ? samples.map(s => `<div style="padding:2px 0;">📄 ${s.name} → ${s.path} (${s.size_fmt || ''})</div>`).join('')
-          : '<div>ไม่มีไฟล์ค้างในโฟลเดอร์ Output</div>';
+        htmlOut += folders.map(f => `<div style="padding:2px 0;">📁 <b>${f.folder}</b> — ${f.count} ไฟล์</div>`).join('');
       }
+      if (samples.length) {
+        htmlOut += '<div style="margin-top:6px;border-top:1px solid rgba(148,163,184,0.2);padding-top:6px;">' +
+          samples.slice(0, 10).map(s => `<div style="padding:2px 0;">📄 ${s.name} → <span style="color:#93c5fd;">${s.path}</span> (${s.size_fmt || ''})${s.conflict ? ' <span style="color:#fbbf24;">⚠️</span>' : ''}</div>`).join('') +
+          '</div>';
+      }
+      listEl.innerHTML = htmlOut || '<div>ไม่มีไฟล์ค้างในโฟลเดอร์ Output</div>';
     }
     const btnC = document.getElementById('btnFinConfirm');
     if (btnC) btnC.style.display = 'inline-flex';
@@ -8866,6 +8994,23 @@ async function confirmFinalizeFromModal() {
   }
 }
 
+async function undoLastOrganizeFromModal() {
+  const btn = document.getElementById('btnFinUndoLast');
+  if (btn) btn.disabled = true;
+  try {
+    const r = await api('/api/action/undo', { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' });
+    toast((r && r.message) || 'Undo complete');
+    if (r && r.ok) {
+      if (btn) btn.style.display = 'none';
+      closeFinalizeOptionsModal();
+      loadGallery();
+      pollStatus();
+    }
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 async function finalizeOutputToSource() {
   if (bulkOpActive) {
     toast('กำลังทำงานชุดก่อนหน้าอยู่ กรุณารอสักครู่...');
@@ -8875,6 +9020,11 @@ async function finalizeOutputToSource() {
   if (modal) {
     toggleFinalizeSplitOptions();
     modal.classList.add('open');
+    try {
+      const tx = await api('/api/organize/last-transaction');
+      const btnU = document.getElementById('btnFinUndoLast');
+      if (btnU) btnU.style.display = (tx && tx.has_transaction) ? 'inline-flex' : 'none';
+    } catch (e) {}
     return;
   }
   const payload = _collectFinalizePayload();
@@ -9522,7 +9672,36 @@ const UI_I18N = {
     grp_flat: '📁 Standard (Category Folders Only)',
     grp_date: '📅 Group by Date (YYYY-MM-DD)',
     grp_month: '🗓️ Group by Month (YYYY-MM)',
-    grp_trip: '✈️ Smart Trip & Event Grouping (EXIF Time Gaps)'
+    grp_trip: '✈️ Smart Trip & Event Grouping (EXIF Time Gaps)',
+    feedback_btn: '🐛 Feedback / Bug',
+    fb_modal_title: '🐛 Feedback / Bug Report',
+    fb_category: 'Category',
+    fb_cat_bug: '🐞 Bug Report',
+    fb_cat_idea: '💡 Feature Idea',
+    fb_cat_other: '💬 Other',
+    fb_subject: 'Subject',
+    fb_subject_ph: 'Short summary of issue or idea...',
+    fb_desc: 'Details',
+    fb_desc_ph: 'Describe steps to reproduce or what you would like to improve...',
+    fb_include_sys: 'Attach basic system diagnostics (version, language, status)',
+    fb_sys_preview: 'System Diagnostics:',
+    fb_copy_btn: '📋 Copy Report',
+    fb_save_btn: '💾 Save JSON/Log',
+    fb_close_btn: 'Close',
+    fb_copied_toast: 'Feedback report copied to clipboard',
+    fb_saved_toast: 'Feedback saved locally',
+    score_sharpness: 'Sharpness',
+    score_eyes: 'Eyes',
+    score_eye_open: 'Open',
+    score_eye_closed: 'Closed',
+    score_squint_smile: 'Smiling Squint (Kept)',
+    score_no_face: 'No Face',
+    score_exposure: 'Brightness',
+    score_quality: 'Quality',
+    score_decision: 'Criteria',
+    fin_conflicts_title: '⚠️ Filename Conflicts Detected',
+    fin_no_conflicts: '✅ No filename conflicts',
+    fin_undo_last: '↩️ Undo Last Organize'
   },
   th: {
     theme_light: '☀️ สว่าง', theme_dark: '🌙 มืด', quit_btn: 'ปิด',
@@ -9597,7 +9776,36 @@ const UI_I18N = {
     grp_flat: '📁 มาตรฐาน (แยกเฉพาะโฟลเดอร์หมวดหมู่)',
     grp_date: '📅 จัดกลุ่มตามวันที่ (YYYY-MM-DD)',
     grp_month: '🗓️ จัดกลุ่มตามเดือน (YYYY-MM)',
-    grp_trip: '✈️ จัดกลุ่มตามทริปอัจฉริยะ (EXIF Time Gaps)'
+    grp_trip: '✈️ จัดกลุ่มตามทริปอัจฉริยะ (EXIF Time Gaps)',
+    feedback_btn: '🐛 แจ้งปัญหา / ไอเดีย',
+    fb_modal_title: '🐛 แจ้งปัญหา / เสนอไอเดีย (Feedback)',
+    fb_category: 'ประเภท (Category)',
+    fb_cat_bug: '🐞 แจ้งปัญหา / บั๊ก (Bug Report)',
+    fb_cat_idea: '💡 เสนอไอเดีย / ฟีเจอร์ใหม่ (Feature Idea)',
+    fb_cat_other: '💬 อื่นๆ (Other)',
+    fb_subject: 'หัวข้อ (Subject)',
+    fb_subject_ph: 'สรุปปัญหาหรือไอเดียสั้นๆ...',
+    fb_desc: 'รายละเอียด (Details)',
+    fb_desc_ph: 'อธิบายขั้นตอนที่พบปัญหา หรือสิ่งที่อยากให้เพิ่ม...',
+    fb_include_sys: 'แนบข้อมูลระบบพื้นฐานอัตโนมัติ (เวอร์ชัน, ภาษา, สถานะระบบ)',
+    fb_sys_preview: 'ข้อมูลระบบที่จะแนบ (System Diagnostics):',
+    fb_copy_btn: '📋 คัดลอกข้อความ',
+    fb_save_btn: '💾 บันทึกไฟล์ JSON/Log',
+    fb_close_btn: 'ปิด',
+    fb_copied_toast: 'คัดลอกข้อความแจ้งปัญหาเรียบร้อยแล้ว',
+    fb_saved_toast: 'บันทึกไฟล์แจ้งปัญหาลงเครื่องแล้ว',
+    score_sharpness: 'ความคมชัด',
+    score_eyes: 'ดวงตา',
+    score_eye_open: 'ลืมตาปกติ',
+    score_eye_closed: 'หลับตา',
+    score_squint_smile: 'ยิ้มตาหยี (เก็บไว้)',
+    score_no_face: 'ไม่พบใบหน้า',
+    score_exposure: 'ความสว่าง',
+    score_quality: 'คะแนนคุณภาพ',
+    score_decision: 'เกณฑ์คัดแยก',
+    fin_conflicts_title: '⚠️ พบชื่อไฟล์ชนกัน (Conflicts)',
+    fin_no_conflicts: '✅ ไม่พบชื่อไฟล์ชนกัน',
+    fin_undo_last: '↩️ ย้อนกลับครั้งล่าสุด (Undo)'
   },
   zh: {
     theme_light: '☀️ 浅色', theme_dark: '🌙 深色', quit_btn: '退出',
@@ -9666,7 +9874,36 @@ const UI_I18N = {
     grp_flat: '📁 标准模式 (仅按分类文件夹)',
     grp_date: '📅 按日期分组 (YYYY-MM-DD)',
     grp_month: '🗓️ 按月份分组 (YYYY-MM)',
-    grp_trip: '✈️ 智能行程分组 (EXIF 时间间隔)'
+    grp_trip: '✈️ 智能行程分组 (EXIF 时间间隔)',
+    feedback_btn: '🐛 反馈 / 报错',
+    fb_modal_title: '🐛 问题反馈 / 功能建议',
+    fb_category: '类别',
+    fb_cat_bug: '🐞 问题反馈 (Bug)',
+    fb_cat_idea: '💡 功能建议 (Idea)',
+    fb_cat_other: '💬 其他',
+    fb_subject: '标题',
+    fb_subject_ph: '简要描述问题或建议...',
+    fb_desc: '详细信息',
+    fb_desc_ph: '请描述复现步骤或希望改进的内容...',
+    fb_include_sys: '自动附加系统诊断信息（版本、语言、状态）',
+    fb_sys_preview: '系统诊断信息：',
+    fb_copy_btn: '📋 复制报告',
+    fb_save_btn: '💾 保存 JSON/Log',
+    fb_close_btn: '关闭',
+    fb_copied_toast: '已复制反馈报告',
+    fb_saved_toast: '已保存反馈文件',
+    score_sharpness: '清晰度',
+    score_eyes: '眼睛',
+    score_eye_open: '睁眼',
+    score_eye_closed: '闭眼',
+    score_squint_smile: '眯眼微笑（保留）',
+    score_no_face: '无人脸',
+    score_exposure: '亮度',
+    score_quality: '质量分',
+    score_decision: '判定依据',
+    fin_conflicts_title: '⚠️ 检测到文件名冲突',
+    fin_no_conflicts: '✅ 无文件名冲突',
+    fin_undo_last: '↩️ 撤销上次整理 (Undo)'
   },
   ja: {
     theme_light: '☀️ ライト', theme_dark: '🌙 ダーク', quit_btn: '終了',
@@ -9734,7 +9971,36 @@ const UI_I18N = {
     grp_flat: '📁 標準 (カテゴリフォルダのみ)',
     grp_date: '📅 日付別グループ (YYYY-MM-DD)',
     grp_month: '🗓️ 月別グループ (YYYY-MM)',
-    grp_trip: '✈️ スマート旅行グループ (EXIF 時間差)'
+    grp_trip: '✈️ スマート旅行グループ (EXIF 時間差)',
+    feedback_btn: '🐛 不具合 / 要望',
+    fb_modal_title: '🐛 不具合報告 / 機能アイデア',
+    fb_category: 'カテゴリ',
+    fb_cat_bug: '🐞 不具合報告',
+    fb_cat_idea: '💡 機能アイデア',
+    fb_cat_other: '💬 その他',
+    fb_subject: '件名',
+    fb_subject_ph: '問題やアイデアの概要...',
+    fb_desc: '詳細',
+    fb_desc_ph: '再現手順や改善したい点をご記入ください...',
+    fb_include_sys: 'システム診断情報を自動添付（バージョン・言語・状態）',
+    fb_sys_preview: 'システム診断情報：',
+    fb_copy_btn: '📋 コピー',
+    fb_save_btn: '💾 JSON/Log保存',
+    fb_close_btn: '閉じる',
+    fb_copied_toast: 'レポートをコピーしました',
+    fb_saved_toast: 'フィードバックを保存しました',
+    score_sharpness: '鮮明度',
+    score_eyes: '目',
+    score_eye_open: '開眼',
+    score_eye_closed: '閉眼',
+    score_squint_smile: '笑顔の細め（保持）',
+    score_no_face: '顔なし',
+    score_exposure: '明るさ',
+    score_quality: '品質スコア',
+    score_decision: '判定基準',
+    fin_conflicts_title: '⚠️ ファイル名の重複を検出',
+    fin_no_conflicts: '✅ ファイル名の重複なし',
+    fin_undo_last: '↩️ 直前の整理を元に戻す (Undo)'
   },
   ko: {
     theme_light: '☀️ 라이트', theme_dark: '🌙 다크', quit_btn: '종료',
@@ -9802,7 +10068,36 @@ const UI_I18N = {
     grp_flat: '📁 기본 (카테고리 폴더만)',
     grp_date: '📅 날짜별 그룹 (YYYY-MM-DD)',
     grp_month: '🗓️ 월별 그룹 (YYYY-MM)',
-    grp_trip: '✈️ 스마트 여행 그룹화 (EXIF 시간 간격)'
+    grp_trip: '✈️ 스마트 여행 그룹화 (EXIF 시간 간격)',
+    feedback_btn: '🐛 오류 / 제안',
+    fb_modal_title: '🐛 버그 신고 / 아이디어 제안',
+    fb_category: '분류',
+    fb_cat_bug: '🐞 버그 신고',
+    fb_cat_idea: '💡 기능 제안',
+    fb_cat_other: '💬 기타',
+    fb_subject: '제목',
+    fb_subject_ph: '문제 또는 아이디어 요약...',
+    fb_desc: '세부 내용',
+    fb_desc_ph: '재현 방법이나 개선 사항을 입력하세요...',
+    fb_include_sys: '기본 시스템 진단 정보 자동 첨부 (버전, 언어, 상태)',
+    fb_sys_preview: '시스템 진단 정보:',
+    fb_copy_btn: '📋 내용 복사',
+    fb_save_btn: '💾 JSON/Log 저장',
+    fb_close_btn: '닫기',
+    fb_copied_toast: '보고서가 복사되었습니다',
+    fb_saved_toast: '피드백 파일이 저장되었습니다',
+    score_sharpness: '선명도',
+    score_eyes: '눈 상태',
+    score_eye_open: '눈 뜸',
+    score_eye_closed: '눈 감음',
+    score_squint_smile: '웃는 눈 (유지)',
+    score_no_face: '얼굴 없음',
+    score_exposure: '밝기',
+    score_quality: '품질 점수',
+    score_decision: '판정 기준',
+    fin_conflicts_title: '⚠️ 파일명 충돌 감지',
+    fin_no_conflicts: '✅ 파일명 충돌 없음',
+    fin_undo_last: '↩️ 마지막 정리 실행 취소 (Undo)'
   },
   es: {
     theme_light: '☀️ Claro', theme_dark: '🌙 Oscuro', quit_btn: 'Salir',
@@ -9870,7 +10165,36 @@ const UI_I18N = {
     grp_flat: '📁 Estándar (Solo carpetas de categoría)',
     grp_date: '📅 Agrupar por fecha (YYYY-MM-DD)',
     grp_month: '🗓️ Agrupar por mes (YYYY-MM)',
-    grp_trip: '✈️ Agrupar por viaje inteligente (EXIF)'
+    grp_trip: '✈️ Agrupar por viaje inteligente (EXIF)',
+    feedback_btn: '🐛 Reportar / Idea',
+    fb_modal_title: '🐛 Reportar problema / Idea',
+    fb_category: 'Categoría',
+    fb_cat_bug: '🐞 Error / Bug',
+    fb_cat_idea: '💡 Idea de función',
+    fb_cat_other: '💬 Otro',
+    fb_subject: 'Asunto',
+    fb_subject_ph: 'Resumen breve del problema o idea...',
+    fb_desc: 'Detalles',
+    fb_desc_ph: 'Describe los pasos o lo que te gustaría mejorar...',
+    fb_include_sys: 'Adjuntar diagnóstico del sistema (versión, idioma, estado)',
+    fb_sys_preview: 'Diagnóstico del sistema:',
+    fb_copy_btn: '📋 Copiar informe',
+    fb_save_btn: '💾 Guardar JSON/Log',
+    fb_close_btn: 'Cerrar',
+    fb_copied_toast: 'Informe copiado al portapapeles',
+    fb_saved_toast: 'Informe guardado localmente',
+    score_sharpness: 'Nitidez',
+    score_eyes: 'Ojos',
+    score_eye_open: 'Abiertos',
+    score_eye_closed: 'Cerrados',
+    score_squint_smile: 'Sonrisa entrecerrada (Conservada)',
+    score_no_face: 'Sin rostro',
+    score_exposure: 'Brillo',
+    score_quality: 'Calidad',
+    score_decision: 'Criterio',
+    fin_conflicts_title: '⚠️ Conflictos de nombres detectados',
+    fin_no_conflicts: '✅ Sin conflictos de nombres',
+    fin_undo_last: '↩️ Deshacer última organización'
   },
   fr: {
     theme_light: '☀️ Clair', theme_dark: '🌙 Sombre', quit_btn: 'Quitter',
@@ -9938,7 +10262,36 @@ const UI_I18N = {
     grp_flat: '📁 Standard (Dossiers de catégorie uniquement)',
     grp_date: '📅 Grouper par date (YYYY-MM-DD)',
     grp_month: '🗓️ Grouper par mois (YYYY-MM)',
-    grp_trip: '✈️ Regroupement intelligent par voyage (EXIF)'
+    grp_trip: '✈️ Regroupement intelligent par voyage (EXIF)',
+    feedback_btn: '🐛 Signaler / Idée',
+    fb_modal_title: '🐛 Signaler un bug / Suggérer une idée',
+    fb_category: 'Catégorie',
+    fb_cat_bug: '🐞 Bug',
+    fb_cat_idea: '💡 Idée de fonctionnalité',
+    fb_cat_other: '💬 Autre',
+    fb_subject: 'Sujet',
+    fb_subject_ph: 'Résumé rapide du problème ou de l\'idée...',
+    fb_desc: 'Détails',
+    fb_desc_ph: 'Décrivez les étapes ou votre suggestion...',
+    fb_include_sys: 'Joindre le diagnostic système (version, langue, état)',
+    fb_sys_preview: 'Diagnostic système :',
+    fb_copy_btn: '📋 Copier le rapport',
+    fb_save_btn: '💾 Enregistrer JSON/Log',
+    fb_close_btn: 'Fermer',
+    fb_copied_toast: 'Rapport copié dans le presse-papiers',
+    fb_saved_toast: 'Rapport enregistré localement',
+    score_sharpness: 'Netteté',
+    score_eyes: 'Yeux',
+    score_eye_open: 'Ouverts',
+    score_eye_closed: 'Fermés',
+    score_squint_smile: 'Sourire plissé (Conservé)',
+    score_no_face: 'Aucun visage',
+    score_exposure: 'Luminosité',
+    score_quality: 'Qualité',
+    score_decision: 'Critère',
+    fin_conflicts_title: '⚠️ Conflits de noms détectés',
+    fin_no_conflicts: '✅ Aucun conflit de nom',
+    fin_undo_last: '↩️ Annuler la dernière organisation'
   },
   de: {
     theme_light: '☀️ Hell', theme_dark: '🌙 Dunkel', quit_btn: 'Beenden',
@@ -10006,7 +10359,36 @@ const UI_I18N = {
     grp_flat: '📁 Standard (Nur Kategorieordner)',
     grp_date: '📅 Nach Datum gruppieren (YYYY-MM-DD)',
     grp_month: '🗓️ Nach Monat gruppieren (YYYY-MM)',
-    grp_trip: '✈️ Intelligente Reisegruppierung (EXIF)'
+    grp_trip: '✈️ Intelligente Reisegruppierung (EXIF)',
+    feedback_btn: '🐛 Fehler / Idee',
+    fb_modal_title: '🐛 Fehler melden / Idee vorschlagen',
+    fb_category: 'Kategorie',
+    fb_cat_bug: '🐞 Fehlerbericht',
+    fb_cat_idea: '💡 Funktionsidee',
+    fb_cat_other: '💬 Sonstiges',
+    fb_subject: 'Betreff',
+    fb_subject_ph: 'Kurze Zusammenfassung...',
+    fb_desc: 'Details',
+    fb_desc_ph: 'Beschreiben Sie die Schritte oder Ihren Vorschlag...',
+    fb_include_sys: 'Systemdiagnose anhängen (Version, Sprache, Status)',
+    fb_sys_preview: 'Systemdiagnose:',
+    fb_copy_btn: '📋 Kopieren',
+    fb_save_btn: '💾 JSON/Log speichern',
+    fb_close_btn: 'Schließen',
+    fb_copied_toast: 'Bericht in die Zwischenablage kopiert',
+    fb_saved_toast: 'Bericht lokal gespeichert',
+    score_sharpness: 'Schärfe',
+    score_eyes: 'Augen',
+    score_eye_open: 'Offen',
+    score_eye_closed: 'Geschlossen',
+    score_squint_smile: 'Lächeln mit Blinzeln (Behalten)',
+    score_no_face: 'Kein Gesicht',
+    score_exposure: 'Helligkeit',
+    score_quality: 'Qualität',
+    score_decision: 'Kriterium',
+    fin_conflicts_title: '⚠️ Dateinamenskonflikte erkannt',
+    fin_no_conflicts: '✅ Keine Dateinamenskonflikte',
+    fin_undo_last: '↩️ Letzte Organisation rückgängig'
   }
 };
 
@@ -13366,6 +13748,34 @@ function renderZoom() {
   const zSub = document.getElementById('zoomSub');
   zSub.textContent = parts.join(' • ');
   zSub.title = it.blur_metrics_tooltip || parts.join(' • ');
+  const bdEl = document.getElementById('zoomScoreBreakdown');
+  if (bdEl) {
+    const bd = it.score_breakdown || {};
+    const pill = (txt, bg, fg, bdr) => `<span style="padding:2px 8px;border-radius:999px;background:${bg};color:${fg};border:1px solid ${bdr};font-weight:600;">${txt}</span>`;
+    const pills = [];
+    pills.push(pill(`🔍 ${tr('score_sharpness')}: ${it.sharpness ?? 0} (C:${it.center_sharpness ?? 0}/B:${it.border_sharpness ?? 0})`, 'rgba(56,189,248,0.14)', '#7dd3fc', 'rgba(56,189,248,0.35)'));
+    if (bd.eye_status && bd.eye_status !== 'no_face') {
+      if (bd.eye_status === 'smiling_squint') {
+        const smTxt = bd.smile_pct != null ? ` (${bd.smile_pct}%)` : '';
+        pills.push(pill(`😊 ${tr('score_eyes')}: ${tr('score_squint_smile')}${smTxt}`, 'rgba(16,185,129,0.16)', '#6ee7b7', 'rgba(52,211,153,0.4)'));
+      } else if (bd.eye_status === 'closed') {
+        pills.push(pill(`😑 ${tr('score_eyes')}: ${tr('score_eye_closed')}`, 'rgba(239,68,68,0.16)', '#fca5a5', 'rgba(239,68,68,0.4)'));
+      } else {
+        const openTxt = bd.eye_open_pct != null ? ` ${bd.eye_open_pct}%` : '';
+        pills.push(pill(`👁️ ${tr('score_eyes')}: ${tr('score_eye_open')}${openTxt}`, 'rgba(16,185,129,0.14)', '#86efac', 'rgba(52,211,153,0.35)'));
+      }
+    }
+    if (bd.exposure_pct != null && bd.exposure_pct > 0) {
+      pills.push(pill(`☀️ ${tr('score_exposure')}: ${bd.exposure_pct}%`, 'rgba(245,158,11,0.14)', '#fde68a', 'rgba(251,191,36,0.35)'));
+    }
+    if (it.quality_score > 0) {
+      pills.push(pill(`⭐ ${tr('score_quality')}: ${Number(it.quality_score).toFixed(1)}`, 'rgba(168,85,247,0.15)', '#d8b4fe', 'rgba(168,85,247,0.38)'));
+    }
+    if (bd.decision_reason) {
+      pills.push(pill(`📌 ${tr('score_decision')}: ${bd.decision_reason}`, 'rgba(148,163,184,0.14)', '#cbd5e1', 'rgba(148,163,184,0.35)'));
+    }
+    bdEl.innerHTML = pills.join('');
+  }
   document.getElementById('zoomImg').src = withPin('/api/thumb?size=1280&path=' + encodeURIComponent(it.active_path));
   const btn = document.getElementById('zoomToggleBtn');
   btn.textContent = it.checked ? '✓ เลือกอยู่ (แตะเพื่อยกเลิก)' : 'ติ๊กเลือกรูปนี้';
@@ -15643,7 +16053,7 @@ function _setMicListeningUi(on) {
 }
 
 function _voiceInputEl(origin) {
-  return document.getElementById(origin === 'top' ? 'topSearchInput' : (origin === 'secretary' ? 'aiSecSearchInput' : 'guideSearchInput'));
+  return document.getElementById((origin === 'top' || origin === 'secretary') ? 'topSearchInput' : 'guideSearchInput');
 }
 
 function _endVoiceSession() {
@@ -15659,8 +16069,7 @@ function _dispatchVoiceQuery(q) {
   AiSecretary.noteUserSubmitted();
   const inp = _voiceInputEl(origin);
   if (inp) inp.value = q;
-  if (origin === 'top') { submitTopSearch(q); return; }
-  if (origin === 'secretary') { runSecretaryLocalSearch(q); return; }
+  if (origin === 'top' || origin === 'secretary') { submitTopSearch(q); return; }
   const modal = document.getElementById('guideModal');
   if (modal && !modal.classList.contains('open')) openUserGuide();
   openFloatingGuideSearch({ preserveQuery: true });
@@ -16351,14 +16760,138 @@ function renderTopSearchResults(data) {
     _renderTopPage(1);
   }
   if (!items.length && !folders.length) body.appendChild(_mkEl('div', '', 'ไม่พบผลลัพธ์ที่ตรงกับคำค้นหา', 'color:var(--muted);font-size:0.8rem;'));
+  const qActions = (data && data.quick_actions) || [];
+  if (qActions.length) {
+    const actRow = _mkEl('div', '', null, 'display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;padding-top:8px;border-top:1px solid rgba(148,163,184,0.2);');
+    qActions.forEach((act) => {
+      const ab = _mkEl('button', 'btn btn-soft', act.label || act.id, 'padding:5px 10px;font-size:0.74rem;width:auto;');
+      ab.type = 'button';
+      ab.onclick = async () => {
+        if (act.id === 'open_folder' && act.folder) { closeTopSearchResults(); openSecretaryFolder(act.folder); return; }
+        if (act.id === 'compare_preview' && _secLastSearchItems.length) { previewSecretaryItem(0); return; }
+        if (act.id === 'return_to_source') { closeTopSearchResults(); finalizeOutputToSource(); return; }
+        let targetFolder = act.target_folder || '';
+        if (!targetFolder && act.id === 'move_to_new_folder') {
+          const name = prompt('ระบุชื่อโฟลเดอร์ใหม่:', 'Best_Selection');
+          if (!name || !name.trim()) return;
+          const base = (document.getElementById('inputDir') && document.getElementById('inputDir').value.trim()) || (_secLastSearchItems[0] && _secLastSearchItems[0].folder) || '';
+          targetFolder = base ? (base.replace(/[\\/]$/, '') + '/' + name.trim()) : name.trim();
+        }
+        const r = await api('/api/secretary/action', {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({
+            action: act.id,
+            paths: act.paths || _secLastSearchItems.map(x => x.active_path || x.path),
+            target_folder: targetFolder,
+            action_mode: act.action_mode || 'copy',
+            session_key: _topSearchSession,
+          }),
+        });
+        toast((r && r.message) || 'ดำเนินการเสร็จแล้ว');
+      };
+      actRow.appendChild(ab);
+    });
+    body.appendChild(actRow);
+  }
 }
 function openSecretaryChatFromTop() {
   AiSecretary.noteUserSubmitted();
   const w = document.getElementById('aiSecWidget');
   if (w) { w.style.display = 'flex'; w.classList.remove('sec-hidden'); }
   AiSecretary.showBubble(AiSecretary.getWelcomeText(currentLang), '', 0);
-  const si = document.getElementById('aiSecSearchInput');
-  if (si) { try { si.focus(); } catch (e) {} }
+  const si = document.getElementById('topSearchInput');
+  if (si) { try { si.focus(); si.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (e) {} }
+}
+
+function _buildFeedbackDiagnostics() {
+  const verEl = document.getElementById('appVersionBadge');
+  const st = (typeof lastStatus === 'object' && lastStatus) ? lastStatus : {};
+  return {
+    app_version: verEl ? verEl.textContent.trim() : 'unknown',
+    language: typeof currentLang !== 'undefined' ? currentLang : 'th',
+    run_state: st.run_state || 'idle',
+    active_mode: st.active_mode || 'copy',
+    platform: st.platform || navigator.platform || '',
+    total_files: st.total_files || 0,
+    processed_files: st.processed_files || 0,
+    counts: st.counts || {},
+    input_dir: (document.getElementById('inputDir') && document.getElementById('inputDir').value) || '',
+    user_agent: navigator.userAgent || '',
+    timestamp: new Date().toISOString(),
+  };
+}
+function toggleFeedbackSysPreview() {
+  const chk = document.getElementById('fbIncludeSys');
+  const wrap = document.getElementById('fbSysWrap');
+  if (wrap && chk) wrap.style.display = chk.checked ? 'block' : 'none';
+}
+function openFeedbackModal() {
+  const m = document.getElementById('feedbackModal');
+  if (!m) return;
+  const pre = document.getElementById('feedbackSysInfo');
+  if (pre) pre.textContent = JSON.stringify(_buildFeedbackDiagnostics(), null, 2);
+  toggleFeedbackSysPreview();
+  m.classList.add('open');
+}
+function closeFeedbackModal() {
+  const m = document.getElementById('feedbackModal');
+  if (m) m.classList.remove('open');
+}
+function _collectFeedbackPayload() {
+  const cat = (document.getElementById('fbCategory') && document.getElementById('fbCategory').value) || 'bug';
+  const title = (document.getElementById('fbSubject') && document.getElementById('fbSubject').value || '').trim();
+  const description = (document.getElementById('fbDesc') && document.getElementById('fbDesc').value || '').trim();
+  const includeDiag = !!(document.getElementById('fbIncludeSys') && document.getElementById('fbIncludeSys').checked);
+  return {
+    category: cat,
+    title,
+    description,
+    include_diagnostics: includeDiag,
+    diagnostics: includeDiag ? _buildFeedbackDiagnostics() : null,
+  };
+}
+async function copyFeedbackReport() {
+  const p = _collectFeedbackPayload();
+  const txt = `[PhotoOrganizerAI Feedback]\nCategory: ${p.category}\nSubject: ${p.title || '(none)'}\nDetails:\n${p.description || '(none)'}` +
+    (p.diagnostics ? `\n\nSystem Diagnostics:\n${JSON.stringify(p.diagnostics, null, 2)}` : '');
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(txt);
+    } else {
+      const ta = document.createElement('textarea');
+      ta.value = txt;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+    }
+    toast(tr('fb_copied_toast'));
+  } catch (e) {
+    toast('Copy failed: ' + (e && e.message ? e.message : e));
+  }
+}
+async function saveFeedbackReport() {
+  const p = _collectFeedbackPayload();
+  try {
+    const r = await api('/api/feedback/save', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(p),
+    });
+    if (r && r.ok) {
+      toast(`${tr('fb_saved_toast')}: ${r.filename}`);
+      closeFeedbackModal();
+      return;
+    }
+  } catch (e) {}
+  // Fallback client-side JSON download
+  const blob = new Blob([JSON.stringify(p, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `PhotoOrganizerAI_feedback_${Date.now()}.json`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+  toast(tr('fb_saved_toast'));
 }
 function focusTopSearchOrAssistant() {
   closeQuickNavMenu();
@@ -17925,6 +18458,38 @@ def make_handler(state: MobileAppState):
             if path == "/api/action/undo":
                 res = state.undo_last_action()
                 self._send_json(res, status=200 if res.get("ok") else 400)
+                return
+            if path == "/api/organize/last-transaction":
+                tx = load_last_organize_transaction()
+                self._send_json({
+                    "ok": True,
+                    "has_transaction": bool(tx and tx.get("ops")),
+                    "transaction": {
+                        "timestamp": tx.get("timestamp", ""),
+                        "strategy": tx.get("strategy", ""),
+                        "op_count": len(tx.get("ops") or []),
+                    } if tx else None,
+                })
+                return
+            if path == "/api/feedback/save":
+                try:
+                    fb_dir = (getattr(config, "APP_PROFILE_DIR", None) or (Path.cwd() / "_app_profile")) / "feedback"
+                    fb_dir.mkdir(parents=True, exist_ok=True)
+                    ts = time.strftime("%Y%m%d_%H%M%S")
+                    out_file = fb_dir / f"feedback_{ts}.json"
+                    payload = {
+                        "saved_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                        "app_version": config.APP_VERSION,
+                        "category": str(body.get("category", "bug") or "bug"),
+                        "title": str(body.get("title", "") or ""),
+                        "description": str(body.get("description", "") or ""),
+                        "include_diagnostics": bool(body.get("include_diagnostics", True)),
+                        "diagnostics": body.get("diagnostics") if body.get("include_diagnostics", True) else None,
+                    }
+                    out_file.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+                    self._send_json({"ok": True, "path": str(out_file), "filename": out_file.name})
+                except Exception as exc:
+                    self._send_json({"ok": False, "message": str(exc)}, status=500)
                 return
             if path == "/api/external/clear-imports":
                 res = state.clear_imported_folder(str(body.get("path", "")))

@@ -47,6 +47,8 @@ class PhotoRecord:
     faces_detected: int = 0
     eyes_closed: bool = False
     eye_blink_score: Optional[float] = None
+    smile_score: Optional[float] = None
+    is_smiling_squint: bool = False
     is_blurry: bool = False
     is_blurry_or_closed_eyes: bool = False
     reject_reason: str = ""

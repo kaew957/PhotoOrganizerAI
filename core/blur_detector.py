@@ -446,6 +446,58 @@ def _compute_ear(landmarks: list, indices: tuple[int, int, int, int, int, int], 
     return float((v1 + v2) / (2.0 * horiz))
 
 
+def _compute_smile_from_landmarks(landmarks: list, w: int, h: int) -> float:
+    """Estimate smile intensity (0..1) from mouth corner width and elevation landmarks."""
+    if len(landmarks) <= 454:
+        return 0.0
+    left_c = (landmarks[61].x * w, landmarks[61].y * h)
+    right_c = (landmarks[291].x * w, landmarks[291].y * h)
+    upper_lip = (landmarks[13].x * w, landmarks[13].y * h)
+    lower_lip = (landmarks[14].x * w, landmarks[14].y * h)
+    left_cheek = (landmarks[234].x * w, landmarks[234].y * h)
+    right_cheek = (landmarks[454].x * w, landmarks[454].y * h)
+
+    face_w = float(np.hypot(right_cheek[0] - left_cheek[0], right_cheek[1] - left_cheek[1]))
+    mouth_w = float(np.hypot(right_c[0] - left_c[0], right_c[1] - left_c[1]))
+    if face_w <= 1e-6:
+        return 0.0
+
+    width_ratio = mouth_w / face_w
+    lip_mid_y = (upper_lip[1] + lower_lip[1]) / 2.0
+    corners_y = (left_c[1] + right_c[1]) / 2.0
+    lift_norm = max(0.0, (lip_mid_y - corners_y) / max(1.0, face_w))
+
+    width_score = max(0.0, min(1.0, (width_ratio - 0.38) / 0.14))
+    lift_score = max(0.0, min(1.0, lift_norm / 0.035))
+    return round(min(1.0, (width_score * 0.65) + (lift_score * 0.35)), 3)
+
+
+def evaluate_eye_state(
+    blink_score: Optional[float],
+    smile_score: Optional[float],
+    eye_squint_score: Optional[float] = None,
+    cheek_squint_score: Optional[float] = None,
+    blink_threshold: float = config.EYE_BLINK_BLENDSHAPE_THRESHOLD,
+) -> tuple[bool, bool]:
+    """Distinguish true closed eyes from a happy smiling squint ('ยิ้มตาหยี').
+
+    Returns (eyes_closed, is_smiling_squint).
+    """
+    if blink_score is None:
+        return False, False
+    blink_val = float(blink_score)
+    if blink_val < float(blink_threshold):
+        return False, False
+
+    smile_val = float(smile_score or 0.0)
+    squint_val = max(float(eye_squint_score or 0.0), float(cheek_squint_score or 0.0))
+
+    if smile_val >= 0.45 and (blink_val < 0.86 or squint_val >= 0.30):
+        return False, True
+
+    return True, False
+
+
 def ensure_face_landmarker_model(
     status_callback: Optional[Callable[[str], None]] = None,
 ) -> Optional[Path]:
@@ -491,6 +543,8 @@ class BlurAndEyeDetector:
         self._face_mesh = None
         self._mp_initialized = False
         self._status_callback = status_callback
+        self._last_smile_score: Optional[float] = None
+        self._last_is_smiling_squint: bool = False
 
     def _ensure_mediapipe(self) -> None:
         if self._mp_initialized:
@@ -608,7 +662,9 @@ class BlurAndEyeDetector:
             return 0, False, None, None, []
 
         any_eyes_closed = False
+        any_smiling_squint = False
         max_blink_score: Optional[float] = None
+        max_smile_score: Optional[float] = None
         face_sharpness_values: list[float] = []
         face_boxes: list[tuple[int, int, int, int]] = []
 
@@ -625,30 +681,57 @@ class BlurAndEyeDetector:
                 face_sharpness_values.append(compute_laplacian_variance(face_crop))
 
             face_closed = False
+            face_smiling_squint = False
             blink_val: Optional[float] = None
+            smile_val: Optional[float] = None
+            eye_squint_val: Optional[float] = None
+            cheek_squint_val: Optional[float] = None
 
             if idx < len(blendshapes_list) and blendshapes_list[idx]:
                 scores = {cat.category_name: float(cat.score) for cat in blendshapes_list[idx]}
+                if "mouthSmileLeft" in scores or "mouthSmileRight" in scores:
+                    smile_val = (scores.get("mouthSmileLeft", 0.0) + scores.get("mouthSmileRight", 0.0)) / 2.0
+                if "eyeSquintLeft" in scores or "eyeSquintRight" in scores:
+                    eye_squint_val = (scores.get("eyeSquintLeft", 0.0) + scores.get("eyeSquintRight", 0.0)) / 2.0
+                if "cheekSquintLeft" in scores or "cheekSquintRight" in scores:
+                    cheek_squint_val = (scores.get("cheekSquintLeft", 0.0) + scores.get("cheekSquintRight", 0.0)) / 2.0
                 if "eyeBlinkLeft" in scores and "eyeBlinkRight" in scores:
                     left_b = scores["eyeBlinkLeft"]
                     right_b = scores["eyeBlinkRight"]
                     blink_val = min(left_b, right_b)
-                    if blink_val >= self.blink_threshold:
-                        face_closed = True
+                    face_closed, face_smiling_squint = evaluate_eye_state(
+                        blink_val,
+                        smile_val,
+                        eye_squint_score=eye_squint_val,
+                        cheek_squint_score=cheek_squint_val,
+                        blink_threshold=self.blink_threshold,
+                    )
 
             if blink_val is None and len(landmarks) > max(_LEFT_EYE_IDX + _RIGHT_EYE_IDX):
                 left_ear = _compute_ear(landmarks, _LEFT_EYE_IDX, w, h)
                 right_ear = _compute_ear(landmarks, _RIGHT_EYE_IDX, w, h)
                 avg_ear = (left_ear + right_ear) / 2.0
                 blink_val = max(0.0, min(1.0, 1.0 - (avg_ear / 0.35)))
+                if smile_val is None:
+                    smile_val = _compute_smile_from_landmarks(landmarks, w, h)
                 if max(left_ear, right_ear) < self.ear_threshold:
-                    face_closed = True
+                    if smile_val >= 0.45 and max(left_ear, right_ear) >= (self.ear_threshold * 0.55):
+                        face_closed = False
+                        face_smiling_squint = True
+                    else:
+                        face_closed = True
 
             if blink_val is not None:
                 max_blink_score = blink_val if max_blink_score is None else max(max_blink_score, blink_val)
+            if smile_val is not None:
+                max_smile_score = smile_val if max_smile_score is None else max(max_smile_score, smile_val)
             if face_closed:
                 any_eyes_closed = True
+            if face_smiling_squint:
+                any_smiling_squint = True
 
+        self._last_smile_score = max_smile_score
+        self._last_is_smiling_squint = any_smiling_squint
         best_face_lap = max(face_sharpness_values) if face_sharpness_values else None
         return faces_detected, any_eyes_closed, max_blink_score, best_face_lap, face_boxes
 
@@ -785,6 +868,8 @@ class BlurAndEyeDetector:
             record.faces_detected = faces_detected
             record.eyes_closed = eyes_closed
             record.eye_blink_score = round(blink_score, 3) if blink_score is not None else None
+            record.smile_score = round(self._last_smile_score, 3) if self._last_smile_score is not None else None
+            record.is_smiling_squint = bool(self._last_is_smiling_squint)
             record.blur_cached = False
 
             return self._apply_thresholds(record)
