@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import random
 import tempfile
 from collections import OrderedDict as _OrderedDict
 import threading as _threading
@@ -4560,7 +4561,7 @@ class MobileAppState:
 
     @staticmethod
     def _is_document_or_screenshot_row(rd: dict[str, Any], fname: str = "", path: str = "") -> bool:
-        """Return True if a cached row looks like a screenshot, document, receipt, or flat graphic."""
+        """Return True if a cached row looks like a screenshot, screen recording, document, receipt, or flat graphic."""
         flat_r = float(rd.get("border_flat_ratio") or 0.0)
         white_r = float(rd.get("border_white_ratio") or 0.0)
         border_std = rd.get("border_std")
@@ -4569,17 +4570,27 @@ class MobileAppState:
         if border_std is not None and float(border_std) < 8.0 and flat_r >= 0.20:
             return True
         low_fn = (fname or (Path(path).name if path else "")).lower()
+        low_full = str(path or "").lower()
+        screenshot_kws = (
+            "screenshot", "screenshots", "screen_shot", "screenrecord", "screen_record",
+            "screen_", "screen-", "capture", "snip", "ภาพหน้าจอ", "สกรีนช็อต",
+        )
+        if any(k in low_full or k in low_fn for k in screenshot_kws):
+            return True
         doc_kws = (
-            "screenshot", "screen_", "screen-", "capture", "snip", "doc", "scan",
-            "receipt", "slip", "note", "line_", "chat_", "meme", "poster",
-            "flyer", "banner", "slide", "ppt", "pdf", "invoice", "bill", "qr_",
+            "doc", "scan", "receipt", "slip", "note", "line_", "chat_", "meme",
+            "poster", "flyer", "banner", "slide", "ppt", "pdf", "invoice", "bill", "qr_",
         )
         if any(k in low_fn for k in doc_kws):
             return True
         if path:
             try:
-                parent_low = Path(path).parent.name.lower()
-                if parent_low in {"screenshots", "screen captures", "documents", "receipts", "slips", "scans"}:
+                parts_low = {p.lower() for p in Path(path).parts}
+                if parts_low & {
+                    "screenshots", "screenshot", "screen_shot", "screenrecord",
+                    "screen captures", "documents", "receipts", "slips", "scans",
+                    "ภาพหน้าจอ", "สกรีนช็อต",
+                }:
                     return True
             except Exception:
                 pass
@@ -4656,62 +4667,80 @@ class MobileAppState:
                            location_name, person_labels, effective_sharpness
                     FROM photo_cache
                 """
+                not_screenshot_sql = """
+                    AND LOWER(COALESCE(destination_path, file_path, '')) NOT LIKE '%screenshot%'
+                    AND LOWER(COALESCE(destination_path, file_path, '')) NOT LIKE '%screen_shot%'
+                    AND LOWER(COALESCE(destination_path, file_path, '')) NOT LIKE '%screenrecord%'
+                    AND LOWER(COALESCE(destination_path, file_path, '')) NOT LIKE '%capture%'
+                    AND COALESCE(destination_path, file_path, '') NOT LIKE '%ภาพหน้าจอ%'
+                    AND COALESCE(destination_path, file_path, '') NOT LIKE '%สกรีนช็อต%'
+                """
                 best_rows = self.cache_manager._conn.execute(
-                    cols_sql + """
+                    cols_sql + f"""
                     WHERE (category = ? OR (COALESCE(category, '') = '' AND blur_type IN ('sharp', 'bokeh', 'portrait_dof') AND COALESCE(effective_sharpness, 0) >= 160.0))
                       AND COALESCE(border_flat_ratio, 0) < 0.36
                       AND COALESCE(border_white_ratio, 0) < 0.26
-                    ORDER BY COALESCE(effective_sharpness, 0) DESC, updated_at DESC
-                    LIMIT 120
+                      {not_screenshot_sql}
+                    ORDER BY CASE WHEN timestamp_source = 'exif' THEN 0 ELSE 1 END,
+                             COALESCE(effective_sharpness, 0) DESC, updated_at DESC
+                    LIMIT 300
                     """,
                     (config.FOLDER_BEST_PICKS,),
                 ).fetchall()
                 golden_rows = self.cache_manager._conn.execute(
-                    cols_sql + """
+                    cols_sql + f"""
                     WHERE timestamp_source = 'exif'
                       AND COALESCE(category, '') NOT IN (?, ?)
                       AND COALESCE(border_flat_ratio, 0) < 0.36
                       AND COALESCE(border_white_ratio, 0) < 0.26
+                      {not_screenshot_sql}
                     ORDER BY COALESCE(effective_sharpness, 0) DESC, updated_at DESC
                     LIMIT 800
                     """,
                     (config.FOLDER_BLURRY_OR_CLOSED_EYES, config.FOLDER_DUPLICATES),
                 ).fetchall()
                 selfie_rows = self.cache_manager._conn.execute(
-                    cols_sql + """
+                    cols_sql + f"""
                     WHERE COALESCE(faces_detected, 0) > 0
                       AND COALESCE(eyes_closed, 0) = 0
                       AND COALESCE(category, '') NOT IN (?, ?)
                       AND COALESCE(border_flat_ratio, 0) < 0.36
                       AND COALESCE(border_white_ratio, 0) < 0.26
-                    ORDER BY CASE WHEN blur_type IN ('sharp', 'bokeh', 'portrait_dof') THEN 0 ELSE 1 END,
+                      {not_screenshot_sql}
+                    ORDER BY CASE WHEN timestamp_source = 'exif' THEN 0 ELSE 1 END,
+                             CASE WHEN blur_type IN ('sharp', 'bokeh', 'portrait_dof') THEN 0 ELSE 1 END,
                              COALESCE(effective_sharpness, 0) DESC,
                              updated_at DESC
-                    LIMIT 120
+                    LIMIT 300
                     """,
                     (config.FOLDER_BLURRY_OR_CLOSED_EYES, config.FOLDER_DUPLICATES),
                 ).fetchall()
                 bokeh_rows = self.cache_manager._conn.execute(
-                    cols_sql + """
+                    cols_sql + f"""
                     WHERE (blur_type IN ('bokeh', 'portrait_dof') OR COALESCE(bokeh_score, 0) >= 0.015)
                       AND COALESCE(category, '') NOT IN (?, ?)
                       AND COALESCE(border_flat_ratio, 0) < 0.36
                       AND COALESCE(border_white_ratio, 0) < 0.26
-                    ORDER BY COALESCE(bokeh_score, 0) DESC, COALESCE(effective_sharpness, 0) DESC, updated_at DESC
-                    LIMIT 120
+                      {not_screenshot_sql}
+                    ORDER BY CASE WHEN timestamp_source = 'exif' THEN 0 ELSE 1 END,
+                             COALESCE(bokeh_score, 0) DESC, COALESCE(effective_sharpness, 0) DESC, updated_at DESC
+                    LIMIT 300
                     """,
                     (config.FOLDER_BLURRY_OR_CLOSED_EYES, config.FOLDER_DUPLICATES),
                 ).fetchall()
                 place_rows = self.cache_manager._conn.execute(
-                    cols_sql + """
+                    cols_sql + f"""
                     WHERE location_name IS NOT NULL
                       AND location_name != ''
                       AND location_name != 'ไม่ระบุสถานที่'
+                      AND COALESCE(category, '') NOT IN (?, ?)
                       AND COALESCE(border_flat_ratio, 0) < 0.36
                       AND COALESCE(border_white_ratio, 0) < 0.26
-                    ORDER BY updated_at DESC
-                    LIMIT 200
-                    """
+                      {not_screenshot_sql}
+                    ORDER BY CASE WHEN timestamp_source = 'exif' THEN 0 ELSE 1 END, updated_at DESC
+                    LIMIT 300
+                    """,
+                    (config.FOLDER_BLURRY_OR_CLOSED_EYES, config.FOLDER_DUPLICATES),
                 ).fetchall()
                 person_rows = self.cache_manager._conn.execute(
                     cols_sql + """
@@ -4749,21 +4778,30 @@ class MobileAppState:
             }
             return rd, entry, fname, active_p
 
-        seen_best: set[str] = set()
-        for r in best_rows:
-            parsed = _row_to_entry(r)
-            if not parsed:
-                continue
-            rd, entry, fname, active_p = parsed
-            if active_p in seen_best or self._is_document_or_screenshot_row(rd, fname, active_p):
-                continue
-            seen_best.add(active_p)
-            best_items.append(entry)
-            if len(best_items) >= 24:
-                break
+        def _collect_exif_first_and_shuffle(rows_in: list[Any], limit: int = 24) -> list[dict[str, Any]]:
+            exif_pool: list[dict[str, Any]] = []
+            fallback_pool: list[dict[str, Any]] = []
+            seen: set[str] = set()
+            for r in rows_in:
+                parsed = _row_to_entry(r)
+                if not parsed:
+                    continue
+                rd, entry, fname, active_p = parsed
+                if active_p in seen or self._is_document_or_screenshot_row(rd, fname, active_p):
+                    continue
+                seen.add(active_p)
+                if str(rd.get("timestamp_source") or "").lower() == "exif":
+                    exif_pool.append(entry)
+                else:
+                    fallback_pool.append(entry)
+            pool = exif_pool if exif_pool else fallback_pool
+            random.shuffle(pool)
+            return pool[:limit]
 
+        best_items = _collect_exif_first_and_shuffle(best_rows, 24)
+
+        golden_cands: list[tuple[dict[str, Any], str]] = []
         seen_golden: set[str] = set()
-        golden_checked = 0
         for r in golden_rows:
             parsed = _row_to_entry(r)
             if not parsed:
@@ -4782,52 +4820,40 @@ class MobileAppState:
             # Golden Hour: 05:30-08:00 (330..480) or 16:30-19:15 (990..1155)
             if not ((330 <= mins <= 480) or (990 <= mins <= 1155)):
                 continue
-            golden_checked += 1
-            if golden_checked > 48:
-                break
+            seen_golden.add(active_p)
+            golden_cands.append((entry, active_p))
+
+        random.shuffle(golden_cands)
+        for entry, active_p in golden_cands[:60]:
             if not self._is_warm_golden_photo(active_p):
                 continue
-            seen_golden.add(active_p)
             golden_items.append(entry)
             if len(golden_items) >= 24:
                 break
 
-        seen_selfie: set[str] = set()
-        for r in selfie_rows:
-            parsed = _row_to_entry(r)
-            if not parsed:
-                continue
-            rd, entry, fname, active_p = parsed
-            if active_p in seen_selfie or self._is_document_or_screenshot_row(rd, fname, active_p):
-                continue
-            seen_selfie.add(active_p)
-            selfie_items.append(entry)
-            if len(selfie_items) >= 24:
-                break
+        selfie_items = _collect_exif_first_and_shuffle(selfie_rows, 24)
+        bokeh_items = _collect_exif_first_and_shuffle(bokeh_rows, 24)
 
-        seen_bokeh: set[str] = set()
-        for r in bokeh_rows:
-            parsed = _row_to_entry(r)
-            if not parsed:
-                continue
-            rd, entry, fname, active_p = parsed
-            if active_p in seen_bokeh or self._is_document_or_screenshot_row(rd, fname, active_p):
-                continue
-            seen_bokeh.add(active_p)
-            bokeh_items.append(entry)
-            if len(bokeh_items) >= 24:
-                break
-
+        exif_place_rows: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        fallback_place_rows: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        seen_place: set[str] = set()
         for r in place_rows:
             parsed = _row_to_entry(r)
             if not parsed:
                 continue
             rd, entry, fname, active_p = parsed
-            if self._is_document_or_screenshot_row(rd, fname, active_p):
+            if active_p in seen_place or self._is_document_or_screenshot_row(rd, fname, active_p):
                 continue
             loc = entry["location_name"]
-            if loc and loc != "ไม่ระบุสถานที่":
-                place_groups.setdefault(loc, []).append(entry)
+            if not loc or loc == "ไม่ระบุสถานที่":
+                continue
+            seen_place.add(active_p)
+            if str(rd.get("timestamp_source") or "").lower() == "exif":
+                exif_place_rows.append((rd, entry))
+            else:
+                fallback_place_rows.append((rd, entry))
+        for _rd, entry in (exif_place_rows if exif_place_rows else fallback_place_rows):
+            place_groups.setdefault(entry["location_name"], []).append(entry)
 
         for r in person_rows:
             parsed = _row_to_entry(r)
@@ -4857,8 +4883,8 @@ class MobileAppState:
         recent_place_items: list[dict[str, Any]] = []
         for _loc_name, plist in place_groups.items():
             recent_place_items.extend(plist[:6])
-            if len(recent_place_items) >= 24:
-                break
+        random.shuffle(recent_place_items)
+        recent_place_items = recent_place_items[:24]
 
         memories = [
             {

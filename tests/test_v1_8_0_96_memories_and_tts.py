@@ -27,8 +27,17 @@ def test_memories_exclude_docs_and_find_golden_and_selfies(tmp_path: Path) -> No
     screenshot_img = tmp_path / "screenshot_20250101_174000.jpg"
     _make_img(screenshot_img, (220, 150, 80))
 
+    screenshot_folder_img = tmp_path / "Screenshots" / "IMG_20250101_174500.jpg"
+    _make_img(screenshot_folder_img, (220, 150, 80))
+
+    thai_screenshot_img = tmp_path / "ภาพหน้าจอ" / "IMG_20250101_175000.jpg"
+    _make_img(thai_screenshot_img, (220, 150, 80))
+
     selfie_img = tmp_path / "IMG_portrait.jpg"
     _make_img(selfie_img, (180, 140, 130))
+
+    mtime_selfie_img = tmp_path / "IMG_mtime_portrait.jpg"
+    _make_img(mtime_selfie_img, (180, 140, 130))
 
     with cm._lock:
         # 1. Warm EXIF golden hour photo
@@ -64,7 +73,7 @@ def test_memories_exclude_docs_and_find_golden_and_selfies(tmp_path: Path) -> No
             """,
             (str(tmp_path), str(screenshot_img)),
         )
-        # 4. Old portrait row (faces_detected=1, eyes_closed=0)
+        # 4. Old portrait row (faces_detected=1, eyes_closed=0, exif)
         cm._conn.execute(
             """
             INSERT INTO photo_cache (
@@ -74,6 +83,29 @@ def test_memories_exclude_docs_and_find_golden_and_selfies(tmp_path: Path) -> No
             ) VALUES (?, ?, 1000, 1, '2025-01-01T12:00:00', 'exif', ?, 1, 0, 'sharp', 300.0, 0.05, 0.0, 1)
             """,
             (str(tmp_path), str(selfie_img), config.FOLDER_BEST_PICKS),
+        )
+        # 5. Screenshot inside Screenshots/ and ภาพหน้าจอ/ even with exif -> must be excluded from Memories
+        for idx, p_scr in enumerate((screenshot_folder_img, thai_screenshot_img), start=103):
+            cm._conn.execute(
+                """
+                INSERT INTO photo_cache (
+                    input_dir, file_path, file_size, mtime_ns, captured_at, timestamp_source,
+                    category, faces_detected, eyes_closed, blur_type, effective_sharpness,
+                    border_flat_ratio, border_white_ratio, updated_at
+                ) VALUES (?, ?, 1000, 1, '2025-01-01T17:45:00', 'exif', ?, 1, 0, 'sharp', 350.0, 0.05, 0.0, ?)
+                """,
+                (str(tmp_path), str(p_scr), config.FOLDER_BEST_PICKS, idx),
+            )
+        # 6. Non-EXIF (mtime) portrait -> lower priority than EXIF portrait
+        cm._conn.execute(
+            """
+            INSERT INTO photo_cache (
+                input_dir, file_path, file_size, mtime_ns, captured_at, timestamp_source,
+                category, faces_detected, eyes_closed, blur_type, effective_sharpness,
+                border_flat_ratio, border_white_ratio, updated_at
+            ) VALUES (?, ?, 1000, 1, '2025-01-01T12:05:00', 'mtime', ?, 1, 0, 'sharp', 500.0, 0.05, 0.0, 105)
+            """,
+            (str(tmp_path), str(mtime_selfie_img), config.FOLDER_BEST_PICKS),
         )
         cm._conn.commit()
 
@@ -86,10 +118,20 @@ def test_memories_exclude_docs_and_find_golden_and_selfies(tmp_path: Path) -> No
     assert str(warm_photo) in golden_paths
     assert str(cool_doc) not in golden_paths
     assert str(screenshot_img) not in golden_paths
+    assert str(screenshot_folder_img) not in golden_paths
+    assert str(thai_screenshot_img) not in golden_paths
 
     selfie_paths = [it["path"] for it in by_id["selfies"]["items"]]
     assert str(selfie_img) in selfie_paths
+    assert str(mtime_selfie_img) not in selfie_paths
+    assert str(screenshot_folder_img) not in selfie_paths
+    assert str(thai_screenshot_img) not in selfie_paths
     assert by_id["selfies"]["count"] >= 1
+
+    best_paths = [it["path"] for it in by_id["best_picks"]["items"]]
+    assert str(screenshot_folder_img) not in best_paths
+    assert str(thai_screenshot_img) not in best_paths
+    assert str(mtime_selfie_img) not in best_paths
 
     doc_paths = [it["path"] for it in payload["collections"]["documents"]["items"]]
     assert str(screenshot_img) in doc_paths
