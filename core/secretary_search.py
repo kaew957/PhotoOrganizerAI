@@ -7,8 +7,9 @@ logger = logging.getLogger(__name__)
 
 
 def _compact_thai_spaces(s: str) -> str:
-    """Remove whitespace between adjacent Thai characters without altering Thai-English or multi-term spaces."""
-    return re.sub(r"(?<=[\u0E00-\u0E7F])\s+(?=[\u0E00-\u0E7F])", "", s or "")
+    """Remove whitespace between adjacent Thai or CJK characters without altering mixed-script or multi-term spaces."""
+    txt = re.sub(r"(?<=[\u0E00-\u0E7F])\s+(?=[\u0E00-\u0E7F])", "", s or "")
+    return re.sub(r"(?<=[\u4E00-\u9FFF\u3040-\u30FF])\s+(?=[\u4E00-\u9FFF\u3040-\u30FF])", "", txt)
 
 
 def _norm_thai_place(s: str) -> str:

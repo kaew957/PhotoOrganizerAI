@@ -32,12 +32,14 @@ SYNC_FILE_MAP: List[Tuple[str, str]] = [
     ("core/cache_manager.py", "cache_manager.txt"),
     ("core/set_grouper.py", "set_grouper.txt"),
     ("core/smart_organizer.py", "smart_organizer.txt"),
+    ("core/face_embedder.py", "face_embedder.txt"),
     ("core/secretary_search.py", "secretary_search.txt"),
     ("core/search_synonyms.py", "search_synonyms.txt"),
     ("core/places_data.json", "places_data.json.txt"),
     ("smart_search_helper.py", "smart_search_helper.txt"),
     ("bg_learner.py", "bg_learner.txt"),
     ("export_trip_manifest.py", "export_trip_manifest.txt"),
+    ("desktop_launcher.py", "desktop_launcher.txt"),
     ("main.py", "main.txt"),
     ("core/platform_utils.py", "platform_utils.txt"),
     ("update.json", "update.json.txt"),
@@ -301,6 +303,27 @@ def sync_files(
         src_path = root / rel_src
         if not src_path.is_file():
             missing.append(rel_src)
+            continue
+        max_bytes = 580 * 1024
+        src_size = src_path.stat().st_size
+        if src_size > max_bytes and dst_name.endswith(".txt"):
+            stem = dst_name[:-4]
+            num_parts = max(2, (src_size + max_bytes - 1) // max_bytes)
+            part_names = tuple(f"{stem}_part{i + 1}.txt" for i in range(num_parts))
+            for p_dst, part_content, s_ln, e_ln, tot_ln in split_source_into_parts(
+                src_path, part_names
+            ):
+                dst_path = target_dir / p_dst
+                with dst_path.open("w", encoding="utf-8", newline="\n") as fh:
+                    fh.write(part_content)
+                synced.append(
+                    {
+                        "src": f"{rel_src} (lines {s_ln}-{e_ln}/{tot_ln})",
+                        "dst": str(dst_path),
+                        "dst_name": p_dst,
+                        "size": dst_path.stat().st_size,
+                    }
+                )
             continue
         dst_path = target_dir / dst_name
         shutil.copy2(src_path, dst_path)

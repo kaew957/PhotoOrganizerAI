@@ -167,3 +167,101 @@ def test_phase3_sync_audit_bundle_and_secret_redaction(tmp_path: Path) -> None:
     assert "Diff Details" in audit_txt
 
 
+def test_phase3b_best_pick_excludes_blurry_and_closed_eyes(tmp_path: Path) -> None:
+    from datetime import datetime
+    from core.best_picker import pick_best_in_sets
+    from core.models import PhotoRecord, PhotoSet
+
+    p_blur = tmp_path / "blur.jpg"
+    p_sharp = tmp_path / "sharp.jpg"
+    p_blur.write_bytes(b"a")
+    p_sharp.write_bytes(b"b")
+
+    r_blur = PhotoRecord(
+        path=p_blur,
+        file_size=100,
+        captured_at=datetime(2026, 12, 1, 10, 0, 0),
+        quality_score=95.0,
+        effective_sharpness=40.0,
+        blur_type="motion_blur",
+        is_blurry=True,
+        is_blurry_or_closed_eyes=True,
+    )
+    r_sharp = PhotoRecord(
+        path=p_sharp,
+        file_size=100,
+        captured_at=datetime(2026, 12, 1, 10, 0, 2),
+        quality_score=80.0,
+        effective_sharpness=200.0,
+        blur_type="sharp",
+        is_blurry=False,
+        is_blurry_or_closed_eyes=False,
+    )
+    pset = PhotoSet(set_id=1, photos=[r_blur, r_sharp])
+    best_picks, _review, _pairs = pick_best_in_sets(sets=[pset], duplicates=[], blurry_or_closed=[r_blur])
+    assert len(best_picks) == 1
+    assert best_picks[0].path == p_sharp
+
+
+def test_phase3b_multilingual_search_cjk_european_and_quality_synonyms() -> None:
+    import smart_search_helper
+    from core.user_guide import _tokenize_query
+
+    # CJK space compacting
+    assert smart_search_helper.compact_thai_spaces("东 京 旅 行") == "东京旅行"
+    assert smart_search_helper.compact_thai_spaces("東 京") == "東京"
+
+    # European accented Latin tokenization
+    toks = _tokenize_query("café résumé niño über straße")
+    assert toks == ["café", "résumé", "niño", "über", "straße"]
+
+    # 8-language quality synonyms
+    for q in ("模糊", "ぼけ", "흐림", "borroso", "flou", "unscharf"):
+        clauses = detect_intent_sql(q)
+        assert clauses and "motion_blur" in clauses[0], f"Expected blur for {q}"
+
+    for q in ("闭眼", "目つぶり", "눈 감음", "ojos cerrados", "yeux fermés", "geschlossene augen"):
+        clauses = detect_intent_sql(q)
+        assert clauses and "eyes_closed" in clauses[0], f"Expected closed_eye for {q}"
+
+    assert "blur" in smart_search_helper.get_alias_group("ぼけ")
+
+
+def test_phase3b_gallery_month_batch_culling_and_ui_features(tmp_path: Path) -> None:
+    from datetime import datetime
+    import config
+    import web_app
+    from core.models import PhotoRecord
+
+    state = web_app.MobileAppState()
+    p1 = tmp_path / "dec.jpg"
+    p2 = tmp_path / "nov.jpg"
+    p1.write_bytes(b"1")
+    p2.write_bytes(b"2")
+
+    r1 = PhotoRecord(path=p1, file_size=10, captured_at=datetime(2026, 12, 10, 9, 0, 0), blur_type="sharp")
+    r2 = PhotoRecord(path=p2, file_size=10, captured_at=datetime(2026, 11, 5, 9, 0, 0), blur_type="sharp")
+    cat = config.FOLDER_BEST_PICKS
+    state.gallery_items[cat][web_app.normalize_path_key(p1)] = r1
+    state.gallery_items[cat][web_app.normalize_path_key(p2)] = r2
+
+    payload_all = state.get_gallery_payload(cat)
+    assert payload_all["month_counts"] == {"2026-12": 1, "2026-11": 1}
+
+    payload_dec = state.get_gallery_payload(cat, month_filter="2026-12")
+    assert payload_dec["total"] == 1
+    assert payload_dec["items"][0]["filename"] == "dec.jpg"
+    assert payload_dec["month_progress"]["month"] == "2026-12"
+    assert payload_dec["month_progress"]["remaining"] == 1
+
+    # Verify UI hooks for Swipe Culling Mode, Synced Split-Zoom & Month Batch Culling
+    src = (Path(__file__).resolve().parent.parent / "web_app.py").read_text(encoding="utf-8")
+    assert "swipeCullModal" in src
+    assert "splitZoomWrap" in src
+    assert "applySplitTransform" in src
+    assert "galMonthFilters" in src
+    assert "tokenizeGuideQueryClient" in src
+    assert "\\u00c0-\\u024f" in src
+
+
+

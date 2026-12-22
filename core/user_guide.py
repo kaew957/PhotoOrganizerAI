@@ -1239,8 +1239,8 @@ def _tokenize_query(text: str) -> list[str]:
     low = (text or "").strip().lower()
     if not low:
         return []
-    # Keep Thai, CJK, Hangul, Latin/European alphanumeric chunks
-    tokens = re.findall(r"[a-z0-9]+|[\u0e00-\u0e7f]+|[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]+", low)
+    # Keep Thai, CJK, Hangul, Latin/European alphanumeric chunks (including accented letters)
+    tokens = re.findall(r"[a-z0-9\u00c0-\u024f\u1e00-\u1eff]+|[\u0e00-\u0e7f]+|[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]+", low)
     # Deduplicate preserving order
     seen: set[str] = set()
     out: list[str] = []

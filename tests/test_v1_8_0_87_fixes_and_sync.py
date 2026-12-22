@@ -174,12 +174,14 @@ class TestGoogleDriveSyncScript(unittest.TestCase):
                 "install.sh.txt",
                 "install.ps1.txt",
                 "smart_organizer.txt",
+                "face_embedder.txt",
                 "secretary_search.txt",
                 "search_synonyms.txt",
                 "places_data.json.txt",
                 "smart_search_helper.txt",
                 "bg_learner.txt",
                 "export_trip_manifest.txt",
+                "desktop_launcher.txt",
                 "audit_bundle.txt",
             }
             actual_names = {p.name for p in dest.iterdir() if p.is_file()}

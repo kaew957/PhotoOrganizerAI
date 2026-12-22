@@ -879,12 +879,22 @@ def filter_best_pick_candidates(items):
             st = str(it.get("status", "") or "").lower()
             is_blur = bool(it.get("is_blurry", False))
             is_blur_or_eyes = bool(it.get("is_blurry_or_closed_eyes", False))
+            eyes_closed = bool(it.get("eyes_closed", False))
+            is_squint = bool(it.get("is_smiling_squint", False))
         else:
             bt = str(getattr(it, "blur_type", "") or "").lower()
             st = str(getattr(it, "status", "") or "").lower()
             is_blur = bool(getattr(it, "is_blurry", False))
             is_blur_or_eyes = bool(getattr(it, "is_blurry_or_closed_eyes", False))
-        if not is_blur and not is_blur_or_eyes and bt not in bad_blur_types and st not in bad_blur_types:
+            eyes_closed = bool(getattr(it, "eyes_closed", False))
+            is_squint = bool(getattr(it, "is_smiling_squint", False))
+        if (
+            not is_blur
+            and not is_blur_or_eyes
+            and not (eyes_closed and not is_squint)
+            and bt not in bad_blur_types
+            and st not in bad_blur_types
+        ):
             sharp_only.append(it)
     return sharp_only
 

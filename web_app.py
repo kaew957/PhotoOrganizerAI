@@ -1688,6 +1688,7 @@ class MobileAppState:
         self.checked_keys: dict[str, set[str]] = {
             c["key"]: set() for c in CATEGORY_META
         }
+        self._month_baselines: dict[str, dict[str, int]] = {}
 
         # Small LRU JPEG thumbnail cache
         self._thumb_cache: OrderedDict[tuple[str, int, int], bytes] = OrderedDict()
@@ -3487,6 +3488,7 @@ class MobileAppState:
         page: int = 1,
         page_size: int = 60,
         blur_type: str = "all",
+        month_filter: str = "all",
     ) -> dict[str, Any]:
         with self.lock:
             if category not in self.gallery_items:
@@ -3557,14 +3559,48 @@ class MobileAppState:
                 raw_records = grouped_dups
 
             blur_counts: dict[str, int] = {}
+            month_counts_raw: dict[str, int] = {}
             for r in raw_records:
                 bt = r.blur_type or "sharp"
                 blur_counts[bt] = blur_counts.get(bt, 0) + 1
+                ym = r.captured_at.strftime("%Y-%m") if getattr(r, "captured_at", None) else "unknown"
+                month_counts_raw[ym] = month_counts_raw.get(ym, 0) + 1
+
+            month_counts = dict(
+                sorted(
+                    month_counts_raw.items(),
+                    key=lambda kv: (kv[0] != "unknown", kv[0]),
+                    reverse=True,
+                )
+            )
+            cat_base = self._month_baselines.setdefault(category, {})
+            for ym_k, ym_cnt in month_counts.items():
+                if ym_cnt > cat_base.get(ym_k, 0):
+                    cat_base[ym_k] = ym_cnt
+            active_m = (month_filter or "all").strip()
+            if active_m.lower() == "all":
+                m_rem = len(raw_records)
+                m_base = max(m_rem, sum(cat_base.values())) if cat_base else m_rem
+            else:
+                m_rem = month_counts.get(active_m, 0)
+                m_base = max(m_rem, cat_base.get(active_m, m_rem))
+            month_progress = {
+                "month": active_m,
+                "total": m_base,
+                "remaining": m_rem,
+                "cleared": max(0, m_base - m_rem),
+            }
 
             if blur_type and blur_type.lower() != "all":
                 all_records = [r for r in raw_records if (r.blur_type or "sharp").lower() == blur_type.lower()]
             else:
                 all_records = list(raw_records)
+
+            if active_m.lower() != "all":
+                all_records = [
+                    r for r in all_records
+                    if (r.captured_at.strftime("%Y-%m") if getattr(r, "captured_at", None) else "unknown") == active_m
+                ]
 
             if category == config.FOLDER_REVIEW_SETS:
                 # Hide any set that has < 2 remaining photos in the Sets tab
@@ -3619,6 +3655,8 @@ class MobileAppState:
                 "checked_bytes_fmt": format_bytes(est_bytes),
                 "has_imported": has_imported,
                 "blur_counts": blur_counts,
+                "month_counts": month_counts,
+                "month_progress": month_progress,
                 "items": items_out,
             }
 
@@ -6789,6 +6827,68 @@ MOBILE_HTML = r"""<!doctype html>
   body.printing-guide .ai-sec-widget,
   body.printing-guide .floating-assistant-orb,
   body.printing-guide .app-splash { display: none !important; }
+  /* Phase 3: Month/Year Batch Culling, Swipe Culling Mode & Synced Split-Zoom */
+  .month-progress-wrap {
+    display: none; align-items: center; gap: 10px; margin: 6px 0 8px 0;
+    padding: 7px 11px; border-radius: 12px;
+    background: rgba(15, 23, 42, 0.72); border: 1px solid rgba(56, 189, 248, 0.28);
+    font-size: 0.76rem; color: var(--text);
+  }
+  .month-progress-track {
+    flex: 1; height: 7px; border-radius: 999px;
+    background: rgba(148, 163, 184, 0.2); overflow: hidden;
+  }
+  .month-progress-fill {
+    height: 100%; width: 0%; border-radius: 999px;
+    background: linear-gradient(90deg, #38bdf8, #34d399); transition: width 0.25s ease;
+  }
+  .swipe-stage {
+    position: relative; flex: 1; display: flex; align-items: center; justify-content: center;
+    overflow: hidden; padding: 14px; touch-action: none; user-select: none;
+  }
+  .swipe-card {
+    position: relative; max-width: 92vw; max-height: 74vh;
+    border-radius: 18px; overflow: hidden;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+    transition: transform 0.16s ease, opacity 0.16s ease;
+    cursor: grab; background: #0b1220;
+  }
+  .swipe-card img { display: block; max-width: 90vw; max-height: 72vh; object-fit: contain; pointer-events: none; }
+  .swipe-stamp {
+    position: absolute; top: 18px; padding: 6px 14px; border-radius: 10px;
+    font-weight: 800; font-size: 1rem; letter-spacing: 0.05em; opacity: 0;
+    pointer-events: none; border: 3px solid currentColor;
+  }
+  .swipe-stamp.keep { left: 18px; color: #34d399; background: rgba(6, 78, 59, 0.65); transform: rotate(-10deg); }
+  .swipe-stamp.trash { right: 18px; color: #fb7185; background: rgba(136, 19, 55, 0.65); transform: rotate(10deg); }
+  .split-zoom-wrap {
+    display: none; grid-template-columns: 1fr 1fr; gap: 10px;
+    width: 100%; height: 100%; max-height: 76vh; align-items: stretch;
+  }
+  .split-pane {
+    position: relative; overflow: hidden; border-radius: 12px;
+    background: rgba(2, 6, 23, 0.85); border: 1px solid rgba(148, 163, 184, 0.25);
+    display: flex; flex-direction: column; touch-action: none; cursor: grab;
+  }
+  .split-pane-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    padding: 6px 10px; background: rgba(15, 23, 42, 0.9); font-size: 0.72rem; z-index: 2;
+  }
+  .split-pane-head select {
+    max-width: 65%; font-size: 0.72rem; padding: 3px 6px; border-radius: 6px;
+    background: #1e293b; color: #f8fafc; border: 1px solid rgba(148, 163, 184, 0.35);
+  }
+  .split-pane-viewport {
+    position: relative; flex: 1; overflow: hidden; display: flex; align-items: center; justify-content: center;
+  }
+  .split-pane-viewport img {
+    max-width: 100%; max-height: 100%; object-fit: contain;
+    transform-origin: center center; will-change: transform; pointer-events: none;
+    border-radius: 0; box-shadow: none;
+  }
+  @media (max-width: 680px) {
+    .split-zoom-wrap { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; }
+  }
 </style>
 </head>
 <body>
@@ -7276,9 +7376,16 @@ MOBILE_HTML = r"""<!doctype html>
   <section class="view" id="view-gallery">
     <div class="chips" id="galCats"></div>
     <div class="chips" id="galBlurFilters" style="display:none;margin-top:6px;"></div>
+    <div class="chips" id="galMonthFilters" style="display:none;margin-top:6px;"></div>
+    <div class="month-progress-wrap" id="galMonthProgressBar">
+      <span id="galMonthProgressTxt" style="white-space:nowrap;font-weight:700;">📅 0 / 0</span>
+      <div class="month-progress-track"><div class="month-progress-fill" id="galMonthProgressFill"></div></div>
+      <span id="galMonthProgressPct" style="white-space:nowrap;color:#34d399;font-weight:700;">0%</span>
+    </div>
     <div class="gal-toolbar">
       <span style="font-size:0.8rem;color:var(--muted);" id="galInfo">0 photos</span>
-      <div style="display:flex;gap:6px;">
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button class="btn btn-primary" id="btnSwipeMode" style="padding:7px 11px;font-size:0.76rem;width:auto;" onclick="openSwipeMode()">👆 ปัดคัดรูป</button>
         <button class="btn btn-soft" style="padding:7px 11px;font-size:0.76rem;" onclick="selectAllGal(true)" data-i18n="gal_sel_all">Select All</button>
         <button class="btn btn-soft" style="padding:7px 11px;font-size:0.76rem;" onclick="selectAllGal(false)" data-i18n="gal_sel_none">Clear Selection</button>
       </div>
@@ -7965,12 +8072,63 @@ MOBILE_HTML = r"""<!doctype html>
     </div>
     <button class="btn btn-soft" style="padding:7px 12px;" onclick="closeZoom()" data-i18n="zoom_close">✕ Close</button>
   </div>
-  <div class="modal-body"><img id="zoomImg" alt=""></div>
+  <div class="modal-body">
+    <img id="zoomImg" alt="">
+    <div class="split-zoom-wrap" id="splitZoomWrap">
+      <div class="split-pane" id="splitPaneA">
+        <div class="split-pane-head">
+          <span id="splitLblA" style="font-weight:700;color:#7dd3fc;">ภาพซ้าย</span>
+          <select id="splitSelA" onchange="onSplitSelectChange('A', this.value)"></select>
+        </div>
+        <div class="split-pane-viewport"><img id="splitImgA" alt=""></div>
+      </div>
+      <div class="split-pane" id="splitPaneB">
+        <div class="split-pane-head">
+          <span id="splitLblB" style="font-weight:700;color:#fde68a;">ภาพขวา</span>
+          <select id="splitSelB" onchange="onSplitSelectChange('B', this.value)"></select>
+        </div>
+        <div class="split-pane-viewport"><img id="splitImgB" alt=""></div>
+      </div>
+    </div>
+  </div>
+  <div id="splitZoomControls" style="display:none;justify-content:center;align-items:center;gap:8px;padding:6px 12px;background:rgba(15,23,42,0.85);font-size:0.76rem;flex-wrap:wrap;">
+    <span>🔍 ซูมพร้อมกัน:</span>
+    <button class="btn btn-soft" style="padding:4px 9px;font-size:0.72rem;" onclick="setSplitZoomScale(1)">1x</button>
+    <button class="btn btn-soft" style="padding:4px 9px;font-size:0.72rem;" onclick="setSplitZoomScale(2)">2x</button>
+    <button class="btn btn-soft" style="padding:4px 9px;font-size:0.72rem;" onclick="setSplitZoomScale(3)">3x</button>
+    <button class="btn btn-soft" style="padding:4px 9px;font-size:0.72rem;" onclick="setSplitZoomScale(4)">4x</button>
+    <button class="btn btn-soft" style="padding:4px 9px;font-size:0.72rem;" onclick="resetSplitZoom()">รีเซ็ตตำแหน่ง</button>
+    <span id="splitScaleBadge" style="color:#38bdf8;font-weight:700;">1.0x</span>
+  </div>
   <div class="modal-foot">
     <button class="btn btn-soft" style="padding:10px 12px;" onclick="stepZoom(-1)">◀</button>
+    <button class="btn btn-soft" id="btnSplitZoomToggle" style="padding:10px 12px;font-size:0.82rem;" onclick="toggleSplitZoom()">🪟 เทียบคู่ภาพ</button>
     <button class="btn btn-amber" style="padding:10px 12px;font-size:0.82rem;" id="zoomToggleBtn" onclick="toggleZoomCheck()" data-i18n="zoom_select">Select</button>
     <button class="btn btn-soft" style="padding:10px 12px;font-size:0.82rem;" onclick="downloadZoomPhoto()" data-i18n="zoom_save">⬇ Save</button>
     <button class="btn btn-soft" style="padding:10px 12px;" onclick="stepZoom(1)">▶</button>
+  </div>
+</div>
+
+<!-- Swipe Culling Mode Modal -->
+<div class="modal" id="swipeCullModal">
+  <div class="modal-head">
+    <div style="min-width:0;padding-right:10px;">
+      <div style="font-weight:700;font-size:0.94rem;" id="swipeTitle">👆 ปัดซ้าย–ขวาคัดรูปเร็ว</div>
+      <div style="font-size:0.74rem;color:var(--muted);" id="swipeSub">ลากหรือกดลูกศร: ขวา = เก็บไว้ • ซ้าย = ย้ายถังขยะ • Z = ย้อนกลับ</div>
+    </div>
+    <button class="btn btn-soft" style="padding:7px 12px;" onclick="closeSwipeMode()">✕ ปิด</button>
+  </div>
+  <div class="swipe-stage" id="swipeStage">
+    <div class="swipe-card" id="swipeCard">
+      <div class="swipe-stamp keep" id="swipeStampKeep">เก็บไว้ ✓</div>
+      <div class="swipe-stamp trash" id="swipeStampTrash">ถังขยะ 🗑</div>
+      <img id="swipeImg" alt="">
+    </div>
+  </div>
+  <div class="modal-foot" style="justify-content:center;gap:12px;">
+    <button class="btn btn-danger" style="padding:11px 16px;font-size:0.84rem;" onclick="swipeAction('trash')">← ย้ายถังขยะ</button>
+    <button class="btn btn-soft" id="btnSwipeUndo" style="padding:11px 14px;font-size:0.84rem;" onclick="swipeUndo()">↩ ย้อนกลับ (Z)</button>
+    <button class="btn btn-primary" style="width:auto;padding:11px 18px;font-size:0.84rem;" onclick="swipeAction('keep')">เก็บไว้ →</button>
   </div>
 </div>
 
@@ -8375,6 +8533,7 @@ let currentView = 'scan';
 let currentMode = 'inplace';
 let activeCat = CATEGORIES[0].key;
 let activeBlurFilter = 'all';
+let activeMonthFilter = 'all';
 let galPage = 1;
 let galTotalPages = 1;
 let galItems = [];
@@ -12746,7 +12905,7 @@ function renderCatChips(counts) {
     btn.className = 'chip' + (activeCat === c.key ? ' active' : '');
     const lbl = keyToI18n[c.key] ? tr(keyToI18n[c.key]) : c.short;
     btn.innerHTML = `<span>${lbl}</span><span class="cnt">${cnt}</span>`;
-    btn.onclick = () => { activeCat = c.key; activeBlurFilter = 'all'; galPage = 1; renderCatChips(counts); loadGallery(); };
+    btn.onclick = () => { activeCat = c.key; activeBlurFilter = 'all'; activeMonthFilter = 'all'; galPage = 1; renderCatChips(counts); loadGallery(); };
     wrap.appendChild(btn);
   });
 }
@@ -13167,10 +13326,47 @@ function renderBlurFilterChips(counts, totalUnfiltered) {
   });
 }
 
+function renderMonthFilterChips(monthCounts, monthProgress) {
+  const wrap = document.getElementById('galMonthFilters');
+  const bar = document.getElementById('galMonthProgressBar');
+  if (!wrap) return;
+  const keys = Object.keys(monthCounts || {});
+  if (keys.length === 0) {
+    wrap.style.display = 'none';
+    if (bar) bar.style.display = 'none';
+    return;
+  }
+  wrap.style.display = 'flex';
+  wrap.innerHTML = '';
+  const totalAll = keys.reduce((acc, k) => acc + (monthCounts[k] || 0), 0);
+  const defs = [{ k: 'all', lbl: '📅 ทุกเดือน/ปี', cnt: totalAll }].concat(
+    keys.map(k => ({ k, lbl: k === 'unknown' ? '📅 ไม่ทราบวันที่' : `📅 ${k}`, cnt: monthCounts[k] || 0 }))
+  );
+  defs.forEach(d => {
+    const b = document.createElement('button');
+    b.className = 'chip' + (activeMonthFilter === d.k ? ' active' : '');
+    b.innerHTML = `<span>${d.lbl}</span><span class="cnt">${d.cnt}</span>`;
+    b.onclick = () => { activeMonthFilter = d.k; galPage = 1; loadGallery(); };
+    wrap.appendChild(b);
+  });
+  if (bar && monthProgress) {
+    const tot = Math.max(1, monthProgress.total || 0);
+    const clr = monthProgress.cleared || 0;
+    const pct = Math.min(100, Math.round((clr / tot) * 100));
+    const lblMonth = monthProgress.month && monthProgress.month !== 'all' ? monthProgress.month : 'ทั้งหมด';
+    bar.style.display = 'flex';
+    document.getElementById('galMonthProgressTxt').textContent = `📅 ${lblMonth}: เคลียร์แล้ว ${clr} / ${monthProgress.total || 0} รูป (เหลือ ${monthProgress.remaining || 0})`;
+    document.getElementById('galMonthProgressFill').style.width = pct + '%';
+    document.getElementById('galMonthProgressPct').textContent = pct + '%';
+  }
+}
+
 async function loadGallery() {
   const data = await api('/api/gallery?category=' + encodeURIComponent(activeCat)
-    + '&page=' + galPage + '&page_size=60&blur_type=' + encodeURIComponent(activeBlurFilter));
+    + '&page=' + galPage + '&page_size=60&blur_type=' + encodeURIComponent(activeBlurFilter)
+    + '&month=' + encodeURIComponent(activeMonthFilter));
   renderBlurFilterChips(data.blur_counts || {}, data.total_unfiltered != null ? data.total_unfiltered : data.total);
+  renderMonthFilterChips(data.month_counts || {}, data.month_progress || null);
   galTotalPages = Math.max(1, Math.ceil((data.total || 0) / (data.page_size || 60)));
   if (galPage > galTotalPages) {
     galPage = galTotalPages;
@@ -13786,7 +13982,251 @@ function closeZoom() {
   document.getElementById('zoomModal').classList.remove('open');
   const zi = document.getElementById('zoomImg');
   if (zi) zi.src = '';
+  splitZoomActive = false;
+  const sw = document.getElementById('splitZoomWrap');
+  const sc = document.getElementById('splitZoomControls');
+  if (sw) sw.style.display = 'none';
+  if (sc) sc.style.display = 'none';
+  if (zi) zi.style.display = '';
 }
+
+// --- Phase 3: Synced Split-Zoom ---
+let splitZoomActive = false;
+let splitIdxA = 0;
+let splitIdxB = 1;
+let splitScale = 1;
+let splitPanX = 0;
+let splitPanY = 0;
+let _splitDrag = null;
+
+function applySplitTransform() {
+  const t = `translate(${splitPanX}px, ${splitPanY}px) scale(${splitScale})`;
+  const imgA = document.getElementById('splitImgA');
+  const imgB = document.getElementById('splitImgB');
+  if (imgA) imgA.style.transform = t;
+  if (imgB) imgB.style.transform = t;
+  const badge = document.getElementById('splitScaleBadge');
+  if (badge) badge.textContent = splitScale.toFixed(1) + 'x';
+}
+
+function setSplitZoomScale(s) {
+  splitScale = Math.max(1, Math.min(6, Number(s) || 1));
+  if (splitScale === 1) { splitPanX = 0; splitPanY = 0; }
+  applySplitTransform();
+}
+
+function resetSplitZoom() {
+  splitScale = 1; splitPanX = 0; splitPanY = 0;
+  applySplitTransform();
+}
+
+function populateSplitSelectors() {
+  const selA = document.getElementById('splitSelA');
+  const selB = document.getElementById('splitSelB');
+  if (!selA || !selB) return;
+  const opts = galItems.map((it, i) => `<option value="${i}">${i + 1}. ${it.filename} (คม ${it.sharpness ?? 0})</option>`).join('');
+  selA.innerHTML = opts;
+  selB.innerHTML = opts;
+  selA.value = String(splitIdxA);
+  selB.value = String(splitIdxB);
+}
+
+function renderSplitPanes() {
+  const a = galItems[splitIdxA];
+  const b = galItems[splitIdxB];
+  const imgA = document.getElementById('splitImgA');
+  const imgB = document.getElementById('splitImgB');
+  const lblA = document.getElementById('splitLblA');
+  const lblB = document.getElementById('splitLblB');
+  if (a && imgA) {
+    imgA.src = withPin('/api/thumb?size=1280&path=' + encodeURIComponent(a.active_path));
+    if (lblA) lblA.textContent = `A: ${a.filename} (คม ${a.sharpness ?? 0})`;
+  }
+  if (b && imgB) {
+    imgB.src = withPin('/api/thumb?size=1280&path=' + encodeURIComponent(b.active_path));
+    if (lblB) lblB.textContent = `B: ${b.filename} (คม ${b.sharpness ?? 0})`;
+  }
+  applySplitTransform();
+}
+
+function onSplitSelectChange(side, val) {
+  const idx = Math.max(0, Math.min(galItems.length - 1, parseInt(val, 10) || 0));
+  if (side === 'A') splitIdxA = idx;
+  else splitIdxB = idx;
+  renderSplitPanes();
+}
+
+function toggleSplitZoom() {
+  if (galItems.length < 2) {
+    toast('ต้องมีอย่างน้อย 2 รูปในหน้านี้เพื่อเทียบคู่ภาพ');
+    return;
+  }
+  splitZoomActive = !splitZoomActive;
+  const zi = document.getElementById('zoomImg');
+  const sw = document.getElementById('splitZoomWrap');
+  const sc = document.getElementById('splitZoomControls');
+  const btn = document.getElementById('btnSplitZoomToggle');
+  if (splitZoomActive) {
+    splitIdxA = zoomIndex;
+    splitIdxB = (zoomIndex + 1) % galItems.length;
+    resetSplitZoom();
+    populateSplitSelectors();
+    renderSplitPanes();
+    if (zi) zi.style.display = 'none';
+    if (sw) sw.style.display = 'grid';
+    if (sc) sc.style.display = 'flex';
+    if (btn) btn.textContent = '🖼 ดูภาพเดี่ยว';
+  } else {
+    if (zi) zi.style.display = '';
+    if (sw) sw.style.display = 'none';
+    if (sc) sc.style.display = 'none';
+    if (btn) btn.textContent = '🪟 เทียบคู่ภาพ';
+  }
+}
+
+(function bindSplitZoomGestures() {
+  ['splitPaneA', 'splitPaneB'].forEach(id => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener('wheel', (ev) => {
+      if (!splitZoomActive) return;
+      ev.preventDefault();
+      const delta = ev.deltaY < 0 ? 0.35 : -0.35;
+      setSplitZoomScale(splitScale + delta);
+    }, { passive: false });
+    el.addEventListener('pointerdown', (ev) => {
+      if (!splitZoomActive || ev.target.tagName === 'SELECT') return;
+      _splitDrag = { x: ev.clientX, y: ev.clientY, px: splitPanX, py: splitPanY };
+      el.setPointerCapture && el.setPointerCapture(ev.pointerId);
+    });
+    el.addEventListener('pointermove', (ev) => {
+      if (!_splitDrag || !splitZoomActive) return;
+      splitPanX = _splitDrag.px + (ev.clientX - _splitDrag.x);
+      splitPanY = _splitDrag.py + (ev.clientY - _splitDrag.y);
+      applySplitTransform();
+    });
+    const endDrag = () => { _splitDrag = null; };
+    el.addEventListener('pointerup', endDrag);
+    el.addEventListener('pointercancel', endDrag);
+  });
+})();
+
+// --- Phase 3: Swipe Culling Mode ---
+let swipeIndex = 0;
+let _swipeDrag = null;
+
+function openSwipeMode() {
+  if (!galItems.length) {
+    toast('ไม่มีรูปในหมวดนี้สำหรับปัดคัดรูป');
+    return;
+  }
+  swipeIndex = 0;
+  renderSwipeCard();
+  document.getElementById('swipeCullModal').classList.add('open');
+}
+
+function closeSwipeMode() {
+  document.getElementById('swipeCullModal').classList.remove('open');
+  const si = document.getElementById('swipeImg');
+  if (si) si.src = '';
+}
+
+function renderSwipeCard() {
+  const card = document.getElementById('swipeCard');
+  const keepStamp = document.getElementById('swipeStampKeep');
+  const trashStamp = document.getElementById('swipeStampTrash');
+  if (card) { card.style.transform = 'translateX(0px) rotate(0deg)'; card.style.opacity = '1'; }
+  if (keepStamp) keepStamp.style.opacity = '0';
+  if (trashStamp) trashStamp.style.opacity = '0';
+  if (!galItems.length) {
+    closeSwipeMode();
+    toast('🎉 คัดรูปครบทุกรูปในหน้านี้แล้ว!');
+    return;
+  }
+  swipeIndex = Math.max(0, Math.min(swipeIndex, galItems.length - 1));
+  const it = galItems[swipeIndex];
+  document.getElementById('swipeTitle').textContent = `👆 ${swipeIndex + 1} / ${galItems.length} • ${it.filename}`;
+  document.getElementById('swipeSub').textContent = `คม ${it.sharpness ?? 0} • ${it.blur_type_label || it.blur_type || 'sharp'} • ขวา = เก็บไว้ | ซ้าย = ถังขยะ | Z = ย้อนกลับ`;
+  document.getElementById('swipeImg').src = withPin('/api/thumb?size=1280&path=' + encodeURIComponent(it.active_path));
+}
+
+async function swipeAction(action) {
+  if (!galItems.length) return;
+  const it = galItems[swipeIndex];
+  if (!it) return;
+  if (action === 'trash') {
+    const r = await api('/api/gallery/speed-review', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'trash_one', category: activeCat, key: it.key })
+    });
+    if (r && r.ok) {
+      toast(`🗑 ย้ายลงถังขยะ 30 วันแล้ว (${r.bytes_fmt || ''})`);
+      await loadGallery();
+      renderSwipeCard();
+      pollStatus();
+    }
+  } else {
+    toast('✓ เก็บไว้');
+    if (swipeIndex + 1 < galItems.length) {
+      swipeIndex += 1;
+      renderSwipeCard();
+    } else {
+      closeSwipeMode();
+      toast('🎉 คัดรูปครบทุกรูปในหน้านี้แล้ว!');
+    }
+  }
+}
+
+async function swipeUndo() {
+  await speedReviewUndo();
+  if (swipeIndex > 0) swipeIndex -= 1;
+  renderSwipeCard();
+}
+
+(function bindSwipeGestures() {
+  const card = document.getElementById('swipeCard');
+  const keepStamp = document.getElementById('swipeStampKeep');
+  const trashStamp = document.getElementById('swipeStampTrash');
+  if (card) {
+    card.addEventListener('pointerdown', (ev) => {
+      _swipeDrag = { x: ev.clientX, dx: 0 };
+      card.style.transition = 'none';
+      card.setPointerCapture && card.setPointerCapture(ev.pointerId);
+    });
+    card.addEventListener('pointermove', (ev) => {
+      if (!_swipeDrag) return;
+      const dx = ev.clientX - _swipeDrag.x;
+      _swipeDrag.dx = dx;
+      card.style.transform = `translateX(${dx}px) rotate(${(dx * 0.04).toFixed(2)}deg)`;
+      const ratio = Math.min(1, Math.abs(dx) / 90);
+      if (keepStamp) keepStamp.style.opacity = dx > 10 ? String(ratio) : '0';
+      if (trashStamp) trashStamp.style.opacity = dx < -10 ? String(ratio) : '0';
+    });
+    const finishSwipe = () => {
+      if (!_swipeDrag) return;
+      const dx = _swipeDrag.dx;
+      _swipeDrag = null;
+      card.style.transition = 'transform 0.16s ease, opacity 0.16s ease';
+      if (dx >= 90) swipeAction('keep');
+      else if (dx <= -90) swipeAction('trash');
+      else {
+        card.style.transform = 'translateX(0px) rotate(0deg)';
+        if (keepStamp) keepStamp.style.opacity = '0';
+        if (trashStamp) trashStamp.style.opacity = '0';
+      }
+    };
+    card.addEventListener('pointerup', finishSwipe);
+    card.addEventListener('pointercancel', finishSwipe);
+  }
+  document.addEventListener('keydown', (ev) => {
+    const m = document.getElementById('swipeCullModal');
+    if (!m || !m.classList.contains('open')) return;
+    if (ev.key === 'ArrowRight') { ev.preventDefault(); swipeAction('keep'); }
+    else if (ev.key === 'ArrowLeft') { ev.preventDefault(); swipeAction('trash'); }
+    else if (ev.key === 'z' || ev.key === 'Z') { ev.preventDefault(); swipeUndo(); }
+    else if (ev.key === 'Escape') { ev.preventDefault(); closeSwipeMode(); }
+  });
+})();
 function stepZoom(delta) {
   if (!galItems.length) return;
   zoomIndex = (zoomIndex + delta + galItems.length) % galItems.length;
@@ -14648,7 +15088,7 @@ async function syncUserGuideLanguage(lang) {
 function tokenizeGuideQueryClient(text) {
   const low = String(text || '').trim().toLowerCase();
   if (!low) return [];
-  const matches = low.match(/[a-z0-9]+|[\u0e00-\u0e7f]+|[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]+/g) || [];
+  const matches = low.match(/[a-z0-9\u00c0-\u024f\u1e00-\u1eff]+|[\u0e00-\u0e7f]+|[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]+/g) || [];
   const seen = new Set();
   const out = [];
   matches.forEach(tok => {
@@ -18115,7 +18555,8 @@ def make_handler(state: MobileAppState):
                 page = int(qs.get("page", ["1"])[0])
                 page_size = int(qs.get("page_size", ["60"])[0])
                 blur_type = qs.get("blur_type", ["all"])[0]
-                self._send_json(state.get_gallery_payload(cat, page=page, page_size=page_size, blur_type=blur_type))
+                month_filter = qs.get("month", ["all"])[0]
+                self._send_json(state.get_gallery_payload(cat, page=page, page_size=page_size, blur_type=blur_type, month_filter=month_filter))
                 return
             if path == "/api/gallery/checked":
                 cat = qs.get("category", [config.FOLDER_BLURRY_OR_CLOSED_EYES])[0]
