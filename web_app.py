@@ -7869,40 +7869,6 @@ MOBILE_HTML = r"""<!doctype html>
       </div>
       <div class="guide-print-footer" id="guidePrintFooter">PhotoOrganizerAI — คู่มือการใช้งานฉบับสมบูรณ์ (พร้อมภาพประกอบ)</div>
     </div>
-
-    <!-- Floating Pill Button at bottom-right of Guide Modal -->
-    <button type="button" class="guide-fab-search" id="btnFloatingGuideSearch" onclick="openFloatingGuideSearch()" aria-expanded="false" aria-controls="floatingGuideSearch">🔍 ค้นหา AI</button>
-
-    <!-- Floating Auto-Collapse AI Search Panel -->
-    <div class="guide-floating-search" id="floatingGuideSearch" role="dialog" aria-label="AI Guide Search" aria-hidden="true">
-      <div class="guide-float-head">
-        <div class="guide-float-title-row">
-          <strong id="guideFloatTitle" style="font-size:0.8rem;color:var(--text);">✨ ค้นหาคู่มือด้วย AI (ไทย / English)</strong>
-          <span class="guide-count-badge" id="guideSearchCountBadge" style="display:none;"></span>
-        </div>
-        <button type="button" class="btn btn-soft" id="btnGuideFloatCollapse" style="padding:4px 10px;font-size:0.76rem;font-weight:700;border-radius:999px;" onclick="collapseFloatingGuideSearch()" title="Close" aria-label="Close">✕</button>
-      </div>
-
-      <div class="guide-search-row">
-        <input type="search" id="guideSearchInput" placeholder="ถาม AI เช่น &quot;ลบรูปถาวร&quot;, &quot;ลบรูป iPhone&quot;, &quot;เชื่อม Google Drive&quot;..." onkeydown="onGuideSearchKeydown(event)" oninput="onGuideSearchInput()">
-        <button type="button" class="btn btn-soft" id="btnGuideVoiceAsk" style="padding:8px 10px;font-size:0.82rem;white-space:nowrap;" onclick="startVoiceAsk('guide')" title="Voice Ask">🎙️</button>
-        <button type="button" class="btn btn-primary" id="btnGuideSearch" style="width:auto;padding:8px 12px;font-size:0.76rem;white-space:nowrap;" onclick="runGuideAiSearch()">✨ ค้นหา AI</button>
-        <button type="button" class="btn btn-soft" id="btnGuideSearchClear" style="display:none;padding:8px 9px;font-size:0.74rem;" onclick="clearGuideSearch()">ล้าง</button>
-      </div>
-
-      <div class="guide-suggest-chips" id="guideSuggestChips"></div>
-
-      <div class="guide-float-results" id="guideFloatingResults"></div>
-
-      <div class="guide-ai-box" id="guideAiAnswerBox">
-        <div class="guide-ai-head">
-          <strong style="font-size:0.8rem;color:var(--text);" id="guideAiAnswerTitle">🤖 คำตอบสรุปจากผู้ช่วย AI</strong>
-          <span class="guide-ai-badge" id="guideAiSourceBadge">Smart Intent ออฟไลน์</span>
-        </div>
-        <div class="guide-ai-answer" id="guideAiAnswerText"></div>
-        <div class="guide-ai-actions" id="guideAiActions"></div>
-      </div>
-    </div>
   </div>
 </div>
 
@@ -8305,14 +8271,10 @@ MOBILE_HTML = r"""<!doctype html>
         <label style="font-size:0.76rem;color:var(--muted);display:block;margin-bottom:4px;" data-i18n="fb_desc">รายละเอียด (Details)</label>
         <textarea id="fbDesc" rows="4" data-i18n-placeholder="fb_desc_ph" placeholder="อธิบายขั้นตอนที่พบปัญหา หรือสิ่งที่อยากให้เพิ่ม..." style="width:100%;padding:8px 10px;border-radius:8px;background:var(--surface2);color:var(--text);border:1px solid var(--border);font-size:0.82rem;resize:vertical;"></textarea>
       </div>
-      <label style="display:flex;align-items:center;gap:8px;font-size:0.78rem;margin-bottom:8px;cursor:pointer;">
-        <input type="checkbox" id="fbIncludeSys" checked onchange="toggleFeedbackSysPreview()">
+      <label style="display:flex;align-items:center;gap:8px;font-size:0.78rem;margin-bottom:4px;cursor:pointer;">
+        <input type="checkbox" id="fbIncludeSys" checked>
         <span data-i18n="fb_include_sys">แนบข้อมูลระบบพื้นฐานอัตโนมัติ (เวอร์ชัน, ภาษา, สถานะระบบ)</span>
       </label>
-      <div id="fbSysWrap" style="margin-bottom:6px;">
-        <div style="font-size:0.72rem;color:var(--muted);margin-bottom:3px;" data-i18n="fb_sys_preview">ข้อมูลระบบที่จะแนบ (System Diagnostics):</div>
-        <pre id="feedbackSysInfo" style="margin:0;padding:8px 10px;border-radius:8px;background:var(--surface2);border:1px solid var(--border);font-size:0.7rem;color:#93c5fd;max-height:120px;overflow:auto;white-space:pre-wrap;word-break:break-word;"></pre>
-      </div>
     </div>
     <div class="modal-foot" style="justify-content:space-between;gap:8px;flex-wrap:wrap;">
       <button type="button" class="btn btn-soft" onclick="closeFeedbackModal()" data-i18n="fb_close_btn">ปิด</button>
@@ -14237,42 +14199,11 @@ function noteGuideSearchInteraction(isTyping) {
 }
 
 function openFloatingGuideSearch(opts) {
-  bindGuideFloatingEvents();
-  clearGuideAutoCollapseTimer();
-  const preserveQuery = !!(opts && opts.preserveQuery);
-  const panel = document.getElementById('floatingGuideSearch');
-  const fab = document.getElementById('btnFloatingGuideSearch');
-  const body = document.getElementById('guideBody');
-  if (body) {
-    _guideLastBodyScrollTop = body.scrollTop;
-    _guideIgnoreScrollUntil = Date.now() + 350;
+  if (typeof closeUserGuide === 'function') closeUserGuide();
+  const si = document.getElementById('topSearchInput');
+  if (si) {
+    try { si.focus(); si.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (e) {}
   }
-  if (panel) {
-    panel.classList.add('open');
-    panel.setAttribute('aria-hidden', 'false');
-  }
-  if (fab) {
-    fab.classList.add('hidden');
-    fab.setAttribute('aria-expanded', 'true');
-  }
-  if (!preserveQuery) {
-    // 1. Stop any leftover speech queue & clear previous search query/results immediately
-    if (_guideDebounceTimer) { clearTimeout(_guideDebounceTimer); _guideDebounceTimer = null; }
-    if (window.AiSecretary) AiSecretary.stopSpeech();
-    clearGuideSearch();
-    // 2. Always greet the user into AI Search in the active language
-    if (window.AiSecretary && AiSecretary.enabled) {
-      const p = getSecPack(currentLang);
-      if (p && p.guideSearchWelcome) {
-        AiSecretary.speakNow(p.guideSearchWelcome, 'welcome', { keepOpen: true });
-      }
-    }
-  }
-  const inp = document.getElementById('guideSearchInput');
-  if (inp) {
-    try { inp.focus({ preventScroll: true }); } catch (e) { try { inp.focus(); } catch (e2) {} }
-  }
-  _guideLastKeystrokeAt = Date.now();
 }
 
 function collapseFloatingGuideSearch() {
@@ -16053,7 +15984,7 @@ function _setMicListeningUi(on) {
 }
 
 function _voiceInputEl(origin) {
-  return document.getElementById((origin === 'top' || origin === 'secretary') ? 'topSearchInput' : 'guideSearchInput');
+  return document.getElementById('topSearchInput');
 }
 
 function _endVoiceSession() {
@@ -16064,16 +15995,11 @@ function _endVoiceSession() {
 }
 
 function _dispatchVoiceQuery(q) {
-  const origin = _voiceOrigin;
   _endVoiceSession();
   AiSecretary.noteUserSubmitted();
-  const inp = _voiceInputEl(origin);
+  const inp = document.getElementById('topSearchInput');
   if (inp) inp.value = q;
-  if (origin === 'top' || origin === 'secretary') { submitTopSearch(q); return; }
-  const modal = document.getElementById('guideModal');
-  if (modal && !modal.classList.contains('open')) openUserGuide();
-  openFloatingGuideSearch({ preserveQuery: true });
-  runGuideAiSearch({ fromVoice: true });
+  submitTopSearch(q);
 }
 
 function _scheduleVoiceDispatch(q, delayMs) {
@@ -16820,17 +16746,9 @@ function _buildFeedbackDiagnostics() {
     timestamp: new Date().toISOString(),
   };
 }
-function toggleFeedbackSysPreview() {
-  const chk = document.getElementById('fbIncludeSys');
-  const wrap = document.getElementById('fbSysWrap');
-  if (wrap && chk) wrap.style.display = chk.checked ? 'block' : 'none';
-}
 function openFeedbackModal() {
   const m = document.getElementById('feedbackModal');
   if (!m) return;
-  const pre = document.getElementById('feedbackSysInfo');
-  if (pre) pre.textContent = JSON.stringify(_buildFeedbackDiagnostics(), null, 2);
-  toggleFeedbackSysPreview();
   m.classList.add('open');
 }
 function closeFeedbackModal() {
@@ -18473,18 +18391,42 @@ def make_handler(state: MobileAppState):
                 return
             if path == "/api/feedback/save":
                 try:
+                    import re as _fb_re
+
+                    def _clean_fb_text(val: Any, max_len: int) -> str:
+                        s = str(val or "")
+                        s = _fb_re.sub(r"<\s*script[^>]*>.*?<\s*/\s*script\s*>", "", s, flags=_fb_re.IGNORECASE | _fb_re.DOTALL)
+                        s = _fb_re.sub(r"<[^>]+>", "", s)
+                        return s.strip()[:max_len]
+
                     fb_dir = (getattr(config, "APP_PROFILE_DIR", None) or (Path.cwd() / "_app_profile")) / "feedback"
                     fb_dir.mkdir(parents=True, exist_ok=True)
                     ts = time.strftime("%Y%m%d_%H%M%S")
                     out_file = fb_dir / f"feedback_{ts}.json"
+                    raw_cat = str(body.get("category", "bug") or "bug").strip().lower()
+                    safe_cat = raw_cat if raw_cat in ("bug", "feature", "other") else "other"
+                    include_diag = bool(body.get("include_diagnostics", True))
+                    safe_diag = None
+                    if include_diag and isinstance(body.get("diagnostics"), dict):
+                        raw_d = body["diagnostics"]
+                        safe_diag = {
+                            "app_version": _clean_fb_text(raw_d.get("app_version", config.APP_VERSION), 32),
+                            "language": _clean_fb_text(raw_d.get("language", "th"), 16),
+                            "run_state": _clean_fb_text(raw_d.get("run_state", "idle"), 32),
+                            "active_mode": _clean_fb_text(raw_d.get("active_mode", "copy"), 32),
+                            "platform": _clean_fb_text(raw_d.get("platform", ""), 64),
+                            "total_files": int(raw_d.get("total_files", 0) or 0),
+                            "processed_files": int(raw_d.get("processed_files", 0) or 0),
+                            "timestamp": _clean_fb_text(raw_d.get("timestamp", ""), 48),
+                        }
                     payload = {
                         "saved_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
                         "app_version": config.APP_VERSION,
-                        "category": str(body.get("category", "bug") or "bug"),
-                        "title": str(body.get("title", "") or ""),
-                        "description": str(body.get("description", "") or ""),
-                        "include_diagnostics": bool(body.get("include_diagnostics", True)),
-                        "diagnostics": body.get("diagnostics") if body.get("include_diagnostics", True) else None,
+                        "category": safe_cat,
+                        "title": _clean_fb_text(body.get("title", ""), 200),
+                        "description": _clean_fb_text(body.get("description", ""), 4000),
+                        "include_diagnostics": include_diag,
+                        "diagnostics": safe_diag,
                     }
                     out_file.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
                     self._send_json({"ok": True, "path": str(out_file), "filename": out_file.name})

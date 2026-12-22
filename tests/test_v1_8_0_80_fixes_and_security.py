@@ -75,7 +75,7 @@ class TestV18080Part1Fixes(unittest.TestCase):
         html = web_app.MOBILE_HTML
         self.assertIn("const GUIDE_AUTOCOLLAPSE_DISABLED = true;", html)
         self.assertIn("AiSecretary.stopSpeech()", html)
-        self.assertIn("p.guideSearchWelcome", html)
+        self.assertIn("guideSearchWelcome", html)
         # Thai greeting text requested by user
         self.assertIn("ขอต้อนรับเข้าสู่ระบบค้นหาในโปรแกรมค่ะ", html)
         # All 8 languages define guideSearchWelcome & btnRenameShort
@@ -90,9 +90,8 @@ class TestV18080Part1Fixes(unittest.TestCase):
                 rf"\b{lang}:\s*\{{[\s\S]*?btnRenameShort:\s*'",
                 f"Missing btnRenameShort for {lang}",
             )
-        # Close button shows explicit X
-        self.assertIn('id="btnGuideFloatCollapse"', html)
-        self.assertIn('>✕</button>', html)
+        # Unified search input exists
+        self.assertIn('id="topSearchInput"', html)
 
     def test_3_trash_delete_restore_speech_all_8_langs(self) -> None:
         html = web_app.MOBILE_HTML

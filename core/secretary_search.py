@@ -812,6 +812,36 @@ def _query_photo_cache_keywords(cache_manager, query_text: str, limit: int = 500
         except Exception:
             pass
 
+    if any(k in q for k in ("ยิ้มตาหยี", "รูปยิ้มตาหยี", "รูปตาหยี", "ตาหยี", "รูปยิ้ม", "รอยยิ้ม", "ยิ้ม", "smile", "smiling", "squint")):
+        try:
+            cols = {r[1] for r in cur.execute("PRAGMA table_info(photo_cache)").fetchall()}
+            has_smile = "smile_score" in cols and "is_smiling_squint" in cols
+            if has_smile:
+                rows = [dict(r) for r in cur.execute(
+                    "SELECT * FROM photo_cache WHERE COALESCE(is_smiling_squint, 0) = 1 OR COALESCE(smile_score, 0.0) >= 0.45 "
+                    "ORDER BY COALESCE(is_smiling_squint, 0) DESC, COALESCE(smile_score, 0.0) DESC, quality_score DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()]
+                if not rows:
+                    # Fallback for legacy cache.db rows without smile_score/is_smiling_squint
+                    rows = [dict(r) for r in cur.execute(
+                        "SELECT * FROM photo_cache WHERE faces_detected >= 1 AND COALESCE(eyes_closed, 0) = 0 "
+                        "AND (blur_type IS NULL OR blur_type IN ('sharp', 'bokeh', 'portrait_dof')) "
+                        "ORDER BY quality_score DESC, faces_detected DESC LIMIT ?",
+                        (limit,),
+                    ).fetchall()]
+            else:
+                rows = [dict(r) for r in cur.execute(
+                    "SELECT * FROM photo_cache WHERE faces_detected >= 1 AND COALESCE(eyes_closed, 0) = 0 "
+                    "AND (blur_type IS NULL OR blur_type IN ('sharp', 'bokeh', 'portrait_dof')) "
+                    "ORDER BY quality_score DESC, faces_detected DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()]
+            con.close()
+            return rows
+        except Exception:
+            pass
+
     if any(k in q for k in ("บุคคล", "คน", "เซลฟี่", "selfie", "portrait")):
         try:
             rows = [dict(r) for r in cur.execute(

@@ -32,7 +32,7 @@ class TestV18078SecretaryAndWorkflow(unittest.TestCase):
         self.assertIn('id="aiSecWidget"', html)
         self.assertIn('id="btnSecToggle"', html)
         self.assertIn('id="btnSecMic"', html)
-        self.assertIn('id="btnGuideVoiceAsk"', html)
+        self.assertIn('id="btnTopSearchMic"', html)
         self.assertIn("utt.pitch = vPitch", html)
         self.assertIn("utt.rate = vRate", html)
         self.assertIn("SEC_YOUNG_FEMALE_PROFILES", html)

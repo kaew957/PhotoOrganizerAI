@@ -280,6 +280,9 @@ class CacheManager:
                 ("gps_lon", "REAL"),
                 ("location_name", "TEXT"),
                 ("person_labels", "TEXT"),
+                # Phase 2A: Smile & Smiling-Squint persistence
+                ("smile_score", "REAL"),
+                ("is_smiling_squint", "INTEGER"),
             ):
                 if col not in existing_cols:
                     try:
@@ -474,8 +477,9 @@ class CacheManager:
                     center_sharpness, border_sharpness, motion_ratio, bokeh_score,
                     border_flat_ratio, border_white_ratio, border_std,
                     edge_sharpness, has_bokeh_subject, night_bokeh_orbs, is_landscape_scene,
-                    max_patch_lap, subject_zone_source, blur_type
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    max_patch_lap, subject_zone_source, blur_type,
+                    smile_score, is_smiling_squint
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(input_dir, file_path) DO UPDATE SET
                     file_size = excluded.file_size,
                     mtime_ns = excluded.mtime_ns,
@@ -506,7 +510,9 @@ class CacheManager:
                     is_landscape_scene = excluded.is_landscape_scene,
                     max_patch_lap = excluded.max_patch_lap,
                     subject_zone_source = excluded.subject_zone_source,
-                    blur_type = excluded.blur_type
+                    blur_type = excluded.blur_type,
+                    smile_score = excluded.smile_score,
+                    is_smiling_squint = excluded.is_smiling_squint
                 """,
                 (
                     in_key,
@@ -540,6 +546,8 @@ class CacheManager:
                     float(getattr(record, "max_patch_lap", 0.0) or 0.0),
                     str(getattr(record, "subject_zone_source", "center_box") or "center_box"),
                     str(getattr(record, "blur_type", "sharp") or "sharp"),
+                    float(record.smile_score) if getattr(record, "smile_score", None) is not None else None,
+                    1 if getattr(record, "is_smiling_squint", False) else 0,
                     config.FOLDER_BLURRY_OR_CLOSED_EYES,
                 ),
             )
@@ -705,6 +713,9 @@ class CacheManager:
             record.eyes_closed = bool(row.get("eyes_closed") or 0)
             blink = row.get("eye_blink_score")
             record.eye_blink_score = float(blink) if blink is not None else None
+            smile = row.get("smile_score")
+            record.smile_score = float(smile) if smile is not None else None
+            record.is_smiling_squint = bool(row.get("is_smiling_squint") or 0)
             _load_blur_extras(record, row)
             record.blur_cached = True
 

@@ -38,6 +38,13 @@ BASE_ALIASES = {
     "จิม ซา จุ่ย": "tsim sha tsui",
     "เบลอ": "blur",
     "ภาพเบลอ": "blur",
+    "รูปยิ้ม": "smile",
+    "ยิ้ม": "smile",
+    "รอยยิ้ม": "smile",
+    "รูปตาหยี": "smile squint",
+    "ตาหยี": "smile squint",
+    "รูปยิ้มตาหยี": "smile squint",
+    "ยิ้มตาหยี": "smile squint",
 }
 
 ALIAS_GROUPS: list[list[str]] = [
@@ -48,12 +55,14 @@ ALIAS_GROUPS: list[list[str]] = [
     ["โคราช", "นครราชสีมา", "นคร ราชสีมา", "korat", "nakhon ratchasima"],
     ["เซ็นทรัลเวิลด์", "เซ็นทรัล เวิลด์", "เซ็นทรัลเวิล์ด", "centralworld", "central world", "ctw"],
     ["จิมทอมป์สัน", "จิม ทอมป์สัน", "จิมทอมสัน", "จิม ทอมสัน", "jim thompson", "jim thompson farm"],
+    ["รูปยิ้ม", "ยิ้ม", "รอยยิ้ม", "รูปตาหยี", "ตาหยี", "รูปยิ้มตาหยี", "ยิ้มตาหยี", "smile", "smiling", "squint"],
 ]
 
 KNOWN_KEYWORDS = [
     "blur", "blurred", "blurry", "sharp", "best", "picks",
     "central", "centralworld", "bangpoo", "bangpu", "bamgpoo",
     "jim thompson", "jim", "thompson", "selfie", "portrait",
+    "smile", "smiling", "squint", "รูปยิ้ม", "ยิ้มตาหยี", "ตาหยี",
     "golden hour", "sunset", "sunrise", "bokeh", "food",
     "บางปู", "สมุทรปราการ", "เซ็นทรัลเวิลด์", "จิมทอมป์สัน",
     "โคราช", "นครราชสีมา", "ฮ่องกง", "จิมซาจุ่ย",

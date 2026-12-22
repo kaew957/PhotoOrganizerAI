@@ -60,6 +60,10 @@ INTENT_SYNONYMS = {
         "keywords": ["วิว", "ภูเขา", "ทะเล", "ท้องฟ้า", "ธรรมชาติ", "landscape"],
         "sql": "is_landscape_scene = 1",
     },
+    "smile_squint": {
+        "keywords": ["ยิ้มตาหยี", "รูปยิ้มตาหยี", "รูปตาหยี", "ตาหยี", "รูปยิ้ม", "รอยยิ้ม", "ยิ้ม", "smile", "smiling", "squint"],
+        "sql": "(COALESCE(is_smiling_squint, 0) = 1 OR COALESCE(smile_score, 0.0) >= 0.45 OR (faces_detected >= 1 AND COALESCE(eyes_closed, 0) = 0 AND (blur_type IS NULL OR blur_type IN ('sharp', 'bokeh', 'portrait_dof'))))",
+    },
 }
 
 def expand_location_terms(query: str) -> list[str]:

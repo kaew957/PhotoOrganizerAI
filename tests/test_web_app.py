@@ -989,7 +989,7 @@ class TestMobileWebApp(unittest.TestCase):
         self.assertIn("exportGuidePdf()", html)
         self.assertIn("@media print", html)
         self.assertIn("body.printing-guide", html)
-        self.assertIn('id="guideSearchInput"', html)
+        self.assertIn('id="topSearchInput"', html)
         self.assertIn('id="guideLangSelect"', html)
         self.assertIn("syncUserGuideLanguage", html)
 
@@ -1356,14 +1356,11 @@ class TestMobileWebApp(unittest.TestCase):
 
         html = self._get("/").decode("utf-8")
 
-        # 1. Compact Guide header without bulky top search bar; floating pill button + #floatingGuideSearch panel
+        # 1. Compact Guide header without bulky top search bar; unified #topSearchInput replaces duplicate floating guide search
         self.assertNotIn('<div class="guide-search-bar">', html)
-        self.assertIn('id="btnFloatingGuideSearch"', html)
-        self.assertIn("🔍 ค้นหา AI", html)
-        self.assertIn('id="floatingGuideSearch"', html)
-        self.assertIn('id="guideFloatingResults"', html)
-        self.assertIn('id="guideSearchCountBadge"', html)
-        self.assertIn('id="btnGuideFloatCollapse"', html)
+        self.assertNotIn('id="btnFloatingGuideSearch"', html)
+        self.assertNotIn('id="floatingGuideSearch"', html)
+        self.assertIn('id="topSearchInput"', html)
         self.assertIn("flex-wrap: nowrap; overflow-x: auto;", html)
 
         # 2. Floating guide search logic hooks (auto-collapse disabled per v1.8.0.80, guideBody scroll, result tap & highlight)

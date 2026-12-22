@@ -30,9 +30,12 @@ class TestPhase2AChecklist(unittest.TestCase):
         html = web_app.MOBILE_HTML
         self.assertIn('id="topSearchInput"', html)
         self.assertIn('id="btnTopOpenSecChat"', html)
-        # Duplicate secretary search box inside floating bubble must be removed
+        # Duplicate secretary search box inside floating bubble AND guide modal must be removed
         self.assertNotIn('id="aiSecSearchBox"', html)
         self.assertNotIn('id="aiSecSearchInput"', html)
+        self.assertNotIn('id="btnFloatingGuideSearch"', html)
+        self.assertNotIn('id="floatingGuideSearch"', html)
+        self.assertNotIn('id="guideSearchInput"', html)
         self.assertIn("return submitTopSearch(overrideQuery);", html)
 
         for lang in ("en", "th", "zh", "ja", "ko", "es", "fr", "de"):
@@ -42,6 +45,9 @@ class TestPhase2AChecklist(unittest.TestCase):
         html = web_app.MOBILE_HTML
         self.assertIn('id="btnTopFeedback"', html)
         self.assertIn('id="feedbackModal"', html)
+        # Raw JSON diagnostics box must NOT be shown in #feedbackModal
+        self.assertNotIn('id="feedbackSysInfo"', html)
+        self.assertNotIn('id="fbSysWrap"', html)
         self.assertIn("function openFeedbackModal()", html)
         self.assertIn("function copyFeedbackReport()", html)
         self.assertIn("function saveFeedbackReport()", html)
@@ -171,6 +177,61 @@ class TestPhase2AChecklist(unittest.TestCase):
             self.assertEqual(undo_res["restored"], 1)
             self.assertTrue(src_file.exists())
             self.assertIsNone(load_last_organize_transaction(tx_log_path=tx_path))
+
+    def test_5_smile_and_squint_search_including_legacy_fallback(self) -> None:
+        from core.cache_manager import CacheManager
+        from core.secretary_search import _query_photo_cache_keywords
+        from smart_search_helper import generate_candidate_queries
+
+        cands = generate_candidate_queries("รูปยิ้มตาหยี", allow_online=False)
+        self.assertTrue(any("smile" in c for c in cands))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db_path = root / "cache.db"
+            cm = CacheManager(db_path)
+            try:
+                # 1. Legacy photo with faces_detected=1 and no smile_score / is_smiling_squint
+                p1 = root / "legacy_face.jpg"
+                p1.write_bytes(b"img1")
+                rec1 = PhotoRecord(
+                    path=p1,
+                    captured_at=datetime(2026, 1, 2, 10, 0),
+                    effective_sharpness=180.0,
+                    faces_detected=1,
+                    eyes_closed=False,
+                    blur_type="sharp",
+                    quality_score=75.0,
+                )
+                cm.save_blur_result(root, rec1)
+                cm.flush()
+
+                for q in ("รูปตาหยี", "รูปยิ้ม", "รูปยิ้มตาหยี", "ยิ้มตาหยี"):
+                    rows = _query_photo_cache_keywords(cm, q, limit=50)
+                    self.assertGreaterEqual(len(rows), 1, f"Expected fallback match for query: {q}")
+
+                # 2. New photo with explicit is_smiling_squint=True & smile_score=0.82
+                p2 = root / "smiling_squint.jpg"
+                p2.write_bytes(b"img2")
+                rec2 = PhotoRecord(
+                    path=p2,
+                    captured_at=datetime(2026, 1, 2, 11, 0),
+                    effective_sharpness=220.0,
+                    faces_detected=1,
+                    eyes_closed=False,
+                    smile_score=0.82,
+                    is_smiling_squint=True,
+                    blur_type="sharp",
+                    quality_score=90.0,
+                )
+                cm.save_blur_result(root, rec2)
+                cm.flush()
+
+                rows = _query_photo_cache_keywords(cm, "ยิ้มตาหยี", limit=50)
+                self.assertEqual(len(rows), 1)
+                self.assertTrue(rows[0]["file_path"].endswith("smiling_squint.jpg"))
+            finally:
+                cm.close()
 
 
 if __name__ == "__main__":
