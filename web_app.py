@@ -4558,6 +4558,82 @@ class MobileAppState:
             "message": "บันทึกการตั้งค่าตัวตนเลขา AI เรียบร้อยแล้ว",
         }
 
+    @staticmethod
+    def _is_document_or_screenshot_row(rd: dict[str, Any], fname: str = "", path: str = "") -> bool:
+        """Return True if a cached row looks like a screenshot, document, receipt, or flat graphic."""
+        flat_r = float(rd.get("border_flat_ratio") or 0.0)
+        white_r = float(rd.get("border_white_ratio") or 0.0)
+        border_std = rd.get("border_std")
+        if flat_r >= 0.36 or white_r >= 0.26:
+            return True
+        if border_std is not None and float(border_std) < 8.0 and flat_r >= 0.20:
+            return True
+        low_fn = (fname or (Path(path).name if path else "")).lower()
+        doc_kws = (
+            "screenshot", "screen_", "screen-", "capture", "snip", "doc", "scan",
+            "receipt", "slip", "note", "line_", "chat_", "meme", "poster",
+            "flyer", "banner", "slide", "ppt", "pdf", "invoice", "bill", "qr_",
+        )
+        if any(k in low_fn for k in doc_kws):
+            return True
+        if path:
+            try:
+                parent_low = Path(path).parent.name.lower()
+                if parent_low in {"screenshots", "screen captures", "documents", "receipts", "slips", "scans"}:
+                    return True
+            except Exception:
+                pass
+        return False
+
+    @staticmethod
+    def _is_warm_golden_photo(path: str) -> bool:
+        """Lightweight check that an image is a real warm-toned photo (not a white/gray document or cool graphic)."""
+        try:
+            p = Path(path)
+            st = p.stat()
+            cache = getattr(MobileAppState, "_golden_tone_cache", None)
+            if cache is None:
+                cache = {}
+                MobileAppState._golden_tone_cache = cache
+            key = (str(p), int(getattr(st, "st_mtime_ns", 0)))
+            if key in cache:
+                return cache[key]
+            from PIL import Image
+            with Image.open(p) as im:
+                try:
+                    im.draft("RGB", (64, 64))
+                except Exception:
+                    pass
+                rgb = im.convert("RGB").resize((48, 48))
+                raw = rgb.tobytes()
+            if not raw:
+                cache[key] = False
+                return False
+            n = len(raw) // 3
+            sum_r = sum_b = white_cnt = gray_cnt = 0
+            for i in range(0, len(raw), 3):
+                r = raw[i]
+                g = raw[i + 1]
+                b = raw[i + 2]
+                sum_r += r
+                sum_b += b
+                if r > 235 and g > 235 and b > 235:
+                    white_cnt += 1
+                if max(r, g, b) - min(r, g, b) < 12:
+                    gray_cnt += 1
+            if (white_cnt / n) > 0.45 or (gray_cnt / n) > 0.80:
+                cache[key] = False
+                return False
+            mean_r = sum_r / n
+            mean_b = sum_b / n
+            is_warm = (mean_r > mean_b * 1.03) and ((mean_r - mean_b) >= 4.0)
+            if len(cache) > 2048:
+                cache.clear()
+            cache[key] = is_warm
+            return is_warm
+        except Exception:
+            return False
+
     def get_collections_overview_payload(self) -> dict[str, Any]:
         """Build Google-Photos-style Memories Carousel & Collections counts/previews from cache.db and local folders."""
         quick_folders = _discover_quick_folders()
@@ -4573,73 +4649,195 @@ class MobileAppState:
 
         try:
             with self.cache_manager._lock:
-                rows = self.cache_manager._conn.execute(
-                    """
-                    SELECT file_path, destination_path, captured_at, category,
-                           faces_detected, blur_type, bokeh_score,
-                           border_flat_ratio, border_white_ratio,
+                cols_sql = """
+                    SELECT file_path, destination_path, captured_at, timestamp_source, category,
+                           faces_detected, eyes_closed, blur_type, bokeh_score,
+                           border_flat_ratio, border_white_ratio, border_std,
                            location_name, person_labels, effective_sharpness
                     FROM photo_cache
+                """
+                best_rows = self.cache_manager._conn.execute(
+                    cols_sql + """
+                    WHERE (category = ? OR (COALESCE(category, '') = '' AND blur_type IN ('sharp', 'bokeh', 'portrait_dof') AND COALESCE(effective_sharpness, 0) >= 160.0))
+                      AND COALESCE(border_flat_ratio, 0) < 0.36
+                      AND COALESCE(border_white_ratio, 0) < 0.26
+                    ORDER BY COALESCE(effective_sharpness, 0) DESC, updated_at DESC
+                    LIMIT 120
+                    """,
+                    (config.FOLDER_BEST_PICKS,),
+                ).fetchall()
+                golden_rows = self.cache_manager._conn.execute(
+                    cols_sql + """
+                    WHERE timestamp_source = 'exif'
+                      AND COALESCE(category, '') NOT IN (?, ?)
+                      AND COALESCE(border_flat_ratio, 0) < 0.36
+                      AND COALESCE(border_white_ratio, 0) < 0.26
+                    ORDER BY COALESCE(effective_sharpness, 0) DESC, updated_at DESC
+                    LIMIT 800
+                    """,
+                    (config.FOLDER_BLURRY_OR_CLOSED_EYES, config.FOLDER_DUPLICATES),
+                ).fetchall()
+                selfie_rows = self.cache_manager._conn.execute(
+                    cols_sql + """
+                    WHERE COALESCE(faces_detected, 0) > 0
+                      AND COALESCE(eyes_closed, 0) = 0
+                      AND COALESCE(category, '') NOT IN (?, ?)
+                      AND COALESCE(border_flat_ratio, 0) < 0.36
+                      AND COALESCE(border_white_ratio, 0) < 0.26
+                    ORDER BY CASE WHEN blur_type IN ('sharp', 'bokeh', 'portrait_dof') THEN 0 ELSE 1 END,
+                             COALESCE(effective_sharpness, 0) DESC,
+                             updated_at DESC
+                    LIMIT 120
+                    """,
+                    (config.FOLDER_BLURRY_OR_CLOSED_EYES, config.FOLDER_DUPLICATES),
+                ).fetchall()
+                bokeh_rows = self.cache_manager._conn.execute(
+                    cols_sql + """
+                    WHERE (blur_type IN ('bokeh', 'portrait_dof') OR COALESCE(bokeh_score, 0) >= 0.015)
+                      AND COALESCE(category, '') NOT IN (?, ?)
+                      AND COALESCE(border_flat_ratio, 0) < 0.36
+                      AND COALESCE(border_white_ratio, 0) < 0.26
+                    ORDER BY COALESCE(bokeh_score, 0) DESC, COALESCE(effective_sharpness, 0) DESC, updated_at DESC
+                    LIMIT 120
+                    """,
+                    (config.FOLDER_BLURRY_OR_CLOSED_EYES, config.FOLDER_DUPLICATES),
+                ).fetchall()
+                place_rows = self.cache_manager._conn.execute(
+                    cols_sql + """
+                    WHERE location_name IS NOT NULL
+                      AND location_name != ''
+                      AND location_name != 'ไม่ระบุสถานที่'
+                      AND COALESCE(border_flat_ratio, 0) < 0.36
+                      AND COALESCE(border_white_ratio, 0) < 0.26
                     ORDER BY updated_at DESC
-                    LIMIT 600
+                    LIMIT 200
                     """
                 ).fetchall()
+                person_rows = self.cache_manager._conn.execute(
+                    cols_sql + """
+                    WHERE (COALESCE(person_labels, '') != '' OR COALESCE(faces_detected, 0) > 0)
+                      AND COALESCE(category, '') NOT IN (?, ?)
+                      AND COALESCE(border_flat_ratio, 0) < 0.36
+                      AND COALESCE(border_white_ratio, 0) < 0.26
+                    ORDER BY COALESCE(effective_sharpness, 0) DESC, updated_at DESC
+                    LIMIT 200
+                    """,
+                    (config.FOLDER_BLURRY_OR_CLOSED_EYES, config.FOLDER_DUPLICATES),
+                ).fetchall()
+                recent_rows = self.cache_manager._conn.execute(
+                    cols_sql + " ORDER BY updated_at DESC LIMIT 400"
+                ).fetchall()
         except Exception:
-            rows = []
+            best_rows = golden_rows = selfie_rows = bokeh_rows = place_rows = person_rows = recent_rows = []
 
-        for r in rows:
+        def _row_to_entry(r: Any) -> tuple[dict[str, Any], dict[str, Any], str, str] | None:
             rd = dict(r)
             fp = str(rd.get("destination_path") or rd.get("file_path") or "").strip()
             orig_fp = str(rd.get("file_path") or fp).strip()
             active_p = fp if (fp and Path(fp).is_file()) else (orig_fp if (orig_fp and Path(orig_fp).is_file()) else "")
             if not active_p:
-                continue
+                return None
             fname = Path(active_p).name
-            cat = str(rd.get("category") or "")
-            btype = str(rd.get("blur_type") or "sharp")
-            faces = int(rd.get("faces_detected") or 0)
-            cap_str = str(rd.get("captured_at") or "")
-            loc = str(rd.get("location_name") or "").strip()
-            persons_raw = str(rd.get("person_labels") or "").strip()
-            flat_r = float(rd.get("border_flat_ratio") or 0.0)
-            white_r = float(rd.get("border_white_ratio") or 0.0)
-
             entry = {
                 "filename": fname,
                 "path": active_p,
-                "category": cat,
-                "blur_type": btype,
-                "faces_detected": faces,
-                "location_name": loc,
-                "captured_at": cap_str,
+                "category": str(rd.get("category") or ""),
+                "blur_type": str(rd.get("blur_type") or "sharp"),
+                "faces_detected": int(rd.get("faces_detected") or 0),
+                "location_name": str(rd.get("location_name") or "").strip(),
+                "captured_at": str(rd.get("captured_at") or ""),
             }
+            return rd, entry, fname, active_p
 
-            if cat == config.FOLDER_BEST_PICKS or (cat == "" and btype in ("sharp", "bokeh", "portrait_dof") and float(rd.get("effective_sharpness") or 0.0) >= 160.0):
-                if len(best_items) < 24:
-                    best_items.append(entry)
+        seen_best: set[str] = set()
+        for r in best_rows:
+            parsed = _row_to_entry(r)
+            if not parsed:
+                continue
+            rd, entry, fname, active_p = parsed
+            if active_p in seen_best or self._is_document_or_screenshot_row(rd, fname, active_p):
+                continue
+            seen_best.add(active_p)
+            best_items.append(entry)
+            if len(best_items) >= 24:
+                break
 
-            # Golden Hour: 05:30-08:00 or 16:30-19:15
-            hour = -1
+        seen_golden: set[str] = set()
+        golden_checked = 0
+        for r in golden_rows:
+            parsed = _row_to_entry(r)
+            if not parsed:
+                continue
+            rd, entry, fname, active_p = parsed
+            if active_p in seen_golden or self._is_document_or_screenshot_row(rd, fname, active_p):
+                continue
+            cap_str = entry["captured_at"]
+            mins = -1
             if "T" in cap_str:
                 try:
-                    hour = int(cap_str.split("T", 1)[1][:2])
+                    tpart = cap_str.split("T", 1)[1]
+                    mins = int(tpart[:2]) * 60 + int(tpart[3:5])
                 except Exception:
-                    hour = -1
-            if hour in (5, 6, 7, 16, 17, 18) and cat != config.FOLDER_BLURRY_OR_CLOSED_EYES:
-                if len(golden_items) < 24:
-                    golden_items.append(entry)
+                    mins = -1
+            # Golden Hour: 05:30-08:00 (330..480) or 16:30-19:15 (990..1155)
+            if not ((330 <= mins <= 480) or (990 <= mins <= 1155)):
+                continue
+            golden_checked += 1
+            if golden_checked > 48:
+                break
+            if not self._is_warm_golden_photo(active_p):
+                continue
+            seen_golden.add(active_p)
+            golden_items.append(entry)
+            if len(golden_items) >= 24:
+                break
 
-            if faces > 0 and cat != config.FOLDER_BLURRY_OR_CLOSED_EYES:
-                if len(selfie_items) < 24:
-                    selfie_items.append(entry)
+        seen_selfie: set[str] = set()
+        for r in selfie_rows:
+            parsed = _row_to_entry(r)
+            if not parsed:
+                continue
+            rd, entry, fname, active_p = parsed
+            if active_p in seen_selfie or self._is_document_or_screenshot_row(rd, fname, active_p):
+                continue
+            seen_selfie.add(active_p)
+            selfie_items.append(entry)
+            if len(selfie_items) >= 24:
+                break
 
-            if btype in ("bokeh", "portrait_dof") or float(rd.get("bokeh_score") or 0.0) >= 0.015:
-                if len(bokeh_items) < 24:
-                    bokeh_items.append(entry)
+        seen_bokeh: set[str] = set()
+        for r in bokeh_rows:
+            parsed = _row_to_entry(r)
+            if not parsed:
+                continue
+            rd, entry, fname, active_p = parsed
+            if active_p in seen_bokeh or self._is_document_or_screenshot_row(rd, fname, active_p):
+                continue
+            seen_bokeh.add(active_p)
+            bokeh_items.append(entry)
+            if len(bokeh_items) >= 24:
+                break
 
+        for r in place_rows:
+            parsed = _row_to_entry(r)
+            if not parsed:
+                continue
+            rd, entry, fname, active_p = parsed
+            if self._is_document_or_screenshot_row(rd, fname, active_p):
+                continue
+            loc = entry["location_name"]
             if loc and loc != "ไม่ระบุสถานที่":
                 place_groups.setdefault(loc, []).append(entry)
 
+        for r in person_rows:
+            parsed = _row_to_entry(r)
+            if not parsed:
+                continue
+            rd, entry, fname, active_p = parsed
+            if self._is_document_or_screenshot_row(rd, fname, active_p):
+                continue
+            persons_raw = str(rd.get("person_labels") or "").strip()
+            faces = entry["faces_detected"]
             if persons_raw:
                 for pl in [x.strip() for x in persons_raw.split(",") if x.strip()]:
                     person_groups.setdefault(pl, []).append(entry)
@@ -4647,12 +4845,12 @@ class MobileAppState:
                 lbl = "ภาพบุคคล (Portraits)" if faces == 1 else "ภาพกลุ่ม / ครอบครัว"
                 person_groups.setdefault(lbl, []).append(entry)
 
-            low_fn = fname.lower()
-            if (
-                flat_r >= 0.36
-                or white_r >= 0.26
-                or any(k in low_fn for k in ("screenshot", "screen_", "doc", "scan", "receipt", "slip", "note"))
-            ):
+        for r in recent_rows:
+            parsed = _row_to_entry(r)
+            if not parsed:
+                continue
+            rd, entry, fname, active_p = parsed
+            if self._is_document_or_screenshot_row(rd, fname, active_p):
                 if len(doc_items) < 24:
                     doc_items.append(entry)
 
@@ -14791,6 +14989,11 @@ window.AiSecretary = {
         }
       };
     }
+    setTimeout(() => {
+      if (this.enabled && !this._startupSpoken) {
+        triggerStartupGreeting();
+      }
+    }, 350);
 
     const unlock = () => {
       this._autoplayUnlocked = true;
@@ -14799,7 +15002,7 @@ window.AiSecretary = {
         const pending = this._pendingAutoplayText;
         const st = this._pendingAutoplayState || 'welcome';
         this._pendingAutoplayText = null;
-        this.speakNow(pending, st);
+        this.speakNow(pending, st, { userTriggeredReply: true });
       }
       if (!this._pendingAutoplayText) {
         document.removeEventListener('pointerdown', unlock);
@@ -16477,9 +16680,15 @@ bootV89Ui();
     };
     bar.querySelectorAll(".v1890-gender-btn").forEach(b => {
       b.addEventListener("click", () => {
-        localStorage.setItem(GENDER_KEY, b.dataset.g);
+        const g = b.dataset.g === "male" ? "male" : "female";
+        localStorage.setItem(GENDER_KEY, g);
+        window._secVoiceGender = g;
         sync();
-        window.__poaiSpeakLocked(b.dataset.g === "male" ? "สลับเป็นเสียงเลขาชายเรียบร้อยครับ" : "สลับเป็นเสียงเลขาหญิงเรียบร้อยค่ะ");
+        const lang = (typeof currentLang !== "undefined" && currentLang) ? String(currentLang).toLowerCase() : "th";
+        const msg = lang.startsWith("th")
+          ? (g === "male" ? "สลับเป็นเสียงเลขาชายเรียบร้อยครับ" : "สลับเป็นเสียงเลขาหญิงเรียบร้อยค่ะ")
+          : (g === "male" ? "Switched to male assistant voice." : "Switched to female assistant voice.");
+        window.__poaiSpeakLocked(msg);
       });
     });
     syncLabels();
@@ -16655,71 +16864,48 @@ bootV89Ui();
 </script>
 
 
-<script id="v1892-tts-hook">
-/* --- v1.8.0.92 global speechSynthesis.speak hook --- */
-(function() {
-  if (!window.speechSynthesis || window.__poaiSpeakHooked) return;
-  window.__poaiSpeakHooked = true;
-  const origSpeak = window.speechSynthesis.speak.bind(window.speechSynthesis);
-  const GENDER_KEY = "poai_tts_gender";
-
-  function chooseVoice(gender) {
-    const voices = window.speechSynthesis.getVoices() || [];
-    const th = voices.filter(v => (v.lang || "").toLowerCase().startsWith("th"));
-    const pool = th.length ? th : voices;
-    const femRe = /(เปรมวดี|premwadee|achara|female|woman|zira|aria|jenny|kanya|narisa|natural.*female)/i;
-    const maleRe = /(นิวัฒน์|niwat|male|man|david|mark|guy|pattara)/i;
-    const re = gender === "male" ? maleRe : femRe;
-    const found = pool.find(v => re.test(v.name));
-    if (found) return { voice: found, matched: true, thCount: th.length };
-    return { voice: pool[0] || null, matched: false, thCount: th.length };
-  }
-
-  window.speechSynthesis.speak = function(utterance) {
-    try {
-      const g = localStorage.getItem(GENDER_KEY) || "female";
-      const res = chooseVoice(g);
-      if (res.voice) {
-        utterance.voice = res.voice;
-        utterance.lang = res.voice.lang || "th-TH";
-      } else {
-        utterance.lang = "th-TH";
-      }
-      if (g === "male") {
-        utterance.pitch = 0.85;
-        utterance.rate = 0.96;
-      } else {
-        utterance.pitch = res.matched ? 1.12 : 1.7;
-        utterance.rate = 1.06;
-      }
-      console.log("[TTS HOOK]", g, "voice=", res.voice ? res.voice.name : "none", "matched=", res.matched, "pitch=", utterance.pitch);
-    } catch (e) {}
-    return origSpeak(utterance);
-  };
-})();
-</script>
-
-
 <script id="v1895-edge-tts-hook">
-/* --- Neural TTS hook (edge-tts with Web Speech API fallback) --- */
+/* --- Unified Neural TTS hook (edge-tts /api/tts primary, Web Speech API fallback, autoplay queue) --- */
 (function() {
-  if (!window.speechSynthesis) return;
+  if (!window.speechSynthesis || window.__poaiUnifiedEdgeHooked) return;
+  window.__poaiUnifiedEdgeHooked = true;
+
   const origSpeak = window.__poaiOrigSpeak || window.speechSynthesis.speak.bind(window.speechSynthesis);
   const origCancel = window.__poaiOrigCancel || window.speechSynthesis.cancel.bind(window.speechSynthesis);
   window.__poaiOrigSpeak = origSpeak;
   window.__poaiOrigCancel = origCancel;
+
   const GENDER_KEY = "poai_tts_gender";
   let currentAudio = null;
   let currentAbort = null;
   let currentObjectUrl = null;
+  let speakSeq = 0;
+  let _bubbleTimer = null;
+
+  function _autoHideBubble(durationMs) {
+    const b = document.getElementById("aiSecBubble");
+    if (!b) return;
+    clearTimeout(_bubbleTimer);
+    _bubbleTimer = setTimeout(() => {
+      b.style.display = "none";
+      b.classList.remove("show", "active", "open");
+    }, Math.max(1500, durationMs));
+  }
 
   function stopAllAudio() {
+    speakSeq += 1;
+    clearTimeout(_bubbleTimer);
     if (currentAbort) {
       try { currentAbort.abort(); } catch (e) {}
       currentAbort = null;
     }
     if (currentAudio) {
-      try { currentAudio.pause(); currentAudio.currentTime = 0; } catch (e) {}
+      try {
+        currentAudio.onended = null;
+        currentAudio.onerror = null;
+        currentAudio.pause();
+        currentAudio.currentTime = 0;
+      } catch (e) {}
       currentAudio = null;
     }
     if (currentObjectUrl) {
@@ -16729,75 +16915,162 @@ bootV89Ui();
     try { origCancel(); } catch (e) {}
   }
 
+  function resolveGender() {
+    const raw = String(localStorage.getItem(GENDER_KEY) || window._secVoiceGender || "female").toLowerCase();
+    return raw === "male" ? "male" : "female";
+  }
+
+  function resolveLang(text) {
+    const uiLang = (typeof currentLang !== "undefined" && currentLang)
+      ? String(currentLang)
+      : (localStorage.getItem("photoai_lang_v2") || "th");
+    const base = uiLang.trim().toLowerCase().split("-")[0].split("_")[0] || "th";
+    const hasThai = /[\u0E00-\u0E7F]/.test(text || "");
+    if (hasThai) return "th";
+    if (base === "th" && /^[A-Za-z0-9\s.,!?'"():;\-\/]+$/.test((text || "").trim())) return "en";
+    return base;
+  }
+
   function fixThaiPronunciation(t) {
     return String(t || "")
-      .replace(/เลขาหญิง/g, "เลขาหญิง")
-      .replace(/เลขาชาย/g, "เลขาชาย")
       .replace(/ผู้หญิง/g, "หญิง")
       .replace(/ผู้ชาย/g, "ชาย");
+  }
+
+  function pickFallbackVoice(langCode, gender) {
+    const voices = window.speechSynthesis.getVoices() || [];
+    if (!voices.length) return null;
+    const prefix = langCode === "th" ? "th" : (langCode || "en");
+    const pool = voices.filter(v => (v.lang || "").toLowerCase().startsWith(prefix));
+    const candidates = pool.length ? pool : voices;
+    const femRe = /(เปรมวดี|premwadee|achara|female|woman|zira|aria|jenny|kanya|narisa)/i;
+    const maleRe = /(นิวัฒน์|niwat|male|man|david|mark|guy|pattara)/i;
+    const re = gender === "male" ? maleRe : femRe;
+    return candidates.find(v => re.test(v.name)) || candidates[0];
+  }
+
+  function fallbackWebSpeech(utterance, langCode, gender, reason) {
+    console.warn("[EDGE-TTS FALLBACK]", reason);
+    try {
+      const v = pickFallbackVoice(langCode, gender);
+      if (v) {
+        utterance.voice = v;
+        utterance.lang = v.lang || (langCode === "th" ? "th-TH" : "en-US");
+      } else {
+        utterance.lang = langCode === "th" ? "th-TH" : "en-US";
+      }
+      utterance.pitch = gender === "male" ? 0.90 : 1.08;
+      utterance.rate = 1.02;
+      if (window.speechSynthesis.paused) window.speechSynthesis.resume();
+      origSpeak(utterance);
+    } catch (e) {
+      if (utterance && typeof utterance.onerror === "function") {
+        try { utterance.onerror({ error: "fallback-failed" }); } catch (_) {}
+      }
+    }
   }
 
   window.speechSynthesis.cancel = stopAllAudio;
 
   window.speechSynthesis.speak = function(utterance) {
-    try {
-      stopAllAudio();
+    if (!utterance) return;
+    stopAllAudio();
+    const mySeq = speakSeq;
 
-      if (utterance && utterance.text) {
+    try {
+      if (utterance.text) {
         utterance.text = fixThaiPronunciation(utterance.text);
       }
-
-      const text = (utterance && utterance.text ? String(utterance.text) : "").trim();
+      const text = (utterance.text ? String(utterance.text) : "").trim();
       if (!text) return;
 
+      const gender = resolveGender();
+      const lang = resolveLang(text);
+
       if (typeof navigator !== "undefined" && navigator.onLine === false) {
-        return origSpeak(utterance);
+        return fallbackWebSpeech(utterance, lang, gender, "navigator.onLine=false");
       }
 
-      const g = localStorage.getItem(GENDER_KEY) || "female";
-      const lang = (typeof currentLang !== "undefined" && currentLang)
-        ? currentLang
-        : (localStorage.getItem("photoai_lang_v2") || "th");
-      const url = "/api/tts?lang=" + encodeURIComponent(lang) + "&gender=" + encodeURIComponent(g) + "&text=" + encodeURIComponent(text);
-
+      const url = "/api/tts?lang=" + encodeURIComponent(lang) + "&gender=" + encodeURIComponent(gender) + "&text=" + encodeURIComponent(text);
       const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
       currentAbort = controller;
-      const timer = controller ? setTimeout(() => controller.abort(), 6000) : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 8000) : null;
 
       fetch(url, controller ? { signal: controller.signal } : {})
         .then(resp => {
           if (timer) clearTimeout(timer);
+          if (mySeq !== speakSeq) return null;
           if (!resp.ok) throw new Error("TTS HTTP " + resp.status);
           return resp.blob();
         })
         .then(blob => {
-          if (!blob || blob.size === 0) throw new Error("Empty TTS audio");
+          if (!blob || mySeq !== speakSeq) return;
+          if (blob.size === 0) throw new Error("Empty TTS audio");
           const objUrl = URL.createObjectURL(blob);
           currentObjectUrl = objUrl;
           const audio = new Audio(objUrl);
           currentAudio = audio;
+
           const cleanup = () => {
             if (currentObjectUrl === objUrl) {
               try { URL.revokeObjectURL(objUrl); } catch (e) {}
               currentObjectUrl = null;
             }
+            if (currentAudio === audio) currentAudio = null;
           };
-          audio.onended = cleanup;
+
+          audio.onended = () => {
+            cleanup();
+            _autoHideBubble(1200);
+            if (mySeq === speakSeq && typeof utterance.onend === "function") {
+              try { utterance.onend({}); } catch (e) {}
+            }
+          };
           audio.onerror = () => {
             cleanup();
-            origSpeak(utterance);
+            if (mySeq === speakSeq) {
+              fallbackWebSpeech(utterance, lang, gender, "HTMLAudioElement error");
+            }
           };
-          return audio.play();
+
+          return audio.play().then(() => {
+            if (mySeq !== speakSeq) {
+              try { audio.pause(); } catch (e) {}
+              cleanup();
+              return;
+            }
+            if (typeof utterance.onstart === "function") {
+              try { utterance.onstart({}); } catch (e) {}
+            }
+          });
         })
         .catch(err => {
           if (timer) clearTimeout(timer);
+          if (mySeq !== speakSeq) return;
           if (err && err.name === "AbortError" && currentAbort !== controller) return;
-          console.warn("[EDGE-TTS FALLBACK]", err);
-          try { origSpeak(utterance); } catch (e) {}
+          if (err && err.name === "NotAllowedError") {
+            console.info("[EDGE-TTS] Autoplay blocked until first user gesture; queuing greeting.");
+            if (typeof AiSecretary !== "undefined" && AiSecretary) {
+              AiSecretary._pendingAutoplayText = text;
+              AiSecretary._pendingAutoplayState = AiSecretary._pendingAutoplayState || "welcome";
+              const p = (typeof getSecPack === "function") ? getSecPack(lang) : null;
+              const btnLabel = (p && p.tapForSound) ? p.tapForSound : (lang === "th" ? "🔊 แตะเพื่อเปิดเสียง" : "🔊 Tap for voice");
+              const btnHtml = `<button type="button" class="btn btn-primary" style="padding:5px 10px;font-size:0.73rem;" onclick="AiSecretary.playPendingGreeting()">${btnLabel}</button>`;
+              if (typeof AiSecretary.showBubble === "function") {
+                AiSecretary.showBubble(text, btnHtml, 0);
+              }
+            }
+            if (typeof utterance.onerror === "function") {
+              try { utterance.onerror({ error: "not-allowed" }); } catch (e) {}
+            }
+            return;
+          }
+          fallbackWebSpeech(utterance, lang, gender, err && err.message ? err.message : err);
         });
       return;
-    } catch (e) {}
-    return origSpeak(utterance);
+    } catch (e) {
+      fallbackWebSpeech(utterance, resolveLang(utterance.text || ""), resolveGender(), e);
+    }
   };
 })();
 </script>
@@ -16828,90 +17101,6 @@ bootV89Ui();
       }
     }, 350);
   });
-})();
-</script>
-
-
-<script>
-// Unified TTS & Floating Bubble Fix (prevents double-hook race, voice flip, cutoff & stuck bubble)
-(function() {
-  if (window.__poaiUnifiedTTSFixed) return;
-  window.__poaiUnifiedTTSFixed = true;
-
-  if (!window.speechSynthesis) return;
-  const origSpeak = (window.__poaiOrigSpeak || window.speechSynthesis.speak).bind(window.speechSynthesis);
-  const origCancel = (window.__poaiOrigCancel || window.speechSynthesis.cancel).bind(window.speechSynthesis);
-
-  let _speakTimer = null;
-  let _bubbleTimer = null;
-
-  function _pickConsistentThaiVoice(preferredGender) {
-    const voices = window.speechSynthesis.getVoices() || [];
-    const thVoices = voices.filter(v => (v.lang || "").toLowerCase().includes("th"));
-    if (!thVoices.length) return null;
-    const g = String(preferredGender || window._secVoiceGender || "female").toLowerCase();
-    if (g.includes("male") && !g.includes("female")) {
-      return thVoices.find(v => /niwat|male|pattara|ชาย/i.test(v.name)) || thVoices[0];
-    }
-    return thVoices.find(v => /premwadee|achara|female|หิง|kanya/i.test(v.name)) || thVoices[0];
-  }
-
-  function _autoHideBubble(durationMs) {
-    const b = document.getElementById("aiSecBubble");
-    if (!b) return;
-    clearTimeout(_bubbleTimer);
-    _bubbleTimer = setTimeout(() => {
-      b.style.display = "none";
-      b.classList.remove("show", "active", "open");
-    }, Math.max(2500, durationMs));
-  }
-
-  window.speechSynthesis.cancel = function() {
-    clearTimeout(_speakTimer);
-    try { origCancel(); } catch (e) {}
-  };
-
-  window.speechSynthesis.speak = function(utterance) {
-    if (!utterance) return;
-    clearTimeout(_speakTimer);
-    try { origCancel(); } catch (e) {}
-
-    // Pad ending slightly so the final Thai word doesn't drop off
-    if (typeof utterance.text === "string" && utterance.text.trim()) {
-      const t = utterance.text.trim();
-      if (!/[.!?…]$/.test(t)) {
-        utterance.text = t + "  ...";
-      }
-    }
-
-    // Lock voice consistently to avoid male/female alternating
-    const locked = _pickConsistentThaiVoice();
-    if (locked) utterance.voice = locked;
-    utterance.lang = "th-TH";
-
-    const estMs = Math.min(15000, Math.max(3000, ((utterance.text || "").length * 110)));
-    const prevOnEnd = utterance.onend;
-    const prevOnError = utterance.onerror;
-    utterance.onend = function(ev) {
-      _autoHideBubble(1200);
-      if (typeof prevOnEnd === "function") prevOnEnd.call(this, ev);
-    };
-    utterance.onerror = function(ev) {
-      _autoHideBubble(800);
-      if (typeof prevOnError === "function") prevOnError.call(this, ev);
-    };
-
-    // Resume if paused (common Chrome bug) and use 40ms gap for reliable playback
-    _speakTimer = setTimeout(() => {
-      try {
-        if (window.speechSynthesis.paused) window.speechSynthesis.resume();
-        origSpeak(utterance);
-        _autoHideBubble(estMs);
-      } catch (e) {
-        _autoHideBubble(1000);
-      }
-    }, 40);
-  };
 })();
 </script>
 
@@ -17085,7 +17274,8 @@ def make_handler(state: MobileAppState):
                         return
                     mp3_bytes = _generate_edge_tts_mp3(tts_text, gender=tts_gender, lang=tts_lang)
                     if not mp3_bytes:
-                        self._send_json({"ok": False, "fallback": "web_speech"}, status=HTTPStatus.SERVICE_UNAVAILABLE)
+                        print(f"[TTS API WARN] empty mp3 for lang={tts_lang!r} gender={tts_gender!r}")
+                        self._send_json({"ok": False, "fallback": "web_speech", "error": "empty_mp3"}, status=HTTPStatus.SERVICE_UNAVAILABLE)
                         return
                     self.send_response(200)
                     self.send_header("Content-Type", "audio/mpeg")
@@ -17094,8 +17284,8 @@ def make_handler(state: MobileAppState):
                     self.end_headers()
                     self.wfile.write(mp3_bytes)
                 except Exception as e:
-                    print("[TTS API ERR]", e)
-                    self._send_json({"ok": False, "fallback": "web_speech"}, status=HTTPStatus.SERVICE_UNAVAILABLE)
+                    print(f"[TTS API ERR] lang={tts_lang!r} gender={tts_gender!r} err={e!r}")
+                    self._send_json({"ok": False, "fallback": "web_speech", "error": str(e)}, status=HTTPStatus.SERVICE_UNAVAILABLE)
                 return
             if path == "/api/health":
                 self._send_json({
