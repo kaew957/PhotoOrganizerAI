@@ -13938,7 +13938,11 @@ async function emptyTrash() {
   const btn = document.getElementById('btnEmptyTrash');
   if (btn) btn.disabled = true;
   try {
-    const r = await api('/api/trash/empty', {method:'POST'});
+    const r = await api('/api/trash/empty', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:'{}'
+    });
     toast((r && r.message) || tr('trash_emptied_toast'));
     if (r && r.trash_summary) {
       const tc = Number(r.trash_summary.item_count || 0);

@@ -130,6 +130,26 @@ class TestPhase2BFaceEmbeddingAndUI(unittest.TestCase):
                 self.assertEqual(res.missing_count, 1)
                 self.assertEqual(res.errors, [])
                 self.assertEqual(tm.get_trash_summary().item_count, 0)
+
+                # Also test existing file inside another folder's _Trash_30Days (cross-dir/portable exe scenario)
+                alt_trash_dir = root / "other_loc" / "_Trash_30Days"
+                alt_trash_dir.mkdir(parents=True, exist_ok=True)
+                alt_file = alt_trash_dir / "DSCF2082.JPG"
+                alt_file.write_bytes(b"img-bytes")
+                cm.insert_trash_item(
+                    original_filename="DSCF2082.JPG",
+                    original_path="E:\\1\\DSCF2082.JPG",
+                    trash_path=str(alt_file),
+                    category=config.FOLDER_BLURRY_OR_CLOSED_EYES,
+                    file_size=9,
+                    trashed_at="2026-12-01T10:00:00",
+                    expires_at="2026-12-31T10:00:00",
+                )
+                res2 = tm.empty_trash()
+                self.assertEqual(res2.succeeded_count, 1)
+                self.assertEqual(res2.errors, [])
+                self.assertFalse(alt_file.exists())
+                self.assertEqual(tm.get_trash_summary().item_count, 0)
             finally:
                 cm.close()
 

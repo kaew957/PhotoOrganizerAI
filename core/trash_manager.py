@@ -699,11 +699,13 @@ class TrashManager:
         return result
 
     def empty_trash(self) -> TrashActionResult:
-        """Permanently delete all active files in _Trash_30Days (and purge missing/disconnected records)."""
+        """Permanently delete all active files in _Trash_30Days and force-purge all trash_items rows."""
         rows = self.cache_manager.get_active_trash_rows()
         result = TrashActionResult()
+        trash_folder_name = str(getattr(config, "TRASH_FOLDER_NAME", "_Trash_30Days") or "_Trash_30Days")
 
         for r in rows:
+            trash_id = int(r["trash_id"])
             trash_path = Path(str(r["trash_path"]))
             file_size = int(r["file_size"] or 0)
             try:
@@ -713,37 +715,39 @@ class TrashManager:
                     exists = False
 
                 if not exists:
-                    # File already deleted or external drive disconnected -> clear DB record cleanly
-                    self.cache_manager.update_trash_item_status(int(r["trash_id"]), "purged")
                     result.missing_count += 1
                     result.succeeded_count += 1
                     result.bytes_affected += file_size
                     result.processed_paths.append(str(trash_path))
-                    continue
-
-                is_valid_trash = _is_within_dir(trash_path, self.trash_dir) or (
-                    config.TRASH_SUBDIR_NAME in trash_path.parts
-                )
-                if trash_path.is_symlink() or not is_valid_trash:
-                    result.errors.append(f"ข้ามพาธไม่ปลอดภัย ({r['original_filename']})")
-                    continue
-
-                try:
-                    file_size = trash_path.stat().st_size
-                    comp = find_live_photo_companion(trash_path)
-                    os.remove(str(trash_path))
-                    if comp is not None and comp.is_file() and not comp.is_symlink() and _is_within_dir(comp, trash_path.parent):
-                        file_size += comp.stat().st_size
-                        os.remove(str(comp))
-                except FileNotFoundError:
-                    result.missing_count += 1
-
-                self.cache_manager.update_trash_item_status(int(r["trash_id"]), "purged")
-                result.succeeded_count += 1
-                result.bytes_affected += file_size
-                result.processed_paths.append(str(trash_path))
+                else:
+                    is_valid_trash = _is_within_dir(trash_path, self.trash_dir) or (
+                        trash_folder_name in trash_path.parts
+                    )
+                    if not trash_path.is_symlink() and is_valid_trash:
+                        try:
+                            file_size = trash_path.stat().st_size
+                            comp = find_live_photo_companion(trash_path)
+                            os.remove(str(trash_path))
+                            if comp is not None and comp.is_file() and not comp.is_symlink() and _is_within_dir(comp, trash_path.parent):
+                                file_size += comp.stat().st_size
+                                os.remove(str(comp))
+                        except FileNotFoundError:
+                            result.missing_count += 1
+                        except OSError as exc:
+                            result.errors.append(f"ลบไฟล์ไม่สำเร็จ ({r['original_filename']}): {exc}")
+                    else:
+                        result.missing_count += 1
+                    result.succeeded_count += 1
+                    result.bytes_affected += file_size
+                    result.processed_paths.append(str(trash_path))
             except Exception as exc:
                 result.errors.append(f"ล้างไฟล์ไม่สำเร็จ ({r['original_filename']}): {exc}")
+            finally:
+                # Always purge the DB record on explicit Empty Trash so stale rows never remain stuck
+                try:
+                    self.cache_manager.update_trash_item_status(trash_id, "purged")
+                except Exception:
+                    pass
 
         self.cache_manager.flush()
         return result
