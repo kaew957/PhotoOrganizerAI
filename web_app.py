@@ -7091,32 +7091,6 @@ MOBILE_HTML = r"""<!doctype html>
 
     <div class="card">
       <div class="card-title"><span data-i18n="sec_ai">⚡ 2. AI Tasks &amp; Settings</span></div>
-      <div class="field sec-settings-box" id="secSettingsBox">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-          <label id="lblSecSettingsTitle" style="font-weight:700;color:#93c5fd;margin:0;">👩‍💼 ตั้งชื่อเลขา AI, รูป Avatar &amp; เสียงพูด (AI Secretary Personalization)</label>
-          <button type="button" class="btn btn-soft" style="padding:4px 10px;font-size:0.72rem;border-radius:999px;border-color:rgba(236,72,153,0.45);" onclick="openSecPersonalizeModal()" data-i18n="btn_sec_personalize">🎨 เปิดหน้าตั้งค่าตัวตนเลขา</button>
-        </div>
-        <div style="display:flex;gap:10px;align-items:center;margin-top:9px;flex-wrap:wrap;">
-          <div id="secSettingsAvatarPreview" onclick="openSecPersonalizeModal()" title="คลิกเพื่อเปลี่ยนรูป Avatar เลขา AI" style="width:48px;height:48px;border-radius:50%;overflow:hidden;border:2px solid #38BDF8;background:linear-gradient(135deg,#2563EB,#38BDF8);display:flex;align-items:center;justify-content:center;cursor:pointer;flex:0 0 48px;font-size:1.35rem;">👩‍💼</div>
-          <div style="display:flex;gap:6px;align-items:center;flex:1 1 220px;flex-wrap:wrap;">
-            <input type="text" id="secCustomNameInput" maxlength="28" placeholder="เช่น น้องแก้ว, Mina..." style="flex:1;min-width:130px;padding:7px 10px;font-size:0.82rem;border-radius:10px;background:var(--surface2);color:var(--text);border:1px solid var(--border);" oninput="AiSecretary.noteUserTyping()" onkeydown="if(event.key==='Enter'){saveSecretaryNameFromSettings();}">
-            <button type="button" class="btn btn-primary" id="btnSaveSecName" style="width:auto;padding:7px 12px;font-size:0.76rem;" onclick="saveSecretaryNameFromSettings()">💾 บันทึกชื่อ</button>
-            <button type="button" class="btn btn-soft" id="btnResetSecName" style="width:auto;padding:7px 10px;font-size:0.74rem;" onclick="resetSecretaryNameFromSettings()">↺ ค่าเริ่มต้น</button>
-          </div>
-        </div>
-        <div style="display:flex;gap:6px;align-items:center;margin-top:8px;flex-wrap:wrap;">
-          <input type="file" id="secAvatarFileInput" accept="image/jpeg,image/png,image/webp" style="display:none;" onchange="handleSecAvatarFileChange(this)">
-          <button type="button" class="btn btn-soft" id="btnUploadSecAvatar" style="width:auto;padding:6px 11px;font-size:0.74rem;border-color:rgba(56,189,248,0.45);" onclick="document.getElementById('secAvatarFileInput').click()" data-i18n="btn_upload_sec_avatar">📷 อัปโหลดรูป Avatar (JPG/PNG/WebP)</button>
-          <button type="button" class="btn btn-soft" id="btnResetSecAvatar" style="width:auto;padding:6px 10px;font-size:0.73rem;" onclick="resetSecretaryAvatar()" data-i18n="btn_reset_sec_avatar">↺ คืนค่ารูปเริ่มต้น</button>
-        </div>
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:9px;flex-wrap:wrap;">
-          <label style="display:inline-flex;align-items:center;gap:7px;font-size:0.76rem;color:var(--text);cursor:pointer;margin:0;">
-            <input type="checkbox" id="chkSecVoiceMute" onchange="AiSecretary.setMuted(this.checked)" style="width:16px;height:16px;accent-color:#f87171;">
-            <span id="lblSecMuteSetting">🔇 ปิดเสียงพูดเลขา AI (ยังแสดงตัวละครและข้อความ)</span>
-          </label>
-          <button type="button" class="btn btn-soft" id="btnOpenSpeechSettings" style="width:auto;padding:5px 10px;font-size:0.72rem;" onclick="AiSecretary.openSpeechSettings()">⚙️ ตั้งค่าเสียงพูด (TTS)</button>
-        </div>
-      </div>
       <div class="task-item">
         <div class="task-info">
           <div class="task-name" data-i18n="task1_name">1. Detect Blurry &amp; Closed-Eye Photos</div>
@@ -8222,6 +8196,7 @@ MOBILE_HTML = r"""<!doctype html>
       <div style="display:flex;flex-direction:column;align-items:center;gap:10px;margin-bottom:16px;">
         <div id="secModalAvatarPreview" style="width:96px;height:96px;border-radius:50%;overflow:hidden;border:3px solid #38BDF8;background:linear-gradient(135deg,#2563EB,#7C3AED);display:flex;align-items:center;justify-content:center;box-shadow:0 10px 26px rgba(37,99,235,0.3);font-size:2.4rem;">👩‍💼</div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;">
+          <input type="file" id="secAvatarFileInput" accept="image/jpeg,image/png,image/webp" style="display:none;" onchange="handleSecAvatarFileChange(this)">
           <button type="button" class="btn btn-primary" style="width:auto;padding:8px 14px;font-size:0.78rem;" onclick="document.getElementById('secAvatarFileInput').click()" data-i18n="btn_upload_sec_avatar">📷 อัปโหลดรูป Avatar (JPG / PNG / WebP)</button>
           <button type="button" class="btn btn-soft" style="width:auto;padding:8px 12px;font-size:0.76rem;" onclick="resetSecretaryAvatar()" data-i18n="btn_reset_sec_avatar">↺ คืนค่ารูปเริ่มต้น</button>
         </div>
@@ -8239,6 +8214,13 @@ MOBILE_HTML = r"""<!doctype html>
       <div style="margin-top:14px;padding:11px 12px;border-radius:14px;background:var(--surface2);border:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
         <span style="font-size:0.78rem;font-weight:600;">🔊 ทดสอบเสียงพูด + แอนิเมชันปากขยับ (Lip-Sync)</span>
         <button type="button" class="btn btn-green" style="width:auto;padding:7px 13px;font-size:0.76rem;" onclick="testSecretaryLipSync()">▶ ทดสอบเสียงพูดตรงปาก</button>
+      </div>
+      <div style="margin-top:10px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+        <label style="display:inline-flex;align-items:center;gap:7px;font-size:0.76rem;color:var(--text);cursor:pointer;margin:0;">
+          <input type="checkbox" id="chkSecVoiceMute" onchange="AiSecretary.setMuted(this.checked)" style="width:16px;height:16px;accent-color:#f87171;">
+          <span id="lblSecMuteSetting">🔇 ปิดเสียงพูดเลขา AI (ยังแสดงตัวละครและข้อความ)</span>
+        </label>
+        <button type="button" class="btn btn-soft" id="btnOpenSpeechSettings" style="width:auto;padding:5px 10px;font-size:0.72rem;" onclick="AiSecretary.openSpeechSettings()">⚙️ ตั้งค่าเสียงพูด (TTS)</button>
       </div>
     </div>
     <div class="modal-foot" style="justify-content:space-between;">
@@ -15805,7 +15787,7 @@ window.AiSecretary = {
   },
 
   welcome() {
-    this.speakNow(this.getWelcomeText(currentLang), 'welcome', { isWelcome: true });
+    this.speakNow(this.getWelcomeText(currentLang), 'welcome', { isWelcome: true, autoHideMs: 4200 });
   },
 
   onAvatarClick() {
@@ -16534,6 +16516,10 @@ function openSecPersonalizeModal() {
 function closeSecPersonalizeModal() {
   const m = document.getElementById('secPersonalizeModal');
   if (m) m.classList.remove('open');
+  if (window.AiSecretary) {
+    AiSecretary.hideBubble();
+    AiSecretary.setState('idle');
+  }
 }
 function saveSecPersonalizeModal() {
   const inp = document.getElementById('secModalNameInput');
@@ -16541,6 +16527,23 @@ function saveSecPersonalizeModal() {
   closeSecPersonalizeModal();
   toast('บันทึกการตั้งค่าเลขา AI แล้ว');
 }
+// Auto-hide AI Secretary bubble when clicking outside #aiSecWidget
+document.addEventListener('click', (ev) => {
+  try {
+    const b = document.getElementById('aiSecBubble');
+    if (!b || !b.classList.contains('show')) return;
+    const w = document.getElementById('aiSecWidget');
+    const modal = document.getElementById('secPersonalizeModal');
+    const topBtn = document.getElementById('btnTopOpenSecChat');
+    if (w && w.contains(ev.target)) return;
+    if (modal && modal.classList.contains('open')) return;
+    if (topBtn && topBtn.contains(ev.target)) return;
+    if (window.AiSecretary && !AiSecretary._speaking) {
+      AiSecretary.hideBubble();
+      AiSecretary.setState('idle');
+    }
+  } catch (e) {}
+});
 function resetSecretaryAvatar() {
   AiSecretary.resetCustomAvatar(false);
   toast('คืนค่ารูป Avatar เริ่มต้นแล้ว');

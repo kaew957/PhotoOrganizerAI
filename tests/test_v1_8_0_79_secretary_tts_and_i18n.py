@@ -75,10 +75,9 @@ class TestV18079SecretaryTtsAndI18n(unittest.TestCase):
         self.assertIn("defaultName: 'Mina'", html)
         # Settings UI + Inline widget rename UI
         for elem_id in (
-            'id="secSettingsBox"',
-            'id="secCustomNameInput"',
-            'id="btnSaveSecName"',
-            'id="btnResetSecName"',
+            'id="secPersonalizeModal"',
+            'id="secModalNameInput"',
+            'id="secAvatarFileInput"',
             'id="chkSecVoiceMute"',
             'id="btnOpenSpeechSettings"',
             'id="btnSecRename"',

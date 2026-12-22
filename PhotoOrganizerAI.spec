@@ -25,6 +25,7 @@ hiddenimports = [
     "core.blur_detector",
     "core.cache_manager",
     "core.cloud_manager",
+    "core.face_embedder",
     "core.file_manager",
     "core.image_loader",
     "core.models",

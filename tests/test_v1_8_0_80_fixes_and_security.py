@@ -64,10 +64,10 @@ class TestV18080Part1Fixes(unittest.TestCase):
         # Prominent rename chip & pill button in bubble header
         self.assertIn('id="aiSecName" class="sec-name-chip"', html)
         self.assertIn('id="btnSecRename" class="sec-rename-pill"', html)
-        # Settings box appears at the TOP of Settings card (before task1_name!)
-        idx_sec_box = html.index('id="secSettingsBox"')
-        idx_task1 = html.index('data-i18n="task1_name"')
-        self.assertLess(idx_sec_box, idx_task1, "secSettingsBox must be placed at the top of Settings before tasks")
+        # Settings modal & left panel cleaned (secSettingsBox moved to #secPersonalizeModal)
+        self.assertIn('id="secPersonalizeModal"', html)
+        self.assertIn('data-i18n="task1_name"', html)
+        self.assertNotIn('id="secSettingsBox"', html)
         # AI Secretary widget floats above Guide modal
         self.assertIn("z-index: 9400;", html)
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sqlite3
@@ -283,6 +284,8 @@ class CacheManager:
                 # Phase 2A: Smile & Smiling-Squint persistence
                 ("smile_score", "REAL"),
                 ("is_smiling_squint", "INTEGER"),
+                # Phase 2B: Face Embedding vectors (JSON list of float vectors)
+                ("face_embeddings", "TEXT"),
             ):
                 if col not in existing_cols:
                     try:
@@ -290,6 +293,53 @@ class CacheManager:
                     except sqlite3.OperationalError:
                         pass  # column already exists (concurrent/older DB)
             self._conn.commit()
+
+    def save_face_embeddings(
+        self,
+        input_dir: Path | str,
+        image_path: Path | str,
+        embeddings: list[list[float]],
+    ) -> None:
+        """Persist extracted 128D/512D face embedding vectors for a photo in photo_cache."""
+        in_key = normalize_path_key(input_dir)
+        file_key = normalize_path_key(image_path)
+        payload = json.dumps([[round(float(x), 5) for x in vec] for vec in (embeddings or [])])
+        with self._lock:
+            self._conn.execute(
+                """
+                UPDATE photo_cache
+                SET face_embeddings = ?, updated_at = ?
+                WHERE input_dir = ? AND file_path = ?
+                """,
+                (payload, _now_iso(), in_key, file_key),
+            )
+            self._conn.commit()
+
+    def get_face_embeddings(
+        self,
+        input_dir: Path | str,
+        image_path: Path | str,
+    ) -> Optional[list[list[float]]]:
+        """Load cached face embedding vectors for a photo if previously computed."""
+        in_key = normalize_path_key(input_dir)
+        file_key = normalize_path_key(image_path)
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT face_embeddings FROM photo_cache WHERE input_dir = ? AND file_path = ?",
+                (in_key, file_key),
+            ).fetchone()
+        if not row:
+            return None
+        raw = row["face_embeddings"] if isinstance(row, sqlite3.Row) else row[0]
+        if not raw:
+            return None
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, list) and parsed:
+                return [[float(x) for x in vec] for vec in parsed if isinstance(vec, list) and vec]
+        except Exception:
+            pass
+        return None
 
     def close(self) -> None:
         """Flush and close the SQLite connection cleanly."""

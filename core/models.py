@@ -58,6 +58,7 @@ class PhotoRecord:
     gps_lon: Optional[float] = None
     location_name: str = ""
     person_labels: list[str] = field(default_factory=list)
+    face_embeddings: list[list[float]] = field(default_factory=list)
 
     # Duplicate & Grouping analysis
     phash: Optional[str] = None

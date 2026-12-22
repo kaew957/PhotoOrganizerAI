@@ -229,8 +229,25 @@ def reverse_geocode_location(
     return loc_name
 
 
-def _extract_face_descriptors(image_path: Path) -> list[np.ndarray]:
-    """Detect faces via OpenCV Haar cascade and compute lightweight normalized appearance descriptors."""
+def _extract_face_descriptors(
+    image_path: Path,
+    cache_manager: Optional["CacheManager"] = None,
+    input_dir: Optional[Path | str] = None,
+) -> list[np.ndarray]:
+    """Extract normalized 128D/512D face embeddings via MediaPipe/SFace with OpenCV Haar fallback."""
+    try:
+        from core.face_embedder import extract_face_embeddings
+
+        vecs, _backend = extract_face_embeddings(
+            image_path,
+            cache_manager=cache_manager,
+            input_dir=input_dir,
+        )
+        if vecs:
+            return vecs
+    except Exception:
+        pass
+
     bgr = load_cv2_bgr(image_path)
     if bgr is None or bgr.size == 0:
         return []
@@ -241,13 +258,21 @@ def _extract_face_descriptors(image_path: Path) -> list[np.ndarray]:
         bgr = cv2.resize(bgr, (max(1, int(w * scale)), max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
 
     gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
-    try:
-        cascade_path = os.path.join(cv2.data.haarcascades, "haarcascade_frontalface_default.xml")
-        if not os.path.isfile(cascade_path):
-            return []
-        cascade = cv2.CascadeClassifier(cascade_path)
-        boxes = cascade.detectMultiScale(gray, scaleFactor=1.12, minNeighbors=5, minSize=(32, 32))
-    except Exception:
+    boxes: list[tuple[int, int, int, int]] = []
+    for xml_name in ("haarcascade_frontalface_default.xml", "haarcascade_profileface.xml"):
+        try:
+            cascade_path = os.path.join(cv2.data.haarcascades, xml_name)
+            if not os.path.isfile(cascade_path):
+                continue
+            cascade = cv2.CascadeClassifier(cascade_path)
+            detected = cascade.detectMultiScale(gray, scaleFactor=1.12, minNeighbors=5, minSize=(32, 32))
+            for (x, y, fw, fh) in detected:
+                boxes.append((int(x), int(y), int(fw), int(fh)))
+            if boxes:
+                break
+        except Exception:
+            continue
+    if not boxes:
         return []
 
     descriptors: list[np.ndarray] = []

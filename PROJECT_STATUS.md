@@ -22,7 +22,10 @@
 
 ---
 
-## 2. ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.0.90` (+ Phase 1 & Phase 2A)
+## 2. ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.0.90` (+ Phase 1, Phase 2A & Phase 2B)
+- **Phase 2B Facial Recognition & Top-Right Secretary UX:**
+  - **Face Embedding Engine (`core/face_embedder.py`, `core/smart_organizer.py`, `core/cache_manager.py`, `core/models.py`, `PhotoOrganizerAI.spec`):** อัปเกรดระบบจัดกลุ่มใบหน้าด้วย Multi-tier Face Embedding 128D (`sface_128d` / `mediapipe_128d` 478-point 3D + aligned crop) และ Cosine Similarity สำหรับจับใบหน้าด้านข้างและจัดกลุ่ม `Person_XX` แม่นยำขึ้น พร้อมจัดเก็บ `face_embeddings` ลง `cache.db` (auto-migration) และ Fallback อัตโนมัติกลับไปยัง OpenCV Haar (frontal + profile)
+  - **AI Secretary Top-Right Dock & Auto-Hide (`web_app.py`, `desktop_launcher.py`):** ย้ายกล่องตั้งค่าเลขา AI ออกจากแผงซ้ายไปรวมที่ `#secPersonalizeModal` และ `#aiSecWidget` มุมบนขวาจุดเดียว, Bubble ซ่อนตัวเองอัตโนมัติหลังทักทาย/คลิกข้างนอก/ปิดหน้าต่างตั้งค่า, และเปิด `--autoplay-policy=no-user-gesture-required` สำหรับเล่นเสียงทักทายทันทีใน Desktop App
 - **Phase 2A UX, Transparency & Safety Upgrades:**
   - **Unified AI Secretary Bar (`web_app.py`):** รวมช่องค้นหาด้านบนและช่องแชตเลขา AI เป็นแถบเดียว (`#topGlobalSearchBar`) ลบช่องซ้ำซ้อนใน Bubble มุมขวาล่าง รองรับทั้งการค้นหารูปภาพ สั่งงาน/ถามเลขา AI, Quick Actions และเสียงพูดครบ 8 ภาษา
   - **Feedback / Bug Report Modal (`web_app.py`):** เพิ่มปุ่มและ Modal แจ้งปัญหา/เสนอไอเดียพร้อมแนบข้อมูลวินิจฉัยระบบอัตโนมัติ (เวอร์ชัน, ภาษา, สถานะระบบ), ปุ่มคัดลอกข้อความ และบันทึกไฟล์ JSON ลงเครื่องผ่าน `/api/feedback/save` (i18n ครบ 8 ภาษา)
