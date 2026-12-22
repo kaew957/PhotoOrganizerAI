@@ -285,10 +285,15 @@ def _run_fallback_control_window(url: str, shutdown_event: threading.Event) -> b
         root.protocol("WM_DELETE_WINDOW", on_close)
 
         def poll_shutdown() -> None:
-            if shutdown_event.is_set():
-                root.destroy()
-            else:
-                root.after(400, poll_shutdown)
+            try:
+                if not root.winfo_exists():
+                    return
+                if shutdown_event.is_set():
+                    root.destroy()
+                else:
+                    root.after(400, poll_shutdown)
+            except Exception:
+                pass
 
         root.after(400, poll_shutdown)
         root.mainloop()

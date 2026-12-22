@@ -36,6 +36,16 @@ hiddenimports = [
     "pywt",
 ]
 
+try:
+    import edge_tts  # noqa: F401
+    hiddenimports.extend(["edge_tts", "aiohttp"])
+except Exception:
+    pass
+
+locales_dir = PROJECT_ROOT / "locales"
+if locales_dir.is_dir():
+    datas.append((str(locales_dir), "locales"))
+
 touch_icon = PROJECT_ROOT / "android-app" / "assets" / "apple-touch-icon.png"
 if touch_icon.is_file():
     datas.append((str(touch_icon), "android-app/assets"))

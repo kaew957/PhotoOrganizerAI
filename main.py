@@ -2093,7 +2093,12 @@ class PhotoOrganizerApp(ctk.CTk):
             except Exception:
                 pass
             self._history_search_after_id = None
-        self.refresh_history_view()
+        if not self._is_ui_alive():
+            return
+        try:
+            self.refresh_history_view()
+        except Exception:
+            pass
 
     def refresh_history_view(self) -> None:
         query = self._history_search_var.get().strip()
@@ -2571,43 +2576,62 @@ class PhotoOrganizerApp(ctk.CTk):
             self._refresh_resume_banner()
             self._status_var.set(f"ล้างแคชทั้งหมดเรียบร้อยแล้ว ({deleted:,} รายการ)")
 
+    def _is_ui_alive(self) -> bool:
+        """Return True if the root window is not closing and still exists."""
+        if getattr(self, "_closing", False):
+            return False
+        try:
+            return bool(self.winfo_exists())
+        except Exception:
+            return False
+
     def _update_progress_ui(self, fraction: float, message: str) -> None:
-        self._progress_bar.set(max(0.0, min(1.0, fraction)))
-        self._status_var.set(message)
-        self._render_telemetry_ui()
+        if not self._is_ui_alive():
+            return
+        try:
+            self._progress_bar.set(max(0.0, min(1.0, fraction)))
+            self._status_var.set(message)
+            self._render_telemetry_ui()
+        except Exception:
+            pass
 
     def _render_telemetry_ui(self) -> None:
-        tele = self._pipeline.telemetry.snapshot()
-        if not tele.get("has_data"):
-            self._telemetry_var.set("")
+        if not self._is_ui_alive():
             return
-        elapsed_str = format_duration_short(tele.get("elapsed_sec"), lang="th")
-        if tele.get("completed") and self._run_state == "idle":
-            avg_spd = tele.get("avg_speed_pps") or tele.get("speed_pps") or 0.0
+        try:
+            tele = self._pipeline.telemetry.snapshot()
+            if not tele.get("has_data"):
+                self._telemetry_var.set("")
+                return
+            elapsed_str = format_duration_short(tele.get("elapsed_sec"), lang="th")
+            if tele.get("completed") and self._run_state == "idle":
+                avg_spd = tele.get("avg_speed_pps") or tele.get("speed_pps") or 0.0
+                fin_ts = tele.get("finish_timestamp")
+                fin_str = datetime.fromtimestamp(fin_ts).strftime("%H:%M") if fin_ts else "--:--"
+                self._telemetry_var.set(
+                    f"✅ สแกนเสร็จสิ้น • เวลารวม {elapsed_str} • ความเร็วเฉลี่ย {avg_spd:.1f} รูป/วิ • เสร็จเวลา {fin_str}"
+                )
+                return
+            paused_tag = " (หยุดชั่วคราว)" if (tele.get("paused") or self._run_state == "paused") else ""
+            rem_sec = tele.get("remaining_sec")
+            rem_str = f"~{format_duration_short(rem_sec, lang='th')}" if rem_sec is not None else "--"
+            est_sec = tele.get("est_total_sec")
             fin_ts = tele.get("finish_timestamp")
-            fin_str = datetime.fromtimestamp(fin_ts).strftime("%H:%M") if fin_ts else "--:--"
+            if est_sec is not None and fin_ts:
+                fin_str = datetime.fromtimestamp(fin_ts).strftime("%H:%M")
+                tot_str = f"รวม ~{format_duration_short(est_sec, lang='th')} • เสร็จเวลา {fin_str}"
+            else:
+                tot_str = "รวม --"
+            spd = tele.get("speed_pps") or 0.0
+            spd_str = f"{spd:.1f} รูป/วิ" if spd > 0 else "--"
             self._telemetry_var.set(
-                f"✅ สแกนเสร็จสิ้น • เวลารวม {elapsed_str} • ความเร็วเฉลี่ย {avg_spd:.1f} รูป/วิ • เสร็จเวลา {fin_str}"
+                f"⏱ ใช้ไป {elapsed_str}{paused_tag}  |  ⏳ เหลืออีก {rem_str}  |  🕒 {tot_str}  |  ⚡ {spd_str}"
             )
-            return
-        paused_tag = " (หยุดชั่วคราว)" if (tele.get("paused") or self._run_state == "paused") else ""
-        rem_sec = tele.get("remaining_sec")
-        rem_str = f"~{format_duration_short(rem_sec, lang='th')}" if rem_sec is not None else "--"
-        est_sec = tele.get("est_total_sec")
-        fin_ts = tele.get("finish_timestamp")
-        if est_sec is not None and fin_ts:
-            fin_str = datetime.fromtimestamp(fin_ts).strftime("%H:%M")
-            tot_str = f"รวม ~{format_duration_short(est_sec, lang='th')} • เสร็จเวลา {fin_str}"
-        else:
-            tot_str = "รวม --"
-        spd = tele.get("speed_pps") or 0.0
-        spd_str = f"{spd:.1f} รูป/วิ" if spd > 0 else "--"
-        self._telemetry_var.set(
-            f"⏱ ใช้ไป {elapsed_str}{paused_tag}  |  ⏳ เหลืออีก {rem_str}  |  🕒 {tot_str}  |  ⚡ {spd_str}"
-        )
+        except Exception:
+            pass
 
     def _schedule_telemetry_tick(self) -> None:
-        if self._closing:
+        if not self._is_ui_alive():
             return
         if self._telemetry_after_id is not None:
             try:
@@ -2616,18 +2640,22 @@ class PhotoOrganizerApp(ctk.CTk):
                 pass
             self._telemetry_after_id = None
         self._render_telemetry_ui()
-        if self._run_state in ("running", "paused"):
+        if self._run_state in ("running", "paused") and self._is_ui_alive():
             try:
-                if self.winfo_exists():
-                    self._telemetry_after_id = self.after(500, self._schedule_telemetry_tick)
+                self._telemetry_after_id = self.after(500, self._schedule_telemetry_tick)
             except Exception:
                 pass
 
     def _update_counts_ui(self, best: int, review: int, dup: int, blurry: int) -> None:
-        self._count_vars[config.FOLDER_BEST_PICKS].set(str(best))
-        self._count_vars[config.FOLDER_REVIEW_SETS].set(str(review))
-        self._count_vars[config.FOLDER_DUPLICATES].set(str(dup))
-        self._count_vars[config.FOLDER_BLURRY_OR_CLOSED_EYES].set(str(blurry))
+        if not self._is_ui_alive():
+            return
+        try:
+            self._count_vars[config.FOLDER_BEST_PICKS].set(str(best))
+            self._count_vars[config.FOLDER_REVIEW_SETS].set(str(review))
+            self._count_vars[config.FOLDER_DUPLICATES].set(str(dup))
+            self._count_vars[config.FOLDER_BLURRY_OR_CLOSED_EYES].set(str(blurry))
+        except Exception:
+            pass
 
     def _start_processing(self) -> None:
         if self._run_state == "paused":
@@ -2709,11 +2737,19 @@ class PhotoOrganizerApp(ctk.CTk):
         self._btn_resume.configure(state="disabled")
 
     def _safe_after_ui(self, fn: object) -> None:
-        if self._closing:
+        if not self._is_ui_alive():
             return
+
+        def _guarded() -> None:
+            if not self._is_ui_alive():
+                return
+            try:
+                fn()  # type: ignore[misc]
+            except Exception:
+                pass
+
         try:
-            if self.winfo_exists():
-                self.after(0, fn)  # type: ignore[arg-type]
+            self.after(0, _guarded)
         except Exception:
             pass
 
@@ -2832,12 +2868,14 @@ class PhotoOrganizerApp(ctk.CTk):
 
     def _on_close(self) -> None:
         self._closing = True
-        if self._history_search_after_id is not None:
-            try:
-                self.after_cancel(self._history_search_after_id)
-            except Exception:
-                pass
-            self._history_search_after_id = None
+        for after_attr in ("_history_search_after_id", "_telemetry_after_id"):
+            after_id = getattr(self, after_attr, None)
+            if after_id is not None:
+                try:
+                    self.after_cancel(after_id)
+                except Exception:
+                    pass
+                setattr(self, after_attr, None)
 
         if self._run_state in ("running", "paused"):
             self._pipeline.pause()
@@ -2845,10 +2883,17 @@ class PhotoOrganizerApp(ctk.CTk):
                 # Give worker a brief window to hit pause_or_stop_check and flush checkpoint
                 self._worker_thread.join(timeout=0.5)
 
-        self._cache_manager.flush()
-        if self._worker_thread is None or not self._worker_thread.is_alive():
-            self._cache_manager.close()
-        self.destroy()
+        try:
+            self._cache_manager.flush()
+            if self._worker_thread is None or not self._worker_thread.is_alive():
+                self._cache_manager.close()
+        except Exception:
+            pass
+        try:
+            if self.winfo_exists():
+                self.destroy()
+        except Exception:
+            pass
 
 
 def main() -> None:

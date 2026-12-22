@@ -1,6 +1,8 @@
 ﻿import difflib
 import json
 import re
+import time
+import unicodedata
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -115,8 +117,15 @@ def compact_thai_spaces(s: str) -> str:
     return re.sub(r"(?<=[\u0E00-\u0E7F])\s+(?=[\u0E00-\u0E7F])", "", s or "")
 
 
+_ZERO_WIDTH_RE = re.compile(r"[\u200b\u200c\u200d\ufeff]")
+_SPECIAL_SEP_RE = re.compile(r"[-_/.,!?;:\"'()\[\]{}]+")
+
+
 def _norm(s: str) -> str:
-    return re.sub(r"\s+", " ", (s or "").strip().lower())
+    txt = unicodedata.normalize("NFC", s or "")
+    txt = _ZERO_WIDTH_RE.sub("", txt)
+    txt = _SPECIAL_SEP_RE.sub(" ", txt)
+    return re.sub(r"\s+", " ", txt).strip().lower()
 
 
 def get_alias_group(raw_query: str) -> list[str]:
@@ -192,7 +201,7 @@ def log_unmatched_query(raw_query: str) -> None:
         pass
 
 
-def online_translate_fallback(raw_query: str, timeout: float = 2.5) -> str:
+def online_translate_fallback(raw_query: str, timeout: float = 6.0, retries: int = 1) -> str:
     q = _norm(raw_query)
     if not q or len(q) > 60:
         return ""
@@ -202,27 +211,31 @@ def online_translate_fallback(raw_query: str, timeout: float = 2.5) -> str:
         langpair = "en|th"
     else:
         return ""
-    try:
-        url = (
-            "https://api.mymemory.translated.net/get?q="
-            + urllib.parse.quote(q)
-            + "&langpair="
-            + langpair
-        )
-        req = urllib.request.Request(url, headers={"User-Agent": "PhotoOrganizerAI/1.0"})
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            translated = _norm(data.get("responseData", {}).get("translatedText", ""))
-            if not translated or translated == q:
+    url = (
+        "https://api.mymemory.translated.net/get?q="
+        + urllib.parse.quote(q)
+        + "&langpair="
+        + langpair
+    )
+    req = urllib.request.Request(url, headers={"User-Agent": "PhotoOrganizerAI/1.0"})
+    attempts = max(1, int(retries) + 1)
+    for attempt in range(attempts):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                translated = _norm(data.get("responseData", {}).get("translatedText", ""))
+                if not translated or translated == q:
+                    return ""
+                if any(err in translated for err in ("mymemory warning", "invalid language", "please select")):
+                    return ""
+                if langpair == "th|en" and is_valid_english_text(translated):
+                    return translated
+                if langpair == "en|th" and is_valid_thai_text(translated):
+                    return translated
                 return ""
-            if any(err in translated for err in ("mymemory warning", "invalid language", "please select")):
-                return ""
-            if langpair == "th|en" and is_valid_english_text(translated):
-                return translated
-            if langpair == "en|th" and is_valid_thai_text(translated):
-                return translated
-    except Exception:
-        pass
+        except Exception:
+            if attempt + 1 < attempts:
+                time.sleep(0.2)
     return ""
 
 

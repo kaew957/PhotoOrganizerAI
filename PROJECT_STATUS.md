@@ -22,7 +22,13 @@
 
 ---
 
-## 2. ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.0.90`
+## 2. ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.0.90` (+ Phase 1 Hardening)
+- **Phase 1 Reliability, Neural TTS & Plugin Locales Hardening:**
+  - **GUI Thread Safety (`main.py`, `desktop_launcher.py`):** เพิ่ม `_is_ui_alive()` และ `_safe_after_ui()` แบบ guarded callback ป้องกัน `TclError`/`RuntimeError` เมื่อปิดหน้าต่างระหว่างเธรดเบื้องหลังหรือ Telemetry timer กำลังทำงาน พร้อมยกเลิก `_telemetry_after_id` ใน `_on_close()`
+  - **Cross-Filesystem Move (`core/smart_organizer.py`):** เพิ่ม `safe_move_file()` สำหรับย้ายไฟล์ข้ามไดรฟ์/พาร์ติชัน (ลอง `shutil.move` ก่อน และ fallback เป็น `shutil.copy2` + ตรวจสอบขนาดไฟล์ก่อนลบต้นทาง)
+  - **Network Timeout & Retry (`core/smart_organizer.py`, `smart_search_helper.py`, `bg_learner.py`, `web_app.py`):** ขยาย timeout ของ Nominatim, `online_translate_fallback()`, และ Geo IP detection เป็น 5–8 วินาที พร้อม retry และ silent fallback เมื่อเน็ตช้าหรือออฟไลน์
+  - **Smart Search & Background Learner (`smart_search_helper.py`, `bg_learner.py`):** ปรับปรุง `_norm()` ให้รองรับ Unicode NFC, zero-width chars, ช่องว่างและอักขระพิเศษข้ามภาษาไทย-อังกฤษ พร้อม `bg_learner.py` สำหรับเรียนรู้คำค้นหาที่ยังไม่แมตช์ในพื้นหลัง
+  - **Neural TTS (`edge-tts`), External Locales & Default Name (`web_app.py`, `requirements.txt`, `PhotoOrganizerAI*.spec`):** รองรับ `VOICE_MAP` 8 ภาษา (ชาย/หญิง) ผ่าน `/api/tts` พร้อม LRU/disk cache และ fallback กลับ Web Speech API อัตโนมัติ, รองรับโหลดไฟล์ภาษาเสริม `locales/*.json` (`/api/locales` + inline merge), และคืนค่าชื่อเริ่มต้นเลขา AI เป็นค่ากลางของระบบ (`น้องแก้ว` / `Mina`)
 - **อัปเกรด Intent-based SQL Search (`core/secretary_search.py` & `core/search_synonyms.py`):**
   - ย้ายบล็อก `# 2.5 Intent-based SQL filtering (detect_intent_sql)` ขึ้นเหนือ `terms = []` และปรับเงื่อนไข Hybrid Search จาก `if _hrows is not None:` เป็น `if _hrows:` เพื่อไม่ให้ผลลัพธ์ว่างทับผลจาก `detect_intent_sql`
   - เพิ่มโมดูล `core/search_synonyms.py` สำหรับจับคู่คำพ้องสถานที่หลายภาษาและ Intent SQL (`หน้าชัด`, `หน้าชัดหลังเบลอ`, `หลังเบลอ`, `รูปวิว`, ฯลฯ)

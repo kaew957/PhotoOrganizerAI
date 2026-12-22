@@ -1,20 +1,139 @@
 
 from __future__ import annotations
 
-# --- v1.8.0.95 edge-tts API endpoint ---
-def _generate_edge_tts_mp3(text: str, gender: str = "female") -> bytes:
-    # แก้การออกเสียง "ผู้หญิง"/"ผู้ชาย" ที่บางครั้งเพี้ยนเป็น "พ่อ"
-    text = text.replace("ผู้หญิง", "ผู้ หญิง").replace("ผู้ชาย", "ผู้ ชาย").replace("เลขาหญิง", "เลขาหญิง").replace("เลขาชาย", "เลขาชาย")
-    import asyncio, edge_tts
-    voice = "th-TH-NiwatNeural" if str(gender).lower() == "male" else "th-TH-PremwadeeNeural"
-    async def _run():
-        comm = edge_tts.Communicate(text, voice)
+import asyncio
+import hashlib
+import tempfile
+from collections import OrderedDict as _OrderedDict
+import threading as _threading
+
+# --- Neural TTS (edge-tts) with multi-language VOICE_MAP & cache ---
+VOICE_MAP: dict[str, dict[str, str]] = {
+    "th": {"female": "th-TH-PremwadeeNeural", "male": "th-TH-NiwatNeural"},
+    "en": {"female": "en-US-AriaNeural", "male": "en-US-GuyNeural"},
+    "zh": {"female": "zh-CN-XiaoxiaoNeural", "male": "zh-CN-YunxiNeural"},
+    "ja": {"female": "ja-JP-NanamiNeural", "male": "ja-JP-KeitaNeural"},
+    "ko": {"female": "ko-KR-SunHiNeural", "male": "ko-KR-InJoonNeural"},
+    "es": {"female": "es-ES-ElviraNeural", "male": "es-ES-AlvaroNeural"},
+    "fr": {"female": "fr-FR-DeniseNeural", "male": "fr-FR-HenriNeural"},
+    "de": {"female": "de-DE-KatjaNeural", "male": "de-DE-ConradNeural"},
+}
+_TTS_CACHE_MAX = 128
+_TTS_CACHE: _OrderedDict[str, bytes] = _OrderedDict()
+_TTS_CACHE_LOCK = _threading.Lock()
+
+
+def _resolve_tts_voice(lang: str = "th", gender: str = "female") -> tuple[str, str]:
+    lang_code = str(lang or "th").strip().lower().split("-")[0].split("_")[0]
+    if lang_code not in VOICE_MAP:
+        lang_code = "en"
+    g = "male" if str(gender or "female").strip().lower() == "male" else "female"
+    return lang_code, VOICE_MAP[lang_code][g]
+
+
+def _tts_cache_dir() -> Path:
+    d = Path(tempfile.gettempdir()) / "photoai_tts_cache"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _generate_edge_tts_mp3(
+    text: str,
+    gender: str = "female",
+    lang: str = "th",
+    timeout: float = 8.0,
+) -> bytes:
+    lang_code, voice = _resolve_tts_voice(lang=lang, gender=gender)
+    clean_text = str(text or "").strip()
+    if lang_code == "th":
+        # แก้การออกเสียง "ผู้หญิง"/"ผู้ชาย" ที่บางครั้งเพี้ยนเป็น "พ่อ"
+        clean_text = (
+            clean_text.replace("ผู้หญิง", "ผู้ หญิง")
+            .replace("ผู้ชาย", "ผู้ ชาย")
+            .replace("เลขาหญิง", "เลขาหญิง")
+            .replace("เลขาชาย", "เลขาชาย")
+        )
+    if not clean_text:
+        return b""
+
+    cache_key = hashlib.sha256(f"{voice}:{clean_text}".encode("utf-8")).hexdigest()[:32]
+    with _TTS_CACHE_LOCK:
+        cached = _TTS_CACHE.get(cache_key)
+        if cached:
+            _TTS_CACHE.move_to_end(cache_key)
+            return cached
+
+    disk_path = _tts_cache_dir() / f"{cache_key}.mp3"
+    if disk_path.is_file():
+        try:
+            disk_bytes = disk_path.read_bytes()
+            if disk_bytes:
+                with _TTS_CACHE_LOCK:
+                    _TTS_CACHE[cache_key] = disk_bytes
+                    if len(_TTS_CACHE) > _TTS_CACHE_MAX:
+                        _TTS_CACHE.popitem(last=False)
+                return disk_bytes
+        except OSError:
+            pass
+
+    import edge_tts
+
+    async def _run() -> bytes:
+        comm = edge_tts.Communicate(clean_text, voice)
         data = bytearray()
         async for chunk in comm.stream():
             if chunk.get("type") == "audio":
                 data.extend(chunk["data"])
         return bytes(data)
-    return asyncio.run(_run())
+
+    async def _run_with_timeout() -> bytes:
+        return await asyncio.wait_for(_run(), timeout=timeout)
+
+    mp3_bytes = asyncio.run(_run_with_timeout())
+    if mp3_bytes:
+        with _TTS_CACHE_LOCK:
+            _TTS_CACHE[cache_key] = mp3_bytes
+            _TTS_CACHE.move_to_end(cache_key)
+            while len(_TTS_CACHE) > _TTS_CACHE_MAX:
+                _TTS_CACHE.popitem(last=False)
+        try:
+            disk_path.write_bytes(mp3_bytes)
+        except OSError:
+            pass
+    return mp3_bytes
+
+
+def _load_external_locales(locales_dir: Optional[Path] = None) -> dict[str, dict[str, Any]]:
+    """Load optional plugin language packs from locales/*.json to merge into UI_I18N."""
+    merged: dict[str, dict[str, Any]] = {}
+    candidates: list[Path] = []
+    if locales_dir is not None:
+        candidates.append(Path(locales_dir))
+    else:
+        for base in (config.BASE_DIR, config.RESOURCE_DIR, Path(__file__).resolve().parent):
+            p = Path(base) / "locales"
+            if p not in candidates:
+                candidates.append(p)
+    for folder in candidates:
+        if not folder.is_dir():
+            continue
+        for json_file in sorted(folder.glob("*.json")):
+            code = json_file.stem.strip().lower()
+            if not code:
+                continue
+            try:
+                raw = json.loads(json_file.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    merged.setdefault(code, {}).update(raw)
+            except Exception:
+                continue
+    return merged
+
+
+def _render_mobile_html() -> str:
+    ext_locales = _load_external_locales()
+    payload = json.dumps(ext_locales, ensure_ascii=False).replace("</", "<\\/")
+    return MOBILE_HTML.replace("/*__EXTERNAL_LOCALES_JSON__*/ {}", payload)
 
 """PhotoOrganizerAI Mobile-First Web App (PWA-style UI for Android & Desktop Browsers).
 
@@ -905,7 +1024,7 @@ def _detect_geo_language() -> dict[str, Any]:
     )
     for url, code_key, country_key in endpoints:
         try:
-            data = _fetch_json_url(url, timeout=3.0)
+            data = _fetch_json_url(url, timeout=5.0)
             if not data:
                 continue
             cc = str(data.get(code_key) or "").upper().strip()
@@ -9676,6 +9795,35 @@ function tr(key) {
   return key;
 }
 
+// Merge optional external language packs loaded from locales/*.json
+(function applyExternalLocales() {
+  try {
+    const ext = window.__EXTERNAL_LOCALES__ || /*__EXTERNAL_LOCALES_JSON__*/ {};
+    if (!ext || typeof ext !== 'object') return;
+    Object.keys(ext).forEach(code => {
+      const pack = ext[code];
+      if (!pack || typeof pack !== 'object') return;
+      const cleanCode = String(code).trim().toLowerCase();
+      if (!cleanCode) return;
+      const label = pack._label || pack.lang_name || cleanCode.toUpperCase();
+      const strings = Object.assign({}, pack);
+      delete strings._label;
+      delete strings.lang_name;
+      UI_I18N[cleanCode] = Object.assign({}, UI_I18N[cleanCode] || UI_I18N.en || {}, strings);
+      I18N[cleanCode] = Object.assign({}, I18N[cleanCode] || I18N.en || {}, strings);
+      ['langSelect', 'instLangSelect', 'guideLangSelect'].forEach(selId => {
+        const sel = document.getElementById(selId);
+        if (sel && !Array.from(sel.options).some(o => o.value === cleanCode)) {
+          const opt = document.createElement('option');
+          opt.value = cleanCode;
+          opt.textContent = label;
+          sel.appendChild(opt);
+        }
+      });
+    });
+  } catch (e) {}
+})();
+
 let currentLang = localStorage.getItem('photoai_lang_v2') || 'en';
 let pendingGeoLang = null;
 let installPlatform = 'update';
@@ -14474,18 +14622,18 @@ window.AiSecretary = {
 
   isDefaultSecretaryName(name) {
     const t = String(name || '').trim();
-    return t === 'กานต์ธิดา' || t.toLowerCase() === 'kantida';
+    const low = t.toLowerCase();
+    return !t || t === 'น้องแก้ว' || low === 'mina' || low === 'ai secretary';
   },
 
   getName(lang) {
     const activeLang = lang || currentLang;
     const raw = (this.customName || '').trim();
-    if (this.isDefaultSecretaryName(raw)) {
-      return activeLang === 'th' ? 'กานต์ธิดา' : 'Kantida';
+    if (raw && !this.isDefaultSecretaryName(raw)) {
+      return raw;
     }
-    if (raw) return raw;
     const p = getSecPack(activeLang);
-    return p.defaultName || 'Mina';
+    return p.defaultName || (activeLang === 'th' ? 'น้องแก้ว' : 'Mina');
   },
 
   setCustomName(newName, silent) {
@@ -16553,7 +16701,7 @@ bootV89Ui();
 
 
 <script id="v1895-edge-tts-hook">
-/* --- v1.8.0.97 clean TTS hook --- */
+/* --- Neural TTS hook (edge-tts with Web Speech API fallback) --- */
 (function() {
   if (!window.speechSynthesis) return;
   const origSpeak = window.__poaiOrigSpeak || window.speechSynthesis.speak.bind(window.speechSynthesis);
@@ -16562,12 +16710,21 @@ bootV89Ui();
   window.__poaiOrigCancel = origCancel;
   const GENDER_KEY = "poai_tts_gender";
   let currentAudio = null;
-  let lastSpeakTime = 0;
+  let currentAbort = null;
+  let currentObjectUrl = null;
 
   function stopAllAudio() {
+    if (currentAbort) {
+      try { currentAbort.abort(); } catch (e) {}
+      currentAbort = null;
+    }
     if (currentAudio) {
       try { currentAudio.pause(); currentAudio.currentTime = 0; } catch (e) {}
       currentAudio = null;
+    }
+    if (currentObjectUrl) {
+      try { URL.revokeObjectURL(currentObjectUrl); } catch (e) {}
+      currentObjectUrl = null;
     }
     try { origCancel(); } catch (e) {}
   }
@@ -16584,10 +16741,7 @@ bootV89Ui();
 
   window.speechSynthesis.speak = function(utterance) {
     try {
-      const now = Date.now();
-      // ถ้ามีเสียงถูกสั่งติด ๆ กันภายใน 150ms ให้ตัดเสียงเก่าทิ้งทันที
       stopAllAudio();
-      lastSpeakTime = now;
 
       if (utterance && utterance.text) {
         utterance.text = fixThaiPronunciation(utterance.text);
@@ -16596,19 +16750,52 @@ bootV89Ui();
       const text = (utterance && utterance.text ? String(utterance.text) : "").trim();
       if (!text) return;
 
-      const g = localStorage.getItem(GENDER_KEY) || "female";
-      const voices = window.speechSynthesis.getVoices() || [];
-      const hasEdgeThai = voices.some(v => /(เปรมวดี|premwadee|นิวัฒน์|niwat)/i.test(v.name || ""));
-
-      if (!hasEdgeThai) {
-        const url = "/api/tts?gender=" + encodeURIComponent(g) + "&text=" + encodeURIComponent(text);
-        const audio = new Audio(url);
-        currentAudio = audio;
-        audio.play().catch(err => {
-          console.warn("[EDGE-TTS FALLBACK]", err);
-        });
-        return;
+      if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        return origSpeak(utterance);
       }
+
+      const g = localStorage.getItem(GENDER_KEY) || "female";
+      const lang = (typeof currentLang !== "undefined" && currentLang)
+        ? currentLang
+        : (localStorage.getItem("photoai_lang_v2") || "th");
+      const url = "/api/tts?lang=" + encodeURIComponent(lang) + "&gender=" + encodeURIComponent(g) + "&text=" + encodeURIComponent(text);
+
+      const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+      currentAbort = controller;
+      const timer = controller ? setTimeout(() => controller.abort(), 6000) : null;
+
+      fetch(url, controller ? { signal: controller.signal } : {})
+        .then(resp => {
+          if (timer) clearTimeout(timer);
+          if (!resp.ok) throw new Error("TTS HTTP " + resp.status);
+          return resp.blob();
+        })
+        .then(blob => {
+          if (!blob || blob.size === 0) throw new Error("Empty TTS audio");
+          const objUrl = URL.createObjectURL(blob);
+          currentObjectUrl = objUrl;
+          const audio = new Audio(objUrl);
+          currentAudio = audio;
+          const cleanup = () => {
+            if (currentObjectUrl === objUrl) {
+              try { URL.revokeObjectURL(objUrl); } catch (e) {}
+              currentObjectUrl = null;
+            }
+          };
+          audio.onended = cleanup;
+          audio.onerror = () => {
+            cleanup();
+            origSpeak(utterance);
+          };
+          return audio.play();
+        })
+        .catch(err => {
+          if (timer) clearTimeout(timer);
+          if (err && err.name === "AbortError" && currentAbort !== controller) return;
+          console.warn("[EDGE-TTS FALLBACK]", err);
+          try { origSpeak(utterance); } catch (e) {}
+        });
+      return;
     } catch (e) {}
     return origSpeak(utterance);
   };
@@ -16864,7 +17051,11 @@ def make_handler(state: MobileAppState):
             qs = parse_qs(parsed.query)
 
             if path == "/" or path == "/index.html":
-                self._send_bytes(MOBILE_HTML.encode("utf-8"), "text/html; charset=utf-8")
+                html = _render_mobile_html()
+                self._send_bytes(html.encode("utf-8"), "text/html; charset=utf-8")
+                return
+            if path == "/api/locales":
+                self._send_json({"ok": True, "locales": _load_external_locales()})
                 return
             if path == "/manifest.json":
                 self._send_bytes(MANIFEST_JSON.encode("utf-8"), "application/manifest+json; charset=utf-8")
@@ -16886,12 +17077,16 @@ def make_handler(state: MobileAppState):
             if path == "/api/tts":
                 try:
                     tts_text = (qs.get("text", [""])[0] or "").strip()
+                    tts_lang = (qs.get("lang", ["th"])[0] or "th").strip()
                     tts_gender = (qs.get("gender", ["female"])[0] or "female").strip()
                     if not tts_text:
                         self.send_response(400)
                         self.end_headers()
                         return
-                    mp3_bytes = _generate_edge_tts_mp3(tts_text, tts_gender)
+                    mp3_bytes = _generate_edge_tts_mp3(tts_text, gender=tts_gender, lang=tts_lang)
+                    if not mp3_bytes:
+                        self._send_json({"ok": False, "fallback": "web_speech"}, status=HTTPStatus.SERVICE_UNAVAILABLE)
+                        return
                     self.send_response(200)
                     self.send_header("Content-Type", "audio/mpeg")
                     self.send_header("Content-Length", str(len(mp3_bytes)))
@@ -16900,8 +17095,7 @@ def make_handler(state: MobileAppState):
                     self.wfile.write(mp3_bytes)
                 except Exception as e:
                     print("[TTS API ERR]", e)
-                    self.send_response(500)
-                    self.end_headers()
+                    self._send_json({"ok": False, "fallback": "web_speech"}, status=HTTPStatus.SERVICE_UNAVAILABLE)
                 return
             if path == "/api/health":
                 self._send_json({

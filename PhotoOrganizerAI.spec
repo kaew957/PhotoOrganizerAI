@@ -53,6 +53,18 @@ try:
 except Exception:
     pass
 
+# Neural TTS (edge-tts) support
+try:
+    import edge_tts  # noqa: F401
+    hiddenimports.extend(["edge_tts", "aiohttp"])
+except Exception:
+    pass
+
+# Optional external language packs (locales/*.json)
+locales_dir = PROJECT_ROOT / "locales"
+if locales_dir.is_dir():
+    datas.append((str(locales_dir), "locales"))
+
 # Lightweight project assets only (AI models are downloaded On-Demand on first scan)
 touch_icon = PROJECT_ROOT / "android-app" / "assets" / "apple-touch-icon.png"
 if touch_icon.is_file():

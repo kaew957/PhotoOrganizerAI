@@ -14,3 +14,4 @@ scipy>=1.12.0,<1.17.0; python_version >= "3.10" and python_version < "3.12"
 scipy>=1.12.0; python_version >= "3.12"
 sentencepiece>=0.2.3
 protobuf>=7.37.0
+edge-tts>=7.0.0

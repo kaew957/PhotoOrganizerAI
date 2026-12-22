@@ -18,7 +18,7 @@ def main():
 
     remaining = []
     for q in queries:
-        tr = online_translate_fallback(q, timeout=4.0)
+        tr = online_translate_fallback(q, timeout=6.0)
         if tr:
             learn_alias(q, tr)
         else:

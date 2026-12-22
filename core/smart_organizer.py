@@ -15,6 +15,7 @@ import json
 import os
 import re
 import shutil
+import time
 import urllib.parse
 import urllib.request
 from datetime import datetime
@@ -169,18 +170,25 @@ def reverse_geocode_location(
         )
     )
     data: Optional[dict] = None
-    try:
-        if http_fetcher is not None:
+    if http_fetcher is not None:
+        try:
             data = http_fetcher(url)
-        else:
-            req = urllib.request.Request(
-                url,
-                headers={"User-Agent": f"PhotoOrganizerAI/{config.APP_VERSION_NAME}"},
-            )
-            with urllib.request.urlopen(req, timeout=3.0) as resp:
-                data = json.loads(resp.read().decode("utf-8", errors="replace"))
-    except Exception:
-        data = None
+        except Exception:
+            data = None
+    else:
+        req = urllib.request.Request(
+            url,
+            headers={"User-Agent": f"PhotoOrganizerAI/{config.APP_VERSION_NAME}"},
+        )
+        for attempt in range(2):
+            try:
+                with urllib.request.urlopen(req, timeout=6.0) as resp:
+                    data = json.loads(resp.read().decode("utf-8", errors="replace"))
+                break
+            except Exception:
+                data = None
+                if attempt == 0:
+                    time.sleep(0.25)
 
     if not isinstance(data, dict):
         return DEFAULT_UNKNOWN_LOCATION
@@ -593,6 +601,33 @@ def build_finalize_plan(
     }
 
 
+def safe_move_file(src: Path | str, dst: Path | str) -> Path:
+    """Move a file safely, supporting cross-filesystem/cross-drive moves.
+
+    Attempts ``shutil.move`` first. If that fails (e.g. EXDEV / cross-drive error),
+    falls back to ``shutil.copy2``, verifies destination file existence and byte size,
+    and only then removes the source file.
+    """
+    src_p = Path(src)
+    dst_p = Path(dst)
+    dst_p.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        shutil.move(str(src_p), str(dst_p))
+        return dst_p
+    except (OSError, shutil.Error):
+        src_size = src_p.stat().st_size
+        shutil.copy2(str(src_p), str(dst_p))
+        if not dst_p.is_file() or dst_p.stat().st_size != src_size:
+            try:
+                if dst_p.exists():
+                    dst_p.unlink()
+            except OSError:
+                pass
+            raise OSError(f"Cross-filesystem copy verification failed for {src_p.name}")
+        os.remove(str(src_p))
+        return dst_p
+
+
 def execute_finalize_plan(
     plan: dict[str, Any],
     cache_manager: Optional["CacheManager"] = None,
@@ -627,8 +662,7 @@ def execute_finalize_plan(
                 copied += 1
                 created_folders.add(str(dst.parent))
             else:
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(src), str(dst))
+                safe_move_file(src, dst)
                 moved += 1
                 created_folders.add(str(dst.parent))
         except PermissionError as exc:
