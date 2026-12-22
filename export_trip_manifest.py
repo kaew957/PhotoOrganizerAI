@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, "core")
-from search_synonyms import expand_location_terms, detect_intent_sql
+from search_synonyms import expand_location_terms, detect_intent_sql_with_params
 
 
 def export_manifest(
@@ -35,15 +35,22 @@ def export_manifest(
             like_t = f"%{t}%"
             params.extend([like_t, like_t])
 
-    intent_sql = detect_intent_sql(intent_query) if intent_query else []
+    intent_sql, intent_params = (
+        detect_intent_sql_with_params(intent_query) if intent_query else ([], [])
+    )
     if intent_sql:
         where_parts.extend(intent_sql)
+        params.extend(intent_params)
 
     where_sql = f"WHERE {' AND '.join(where_parts)}" if where_parts else ""
-    order_sql = "ORDER BY file_path ASC" if sort_by == "time" else "ORDER BY quality_score DESC"
+    order_sql = (
+        "ORDER BY COALESCE(captured_at, file_path) ASC"
+        if sort_by == "time"
+        else "ORDER BY quality_score DESC"
+    )
 
     sql = f"""
-        SELECT file_path, location_name, quality_score, blur_type, bokeh_score, is_landscape_scene
+        SELECT file_path, location_name, captured_at, quality_score, blur_type, bokeh_score, is_landscape_scene
         FROM photo_cache
         {where_sql}
         {order_sql}
@@ -67,6 +74,7 @@ def export_manifest(
         selected.append({
             "file_path": fp,
             "location_name": r["location_name"],
+            "captured_at": r["captured_at"],
             "quality_score": r["quality_score"],
             "blur_type": r["blur_type"],
             "bokeh_score": r["bokeh_score"],

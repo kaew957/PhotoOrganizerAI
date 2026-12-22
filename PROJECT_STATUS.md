@@ -23,6 +23,17 @@
 ---
 
 ## 2. ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.0.90` (+ Phase 1, Phase 2A & Phase 2B)
+
+### อัปเกรดล่าสุด (Post-`v1.8.0.90` Reliability, Places SSOT & AI Audit Workflow)
+- **Phase 1 — High-Priority Bug Fixes & Safety:**
+  - **แก้ไขคำค้นหา Intent ชนกัน & Parameterized SQL (`core/search_synonyms.py`, `export_trip_manifest.py`):** จัดลำดับความสำคัญใน `_match_intent_keys()` ให้ตรวจสอบ `sharp_bokeh` และ `blur`/negative focus keywords (`"ไม่ชัด"`, `"ไม่คม"`, ฯลฯ) ก่อน `best_sharp` เพื่อไม่ให้คำว่า `"ไม่ชัด"` ชนกับ `"ชัด"` และเพิ่ม `detect_intent_sql_with_params()` สำหรับ Parameterized Query (`?`) ใน `export_trip_manifest.py`
+  - **เรียงเวลาตาม EXIF จริง (`export_trip_manifest.py`):** เปลี่ยนการเรียง `sort_by == "time"` เป็น `ORDER BY COALESCE(captured_at, file_path) ASC` พร้อมเพิ่มฟิลด์ `captured_at` ใน JSON ผลลัพธ์
+  - **Atomic Write (`bg_learner.py`):** เพิ่ม `_atomic_write_json()` เขียนลงไฟล์ชั่วคราวด้วย `encoding="utf-8"` + `os.fsync()` แล้วสลับไฟล์ด้วย `os.replace()` ป้องกันไฟล์ `unmatched_queries.json` เสียหาย
+  - **UTF-8 Console & File Encoding (`sync_to_gdrive.py`, `build_windows_exe.ps1`, `build_windows_32bit_exe.ps1`, `install.ps1`):** บังคับ `UTF-8` สำหรับ stdout/stderr และไฟล์ข้อความเพื่อป้องกันปัญหา mojibake ของอิโมจิและภาษาไทย
+- **Phase 2 — Places Single Source of Truth (`core/places_data.json`):**
+  - รวม `location_synonyms` (`core/search_synonyms.py`), `base_aliases`/`alias_groups`/`known_keywords` (`smart_search_helper.py`), และ `gps_landmarks`/`gps_landmarks_exact`/`district_aliases`/`location_aliases` (`core/secretary_search.py`) มาโหลดจาก `core/places_data.json` จุดเดียว และเพิ่มเข้า `datas` ใน `PhotoOrganizerAI.spec` และ `PhotoOrganizerAI_32bit.spec` แล้ว
+- **Phase 3 — AI Audit Bundle & Secret Redaction (`sync_to_gdrive.py`):**
+  - เพิ่ม `build_audit_bundle()` สร้างไฟล์ `audit_bundle.txt` (รวม `PROJECT_STATUS.md` + `git status` + `git diff`) พร้อม `redact_secrets()` สแกนและเซ็นเซอร์ API Key, Token, Password, Private Key อัตโนมัติก่อนเขียนไฟล์ (และเพิ่ม `places_data.json.txt` ใน `SYNC_FILE_MAP`)
 - **Phase 2B Facial Recognition & Top-Right Secretary UX:**
   - **Face Embedding Engine (`core/face_embedder.py`, `core/smart_organizer.py`, `core/cache_manager.py`, `core/models.py`, `PhotoOrganizerAI.spec`):** อัปเกรดระบบจัดกลุ่มใบหน้าด้วย Multi-tier Face Embedding 128D (`sface_128d` / `mediapipe_128d` 478-point 3D + aligned crop) และ Cosine Similarity สำหรับจับใบหน้าด้านข้างและจัดกลุ่ม `Person_XX` แม่นยำขึ้น พร้อมจัดเก็บ `face_embeddings` ลง `cache.db` (auto-migration) และ Fallback อัตโนมัติกลับไปยัง OpenCV Haar (frontal + profile)
   - **AI Secretary Top-Right Dock & Auto-Hide (`web_app.py`, `desktop_launcher.py`):** ย้ายกล่องตั้งค่าเลขา AI ออกจากแผงซ้ายไปรวมที่ `#secPersonalizeModal` และ `#aiSecWidget` มุมบนขวาจุดเดียว, Bubble ซ่อนตัวเองอัตโนมัติหลังทักทาย/คลิกข้างนอก/ปิดหน้าต่างตั้งค่า, และเปิด `--autoplay-policy=no-user-gesture-required` สำหรับเล่นเสียงทักทายทันทีใน Desktop App

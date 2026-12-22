@@ -54,6 +54,10 @@ update_json = PROJECT_ROOT / "update.json"
 if update_json.is_file():
     datas.append((str(update_json), "."))
 
+places_json = PROJECT_ROOT / "core" / "places_data.json"
+if places_json.is_file():
+    datas.append((str(places_json), "core"))
+
 ico_file = PROJECT_ROOT / "PhotoOrganizerAI.ico"
 if ico_file.is_file():
     datas.append((str(ico_file), "."))

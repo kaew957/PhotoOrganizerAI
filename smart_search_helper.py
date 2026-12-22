@@ -11,62 +11,27 @@ BASE_DIR = Path(__file__).resolve().parent
 ALIAS_FILE = BASE_DIR / "smart_aliases.json"
 UNMATCHED_FILE = BASE_DIR / "unmatched_queries.json"
 
-BASE_ALIASES = {
-    "จิมทอมป์สัน": "jim thompson",
-    "จิม ทอมป์สัน": "jim thompson",
-    "จิมทอมสัน": "jim thompson",
-    "จิม ทอมสัน": "jim thompson",
-    "บางปู": "bangpoo",
-    "บาง ปู": "bangpoo",
-    "สถานตากอากาศบางปู": "bangpoo",
-    "bang poo": "bangpoo",
-    "bamg poo": "bamgpoo",
-    "เซ็นทรัลเวิลด์": "centralworld",
-    "เซ็นทรัล เวิลด์": "centralworld",
-    "เซ็นทรัลเวิล์ด": "centralworld",
-    "เซ็นทรัล": "central",
-    "สมุทรปราการ": "samut prakan",
-    "สมุทร ปราการ": "samut prakan",
-    "โคราช": "นครราชสีมา",
-    "นคร ราชสีมา": "นครราชสีมา",
-    "korat": "นครราชสีมา",
-    "nakhon ratchasima": "นครราชสีมา",
-    "nakhon ratchasima province": "นครราชสีมา",
-    "ฮ่องกง": "hong kong",
-    "ฮ่อง กง": "hong kong",
-    "จิมซาจุ่ย": "tsim sha tsui",
-    "จิม ซา จุ่ย": "tsim sha tsui",
-    "เบลอ": "blur",
-    "ภาพเบลอ": "blur",
-    "รูปยิ้ม": "smile",
-    "ยิ้ม": "smile",
-    "รอยยิ้ม": "smile",
-    "รูปตาหยี": "smile squint",
-    "ตาหยี": "smile squint",
-    "รูปยิ้มตาหยี": "smile squint",
-    "ยิ้มตาหยี": "smile squint",
-}
 
-ALIAS_GROUPS: list[list[str]] = [
-    ["บางปู", "บาง ปู", "bangpoo", "bang poo", "bamgpoo", "bamg poo", "bangpu"],
-    ["จิมซาจุ่ย", "จิม ซา จุ่ย", "tsim sha tsui", "tsimshatsui", "yau tsim mong", "tst", "anita mui"],
-    ["ฮ่องกง", "ฮ่อง กง", "hong kong", "hongkong"],
-    ["สมุทรปราการ", "สมุทร ปราการ", "samut prakan", "samutprakan"],
-    ["โคราช", "นครราชสีมา", "นคร ราชสีมา", "korat", "nakhon ratchasima"],
-    ["เซ็นทรัลเวิลด์", "เซ็นทรัล เวิลด์", "เซ็นทรัลเวิล์ด", "centralworld", "central world", "ctw"],
-    ["จิมทอมป์สัน", "จิม ทอมป์สัน", "จิมทอมสัน", "จิม ทอมสัน", "jim thompson", "jim thompson farm"],
-    ["รูปยิ้ม", "ยิ้ม", "รอยยิ้ม", "รูปตาหยี", "ตาหยี", "รูปยิ้มตาหยี", "ยิ้มตาหยี", "smile", "smiling", "squint"],
-]
+def _load_places_json() -> dict:
+    try:
+        from core.search_synonyms import load_places_data
+        return load_places_data()
+    except ImportError:
+        p = BASE_DIR / "core" / "places_data.json"
+        if p.is_file():
+            try:
+                data = json.loads(p.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    return data
+            except Exception:
+                pass
+    return {}
 
-KNOWN_KEYWORDS = [
-    "blur", "blurred", "blurry", "sharp", "best", "picks",
-    "central", "centralworld", "bangpoo", "bangpu", "bamgpoo",
-    "jim thompson", "jim", "thompson", "selfie", "portrait",
-    "smile", "smiling", "squint", "รูปยิ้ม", "ยิ้มตาหยี", "ตาหยี",
-    "golden hour", "sunset", "sunrise", "bokeh", "food",
-    "บางปู", "สมุทรปราการ", "เซ็นทรัลเวิลด์", "จิมทอมป์สัน",
-    "โคราช", "นครราชสีมา", "ฮ่องกง", "จิมซาจุ่ย",
-]
+
+_PLACES_DATA = _load_places_json()
+BASE_ALIASES: dict[str, str] = dict(_PLACES_DATA.get("base_aliases", {}))
+ALIAS_GROUPS: list[list[str]] = [list(g) for g in _PLACES_DATA.get("alias_groups", [])]
+KNOWN_KEYWORDS: list[str] = list(_PLACES_DATA.get("known_keywords", []))
 
 TH_CHARS = "ๅ/-ภถุึคตจขชๆไำพะัีรนยบลฃฟหกดเ้่าสวงผปแอิืทมใฝ+๑๒๓๔ู฿๕๖๗๘๙๐\"ฎฑธํ๊ณฯญฐ,ฅฤฆฏโฌ็๋ษศซ.()ฉฮฺ์?ฒฬฦ"
 EN_CHARS = "1234567890-=qwertyuiop[]\\asdfghjkl;'zxcvbnm,./!@#$%^&*()_+QWERTYUIOP{}|ASDFGHJKL:\"ZXCVBNM<>?"

@@ -1,6 +1,8 @@
 # Build Universal 32-bit (x86) PhotoOrganizerAI_32bit.exe
 # Compatible with Windows 7 SP1 / 8 / 8.1 / 10 / 11 & future Windows (32-bit and 64-bit)
 $ErrorActionPreference = "Stop"
+$OutputEncoding = [System.Text.Encoding]::UTF8
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Set-Location $PSScriptRoot
 
 $py32 = Join-Path $PSScriptRoot ".py38_32\python.exe"

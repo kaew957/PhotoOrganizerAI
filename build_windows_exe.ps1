@@ -1,5 +1,7 @@
 # Build standalone Windows PhotoOrganizerAI.exe (Portable Folder)
 $ErrorActionPreference = "Stop"
+$OutputEncoding = [System.Text.Encoding]::UTF8
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Set-Location $PSScriptRoot
 
 $py = Join-Path $PSScriptRoot "venv\Scripts\python.exe"

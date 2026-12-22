@@ -17,7 +17,9 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import shutil
+import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -32,6 +34,7 @@ SYNC_FILE_MAP: List[Tuple[str, str]] = [
     ("core/smart_organizer.py", "smart_organizer.txt"),
     ("core/secretary_search.py", "secretary_search.txt"),
     ("core/search_synonyms.py", "search_synonyms.txt"),
+    ("core/places_data.json", "places_data.json.txt"),
     ("smart_search_helper.py", "smart_search_helper.txt"),
     ("bg_learner.py", "bg_learner.txt"),
     ("export_trip_manifest.py", "export_trip_manifest.txt"),
@@ -61,6 +64,125 @@ DEFAULT_GDRIVE_CANDIDATES: Tuple[Path, ...] = (
     Path(r"G:\ไดรฟ์ของฉัน\PhotoOrganizerAI_Code"),
     Path(r"G:\My Drive\PhotoOrganizerAI_Code"),
 )
+
+_SECRET_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
+    # Private key blocks
+    (
+        re.compile(
+            r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |)PRIVATE KEY-----[\s\S]*?-----END [^\n]+-----"
+        ),
+        "[REDACTED_PRIVATE_KEY]",
+    ),
+    # Google / Gemini API keys
+    (re.compile(r"\bAIza[0-9A-Za-z\-_]{20,}\b"), "[REDACTED_GOOGLE_API_KEY]"),
+    # GitHub tokens
+    (
+        re.compile(r"\b(?:gh[pousr]_[0-9A-Za-z]{20,}|github_pat_[0-9A-Za-z_]{20,})\b"),
+        "[REDACTED_GITHUB_TOKEN]",
+    ),
+    # OpenAI / Anthropic / Stripe-style sk- keys
+    (re.compile(r"\bsk-(?:proj-|ant-)?[0-9A-Za-z\-_]{20,}\b"), "[REDACTED_API_KEY]"),
+    # AWS Access Key ID
+    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "[REDACTED_AWS_KEY]"),
+    # Slack tokens
+    (re.compile(r"\bxox[baprs]-[0-9A-Za-z-]{10,}\b"), "[REDACTED_SLACK_TOKEN]"),
+    # Bearer tokens
+    (
+        re.compile(r"(?i)(Bearer\s+)([A-Za-z0-9\-_.+/=]{16,})"),
+        r"\1[REDACTED_TOKEN]",
+    ),
+    # Key-value secret assignments (api_key, token, password, secret, etc.)
+    (
+        re.compile(
+            r"(?i)\b((?:api_?key|secret_?key|access_?token|auth_?token|client_?secret|password|passwd|pwd)\s*[:=]\s*[\"']?)([A-Za-z0-9\-_.+/=]{8,})([\"']?)"
+        ),
+        r"\1[REDACTED]\3",
+    ),
+)
+
+
+def redact_secrets(text: str) -> Tuple[str, int]:
+    """Scan text and redact API keys, tokens, passwords, and private keys."""
+    redacted = text
+    total_hits = 0
+    for pattern, replacement in _SECRET_PATTERNS:
+        redacted, count = pattern.subn(replacement, redacted)
+        total_hits += count
+    return redacted, total_hits
+
+
+def _run_git_cmd(root: Path, args: List[str]) -> str:
+    try:
+        proc = subprocess.run(
+            ["git", *args],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+        )
+        if proc.returncode == 0:
+            return proc.stdout.strip()
+    except Exception:
+        pass
+    return ""
+
+
+def build_audit_bundle(src_root: Path, max_diff_bytes: int = 200_000) -> str:
+    """Build a single UTF-8 audit_bundle.txt combining PROJECT_STATUS.md and latest git diff."""
+    ts = datetime.now().isoformat(timespec="seconds")
+    status_path = src_root / "PROJECT_STATUS.md"
+    status_text = (
+        status_path.read_text(encoding="utf-8")
+        if status_path.is_file()
+        else "(PROJECT_STATUS.md not found)"
+    )
+
+    git_status = _run_git_cmd(src_root, ["status", "--short"]) or "(clean or unavailable)"
+    diff_stat = _run_git_cmd(src_root, ["diff", "--stat", "HEAD"])
+    diff_body = _run_git_cmd(src_root, ["diff", "HEAD"])
+    diff_label = "git diff HEAD"
+    if not diff_body:
+        diff_stat = _run_git_cmd(src_root, ["diff", "--stat", "HEAD~1", "HEAD"])
+        diff_body = _run_git_cmd(src_root, ["diff", "HEAD~1", "HEAD"])
+        diff_label = "git diff HEAD~1 HEAD"
+
+    if not diff_body:
+        diff_body = "(no git diff available)"
+    else:
+        diff_bytes = diff_body.encode("utf-8")
+        if len(diff_bytes) > max_diff_bytes:
+            diff_body = (
+                diff_bytes[:max_diff_bytes].decode("utf-8", errors="ignore")
+                + f"\n\n... [TRUNCATED after {max_diff_bytes:,} bytes] ..."
+            )
+
+    raw_bundle = "\n".join(
+        [
+            f"# PhotoOrganizerAI Audit Bundle ({ts})",
+            "",
+            "## 1. PROJECT_STATUS.md",
+            status_text,
+            "",
+            "## 2. Git Working Tree Status",
+            git_status,
+            "",
+            f"## 3. Diff Summary ({diff_label})",
+            diff_stat or "(none)",
+            "",
+            f"## 4. Diff Details ({diff_label})",
+            diff_body,
+            "",
+        ]
+    )
+    safe_bundle, redaction_count = redact_secrets(raw_bundle)
+    if redaction_count > 0:
+        safe_bundle = (
+            f"<!-- Security scan: {redaction_count} potential secret(s) redacted -->\n"
+            + safe_bundle
+        )
+    return safe_bundle
 
 
 def resolve_gdrive_dest(explicit_dest: Optional[str] = None) -> Path:
@@ -211,6 +333,19 @@ def sync_files(
                 }
             )
 
+    audit_content = build_audit_bundle(root)
+    audit_path = target_dir / "audit_bundle.txt"
+    with audit_path.open("w", encoding="utf-8", newline="\n") as fh:
+        fh.write(audit_content)
+    synced.append(
+        {
+            "src": "PROJECT_STATUS.md + git diff",
+            "dst": str(audit_path),
+            "dst_name": "audit_bundle.txt",
+            "size": audit_path.stat().st_size,
+        }
+    )
+
     return {
         "ok": len(missing) == 0,
         "timestamp": datetime.now().isoformat(timespec="seconds"),
@@ -223,6 +358,12 @@ def sync_files(
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
     parser = argparse.ArgumentParser(
         description="Sync PhotoOrganizerAI status and key source files (.txt) to Google Drive."
     )
@@ -236,7 +377,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     dest = resolve_gdrive_dest(args.dest)
     result = sync_files(dest_dir=dest)
 
-    expected_total = len(SYNC_FILE_MAP) + sum(len(p) for _, p in SPLIT_SYNC_FILES)
+    expected_total = len(SYNC_FILE_MAP) + sum(len(p) for _, p in SPLIT_SYNC_FILES) + 1
     print(f"=== PhotoOrganizerAI -> Google Drive Sync ({result['timestamp']}) ===")
     print(f"Destination: {result['dest_dir']}")
     for item in result["synced"]:

@@ -176,9 +176,11 @@ class TestGoogleDriveSyncScript(unittest.TestCase):
                 "smart_organizer.txt",
                 "secretary_search.txt",
                 "search_synonyms.txt",
+                "places_data.json.txt",
                 "smart_search_helper.txt",
                 "bg_learner.txt",
                 "export_trip_manifest.txt",
+                "audit_bundle.txt",
             }
             actual_names = {p.name for p in dest.iterdir() if p.is_file()}
             self.assertEqual(actual_names, expected_names)

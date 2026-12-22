@@ -115,20 +115,16 @@ def _parse_hybrid_intent(q: str):
     q_norm = _norm_thai_place(q_low)
 
     # 1. Exact GPS-radius Landmarks (with Thai normalization + keyword fallback)
+    try:
+        from core.search_synonyms import load_places_data
+        _places = load_places_data()
+    except ImportError:
+        from search_synonyms import load_places_data
+        _places = load_places_data()
+
     gps_landmarks = {
-        "เซ็นทรัลเวิลด์": (13.7466, 100.5393, 0.0040, ["centralworld", "ctw", "ราชดำริ"]),
-        "เซ็นทรัลเวิล": (13.7466, 100.5393, 0.0040, ["centralworld", "ctw", "ราชดำริ"]),
-        "centralworld": (13.7466, 100.5393, 0.0040, ["centralworld", "ctw", "ราชดำริ"]),
-        "ctw": (13.7466, 100.5393, 0.0040, ["centralworld", "ctw", "ราชดำริ"]),
-        "สยามพารากอน": (13.7461, 100.5347, 0.0025, ["siam paragon", "paragon"]),
-        "พารากอน": (13.7461, 100.5347, 0.0025, ["siam paragon", "paragon"]),
-        "siamparagon": (13.7461, 100.5347, 0.0025, ["siam paragon", "paragon"]),
-        "paragon": (13.7461, 100.5347, 0.0025, ["siam paragon", "paragon"]),
-        "สวนหลวงร9": (13.6873, 100.6637, 0.0120, ["สวนหลวง", "ประเวศ", "หนองบอน", "suan luang", "rama ix"]),
-        "อิมแพ็ค": (13.9116, 100.5480, 0.0100, ["impact", "muang thong", "เมืองทอง", "ปากเกร็ด"]),
-        "อิมแพค": (13.9116, 100.5480, 0.0100, ["impact", "muang thong", "เมืองทอง", "ปากเกร็ด"]),
-        "เมืองทอง": (13.9116, 100.5480, 0.0100, ["impact", "muang thong", "เมืองทอง", "ปากเกร็ด"]),
-        "impact": (13.9116, 100.5480, 0.0100, ["impact", "muang thong", "เมืองทอง", "ปากเกร็ด"]),
+        k: (float(v[0]), float(v[1]), float(v[2]), list(v[3]))
+        for k, v in _places.get("gps_landmarks", {}).items()
     }
     for lm_name, spec in gps_landmarks.items():
         if _norm_thai_place(lm_name) in q_norm:
@@ -138,17 +134,7 @@ def _parse_hybrid_intent(q: str):
     # 2. Broad District / Province Aliases (if no exact GPS landmark matched)
     if not intent["gps"]:
         district_aliases = {
-            "บางปู": ["bangpu", "bamgpoo", "สมุทรปราการ", "บางปูใหม่", "samut prakan"],
-            "ไอคอนสยาม": ["คลองสาน", "เจริญนคร", "iconsiam", "khlong san"],
-            "จตุจักร": ["chatuchak", "จตุจักร"],
-            "ดอนเมือง": ["don mueang", "ดอนเมือง"],
-            "สุวรรณภูมิ": ["บางพลี", "หนองปรือ", "suvarnabhumi", "bang phli"],
-            "เขาใหญ่": ["ปากช่อง", "นครราชสีมา", "หมูสี", "khao yai", "pak chong"],
-            "พัทยา": ["บางละมุง", "ชลบุรี", "pattaya", "bang lamung", "chonburi"],
-            "หัวหิน": ["ประจวบ", "hua hin"],
-            "เชียงใหม่": ["chiang mai", "เชียงใหม่"],
-            "ลาดพร้าว": ["ลาดพร้าว", "lat phrao"],
-            "ปทุมวัน": ["ปทุมวัน", "pathum wan"],
+            k: list(v) for k, v in _places.get("district_aliases", {}).items()
         }
         for d_name, kws in district_aliases.items():
             if _norm_thai_place(d_name) in q_norm:
@@ -606,33 +592,16 @@ def _query_photo_cache_keywords(cache_manager, query_text: str, limit: int = 500
 
 
     # 0b. Exact GPS-radius Landmarks (separates CentralWorld vs Siam Paragon, IMPACT, Suan Luang R.9)
+    try:
+        from core.search_synonyms import load_places_data
+        _places = load_places_data()
+    except ImportError:
+        from search_synonyms import load_places_data
+        _places = load_places_data()
+
     gps_landmarks = {
-        "เซ็นทรัลเวิลด์": (13.7466, 100.5393, 0.0030),
-        "เซ็นทรัลเวิล": (13.7466, 100.5393, 0.0030),
-        "centralworld": (13.7466, 100.5393, 0.0030),
-        "สยามพารากอน": (13.7461, 100.5347, 0.0025),
-        "พารากอน": (13.7461, 100.5347, 0.0025),
-        "siam paragon": (13.7461, 100.5347, 0.0025),
-        "paragon": (13.7461, 100.5347, 0.0025),
-        "สวนหลวงร.9": (13.6873, 100.6637, 0.0120),
-        "สวนหลวง ร.9": (13.6873, 100.6637, 0.0120),
-        "อิมแพ็ค": (13.9116, 100.5480, 0.0100),
-        "อิมแพค": (13.9116, 100.5480, 0.0100),
-        "เมืองทอง": (13.9116, 100.5480, 0.0100),
-        "impact": (13.9116, 100.5480, 0.0100),
-        "หางโจว": (30.2741, 120.1551, 0.3500),
-        "hangzhou": (30.2741, 120.1551, 0.3500),
-        "杭州": (30.2741, 120.1551, 0.3500),
-        "ซีหู": (30.2431, 120.1400, 0.1500),
-        "west lake": (30.2431, 120.1400, 0.1500),
-        "บางปู": (13.5169, 100.6544, 0.0250),
-        "bangpu": (13.5169, 100.6544, 0.0250),
-        "bangpoo": (13.5169, 100.6544, 0.0250),
-        "bamgpoo": (13.5169, 100.6544, 0.0250),
-        "จิมทอมป์สัน": (14.5515, 101.7347, 0.0300),
-        "จิมทอมสัน": (14.5515, 101.7347, 0.0300),
-        "jim thompson farm": (14.5515, 101.7347, 0.0300),
-        "jimthompson": (14.5515, 101.7347, 0.0300),
+        k: (float(v[0]), float(v[1]), float(v[2]))
+        for k, v in _places.get("gps_landmarks_exact", {}).items()
     }
     q_norm = q.replace(" ", "").lower()
     for lm_name, (t_lat, t_lon, radius) in gps_landmarks.items():
@@ -860,26 +829,7 @@ def _query_photo_cache_keywords(cache_manager, query_text: str, limit: int = 500
     q_raw = q_raw.replace('bang poo', 'bamgpoo').replace('bangpoo', 'bamgpoo').replace('bamg poo', 'bamgpoo').replace('ko rat', 'นครราชสีมา').replace('korat', 'นครราชสีมา')
     q = q_raw
     location_aliases = {
-        'bamgpoo': ['bamgpoo'],
-        'jim thompson': ['jim thompson'],
-        'jim thompson farm': ['jim thompson'],
-
-        'bangpoo': ['bamgpoo'],
-        'bang poo': ['bamgpoo'],
-        'bamg poo': ['bamgpoo'],
-        'จิมทอมป์สัน': ['jim thompson'],
-        'จิม ทอมป์สัน': ['jim thompson'],
-
-        "กรุงเทพ": ["กรุงเทพ", "bangkok", "bkk", "krung thep"],
-        "กรุงเทพมหานคร": ["กรุงเทพ", "bangkok", "bkk", "krung thep"],
-        "บางปู": ["บางปู", "bangpu", "bamgpoo", "bang pu"],
-        "สมุทรปราการ": ["สมุทรปราการ", "samut prakan", "samutprakan", "bamgpoo", "bangpu"],
-        "เชียงใหม่": ["เชียงใหม่", "chiang mai", "chiangmai"],
-        "ระยอง": ["ระยอง", "rayong"],
-        "โคราช": ["โคราช", "นครราชสีมา", "korat", "nakhon ratchasima"],
-        "นครราชสีมา": ["โคราช", "นครราชสีมา", "korat", "nakhon ratchasima"],
-        "ภูเก็ต": ["ภูเก็ต", "phuket"],
-        "พัทยา": ["พัทยา", "pattaya"],
+        k: list(v) for k, v in _places.get("location_aliases", {}).items()
     }
   # รวมคำพ้องจาก location_aliases เดิม + core/search_synonyms.py
   # 2.5 Intent-based SQL filtering (เช่น "หน้าชัดหลังเบลอ", "รูปวิว", "คมชัด", "เบลอ")
