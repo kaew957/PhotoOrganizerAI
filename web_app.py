@@ -8230,6 +8230,23 @@ MOBILE_HTML = r"""<!doctype html>
   </div>
 </div>
 
+<!-- Custom i18n Confirmation Modal for Empty Trash -->
+<div class="modal update-modal-overlay" id="trashConfirmModal" onclick="if(event.target===this)_resolveTrashConfirm(false)" style="z-index:9999;">
+  <div class="update-modal-box" style="max-width:420px;">
+    <div class="modal-head">
+      <div style="font-weight:800;font-size:0.96rem;" id="trashConfirmTitle" data-i18n="trash_empty_confirm_title">Empty Trash</div>
+      <button type="button" class="btn btn-soft" style="width:auto;padding:4px 10px;" onclick="_resolveTrashConfirm(false)">✕</button>
+    </div>
+    <div class="modal-body" style="display:block;padding:14px 16px;">
+      <div id="trashConfirmMsg" style="font-size:0.86rem;line-height:1.5;color:var(--text);" data-i18n="trash_empty_confirm_msg">Permanently empty all items in Trash?</div>
+    </div>
+    <div class="modal-foot" style="justify-content:flex-end;gap:8px;">
+      <button type="button" class="btn btn-soft" onclick="_resolveTrashConfirm(false)" data-i18n="trash_confirm_cancel">Cancel</button>
+      <button type="button" class="btn btn-danger" style="width:auto;padding:8px 16px;" onclick="_resolveTrashConfirm(true)" data-i18n="trash_confirm_ok">Empty Trash</button>
+    </div>
+  </div>
+</div>
+
 <!-- Feedback / Bug Report Modal -->
 <div class="modal update-modal-overlay" id="feedbackModal" onclick="if(event.target===this)closeFeedbackModal()" style="z-index:9998;">
   <div class="update-modal-box" style="max-width:540px;">
@@ -9648,7 +9665,18 @@ const UI_I18N = {
     score_decision: 'Criteria',
     fin_conflicts_title: '⚠️ Filename Conflicts Detected',
     fin_no_conflicts: '✅ No filename conflicts',
-    fin_undo_last: '↩️ Undo Last Organize'
+    fin_undo_last: '↩️ Undo Last Organize',
+    trash_summary_fmt: '{n} files ({size}) • At least {d} days left',
+    trash_empty_state: 'Trash is empty',
+    trash_days_left: '{d} days left',
+    trash_restore_btn: 'Restore',
+    trash_load_more: 'Load more ({v} / {t} files)',
+    trash_empty_confirm_title: 'Empty Trash',
+    trash_empty_confirm_msg: 'Permanently empty all items in Trash?',
+    trash_confirm_ok: 'Empty Trash',
+    trash_confirm_cancel: 'Cancel',
+    trash_emptied_toast: 'Trash emptied',
+    trash_restored_toast: 'Restored'
   },
   th: {
     theme_light: '☀️ สว่าง', theme_dark: '🌙 มืด', quit_btn: 'ปิด',
@@ -9753,7 +9781,18 @@ const UI_I18N = {
     score_decision: 'เกณฑ์คัดแยก',
     fin_conflicts_title: '⚠️ พบชื่อไฟล์ชนกัน (Conflicts)',
     fin_no_conflicts: '✅ ไม่พบชื่อไฟล์ชนกัน',
-    fin_undo_last: '↩️ ย้อนกลับครั้งล่าสุด (Undo)'
+    fin_undo_last: '↩️ ย้อนกลับครั้งล่าสุด (Undo)',
+    trash_summary_fmt: '{n} ไฟล์ ({size}) • เหลืออย่างน้อย {d} วัน',
+    trash_empty_state: 'ถังขยะว่างเปล่า',
+    trash_days_left: 'เหลือ {d} วัน',
+    trash_restore_btn: 'กู้คืน',
+    trash_load_more: 'โหลดเพิ่ม ({v} / {t} ไฟล์)',
+    trash_empty_confirm_title: 'ล้างถังขยะ',
+    trash_empty_confirm_msg: 'ยืนยันล้างถังขยะทั้งหมดแบบถาวร?',
+    trash_confirm_ok: 'ล้างถังขยะ',
+    trash_confirm_cancel: 'ยกเลิก',
+    trash_emptied_toast: 'ล้างถังขยะแล้ว',
+    trash_restored_toast: 'กู้คืนแล้ว'
   },
   zh: {
     theme_light: '☀️ 浅色', theme_dark: '🌙 深色', quit_btn: '退出',
@@ -9852,7 +9891,18 @@ const UI_I18N = {
     score_decision: '判定依据',
     fin_conflicts_title: '⚠️ 检测到文件名冲突',
     fin_no_conflicts: '✅ 无文件名冲突',
-    fin_undo_last: '↩️ 撤销上次整理 (Undo)'
+    fin_undo_last: '↩️ 撤销上次整理 (Undo)',
+    trash_summary_fmt: '{n} 个文件 ({size}) • 至少剩余 {d} 天',
+    trash_empty_state: '回收站为空',
+    trash_days_left: '剩余 {d} 天',
+    trash_restore_btn: '恢复',
+    trash_load_more: '加载更多 ({v} / {t} 个文件)',
+    trash_empty_confirm_title: '清空回收站',
+    trash_empty_confirm_msg: '确定永久清空回收站中的所有项目吗？',
+    trash_confirm_ok: '清空回收站',
+    trash_confirm_cancel: '取消',
+    trash_emptied_toast: '已清空回收站',
+    trash_restored_toast: '已恢复'
   },
   ja: {
     theme_light: '☀️ ライト', theme_dark: '🌙 ダーク', quit_btn: '終了',
@@ -9950,7 +10000,18 @@ const UI_I18N = {
     score_decision: '判定基準',
     fin_conflicts_title: '⚠️ ファイル名の重複を検出',
     fin_no_conflicts: '✅ ファイル名の重複なし',
-    fin_undo_last: '↩️ 直前の整理を元に戻す (Undo)'
+    fin_undo_last: '↩️ 直前の整理を元に戻す (Undo)',
+    trash_summary_fmt: '{n} 件 ({size}) • 残り最低 {d} 日',
+    trash_empty_state: 'ゴミ箱は空です',
+    trash_days_left: '残り {d} 日',
+    trash_restore_btn: '復元',
+    trash_load_more: 'さらに読み込む ({v} / {t} 件)',
+    trash_empty_confirm_title: 'ゴミ箱を空にする',
+    trash_empty_confirm_msg: 'ゴミ箱内のすべての項目を完全に削除しますか？',
+    trash_confirm_ok: 'ゴミ箱を空にする',
+    trash_confirm_cancel: 'キャンセル',
+    trash_emptied_toast: 'ゴミ箱を空にしました',
+    trash_restored_toast: '復元しました'
   },
   ko: {
     theme_light: '☀️ 라이트', theme_dark: '🌙 다크', quit_btn: '종료',
@@ -10048,7 +10109,18 @@ const UI_I18N = {
     score_decision: '판정 기준',
     fin_conflicts_title: '⚠️ 파일명 충돌 감지',
     fin_no_conflicts: '✅ 파일명 충돌 없음',
-    fin_undo_last: '↩️ 마지막 정리 실행 취소 (Undo)'
+    fin_undo_last: '↩️ 마지막 정리 실행 취소 (Undo)',
+    trash_summary_fmt: '{n}개 파일 ({size}) • 최소 {d}일 남음',
+    trash_empty_state: '휴지통이 비어 있습니다',
+    trash_days_left: '{d}일 남음',
+    trash_restore_btn: '복원',
+    trash_load_more: '더 보기 ({v} / {t}개 파일)',
+    trash_empty_confirm_title: '휴지통 비우기',
+    trash_empty_confirm_msg: '휴지통의 모든 항목을 영구 삭제하시겠습니까?',
+    trash_confirm_ok: '휴지통 비우기',
+    trash_confirm_cancel: '취소',
+    trash_emptied_toast: '휴지통을 비웠습니다',
+    trash_restored_toast: '복원되었습니다'
   },
   es: {
     theme_light: '☀️ Claro', theme_dark: '🌙 Oscuro', quit_btn: 'Salir',
@@ -10146,7 +10218,18 @@ const UI_I18N = {
     score_decision: 'Criterio',
     fin_conflicts_title: '⚠️ Conflictos de nombres detectados',
     fin_no_conflicts: '✅ Sin conflictos de nombres',
-    fin_undo_last: '↩️ Deshacer última organización'
+    fin_undo_last: '↩️ Deshacer última organización',
+    trash_summary_fmt: '{n} archivos ({size}) • Al menos {d} días restantes',
+    trash_empty_state: 'La papelera está vacía',
+    trash_days_left: '{d} días restantes',
+    trash_restore_btn: 'Restaurar',
+    trash_load_more: 'Cargar más ({v} / {t} archivos)',
+    trash_empty_confirm_title: 'Vaciar papelera',
+    trash_empty_confirm_msg: '¿Vaciar permanentemente todos los elementos de la papelera?',
+    trash_confirm_ok: 'Vaciar papelera',
+    trash_confirm_cancel: 'Cancelar',
+    trash_emptied_toast: 'Papelera vaciada',
+    trash_restored_toast: 'Restaurado'
   },
   fr: {
     theme_light: '☀️ Clair', theme_dark: '🌙 Sombre', quit_btn: 'Quitter',
@@ -10244,7 +10327,18 @@ const UI_I18N = {
     score_decision: 'Critère',
     fin_conflicts_title: '⚠️ Conflits de noms détectés',
     fin_no_conflicts: '✅ Aucun conflit de nom',
-    fin_undo_last: '↩️ Annuler la dernière organisation'
+    fin_undo_last: '↩️ Annuler la dernière organisation',
+    trash_summary_fmt: '{n} fichiers ({size}) • Au moins {d} jours restants',
+    trash_empty_state: 'La corbeille est vide',
+    trash_days_left: '{d} jours restants',
+    trash_restore_btn: 'Restaurer',
+    trash_load_more: 'Charger plus ({v} / {t} fichiers)',
+    trash_empty_confirm_title: 'Vider la corbeille',
+    trash_empty_confirm_msg: 'Supprimer définitivement tous les éléments de la corbeille ?',
+    trash_confirm_ok: 'Vider la corbeille',
+    trash_confirm_cancel: 'Annuler',
+    trash_emptied_toast: 'Corbeille vidée',
+    trash_restored_toast: 'Restauré'
   },
   de: {
     theme_light: '☀️ Hell', theme_dark: '🌙 Dunkel', quit_btn: 'Beenden',
@@ -10342,7 +10436,18 @@ const UI_I18N = {
     score_decision: 'Kriterium',
     fin_conflicts_title: '⚠️ Dateinamenskonflikte erkannt',
     fin_no_conflicts: '✅ Keine Dateinamenskonflikte',
-    fin_undo_last: '↩️ Letzte Organisation rückgängig'
+    fin_undo_last: '↩️ Letzte Organisation rückgängig',
+    trash_summary_fmt: '{n} Dateien ({size}) • Mindestens {d} Tage übrig',
+    trash_empty_state: 'Papierkorb ist leer',
+    trash_days_left: '{d} Tage übrig',
+    trash_restore_btn: 'Wiederherstellen',
+    trash_load_more: 'Mehr laden ({v} / {t} Dateien)',
+    trash_empty_confirm_title: 'Papierkorb leeren',
+    trash_empty_confirm_msg: 'Alle Elemente im Papierkorb endgültig löschen?',
+    trash_confirm_ok: 'Papierkorb leeren',
+    trash_confirm_cancel: 'Abbrechen',
+    trash_emptied_toast: 'Papierkorb geleert',
+    trash_restored_toast: 'Wiederhergestellt'
   }
 };
 
@@ -10663,6 +10768,9 @@ function setLanguage(lang, silent) {
   if (pill) {
     const stateMap = {idle: tr('state_idle'), running: tr('state_running'), paused: tr('state_paused'), stopping: tr('state_stopping')};
     pill.textContent = stateMap[lastRunState] || tr('state_idle');
+  }
+  if (typeof currentView !== 'undefined' && currentView === 'trash' && typeof loadTrash === 'function') {
+    loadTrash();
   }
   const stEl = document.getElementById('statusTxt');
   if (stEl) {
@@ -13741,12 +13849,36 @@ async function toggleZoomCheck() {
   if (galItems[zoomIndex]) renderZoom();
 }
 
+let _trashConfirmResolve = null;
+function _resolveTrashConfirm(ok) {
+  const m = document.getElementById('trashConfirmModal');
+  if (m) m.classList.remove('open');
+  if (typeof _trashConfirmResolve === 'function') {
+    const fn = _trashConfirmResolve;
+    _trashConfirmResolve = null;
+    fn(!!ok);
+  }
+}
+function showTrashConfirmModal() {
+  return new Promise((resolve) => {
+    const m = document.getElementById('trashConfirmModal');
+    if (!m) { resolve(confirm(tr('trash_empty_confirm_msg'))); return; }
+    _trashConfirmResolve = resolve;
+    m.classList.add('open');
+  });
+}
+
 async function loadTrash(resetLimit = false) {
   if (resetLimit) trashVisibleLimit = 60;
   const data = await api('/api/trash');
   const s = data.summary;
-  document.getElementById('trashSummaryTxt').textContent =
-    s.item_count ? `${s.item_count} ไฟล์ (${s.total_bytes_fmt}) • เหลืออย่างน้อย ${s.min_days_remaining} วัน` : 'ถังขยะว่างเปล่า';
+  const summaryTxt = s.item_count
+    ? tr('trash_summary_fmt')
+        .replace('{n}', s.item_count)
+        .replace('{size}', s.total_bytes_fmt)
+        .replace('{d}', s.min_days_remaining)
+    : tr('trash_empty_state');
+  document.getElementById('trashSummaryTxt').textContent = summaryTxt;
   document.getElementById('btnEmptyTrash').disabled = !s.item_count;
   trashAllItems = data.items || [];
   renderTrashList();
@@ -13760,17 +13892,19 @@ function renderTrashList() {
   }
   wrap.innerHTML = '';
   const visible = trashAllItems.slice(0, trashVisibleLimit);
+  const restoreLbl = tr('trash_restore_btn');
   visible.forEach(it => {
     const row = document.createElement('div');
     row.className = 'list-row';
+    const daysTxt = tr('trash_days_left').replace('{d}', it.days_remaining);
     row.innerHTML = `
       <img class="list-thumb" loading="lazy" decoding="async" src="${withPin('/api/thumb?size=160&path=' + encodeURIComponent(it.trash_path))}" alt="">
       <div class="list-body">
         <div class="list-title">${it.filename}</div>
-        <div class="list-sub">${it.file_size_fmt} • เหลือ ${it.days_remaining} วัน</div>
+        <div class="list-sub">${it.file_size_fmt} • ${daysTxt}</div>
         <div class="list-sub">${it.original_path}</div>
       </div>
-      <button class="btn btn-green" style="padding:8px 11px;font-size:0.76rem;" onclick="restoreTrash(${it.trash_id})">กู้คืน</button>
+      <button class="btn btn-green" style="padding:8px 11px;font-size:0.76rem;" onclick="restoreTrash(${it.trash_id})">${restoreLbl}</button>
     `;
     wrap.appendChild(row);
   });
@@ -13778,7 +13912,9 @@ function renderTrashList() {
     const moreBtn = document.createElement('button');
     moreBtn.className = 'btn btn-soft';
     moreBtn.style.cssText = 'width:100%;margin-top:8px;padding:10px;';
-    moreBtn.textContent = `โหลดเพิ่ม (${visible.length} / ${trashAllItems.length} ไฟล์)`;
+    moreBtn.textContent = tr('trash_load_more')
+      .replace('{v}', visible.length)
+      .replace('{t}', trashAllItems.length);
     moreBtn.onclick = () => { trashVisibleLimit += 60; renderTrashList(); };
     wrap.appendChild(moreBtn);
   }
@@ -13788,7 +13924,7 @@ async function restoreTrash(id) {
   const r = await api('/api/trash/restore', {
     method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({trash_ids:[id]})
   });
-  toast(r.message || 'กู้คืนแล้ว');
+  toast((r && r.message) || tr('trash_restored_toast'));
   if (r && r.ok && window.AiSecretary) {
     AiSecretary.announceRestored(Number(r.succeeded || 1));
   }
@@ -13797,12 +13933,13 @@ async function restoreTrash(id) {
 }
 
 async function emptyTrash() {
-  if (!confirm('ยืนยันล้างถังขยะทั้งหมดแบบถาวร?')) return;
+  const confirmed = await showTrashConfirmModal();
+  if (!confirmed) return;
   const btn = document.getElementById('btnEmptyTrash');
   if (btn) btn.disabled = true;
   try {
     const r = await api('/api/trash/empty', {method:'POST'});
-    toast((r && r.message) || 'ล้างถังขยะแล้ว');
+    toast((r && r.message) || tr('trash_emptied_toast'));
     if (r && r.trash_summary) {
       const tc = Number(r.trash_summary.item_count || 0);
       const badge = document.getElementById('trashNavBadge');
@@ -13816,7 +13953,7 @@ async function emptyTrash() {
     await loadTrash();
     await pollStatus();
   } catch (e) {
-    toast('ล้างถังขยะไม่สำเร็จ: ' + (e && e.message ? e.message : e));
+    toast((e && e.message) ? e.message : String(e));
   } finally {
     if (btn) btn.disabled = false;
   }

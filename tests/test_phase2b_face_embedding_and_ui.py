@@ -133,6 +133,13 @@ class TestPhase2BFaceEmbeddingAndUI(unittest.TestCase):
             finally:
                 cm.close()
 
+        # Verify Trash i18n keys across all 8 languages and no hardcoded Thai confirm()
+        html = web_app.MOBILE_HTML
+        self.assertNotIn("confirm('ยืนยันล้างถังขยะทั้งหมดแบบถาวร?')", html)
+        self.assertIn('id="trashConfirmModal"', html)
+        for key in ("trash_summary_fmt:", "trash_days_left:", "trash_restore_btn:", "trash_empty_confirm_msg:"):
+            self.assertGreaterEqual(html.count(key), 8, f"Expected {key} in all 8 languages")
+
 
 if __name__ == "__main__":
     unittest.main()
