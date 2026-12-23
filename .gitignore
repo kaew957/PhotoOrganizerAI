@@ -46,6 +46,7 @@ android-app/native-libs/
 # Windows EXE build outputs & local runtime dirs
 build/
 dist/
+dist_v*/
 bin/
 rclone/
 .py38_32/

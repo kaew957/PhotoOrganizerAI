@@ -1831,6 +1831,37 @@ class TestMobileWebApp(unittest.TestCase):
         self.assertIn("function getPlatformUpdateInfo(", html)
         self.assertIn("function triggerPlatformDownload(", html)
 
+    def test_session_thumb_allowed_after_restart_and_meta_token_priority(self) -> None:
+        """Thumbnails from past scan_sessions folders must remain accessible after restart."""
+        import urllib.parse
+        from PIL import Image
+
+        custom_dir = self.tmp / "dell_custom_drive_folder"
+        custom_dir.mkdir(parents=True, exist_ok=True)
+        img_path = custom_dir / "memory_cover.jpg"
+        Image.new("RGB", (64, 64), (10, 120, 220)).save(img_path, format="JPEG")
+
+        # Record a scan session for custom_dir while current_input_dir is empty (simulating fresh restart)
+        self.state.cache_manager.create_scan_session(
+            str(custom_dir), str(self.output_dir), "Full", "inplace", 1
+        )
+        self.state.current_input_dir = ""
+        self.state.current_output_dir = ""
+
+        allowed = self.state.is_allowed_media_path(str(img_path))
+        self.assertIsNotNone(allowed)
+
+        thumb_bytes = self._get(
+            "/api/thumb?size=160&path=" + urllib.parse.quote(str(img_path))
+        )
+        self.assertTrue(thumb_bytes.startswith(b"\xff\xd8\xff"))
+
+        # HTML must read fresh <meta name="poai-session-token"> before stale sessionStorage
+        html = self._get("/").decode("utf-8")
+        meta_idx = html.index("document.querySelector('meta[name=\"poai-session-token\"]')")
+        stored_idx = html.index("sessionStorage.getItem('poai_session_token')")
+        self.assertLess(meta_idx, stored_idx)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

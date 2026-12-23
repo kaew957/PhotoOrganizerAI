@@ -586,7 +586,8 @@ class PhotoPipeline:
         # Persist final per-file history (including destination_path, category, set_group_id)
         if self._current_session_id is not None:
             categorized = best_picks + review_sets + duplicates + blurry_or_closed
-            remaining = [r for r in candidates if r not in categorized]
+            categorized_ids = {id(r) for r in categorized}
+            remaining = [r for r in candidates if id(r) not in categorized_ids]
             self.cache_manager.upsert_session_files(self._current_session_id, categorized + remaining)
 
         if result.cancelled or self.stop_event.is_set():

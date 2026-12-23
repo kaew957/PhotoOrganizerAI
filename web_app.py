@@ -1755,11 +1755,13 @@ class MobileAppState:
         for sd in list(self.session_imported_paths):
             candidates.append(sd)
         try:
-            for sess in self.cache_manager.list_scan_sessions(limit=25):
-                if sess.get("input_folder"):
-                    candidates.append(sess["input_folder"])
-                if sess.get("output_folder"):
-                    candidates.append(sess["output_folder"])
+            for sess in self.cache_manager.list_scan_sessions(limit=50):
+                in_dir = sess.get("input_folder") if isinstance(sess, dict) else getattr(sess, "input_folder", None)
+                out_dir = sess.get("output_folder") if isinstance(sess, dict) else getattr(sess, "output_folder", None)
+                if in_dir:
+                    candidates.append(in_dir)
+                if out_dir:
+                    candidates.append(out_dir)
         except Exception:
             pass
         for extra in (
@@ -4728,6 +4730,7 @@ class MobileAppState:
             }
             self.progress = 1.0 if sess.status == "Completed" else 0.0
             self.last_error = ""
+            self.gallery_ver += 1
             folder_name = Path(sess.input_folder).name or sess.input_folder
             self.status_message = (
                 f"โหลดประวัติ #{sess.session_id} ({folder_name}) กลับมาแล้ว {loaded:,} รูป "
@@ -8738,13 +8741,13 @@ let savedSessionToken = (() => {
       }
       return tok;
     }
-    const stored = sessionStorage.getItem('poai_session_token') || '';
-    if (stored) return stored;
     const meta = document.querySelector('meta[name="poai-session-token"]');
     if (meta && meta.content) {
       sessionStorage.setItem('poai_session_token', meta.content);
       return meta.content;
     }
+    const stored = sessionStorage.getItem('poai_session_token') || '';
+    if (stored) return stored;
   } catch (e) {}
   return '';
 })();
