@@ -5,14 +5,14 @@
 ---
 
 ## 1. เวอร์ชันล่าสุด (Current Release)
-- **Version:** `v1.8.0.90` (`versionCode: 90`)
+- **Version:** `v1.8.0.91` (`versionCode: 91`)
 - **Repository:** `https://github.com/kaew957/PhotoOrganizerAI` (branch `main`)
 - **Supported Platforms (ครบทั้ง 5 แพลตฟอร์ม + Auto Platform & CPU Detection):**
-  1. **Windows 64-bit (`win64`)** — `PhotoOrganizerAI-v1.8.0.90-win64.zip` (Full AI Mode: SigLIP/ONNX + MUSIQ + OpenCV)
-  2. **Windows 32-bit (`win32`)** — `PhotoOrganizerAI-v1.8.0.90-win32.zip` (Lite Mode: OpenCV Fast, Windows 7/8/10/11 x86)
-  3. **Linux (`linux-x64` / `linux-arm64`)** — `PhotoOrganizerAI-v1.8.0.90-linux-x64.tar.gz` (Desktop Mode + Headless Personal Web App + Tailscale + `start_linux.sh` + `.desktop`)
-  4. **macOS (`macos-arm64` / `macos-x64`)** — `PhotoOrganizerAI-v1.8.0.90-macos-arm64.zip` & `PhotoOrganizerAI-v1.8.0.90-macos.dmg` (`PhotoOrganizerAI.app` universal bundle + `.dmg` installer)
-  5. **Android (`android`)** — `PhotoOrganizerAI-v1.8.0.90.apk` (Native Java `PhotoEngine` + `ScanService` + WebView UI + `librclone.so`)
+  1. **Windows 64-bit (`win64`)** — `PhotoOrganizerAI-v1.8.0.91-win64.zip` (Full AI Mode: SigLIP/ONNX + MUSIQ + OpenCV)
+  2. **Windows 32-bit (`win32`)** — `PhotoOrganizerAI-v1.8.0.91-win32.zip` (Lite Mode: OpenCV Fast, Windows 7/8/10/11 x86)
+  3. **Linux (`linux-x64` / `linux-arm64`)** — `PhotoOrganizerAI-v1.8.0.91-linux-x64.tar.gz` (Desktop Mode + Headless Personal Web App + Tailscale + `start_linux.sh` + `.desktop`)
+  4. **macOS (`macos-arm64` / `macos-x64`)** — `PhotoOrganizerAI-v1.8.0.91-macos-arm64.zip` & `PhotoOrganizerAI-v1.8.0.91-macos.dmg` (`PhotoOrganizerAI.app` universal bundle + `.dmg` installer)
+  5. **Android (`android`)** — `PhotoOrganizerAI-v1.8.0.91.apk` (Native Java `PhotoEngine` + `ScanService` + WebView UI + `librclone.so`)
 - **Universal Auto-Detect Installers:**
   - **Linux & macOS:** `curl -fsSL https://raw.githubusercontent.com/kaew957/PhotoOrganizerAI/main/install.sh | bash`
   - **Windows (PowerShell):** `irm https://raw.githubusercontent.com/kaew957/PhotoOrganizerAI/main/install.ps1 | iex` (คง `_app_profile` และ `cache.db` เดิมไว้ครบถ้วน)
@@ -21,6 +21,10 @@
   - **ขั้นตอนมาตรฐานหลัง push ขึ้น GitHub ทุกครั้ง:** รัน `.\venv\Scripts\python.exe sync_to_gdrive.py` เพื่ออัปเดตทับไฟล์เดิมบน Google Drive ทันที
 
 ---
+
+## 2.0 ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.0.91`
+- **Local Server Security (`eac8de4`):** บังคับใช้ Session Token (`X-Session-Token`) สำหรับ API สำคัญ/เปลี่ยนแปลงข้อมูล, ตรวจสอบ `Host`/`Origin` ป้องกัน CSRF & DNS rebinding, และเพิ่ม HTTPS + Zip-Slip guards ในระบบอัปเดต
+- **Windows External Self-Updater (`03dfcbe`):** เพิ่มตัวอัปเดตภายนอกสำหรับ Windows ที่คง `cache.db` และ `_app_profile` ไว้ครบถ้วน พร้อมแก้ Python 3.9 type hints และลบ BOM
 
 ## 2. ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.0.90` (+ Phase 1, Phase 2A & Phase 2B)
 

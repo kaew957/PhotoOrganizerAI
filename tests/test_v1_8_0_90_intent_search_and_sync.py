@@ -79,13 +79,16 @@ def test_sync_to_gdrive_all_txt_files_under_600kb() -> None:
 
 
 def test_version_parity_1_8_0_90() -> None:
-    assert config.APP_VERSION_NAME == "1.8.0.90"
-    assert config.APP_VERSION_CODE == 90
+    assert config.APP_VERSION_CODE >= 90
+    name = config.APP_VERSION_NAME
+    code = config.APP_VERSION_CODE
+    parts = name.split(".")
     manifest = (ROOT / "android-app" / "AndroidManifest.xml").read_text(encoding="utf-8")
-    assert 'android:versionCode="90"' in manifest
-    assert 'android:versionName="1.8.0.90"' in manifest
+    assert f'android:versionCode="{code}"' in manifest
+    assert f'android:versionName="{name}"' in manifest
     vi = (ROOT / "version_info.txt").read_text(encoding="utf-8")
-    assert "(1, 8, 0, 90)" in vi and "1.8.0.90" in vi
+    assert "(" + ", ".join(parts) + ")" in vi and name in vi
     upd = json.loads((ROOT / "update.json").read_text(encoding="utf-8"))
-    assert upd["versionCode"] == 90 and upd["versionName"] == "1.8.0.90"
+    assert upd["versionCode"] == code and upd["versionName"] == name
     assert "v1.8.0.90" in (ROOT / "PROJECT_STATUS.md").read_text(encoding="utf-8")
+    assert f"v{name}" in (ROOT / "PROJECT_STATUS.md").read_text(encoding="utf-8")
