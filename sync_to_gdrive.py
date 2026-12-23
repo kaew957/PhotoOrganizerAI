@@ -72,10 +72,21 @@ DEFAULT_AUDIT_SHARE_CANDIDATES: Tuple[Path, ...] = (
     Path(r"G:\My Drive\PhotoOrganizerAI_Audit_Share"),
 )
 
+AUDIT_SHARE_MAX_BYTES: int = 600 * 1024  # 614,400 bytes
+
+# Strictly allowlisted source -> .txt destination mapping for the AI audit share folder
+AUDIT_SHARE_FILE_MAP: List[Tuple[str, str]] = [
+    ("PROJECT_STATUS.md", "PROJECT_STATUS.txt"),
+    ("requirements.txt", "requirements.txt"),
+    ("requirements_win32.txt", "requirements_win32.txt"),
+    ("PhotoOrganizerAI_32bit.spec", "PhotoOrganizerAI_32bit.spec.txt"),
+    ("desktop_launcher.py", "desktop_launcher.py.txt"),
+]
+
 # Strictly allowlisted files for the external AI audit share folder
 AUDIT_SHARE_ALLOWED_FILES: Tuple[str, ...] = (
     "audit_bundle.txt",
-    "PROJECT_STATUS.md",
+    *(dst for _, dst in AUDIT_SHARE_FILE_MAP),
 )
 
 _SECRET_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
@@ -122,6 +133,63 @@ def redact_secrets(text: str) -> Tuple[str, int]:
         redacted, count = pattern.subn(replacement, redacted)
         total_hits += count
     return redacted, total_hits
+
+
+_SHA256_HEX_LINE_RE = re.compile(r"\b[0-9a-fA-F]{64}\b")
+
+
+def strip_sha256_hash_lines(text: str) -> Tuple[str, int]:
+    """Remove lines containing 64-hex SHA-256 digests so AI safety filters don't block the text."""
+    kept: List[str] = []
+    removed = 0
+    for line in text.splitlines(keepends=True):
+        if _SHA256_HEX_LINE_RE.search(line):
+            removed += 1
+            continue
+        kept.append(line)
+    return "".join(kept), removed
+
+
+def split_text_to_max_bytes(
+    text: str,
+    dst_name: str,
+    max_bytes: int = AUDIT_SHARE_MAX_BYTES,
+) -> List[Tuple[str, str]]:
+    """Split `text` along line boundaries so every part is <= `max_bytes` UTF-8 bytes."""
+    if len(text.encode("utf-8")) <= max_bytes:
+        return [(dst_name, text)]
+
+    stem = dst_name[:-4] if dst_name.endswith(".txt") else dst_name
+    lines = text.splitlines(keepends=True)
+    header_reserve = 128
+    chunk_budget = max(1024, max_bytes - header_reserve)
+
+    raw_chunks: List[Tuple[List[str], int, int]] = []
+    cur_lines: List[str] = []
+    cur_bytes = 0
+    start_ln = 1
+
+    for idx, line in enumerate(lines, start=1):
+        line_bytes = len(line.encode("utf-8"))
+        if cur_lines and cur_bytes + line_bytes > chunk_budget:
+            raw_chunks.append((cur_lines, start_ln, idx - 1))
+            cur_lines = [line]
+            cur_bytes = line_bytes
+            start_ln = idx
+        else:
+            cur_lines.append(line)
+            cur_bytes += line_bytes
+
+    if cur_lines:
+        raw_chunks.append((cur_lines, start_ln, len(lines)))
+
+    total_parts = len(raw_chunks)
+    parts: List[Tuple[str, str]] = []
+    for part_idx, (chunk_lines, s_ln, e_ln) in enumerate(raw_chunks, start=1):
+        part_name = f"{stem}_part{part_idx}.txt"
+        header = f"# === {dst_name} (Part {part_idx}/{total_parts}: lines {s_ln}-{e_ln}) ===\n"
+        parts.append((part_name, header + "".join(chunk_lines)))
+    return parts
 
 
 def _run_git_cmd(root: Path, args: List[str]) -> str:
@@ -229,40 +297,57 @@ def sync_audit_share(
     audit_dir: Path,
     audit_content: Optional[str] = None,
 ) -> Dict[str, object]:
-    """Copy strictly allowlisted safe audit files (audit_bundle.txt, PROJECT_STATUS.md) to `audit_dir`."""
+    """Copy strictly allowlisted safe `.txt` files (<= 600 KB each) to `audit_dir`."""
     if not audit_dir.exists():
         audit_dir.mkdir(parents=True, exist_ok=True)
+
+    # Remove stale .txt / .md files (including old parts or PROJECT_STATUS.md) before writing
+    for existing in list(audit_dir.iterdir()):
+        if existing.is_file() and existing.suffix.lower() in (".txt", ".md"):
+            try:
+                existing.unlink()
+            except OSError:
+                pass
 
     synced: List[Dict[str, object]] = []
     missing: List[str] = []
 
-    bundle_text = audit_content if audit_content is not None else build_audit_bundle(src_root)
-    audit_path = audit_dir / "audit_bundle.txt"
-    with audit_path.open("w", encoding="utf-8", newline="\n") as fh:
-        fh.write(bundle_text)
-    synced.append(
-        {
-            "src": "PROJECT_STATUS.md + git diff (redacted)",
-            "dst": str(audit_path),
-            "dst_name": "audit_bundle.txt",
-            "size": audit_path.stat().st_size,
-        }
-    )
-
-    status_src = src_root / "PROJECT_STATUS.md"
-    if status_src.is_file():
-        status_dst = audit_dir / "PROJECT_STATUS.md"
-        shutil.copy2(status_src, status_dst)
+    raw_bundle = audit_content if audit_content is not None else build_audit_bundle(src_root)
+    safe_bundle, _ = strip_sha256_hash_lines(raw_bundle)
+    for part_name, part_text in split_text_to_max_bytes(safe_bundle, "audit_bundle.txt"):
+        part_path = audit_dir / part_name
+        with part_path.open("w", encoding="utf-8", newline="\n") as fh:
+            fh.write(part_text)
         synced.append(
             {
-                "src": "PROJECT_STATUS.md",
-                "dst": str(status_dst),
-                "dst_name": "PROJECT_STATUS.md",
-                "size": status_dst.stat().st_size,
+                "src": "PROJECT_STATUS.md + git diff (redacted, no SHA-256)",
+                "dst": str(part_path),
+                "dst_name": part_name,
+                "size": part_path.stat().st_size,
             }
         )
-    else:
-        missing.append("PROJECT_STATUS.md")
+
+    for rel_src, dst_name in AUDIT_SHARE_FILE_MAP:
+        src_path = src_root / rel_src
+        if not src_path.is_file():
+            if rel_src == "PROJECT_STATUS.md":
+                missing.append(rel_src)
+            continue
+        content = src_path.read_text(encoding="utf-8", errors="replace")
+        if rel_src == "PROJECT_STATUS.md":
+            content, _ = strip_sha256_hash_lines(content)
+        for part_name, part_text in split_text_to_max_bytes(content, dst_name):
+            part_path = audit_dir / part_name
+            with part_path.open("w", encoding="utf-8", newline="\n") as fh:
+                fh.write(part_text)
+            synced.append(
+                {
+                    "src": rel_src,
+                    "dst": str(part_path),
+                    "dst_name": part_name,
+                    "size": part_path.stat().st_size,
+                }
+            )
 
     return {
         "ok": len(missing) == 0,
@@ -511,7 +596,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         for rel_missing in audit_res["missing"]:
             print(f"  [MISSING] {rel_missing}", file=sys.stderr)
         print(
-            f"Audit Share synced {audit_res['synced_count']}/{len(AUDIT_SHARE_ALLOWED_FILES)} files."
+            f"Audit Share synced {audit_res['synced_count']} file(s)."
         )
     return 0 if result["ok"] else 1
 
