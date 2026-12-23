@@ -1862,6 +1862,18 @@ class TestMobileWebApp(unittest.TestCase):
         stored_idx = html.index("sessionStorage.getItem('poai_session_token')")
         self.assertLess(meta_idx, stored_idx)
 
+    def test_lightbox_zindex_switchview_and_draggable_secretary(self) -> None:
+        """Lightbox must sit above AI Secretary, close on switchView, and AI Secretary must be draggable."""
+        html = self._get("/").decode("utf-8")
+        self.assertIn("#zoomModal { z-index: 9450; }", html)
+        self.assertIn("z-index: 9480;", html)
+        self.assertIn('id="btnZoomClose"', html)
+        self.assertIn("if (typeof closeZoom === 'function') closeZoom();", html)
+        self.assertIn("initDraggable()", html)
+        self.assertIn("restorePosition()", html)
+        self.assertIn("clampAndApplyPosition(", html)
+        self.assertIn("localStorage.setItem('photoai_sec_pos'", html)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

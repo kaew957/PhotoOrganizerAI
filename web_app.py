@@ -5875,6 +5875,7 @@ MOBILE_HTML = r"""<!doctype html>
     position: fixed; top: 0; right: 0; bottom: 0; left: 0; inset: 0; z-index: 60; background: rgba(2,6,23,0.92); backdrop-filter: blur(10px);
     display: none; flex-direction: column;
   }
+  #zoomModal { z-index: 9450; }
   .modal.open { display: flex; }
   .modal-head {
     padding: 13px 18px; display: flex; align-items: center; justify-content: space-between;
@@ -5952,7 +5953,9 @@ MOBILE_HTML = r"""<!doctype html>
       border-top: none; border-right: 1px solid var(--border);
       padding: 18px 14px;
       display: flex; flex-direction: column; gap: 6px;
+      z-index: 9480;
     }
+    #zoomModal { left: var(--sidebar-w); }
     .sidebar-brand {
       display: flex; align-items: center; gap: 11px;
       padding: 6px 8px 16px; margin-bottom: 6px;
@@ -6459,12 +6462,18 @@ MOBILE_HTML = r"""<!doctype html>
     background: var(--surface2); border: 1px solid var(--border); font-size: 0.76rem;
   }
 
-  /* AI Secretary Top-Right Unified Dock (minimalist SVG + CSS) */
+  /* AI Secretary Floating Draggable Dock (minimalist SVG + CSS) */
   .ai-sec-widget {
     position: fixed; top: 10px; right: 14px; bottom: auto; z-index: 9400;
     display: flex; flex-direction: column-reverse; align-items: flex-end; gap: 8px;
     pointer-events: none; transition: opacity 0.25s ease, transform 0.3s ease;
   }
+  .ai-sec-widget.sec-dragging { transition: none !important; }
+  .ai-sec-widget.sec-align-left { align-items: flex-start; }
+  .ai-sec-widget.sec-dock-bottom { flex-direction: column; }
+  .ai-sec-widget.sec-align-left .sec-bubble { border-radius: 4px 16px 16px 16px; }
+  .ai-sec-widget.sec-dock-bottom .sec-bubble { border-radius: 16px 16px 4px 16px; }
+  .ai-sec-widget.sec-align-left.sec-dock-bottom .sec-bubble { border-radius: 16px 16px 16px 4px; }
   @media (min-width: 900px) {
     .ai-sec-widget { top: 12px; right: 18px; bottom: auto; }
     .topbar { padding-right: 175px !important; }
@@ -6499,9 +6508,10 @@ MOBILE_HTML = r"""<!doctype html>
   }
   .sec-avatar-dock {
     pointer-events: auto; position: relative; display: flex; align-items: flex-end; gap: 6px;
-    cursor: pointer; user-select: none;
+    cursor: grab; user-select: none; touch-action: none;
     transition: transform 0.35s cubic-bezier(.22,1,.36,1), opacity 0.25s ease;
   }
+  .ai-sec-widget.sec-dragging .sec-avatar-dock { cursor: grabbing; }
   .ai-sec-widget.sec-idle .sec-avatar-dock {
     transform: translateY(0) scale(0.9); opacity: 0.92;
   }
@@ -8221,9 +8231,9 @@ MOBILE_HTML = r"""<!doctype html>
       <div style="font-size:0.74rem;color:var(--muted);" id="zoomSub"></div>
       <div id="zoomScoreBreakdown" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;font-size:0.72rem;"></div>
     </div>
-    <button class="btn btn-soft" style="padding:7px 12px;" onclick="closeZoom()" data-i18n="zoom_close">✕ Close</button>
+    <button type="button" id="btnZoomClose" class="btn btn-soft" style="padding:8px 14px;font-weight:700;flex-shrink:0;background:rgba(239,68,68,0.22);border:1px solid rgba(248,113,113,0.55);color:#fecaca;" onclick="closeZoom()" data-i18n="zoom_close">✕ Close</button>
   </div>
-  <div class="modal-body">
+  <div class="modal-body" onclick="if(event.target===this)closeZoom()">
     <img id="zoomImg" alt="">
     <div class="split-zoom-wrap" id="splitZoomWrap">
       <div class="split-pane" id="splitPaneA">
@@ -8925,6 +8935,7 @@ function goHomeFromGuide() {
 
 function switchView(name, opts) {
   closeQuickNavMenu();
+  if (typeof closeZoom === 'function') closeZoom();
   const keepGuide = !!(opts && opts.keepGuide);
   if (!keepGuide) {
     const gm = document.getElementById('guideModal');
@@ -16131,6 +16142,8 @@ window.AiSecretary = {
   init() {
     this.syncUiLabels();
     this.ensureVisible();
+    this.initDraggable();
+    this.restorePosition();
     this.warmUpTts();
     this._justUpdatedTo = this._detectPostUpdateLaunch();
 
@@ -16608,8 +16621,106 @@ window.AiSecretary = {
     this.speakNow(this.getWelcomeText(currentLang), 'welcome', { isWelcome: true, autoHideMs: 4200 });
   },
 
+  clampAndApplyPosition(left, top, persist) {
+    const w = document.getElementById('aiSecWidget');
+    if (!w || typeof w.getBoundingClientRect !== 'function') return;
+    const dock = typeof w.querySelector === 'function' ? w.querySelector('.sec-avatar-dock') : null;
+    const rect = (dock || w).getBoundingClientRect();
+    const wRect = w.getBoundingClientRect();
+    const boxW = Math.max(rect.width || 74, wRect.width || 74);
+    const boxH = Math.max(rect.height || 74, 74);
+    const pad = 8;
+    const maxLeft = Math.max(pad, window.innerWidth - boxW - pad);
+    const maxTop = Math.max(pad, window.innerHeight - boxH - pad);
+    const clampedLeft = Math.round(Math.max(pad, Math.min(Number(left) || 0, maxLeft)));
+    const clampedTop = Math.round(Math.max(pad, Math.min(Number(top) || 0, maxTop)));
+    w.style.left = clampedLeft + 'px';
+    w.style.top = clampedTop + 'px';
+    w.style.right = 'auto';
+    w.style.bottom = 'auto';
+    w.classList.toggle('sec-align-left', (clampedLeft + boxW / 2) < (window.innerWidth / 2));
+    w.classList.toggle('sec-dock-bottom', clampedTop > (window.innerHeight * 0.58));
+    if (persist) {
+      try {
+        localStorage.setItem('photoai_sec_pos', JSON.stringify({ left: clampedLeft, top: clampedTop }));
+      } catch (e) {}
+    }
+  },
+
+  restorePosition() {
+    try {
+      const raw = localStorage.getItem('photoai_sec_pos') || localStorage.getItem('poai_secretary_pos');
+      if (!raw) return;
+      const pos = JSON.parse(raw);
+      if (pos && typeof pos.left === 'number' && typeof pos.top === 'number') {
+        this.clampAndApplyPosition(pos.left, pos.top, false);
+      }
+    } catch (e) {}
+  },
+
+  initDraggable() {
+    const w = document.getElementById('aiSecWidget');
+    if (!w || w._dragInitialized || typeof w.querySelector !== 'function') return;
+    const dock = w.querySelector('.sec-avatar-dock');
+    if (!dock || typeof dock.addEventListener !== 'function') return;
+    w._dragInitialized = true;
+
+    let dragging = false;
+    let moved = false;
+    let startX = 0;
+    let startY = 0;
+    let origLeft = 0;
+    let origTop = 0;
+
+    dock.addEventListener('pointerdown', (ev) => {
+      if (ev.pointerType === 'mouse' && ev.button !== 0) return;
+      dragging = true;
+      moved = false;
+      startX = ev.clientX;
+      startY = ev.clientY;
+      const rect = w.getBoundingClientRect();
+      origLeft = rect.left;
+      origTop = rect.top;
+    });
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('pointermove', (ev) => {
+        if (!dragging) return;
+        const dx = ev.clientX - startX;
+        const dy = ev.clientY - startY;
+        if (!moved && (dx * dx + dy * dy) > 36) {
+          moved = true;
+          w.classList.add('sec-dragging');
+        }
+        if (moved) {
+          ev.preventDefault();
+          this.clampAndApplyPosition(origLeft + dx, origTop + dy, false);
+        }
+      }, { passive: false });
+
+      const finishDrag = () => {
+        if (!dragging) return;
+        dragging = false;
+        w.classList.remove('sec-dragging');
+        if (moved) {
+          this._justDraggedAt = Date.now();
+          const rect = w.getBoundingClientRect();
+          this.clampAndApplyPosition(rect.left, rect.top, true);
+        }
+      };
+      window.addEventListener('pointerup', finishDrag);
+      window.addEventListener('pointercancel', finishDrag);
+      window.addEventListener('resize', () => {
+        if (w.style.left && w.style.top) {
+          this.clampAndApplyPosition(parseFloat(w.style.left), parseFloat(w.style.top), false);
+        }
+      });
+    }
+  },
+
   onAvatarClick() {
     if (!this.enabled) return;
+    if (this._justDraggedAt && (Date.now() - this._justDraggedAt) < 300) return;
     const b = document.getElementById('aiSecBubble');
     if (b && b.classList.contains('show')) {
       this.hideBubble();
@@ -18164,33 +18275,7 @@ bootV89Ui();
 </script>
 
 
-<style id="v1891-drag-lock">
-/* --- v1.8.0.91 drag lock fix --- */
-#secretaryFloating, .secretary-panel, .ai-secretary-panel {
-  touch-action: none !important;
-}
-</style>
-<script id="v1891-drag-lock-js">
-(function() {
-  const POS_KEY = "poai_secretary_pos";
-  function enforceSavedPos() {
-    const saved = localStorage.getItem(POS_KEY);
-    if (!saved) return;
-    const el = document.querySelector("#secretaryFloating, .secretary-panel, .ai-secretary-panel");
-    if (!el) return;
-    try {
-      const p = JSON.parse(saved);
-      el.style.setProperty("position", "fixed", "important");
-      el.style.setProperty("right", "auto", "important");
-      el.style.setProperty("bottom", "auto", "important");
-      el.style.setProperty("transform", "none", "important");
-      el.style.setProperty("left", p.left + "px", "important");
-      el.style.setProperty("top", p.top + "px", "important");
-    } catch (e) {}
-  }
-  setInterval(enforceSavedPos, 400);
-})();
-</script>
+
 
 
 <script id="v1895-edge-tts-hook">
