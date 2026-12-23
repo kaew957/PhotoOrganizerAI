@@ -847,9 +847,14 @@ jobs:
           TAG_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          ls -lh release-artifacts/
+          mapfile -t ASSETS < <(find release-artifacts -type f \( -name '*.zip' -o -name '*.tar.gz' -o -name '*.apk' -o -name '*.dmg' \) | sort)
+          if [ "${#ASSETS[@]}" -eq 0 ]; then
+            echo "No release asset files found under release-artifacts/"
+            exit 1
+          fi
+          printf '%s\n' "${ASSETS[@]}"
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
-            gh release upload "$TAG_NAME" release-artifacts/* --clobber
+            gh release upload "$TAG_NAME" "${ASSETS[@]}" --clobber
           else
-            gh release create "$TAG_NAME" release-artifacts/* --title "PhotoOrganizerAI $TAG_NAME" --generate-notes
+            gh release create "$TAG_NAME" "${ASSETS[@]}" --title "PhotoOrganizerAI $TAG_NAME" --generate-notes
           fi
