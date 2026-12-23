@@ -202,6 +202,7 @@ from core.platform_utils import (
     normalize_os as _normalize_os_name,
     resolve_platform_key,
 )
+from core.windows_updater import write_and_launch_windows_updater
 from core.scanner import is_excluded_video_file, is_supported_image_file, is_video_mime
 from core.security import (
     MAX_IMAGE_FILE_BYTES,
@@ -2331,11 +2332,152 @@ class MobileAppState:
             self.update_last_message = msg
         return result
 
+    def windows_self_update(
+        self,
+        client_arch: str = "",
+        app_dir: Optional[Path] = None,
+        exe_path: Optional[Path] = None,
+    ) -> dict[str, Any]:
+        """Download matching Windows onedir .zip, launch external %TEMP% updater, and exit cleanly."""
+        if os.name != "nt":
+            return {"ok": False, "message": "Windows self-update รองรับเฉพาะระบบปฏิบัติการ Windows"}
+
+        eff_arch = _normalize_arch_bits(client_arch) or _detect_windows_os_arch()
+        plat_key = "win32" if eff_arch == "32bit" else "win64"
+
+        with self.lock:
+            latest = dict(self.update_latest) if self.update_latest else None
+            token = self.update_auth_token
+        if not latest:
+            chk = self.check_for_updates(client_platform="windows", client_arch=eff_arch)
+            if chk.get("ok") and chk.get("latest"):
+                latest = dict(chk["latest"])
+
+        resolved = _resolve_platform_update_info(latest, "windows", target_arch=eff_arch)
+        dl_url = str(resolved.get("download_url") or "").strip()
+        release_url = str(resolved.get("release_url") or config.UPDATE_REPO_URL).strip()
+        expected_sha = str(resolved.get("sha256") or "").strip().lower()
+
+        if not dl_url or _is_apk_url(dl_url) or not dl_url.lower().endswith(".zip"):
+            try:
+                webbrowser.open(release_url)
+            except Exception:
+                pass
+            return {
+                "ok": False,
+                "platform": "windows",
+                "platform_key": plat_key,
+                "release_url": release_url,
+                "message": f"ไม่พบไฟล์ .zip สำหรับ {plat_key} — เปิดหน้า GitHub Releases ให้ดาวน์โหลดเองแล้วครับ",
+            }
+
+        tmp_zip = Path(tempfile.gettempdir()) / f"PhotoOrganizerAI_update_{plat_key}.zip"
+        headers = {
+            "User-Agent": f"PhotoOrganizerAI/{config.APP_VERSION_NAME}",
+            "Accept": "application/octet-stream, application/zip, */*",
+        }
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+
+        try:
+            ctx = build_strict_ssl_context()
+            req = urllib.request.Request(dl_url, headers=headers)
+            with secure_urlopen(req, timeout=240, context=ctx) as resp, tmp_zip.open("wb") as out_f:
+                while True:
+                    chunk = resp.read(262144)
+                    if not chunk:
+                        break
+                    out_f.write(chunk)
+
+            if expected_sha:
+                sha_ok, _, sha_msg = verify_sha256(tmp_zip, expected_sha, require_expected=True)
+                if not sha_ok:
+                    tmp_zip.unlink(missing_ok=True)
+                    return {
+                        "ok": False,
+                        "security_alert": True,
+                        "platform": "windows",
+                        "platform_key": plat_key,
+                        "message": f"ตรวจสอบ SHA-256 ไม่ผ่านสำหรับแพ็กเกจ {plat_key}: {sha_msg}",
+                    }
+        except SecurityPolicyError as exc:
+            tmp_zip.unlink(missing_ok=True)
+            return {
+                "ok": False,
+                "security_alert": True,
+                "platform": "windows",
+                "platform_key": plat_key,
+                "message": f"บล็อกแพ็กเกจอัปเดตที่ไม่ปลอดภัย: {redact_secrets(exc)}",
+            }
+        except Exception as exc:
+            tmp_zip.unlink(missing_ok=True)
+            try:
+                webbrowser.open(release_url)
+            except Exception:
+                pass
+            return {
+                "ok": False,
+                "platform": "windows",
+                "platform_key": plat_key,
+                "release_url": release_url,
+                "message": f"ดาวน์โหลดแพ็กเกจอัปเดตไม่สำเร็จ ({redact_secrets(exc)}) — เปิดหน้า GitHub Releases ให้แล้วครับ",
+            }
+
+        resolved_exe = (
+            exe_path.resolve()
+            if exe_path is not None
+            else (
+                Path(sys.executable).resolve()
+                if getattr(sys, "frozen", False)
+                else (config.BASE_DIR / "dist" / ("PhotoOrganizerAI_32bit" if plat_key == "win32" else "PhotoOrganizerAI") / ("PhotoOrganizerAI_32bit.exe" if plat_key == "win32" else "PhotoOrganizerAI.exe"))
+            )
+        )
+        resolved_app_dir = app_dir.resolve() if app_dir is not None else resolved_exe.parent
+
+        try:
+            launch_res = write_and_launch_windows_updater(
+                zip_path=tmp_zip,
+                app_dir=resolved_app_dir,
+                exe_path=resolved_exe,
+                target_pid=os.getpid(),
+                release_url=release_url,
+            )
+        except Exception as exc:
+            return {
+                "ok": False,
+                "platform": "windows",
+                "platform_key": plat_key,
+                "release_url": release_url,
+                "message": f"ไม่สามารถเริ่มตัวอัปเดตภายนอกได้: {redact_secrets(exc)}",
+            }
+
+        msg = "✅ ดาวน์โหลดอัปเดตเรียบร้อย กำลังปิดโปรแกรมเพื่อติดตั้งทับและเปิดใหม่โดยอัตโนมัติ (รักษา cache.db เดิมไว้ครบถ้วน)"
+        with self.lock:
+            self.update_last_message = msg
+
+        if callable(self.shutdown_callback):
+            threading.Timer(0.5, self.shutdown_callback).start()
+
+        return {
+            "ok": True,
+            "mode": "windows_self_update",
+            "restarting": True,
+            "platform": "windows",
+            "platform_key": plat_key,
+            "file_name": resolved.get("file_name", ""),
+            "log_path": launch_res.get("log_path", ""),
+            "message": msg,
+        }
+
     def trigger_update_action(self, mode: str = "", client_platform: str = "", client_arch: str = "") -> dict[str, Any]:
         if mode == "source":
             return self.update_windows_source()
         eff_client = _normalize_platform_name(client_platform) or _detect_host_platform()
         eff_arch = _normalize_arch_bits(client_arch) or _detect_windows_os_arch()
+        if eff_client == "windows" and (
+            mode == "self_update" or (mode != "download" and getattr(sys, "frozen", False))
+        ):
+            return self.windows_self_update(client_arch=eff_arch)
         with self.lock:
             latest = dict(self.update_latest) if self.update_latest else None
         resolved = _resolve_platform_update_info(latest, eff_client, target_arch=eff_arch)
@@ -11345,6 +11487,10 @@ function onUpdateAlertPrimaryClick() {
   const latest = updateState && updateState.latest;
   if (cPlat !== 'android') {
     const pInfo = getPlatformUpdateInfo(latest, cPlat);
+    if (cPlat === 'windows' && updateState && updateState.is_frozen && pInfo.isDirect && !isApkUrl(pInfo.downloadUrl)) {
+      triggerWindowsSelfUpdate();
+      return;
+    }
     if (pInfo.isDirect && !isApkUrl(pInfo.downloadUrl)) {
       triggerPlatformDownload(cPlat);
       return;
@@ -11625,6 +11771,33 @@ async function triggerWindowsSourceUpdate(inAlertModal) {
   }
 }
 
+async function triggerWindowsSelfUpdate() {
+  const btn = document.getElementById('btnWinSelfUpdate');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '⏳ กำลังดาวน์โหลดและเตรียมอัปเดต (.zip)...';
+  }
+  toast('กำลังดาวน์โหลดแพ็กเกจอัปเดต Windows (จะรักษา cache.db เดิมไว้ครบถ้วน)...');
+  try {
+    const r = await api('/api/update/install', {
+      method: 'POST',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({platform: 'windows', mode: 'self_update'})
+    });
+    toast(r.message || (r.ok ? 'กำลังอัปเดตและรีสตาร์ทโปรแกรม...' : 'อัปเดตไม่สำเร็จ'));
+    if (!r.ok && btn) {
+      btn.disabled = false;
+      btn.textContent = '⚡ อัปเดตอัตโนมัติ (Windows Self-Update)';
+    }
+  } catch (e) {
+    toast('เกิดข้อผิดพลาดระหว่างอัปเดต: ' + (e && e.message ? e.message : e));
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = '⚡ อัปเดตอัตโนมัติ (Windows Self-Update)';
+    }
+  }
+}
+
 async function triggerApkUpdate() {
   if (!isAndroidUpdatePlatform()) {
     return triggerWindowsSourceUpdate(false);
@@ -11735,6 +11908,11 @@ function renderInstallPlatformCard() {
           </button>
         </div>` : '';
 
+      const selfUpdateBtnHtml = (clientPlat === 'windows' && u.is_frozen && u.latest && pInfo.downloadUrl && !isApkUrl(pInfo.downloadUrl)) ? `
+        <button class="btn btn-green" id="btnWinSelfUpdate" style="width:100%;margin-top:11px;padding:11px 14px;font-size:0.84rem;" onclick="triggerWindowsSelfUpdate()">
+          ⚡ อัปเดตอัตโนมัติ (Windows Self-Update • รักษา cache.db)
+        </button>` : '';
+
       const directPkgBtnHtml = (u.latest && pInfo.downloadUrl && !isApkUrl(pInfo.downloadUrl)) ? `
         <button class="btn btn-primary" style="width:100%;margin-top:11px;padding:11px 14px;font-size:0.84rem;" onclick="triggerPlatformDownload('${clientPlat}')">
           ⬇️ ดาวน์โหลดเวอร์ชันสำหรับ ${platLabel} (${pFileLabel})
@@ -11807,6 +11985,7 @@ function renderInstallPlatformCard() {
         </div>
         <div id="updResultTxt" style="margin-top:10px;font-size:0.8rem;color:#93c5fd;line-height:1.45;">${escapeUpdateHtml(u.last_message || 'กด "เช็กอัปเดตตอนนี้" เพื่อตรวจสอบเวอร์ชันล่าสุด')}</div>
         ${archMismatchHtml}
+        ${selfUpdateBtnHtml}
         ${directPkgBtnHtml}
         ${winSourceSectionHtml}
       `;

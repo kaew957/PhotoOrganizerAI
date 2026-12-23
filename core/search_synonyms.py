@@ -1,11 +1,13 @@
 # core/search_synonyms.py
+from __future__ import annotations
+
 import json
 import re
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
-_PLACES_CACHE: dict[str, Any] | None = None
+_PLACES_CACHE: Optional[dict[str, Any]] = None
 
 
 def _resolve_places_data_path() -> Path:

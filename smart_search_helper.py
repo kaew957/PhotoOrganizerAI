@@ -1,4 +1,4 @@
-﻿import difflib
+import difflib
 import json
 import re
 import time
