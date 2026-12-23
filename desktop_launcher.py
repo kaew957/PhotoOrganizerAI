@@ -356,7 +356,7 @@ def main() -> None:
             break
         time.sleep(0.08)
 
-    url = f"http://127.0.0.1:{port}"
+    url = f"http://127.0.0.1:{port}/#token={state.session_token}"
     proc = _launch_app_window(url)
 
     # Track whether the launched Chromium --app process stays attached to the window

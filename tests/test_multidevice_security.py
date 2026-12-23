@@ -65,7 +65,8 @@ class TestMultiDeviceSecurityAndSync(unittest.TestCase):
 
         # 1a. Allowed thumbnail streams resized JPEG <= 300px
         url = f"{self.base_url}/api/thumb?size=300&path={urllib.parse.quote(str(photo))}"
-        with urllib.request.urlopen(url, timeout=20) as resp:
+        req_thumb = urllib.request.Request(url, headers={"X-Session-Token": self.state.session_token})
+        with urllib.request.urlopen(req_thumb, timeout=20) as resp:
             self.assertEqual(resp.status, 200)
             self.assertEqual(resp.headers.get("Content-Type"), "image/jpeg")
             raw = resp.read()
@@ -75,13 +76,15 @@ class TestMultiDeviceSecurityAndSync(unittest.TestCase):
         # 1b. Non-image secret file is blocked (403) on BOTH /api/thumb and /api/download
         for ep in ("/api/thumb", "/api/download"):
             bad_url = f"{self.base_url}{ep}?path={urllib.parse.quote(str(secret))}"
+            req_bad = urllib.request.Request(bad_url, headers={"X-Session-Token": self.state.session_token})
             with self.assertRaises(urllib.error.HTTPError) as ctx:
-                urllib.request.urlopen(bad_url, timeout=20)
+                urllib.request.urlopen(req_bad, timeout=20)
             self.assertEqual(ctx.exception.code, 403)
 
         # 1c. Streaming /api/download works for allowed photo
         dl_url = f"{self.base_url}/api/download?path={urllib.parse.quote(str(photo))}"
-        with urllib.request.urlopen(dl_url, timeout=20) as resp:
+        req_dl = urllib.request.Request(dl_url, headers={"X-Session-Token": self.state.session_token})
+        with urllib.request.urlopen(req_dl, timeout=20) as resp:
             self.assertEqual(resp.status, 200)
             self.assertEqual(len(resp.read()), photo.stat().st_size)
 
@@ -152,7 +155,11 @@ class TestMultiDeviceSecurityAndSync(unittest.TestCase):
 
         def sse_reader() -> None:
             try:
-                with urllib.request.urlopen(f"{self.base_url}/api/events", timeout=5) as resp:
+                req_sse = urllib.request.Request(
+                    f"{self.base_url}/api/events",
+                    headers={"X-Session-Token": self.state.session_token},
+                )
+                with urllib.request.urlopen(req_sse, timeout=5) as resp:
                     for raw in resp:
                         line = raw.decode("utf-8", errors="ignore").strip()
                         if line.startswith("event:"):
@@ -171,7 +178,7 @@ class TestMultiDeviceSecurityAndSync(unittest.TestCase):
         req = urllib.request.Request(
             f"{self.base_url}/api/gallery/action",
             data=json.dumps({"category": config.FOLDER_BLURRY_OR_CLOSED_EYES, "action": "trash"}).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", "X-Session-Token": self.state.session_token},
             method="POST",
         )
         with urllib.request.urlopen(req, timeout=5) as resp:

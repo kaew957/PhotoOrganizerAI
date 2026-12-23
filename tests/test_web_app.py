@@ -70,7 +70,11 @@ class TestMobileWebApp(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def _get(self, path: str) -> bytes:
-        with urllib.request.urlopen(self.base_url + path, timeout=5) as resp:
+        req = urllib.request.Request(
+            self.base_url + path,
+            headers={"X-Session-Token": self.state.session_token},
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
             return resp.read()
 
     def _get_json(self, path: str) -> dict:
@@ -80,7 +84,10 @@ class TestMobileWebApp(unittest.TestCase):
         req = urllib.request.Request(
             self.base_url + path,
             data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers={
+                "Content-Type": "application/json",
+                "X-Session-Token": self.state.session_token,
+            },
             method="POST",
         )
         with urllib.request.urlopen(req, timeout=5) as resp:
@@ -193,7 +200,7 @@ class TestMobileWebApp(unittest.TestCase):
         up_req = urllib.request.Request(
             self.base_url + "/api/external/upload?device=TestIPhone&filename=test_up.jpg",
             data=(self.input_dir / "sharp_1.jpg").read_bytes(),
-            headers={"Content-Type": "application/octet-stream"},
+            headers={"Content-Type": "application/octet-stream", "X-Session-Token": self.state.session_token},
             method="POST",
         )
         with urllib.request.urlopen(up_req, timeout=5) as resp:
@@ -338,7 +345,7 @@ class TestMobileWebApp(unittest.TestCase):
         up_req = urllib.request.Request(
             self.base_url + "/api/external/upload?device=TestResetDev&filename=img1.jpg",
             data=(self.input_dir / "sharp_1.jpg").read_bytes(),
-            headers={"Content-Type": "application/octet-stream"},
+            headers={"Content-Type": "application/octet-stream", "X-Session-Token": self.state.session_token},
             method="POST",
         )
         with urllib.request.urlopen(up_req, timeout=5) as resp:
@@ -384,7 +391,7 @@ class TestMobileWebApp(unittest.TestCase):
         r_iphone = urllib.request.Request(
             self.base_url + "/api/external/upload?device=iPhone&folder=100101&filename=ip1.jpg",
             data=(self.input_dir / "sharp_1.jpg").read_bytes(),
-            headers={"Content-Type": "application/octet-stream"},
+            headers={"Content-Type": "application/octet-stream", "X-Session-Token": self.state.session_token},
             method="POST",
         )
         with urllib.request.urlopen(r_iphone, timeout=5) as resp:
@@ -392,7 +399,7 @@ class TestMobileWebApp(unittest.TestCase):
         r_ipad = urllib.request.Request(
             self.base_url + "/api/external/upload?device=iPad&folder=100202&filename=pad1.jpg",
             data=(self.input_dir / "sharp_2.jpg").read_bytes(),
-            headers={"Content-Type": "application/octet-stream"},
+            headers={"Content-Type": "application/octet-stream", "X-Session-Token": self.state.session_token},
             method="POST",
         )
         with urllib.request.urlopen(r_ipad, timeout=5) as resp:
@@ -461,7 +468,7 @@ class TestMobileWebApp(unittest.TestCase):
         try:
             config.APP_VERSION_CODE = 25
             config.APP_VERSION_NAME = "1.8.0"
-            r_legacy = self.state.check_for_updates(self.base_url + "/api/update-manifest")
+            r_legacy = self.state.check_for_updates(self.base_url + f"/api/update-manifest?token={self.state.session_token}")
             self.assertTrue(r_legacy["ok"])
             self.assertTrue(r_legacy["has_update"])
             self.assertTrue(r_legacy["needs_reinstall"])
@@ -470,7 +477,7 @@ class TestMobileWebApp(unittest.TestCase):
 
             config.APP_VERSION_CODE = min_compat
             config.APP_VERSION_NAME = "1.8.0"
-            r_migrated = self.state.check_for_updates(self.base_url + "/api/update-manifest")
+            r_migrated = self.state.check_for_updates(self.base_url + f"/api/update-manifest?token={self.state.session_token}")
             self.assertTrue(r_migrated["ok"])
             self.assertFalse(r_migrated["needs_reinstall"])
             self.assertFalse(r_migrated["latest"]["needs_reinstall"])
@@ -488,7 +495,8 @@ class TestMobileWebApp(unittest.TestCase):
         self.assertIn("showReinstallDialog", html)
 
         # 5b. Verify /api/download-apk includes version in Content-Disposition filename when APK exists
-        with urllib.request.urlopen(self.base_url + "/api/download-apk", timeout=5) as dl_resp:
+        dl_req = urllib.request.Request(self.base_url + "/api/download-apk", headers={"X-Session-Token": self.state.session_token})
+        with urllib.request.urlopen(dl_req, timeout=5) as dl_resp:
             cd = dl_resp.headers.get("Content-Disposition", "")
             self.assertRegex(cd, r'filename="PhotoOrganizerAI-v[0-9.]+\.apk"')
 
@@ -665,7 +673,7 @@ class TestMobileWebApp(unittest.TestCase):
         vid_req = urllib.request.Request(
             self.base_url + "/api/external/upload?device=TestVid&filename=clip.mp4",
             data=b"\x00\x00\x00\x18ftypmp42",
-            headers={"Content-Type": "video/mp4"},
+            headers={"Content-Type": "video/mp4", "X-Session-Token": self.state.session_token},
             method="POST",
         )
         with self.assertRaises(urllib.error.HTTPError) as ctx:
@@ -753,7 +761,7 @@ class TestMobileWebApp(unittest.TestCase):
             req_bad = urllib.request.Request(
                 self.base_url + "/api/cloud/remotes/connect",
                 data=json.dumps({"name": "bad;rm -rf", "provider": "drive", "use_oauth": False}).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
+                headers={"Content-Type": "application/json", "X-Session-Token": self.state.session_token},
                 method="POST",
             )
             with self.assertRaises(urllib.error.HTTPError) as ctx_bad:
@@ -918,7 +926,7 @@ class TestMobileWebApp(unittest.TestCase):
         req_gp = urllib.request.Request(
             self.base_url + "/api/cloud/remotes/connect",
             data=json.dumps({"name": "google_photos", "provider": "googlephotos"}).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", "X-Session-Token": self.state.session_token},
             method="POST",
         )
         with self.assertRaises(urllib.error.HTTPError) as ctx_gp:
@@ -960,7 +968,7 @@ class TestMobileWebApp(unittest.TestCase):
         req_vo = urllib.request.Request(
             self.base_url + "/api/cloud/google-photos/takeout-inspect",
             data=json.dumps({"path": str(vid_only_dir)}).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", "X-Session-Token": self.state.session_token},
             method="POST",
         )
         with self.assertRaises(urllib.error.HTTPError) as ctx_vo:
@@ -1200,7 +1208,7 @@ class TestMobileWebApp(unittest.TestCase):
             req = urllib.request.Request(
                 self.base_url + "/api/cloud/install-rclone",
                 data=b"{}",
-                headers={"Content-Type": "application/json"},
+                headers={"Content-Type": "application/json", "X-Session-Token": self.state.session_token},
                 method="POST",
             )
             with self.assertRaises(urllib.error.HTTPError) as ctx:

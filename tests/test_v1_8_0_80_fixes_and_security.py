@@ -367,7 +367,12 @@ class TestV18080Part2SecurityHardening(unittest.TestCase):
 
                 # Uploading fake script disguised as .jpg must be rejected with 400 + security_alert
                 conn2 = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-                conn2.request("POST", "/api/external/upload?device=Test&filename=../../evil.jpg", body=b"<script>evil()</script>")
+                conn2.request(
+                    "POST",
+                    "/api/external/upload?device=Test&filename=../../evil.jpg",
+                    body=b"<script>evil()</script>",
+                    headers={"X-Session-Token": state.session_token},
+                )
                 r2 = conn2.getresponse()
                 body2 = json.loads(r2.read().decode("utf-8"))
                 self.assertEqual(r2.status, 400)

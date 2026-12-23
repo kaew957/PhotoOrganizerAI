@@ -131,10 +131,15 @@ def _load_external_locales(locales_dir: Optional[Path] = None) -> dict[str, dict
     return merged
 
 
-def _render_mobile_html() -> str:
+def _render_mobile_html(session_token: str = "") -> str:
     ext_locales = _load_external_locales()
     payload = json.dumps(ext_locales, ensure_ascii=False).replace("</", "<\\/")
-    return MOBILE_HTML.replace("/*__EXTERNAL_LOCALES_JSON__*/ {}", payload)
+    rendered = MOBILE_HTML.replace("/*__EXTERNAL_LOCALES_JSON__*/ {}", payload)
+    if session_token:
+        import html as _html
+        meta = f'<meta name="poai-session-token" content="{_html.escape(session_token, quote=True)}">'
+        rendered = rendered.replace("</head>", f"{meta}\n</head>", 1)
+    return rendered
 
 """PhotoOrganizerAI Mobile-First Web App (PWA-style UI for Android & Desktop Browsers).
 
@@ -1703,6 +1708,7 @@ class MobileAppState:
         self._sse_clients: list[queue.Queue] = []
         self.lan_enabled, self.lan_pin = self._load_lan_profile()
         self.port = 8080
+        self.session_token: str = secrets.token_urlsafe(32)
         self.session_imported_paths: set[str] = set()
         self.external_import_ver: int = 0
         self.last_imported_path: str = ""
@@ -8719,9 +8725,35 @@ let savedPin = (() => {
   return stored;
 })();
 
+let savedSessionToken = (() => {
+  try {
+    const h = String(window.location.hash || '');
+    const m = h.match(/(?:^#|&)token=([^&]+)/);
+    if (m && m[1]) {
+      const tok = decodeURIComponent(m[1]);
+      sessionStorage.setItem('poai_session_token', tok);
+      if (window.history && typeof window.history.replaceState === 'function') {
+        const cleanHash = h.replace(/(?:^#|&)token=[^&]+/, '').replace(/^&/, '#');
+        window.history.replaceState(null, '', window.location.pathname + window.location.search + (cleanHash === '#' ? '' : cleanHash));
+      }
+      return tok;
+    }
+    const stored = sessionStorage.getItem('poai_session_token') || '';
+    if (stored) return stored;
+    const meta = document.querySelector('meta[name="poai-session-token"]');
+    if (meta && meta.content) {
+      sessionStorage.setItem('poai_session_token', meta.content);
+      return meta.content;
+    }
+  } catch (e) {}
+  return '';
+})();
+
 function withPin(url) {
-  if (!savedPin) return url;
-  return url + (url.includes('?') ? '&' : '?') + 'pin=' + encodeURIComponent(savedPin);
+  let out = url;
+  if (savedPin) out += (out.includes('?') ? '&' : '?') + 'pin=' + encodeURIComponent(savedPin);
+  if (savedSessionToken) out += (out.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(savedSessionToken);
+  return out;
 }
 
 function toast(msg) {
@@ -8735,6 +8767,7 @@ function toast(msg) {
 async function api(url, opts = {}) {
   const headers = Object.assign({}, opts.headers || {});
   if (savedPin) headers['X-App-Pin'] = savedPin;
+  if (savedSessionToken) headers['X-Session-Token'] = savedSessionToken;
   const res = await fetch(url, Object.assign({}, opts, {headers}));
   if (res.status === 401) {
     document.getElementById('pinModal').classList.add('open');
@@ -11638,8 +11671,10 @@ async function autoCheckUpdatesOnLaunch() {
       if (AiSecretary._compareVersionStr(curVer, updateState.last_installed_version) > 0) {
         AiSecretary._justUpdatedTo = curVer;
         localStorage.setItem('photoai_last_installed_ver', curVer);
+        const ackHdrs = { 'Content-Type': 'application/json' };
+        if (savedSessionToken) ackHdrs['X-Session-Token'] = savedSessionToken;
         fetch('/api/update/ack-version', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          method: 'POST', headers: ackHdrs,
           body: JSON.stringify({ version_name: curVer }),
         }).catch(() => {});
         AiSecretary.enqueue(AiSecretary.getUpdateCongratsText(currentLang, curVer), 'celebrate');
@@ -12465,6 +12500,7 @@ async function uploadSelectedFiles(inputEl) {
     try {
       const headers = {'Content-Type': 'application/octet-stream'};
       if (savedPin) headers['X-App-Pin'] = savedPin;
+      if (savedSessionToken) headers['X-Session-Token'] = savedSessionToken;
       const url = withPin('/api/external/upload?device=' + encodeURIComponent(device)
         + '&folder=' + encodeURIComponent(batchFolder)
         + '&filename=' + encodeURIComponent(fname));
@@ -12734,6 +12770,7 @@ async function uploadGooglePhotosFiles(inputEl) {
     try {
       const headers = {'Content-Type': 'application/octet-stream'};
       if (savedPin) headers['X-App-Pin'] = savedPin;
+      if (savedSessionToken) headers['X-Session-Token'] = savedSessionToken;
       const url = withPin('/api/external/upload?device=' + encodeURIComponent('GooglePhotos')
         + '&folder=' + encodeURIComponent(batchFolder)
         + '&filename=' + encodeURIComponent(fname));
@@ -14115,6 +14152,7 @@ function runIosDeleteShortcut(testOneOnly = false) {
     if (!confirm(okMsg)) return;
     const hdrs = {'Content-Type':'application/json'};
     if (savedPin) hdrs['X-App-Pin'] = savedPin;
+    if (savedSessionToken) hdrs['X-Session-Token'] = savedSessionToken;
     fetch('/api/gallery/action', {
       method: 'POST', headers: hdrs, keepalive: true,
       body: JSON.stringify({category: activeCat, action: 'trash'})
@@ -16020,9 +16058,11 @@ window.AiSecretary = {
     if (prevLocal !== curVer) {
       localStorage.setItem('photoai_last_installed_ver', curVer);
       try {
+        const ackHdrs = { 'Content-Type': 'application/json' };
+        if (typeof savedSessionToken !== 'undefined' && savedSessionToken) ackHdrs['X-Session-Token'] = savedSessionToken;
         fetch('/api/update/ack-version', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: ackHdrs,
           body: JSON.stringify({ version_name: curVer }),
         }).catch(() => {});
       } catch (e) {}
@@ -17096,6 +17136,7 @@ openUserGuide = function() {
       if (this._noPersist || typeof fetch !== 'function') return Promise.resolve(null);
       const headers = { 'Content-Type': 'application/json' };
       try { if (typeof savedPin !== 'undefined' && savedPin) headers['X-App-Pin'] = savedPin; } catch (e) {}
+      try { if (typeof savedSessionToken !== 'undefined' && savedSessionToken) headers['X-Session-Token'] = savedSessionToken; } catch (e) {}
       return fetch('/api/secretary/profile', { method: 'POST', headers, body: JSON.stringify(payload) })
         .then((r) => r.json()).catch(() => null);
     },
@@ -17104,6 +17145,7 @@ openUserGuide = function() {
       try {
         const headers = {};
         try { if (typeof savedPin !== 'undefined' && savedPin) headers['X-App-Pin'] = savedPin; } catch (e) {}
+        try { if (typeof savedSessionToken !== 'undefined' && savedSessionToken) headers['X-Session-Token'] = savedSessionToken; } catch (e) {}
         const r = await (await fetch('/api/secretary/profile', { headers })).json();
         if (!r || !r.ok) return;
         this._noPersist = true;
@@ -18275,12 +18317,14 @@ bootV89Ui();
         return fallbackWebSpeech(utterance, lang, gender, "navigator.onLine=false");
       }
 
+      const ttsHeaders = {};
+      try { if (typeof savedSessionToken !== 'undefined' && savedSessionToken) ttsHeaders['X-Session-Token'] = savedSessionToken; } catch (e) {}
       const url = "/api/tts?lang=" + encodeURIComponent(lang) + "&gender=" + encodeURIComponent(gender) + "&text=" + encodeURIComponent(text);
       const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
       currentAbort = controller;
       const timer = controller ? setTimeout(() => controller.abort(), 8000) : null;
 
-      fetch(url, controller ? { signal: controller.signal } : {})
+      fetch(url, controller ? { signal: controller.signal, headers: ttsHeaders } : { headers: ttsHeaders })
         .then(resp => {
           if (timer) clearTimeout(timer);
           if (mySeq !== speakSeq) return null;
@@ -18523,13 +18567,65 @@ def make_handler(state: MobileAppState):
             except Exception:
                 return {}
 
+        def _server_port(self) -> int:
+            return int(getattr(self.server, "server_port", 0) or getattr(state, "port", 8080) or 8080)
+
+        def _is_valid_host_header(self) -> bool:
+            host_hdr = str(self.headers.get("Host") or "").strip().lower()
+            if not host_hdr:
+                return False
+            p = self._server_port()
+            allowed = {f"127.0.0.1:{p}", f"localhost:{p}", f"[::1]:{p}"}
+            if p == 80:
+                allowed.update({"127.0.0.1", "localhost", "[::1]"})
+            return host_hdr in allowed
+
+        def _is_valid_origin_header(self) -> bool:
+            origin = str(self.headers.get("Origin") or "").strip().lower()
+            if not origin:
+                return True
+            p = self._server_port()
+            allowed = {f"http://127.0.0.1:{p}", f"http://localhost:{p}", f"http://[::1]:{p}"}
+            if p == 80:
+                allowed.update({"http://127.0.0.1", "http://localhost", "http://[::1]"})
+            return origin in allowed
+
+        def _extract_session_token(self, parsed: Any) -> str:
+            tok = str(self.headers.get("X-Session-Token") or "").strip()
+            if tok:
+                return tok
+            auth = str(self.headers.get("Authorization") or "").strip()
+            if auth.lower().startswith("bearer "):
+                return auth[7:].strip()
+            qs = parse_qs(parsed.query)
+            qtok = qs.get("token", [""])[0]
+            return str(qtok or "").strip()
+
+        def _require_security_checks(self, parsed: Any, *, check_origin: bool = False, require_token: bool = True) -> bool:
+            if not self._is_valid_host_header():
+                self._send_json({"ok": False, "error": "forbidden_host", "message": "Invalid Host header"}, status=HTTPStatus.FORBIDDEN)
+                return False
+            if check_origin and not self._is_valid_origin_header():
+                self._send_json({"ok": False, "error": "forbidden_origin", "message": "Cross-origin POST blocked"}, status=HTTPStatus.FORBIDDEN)
+                return False
+            if require_token:
+                expected = str(getattr(state, "session_token", "") or "")
+                provided = self._extract_session_token(parsed)
+                if not expected or not provided or not secrets.compare_digest(provided, expected):
+                    self._send_json({"ok": False, "error": "unauthorized", "message": "Invalid or missing session token"}, status=HTTPStatus.UNAUTHORIZED)
+                    return False
+            return True
+
         def do_GET(self) -> None:
             parsed = urlparse(self.path)
             path = parsed.path
             qs = parse_qs(parsed.query)
+            is_api = path.startswith("/api/")
+            if not self._require_security_checks(parsed, check_origin=False, require_token=(is_api and path != "/api/health")):
+                return
 
             if path == "/" or path == "/index.html":
-                html = _render_mobile_html()
+                html = _render_mobile_html(session_token=state.session_token)
                 self._send_bytes(html.encode("utf-8"), "text/html; charset=utf-8")
                 return
             if path == "/api/locales":
@@ -18942,6 +19038,15 @@ def make_handler(state: MobileAppState):
         def do_POST(self) -> None:
             parsed = urlparse(self.path)
             path = parsed.path
+            is_api = path.startswith("/api/")
+            if not self._require_security_checks(parsed, check_origin=True, require_token=(is_api and path != "/api/health")):
+                try:
+                    length = int(self.headers.get("Content-Length", "0") or 0)
+                    if 0 < length <= 65536:
+                        self.rfile.read(length)
+                except Exception:
+                    pass
+                return
             if path == "/api/external/upload":
                 qs = parse_qs(parsed.query)
                 device = unquote(qs.get("device", ["External"])[0])
@@ -19473,6 +19578,7 @@ def create_server(
 ) -> tuple[ThreadingHTTPServer, MobileAppState]:
     state = MobileAppState(cache_db_path=cache_db_path, trash_dir=trash_dir)
     server = ThreadingHTTPServer((host, port), make_handler(state))
+    state.port = int(server.server_address[1])
     return server, state
 
 

@@ -11,10 +11,13 @@ and relaunches the updated executable.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import tempfile
+import zipfile
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import urlparse
 
 PROTECTED_TOP_NAMES = (
     "cache.db",
@@ -65,6 +68,47 @@ def unwrap_zip_root_dir(extract_dir: Path) -> Path:
 def _ps_quote(value: str) -> str:
     """Escape a string for single-quoted PowerShell literal."""
     return "'" + str(value or "").replace("'", "''") + "'"
+
+
+def validate_https_update_url(url: str) -> str:
+    """Enforce HTTPS-only URLs for Windows updater downloads and release links."""
+    raw = str(url or "").strip()
+    parsed = urlparse(raw)
+    if parsed.scheme.lower() != "https" or not parsed.netloc:
+        raise ValueError(f"Only HTTPS URLs are allowed for Windows updater: {raw!r}")
+    return raw
+
+
+def validate_zip_members(zip_path: Path, dest_dir: Path) -> list[str]:
+    """Validate that all entries in `zip_path` extract strictly inside `dest_dir` (no zip slip)."""
+    dest_root = Path(dest_dir).resolve()
+    safe_names: list[str] = []
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        for info in zf.infolist():
+            member = str(info.filename or "")
+            if not member:
+                continue
+            norm = member.replace("\\", "/")
+            if norm.startswith("/") or re.match(r"^[A-Za-z]:", norm):
+                raise ValueError(f"Unsafe absolute path in zip archive: {member!r}")
+            parts = [p for p in norm.split("/") if p and p != "."]
+            if any(p == ".." for p in parts):
+                raise ValueError(f"Zip path traversal detected: {member!r}")
+            target = (dest_root / "/".join(parts)).resolve() if parts else dest_root
+            if os.path.commonpath([str(dest_root), str(target)]) != str(dest_root):
+                raise ValueError(f"Zip entry escapes destination directory: {member!r}")
+            safe_names.append(member)
+    return safe_names
+
+
+def safe_extract_zip(zip_path: Path, dest_dir: Path) -> list[str]:
+    """Validate all zip members against path traversal, then extract into `dest_dir`."""
+    dest_root = Path(dest_dir).resolve()
+    dest_root.mkdir(parents=True, exist_ok=True)
+    members = validate_zip_members(zip_path, dest_root)
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        zf.extractall(dest_root)
+    return members
 
 
 def build_windows_updater_script(
@@ -146,9 +190,29 @@ try {{
         throw "Update archive not found: $ZipPath"
     }}
 
-    # 2. Extract ZIP into temp folder and unwrap single top-level folder if present
+    # 2. Validate ZIP entries against Zip-Slip path traversal, then extract and unwrap single top-level folder
     New-Item -ItemType Directory -Path $ExtractDir -Force | Out-Null
-    Write-UpdateLog "Extracting archive to $ExtractDir..."
+    Write-UpdateLog "Validating & extracting archive to $ExtractDir..."
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $ExtractRoot = [IO.Path]::GetFullPath($ExtractDir).TrimEnd('\\', '/') + [IO.Path]::DirectorySeparatorChar
+    $ZipArchive = [System.IO.Compression.ZipFile]::OpenRead($ZipPath)
+    try {{
+        foreach ($entry in $ZipArchive.Entries) {{
+            $entryRel = $entry.FullName -replace '/', '\\'
+            if ($entryRel -match '^([A-Za-z]:|\\\\|/)') {{
+                throw "Blocked unsafe absolute zip entry: $($entry.FullName)"
+            }}
+            if ($entryRel -split '[\\\\/]' -contains '..') {{
+                throw "Blocked zip path traversal entry: $($entry.FullName)"
+            }}
+            $destEntryPath = [IO.Path]::GetFullPath((Join-Path $ExtractDir $entryRel))
+            if (-not $destEntryPath.StartsWith($ExtractRoot, [StringComparison]::OrdinalIgnoreCase)) {{
+                throw "Blocked zip entry escaping extract root: $($entry.FullName)"
+            }}
+        }}
+    }} finally {{
+        $ZipArchive.Dispose()
+    }}
     Expand-Archive -Path $ZipPath -DestinationPath $ExtractDir -Force
 
     $TopItems = @(Get-ChildItem -Path $ExtractDir)
@@ -225,6 +289,10 @@ def write_and_launch_windows_updater(
     log_path: Optional[Path] = None,
 ) -> dict[str, Any]:
     """Write the external PowerShell updater script and launch it detached."""
+    if release_url:
+        validate_https_update_url(release_url)
+    if Path(zip_path).is_file():
+        validate_zip_members(Path(zip_path), Path(app_dir))
     tmp_dir = Path(tempfile.gettempdir())
     ps_path = script_path or (tmp_dir / "photoorganizer_self_update.ps1")
     resolved_log = log_path or (tmp_dir / "photoorganizer_update.log")
