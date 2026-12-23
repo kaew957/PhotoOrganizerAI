@@ -67,6 +67,17 @@ DEFAULT_GDRIVE_CANDIDATES: Tuple[Path, ...] = (
     Path(r"G:\My Drive\PhotoOrganizerAI_Code"),
 )
 
+DEFAULT_AUDIT_SHARE_CANDIDATES: Tuple[Path, ...] = (
+    Path(r"G:\ไดรฟ์ของฉัน\PhotoOrganizerAI_Audit_Share"),
+    Path(r"G:\My Drive\PhotoOrganizerAI_Audit_Share"),
+)
+
+# Strictly allowlisted files for the external AI audit share folder
+AUDIT_SHARE_ALLOWED_FILES: Tuple[str, ...] = (
+    "audit_bundle.txt",
+    "PROJECT_STATUS.md",
+)
+
 _SECRET_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
     # Private key blocks
     (
@@ -200,6 +211,68 @@ def resolve_gdrive_dest(explicit_dest: Optional[str] = None) -> Path:
     return DEFAULT_GDRIVE_CANDIDATES[0]
 
 
+def resolve_audit_share_dest(explicit_dest: Optional[str] = None) -> Path:
+    """Resolve the destination Google Drive folder for AI audit sharing."""
+    if explicit_dest:
+        return Path(explicit_dest)
+    env_dest = os.environ.get("PHOTOAI_AUDIT_SHARE_DIR", "").strip()
+    if env_dest:
+        return Path(env_dest)
+    for candidate in DEFAULT_AUDIT_SHARE_CANDIDATES:
+        if candidate.exists() or candidate.parent.exists():
+            return candidate
+    return DEFAULT_AUDIT_SHARE_CANDIDATES[0]
+
+
+def sync_audit_share(
+    src_root: Path,
+    audit_dir: Path,
+    audit_content: Optional[str] = None,
+) -> Dict[str, object]:
+    """Copy strictly allowlisted safe audit files (audit_bundle.txt, PROJECT_STATUS.md) to `audit_dir`."""
+    if not audit_dir.exists():
+        audit_dir.mkdir(parents=True, exist_ok=True)
+
+    synced: List[Dict[str, object]] = []
+    missing: List[str] = []
+
+    bundle_text = audit_content if audit_content is not None else build_audit_bundle(src_root)
+    audit_path = audit_dir / "audit_bundle.txt"
+    with audit_path.open("w", encoding="utf-8", newline="\n") as fh:
+        fh.write(bundle_text)
+    synced.append(
+        {
+            "src": "PROJECT_STATUS.md + git diff (redacted)",
+            "dst": str(audit_path),
+            "dst_name": "audit_bundle.txt",
+            "size": audit_path.stat().st_size,
+        }
+    )
+
+    status_src = src_root / "PROJECT_STATUS.md"
+    if status_src.is_file():
+        status_dst = audit_dir / "PROJECT_STATUS.md"
+        shutil.copy2(status_src, status_dst)
+        synced.append(
+            {
+                "src": "PROJECT_STATUS.md",
+                "dst": str(status_dst),
+                "dst_name": "PROJECT_STATUS.md",
+                "size": status_dst.stat().st_size,
+            }
+        )
+    else:
+        missing.append("PROJECT_STATUS.md")
+
+    return {
+        "ok": len(missing) == 0,
+        "dest_dir": str(audit_dir),
+        "synced_count": len(synced),
+        "synced": synced,
+        "missing": missing,
+    }
+
+
 def _is_clean_split_boundary(line: str) -> bool:
     stripped = line.strip()
     if stripped in ("<body>", "<script>", "</script>", ""):
@@ -280,6 +353,7 @@ def split_source_into_parts(
 def sync_files(
     src_root: Optional[Path] = None,
     dest_dir: Optional[Path] = None,
+    audit_dest_dir: Optional[Path] = None,
 ) -> Dict[str, object]:
     """Copy and overwrite all mapped project files (plus split web_app parts) into `dest_dir`."""
     root = Path(src_root) if src_root is not None else Path(__file__).resolve().parent
@@ -369,14 +443,27 @@ def sync_files(
         }
     )
 
+    audit_share_result: Optional[Dict[str, object]] = None
+    if audit_dest_dir is not None or dest_dir is None:
+        audit_target = (
+            Path(audit_dest_dir)
+            if audit_dest_dir is not None
+            else resolve_audit_share_dest()
+        )
+        audit_share_result = sync_audit_share(
+            root, audit_target, audit_content=audit_content
+        )
+
+    audit_ok = True if audit_share_result is None else bool(audit_share_result["ok"])
     return {
-        "ok": len(missing) == 0,
+        "ok": len(missing) == 0 and audit_ok,
         "timestamp": datetime.now().isoformat(timespec="seconds"),
         "src_root": str(root),
         "dest_dir": str(target_dir),
         "synced_count": len(synced),
         "synced": synced,
         "missing": missing,
+        "audit_share": audit_share_result,
     }
 
 
@@ -395,10 +482,16 @@ def main(argv: Optional[List[str]] = None) -> int:
         default=None,
         help="Destination folder on Google Drive (defaults to G:\\ไดรฟ์ของฉัน\\PhotoOrganizerAI_Code or G:\\My Drive\\PhotoOrganizerAI_Code).",
     )
+    parser.add_argument(
+        "--audit-dest",
+        default=None,
+        help="Destination folder for AI audit sharing (defaults to G:\\ไดรฟ์ของฉัน\\PhotoOrganizerAI_Audit_Share or G:\\My Drive\\PhotoOrganizerAI_Audit_Share).",
+    )
     args = parser.parse_args(argv)
 
     dest = resolve_gdrive_dest(args.dest)
-    result = sync_files(dest_dir=dest)
+    audit_dest = resolve_audit_share_dest(args.audit_dest)
+    result = sync_files(dest_dir=dest, audit_dest_dir=audit_dest)
 
     expected_total = len(SYNC_FILE_MAP) + sum(len(p) for _, p in SPLIT_SYNC_FILES) + 1
     print(f"=== PhotoOrganizerAI -> Google Drive Sync ({result['timestamp']}) ===")
@@ -408,6 +501,18 @@ def main(argv: Optional[List[str]] = None) -> int:
     for rel_missing in result["missing"]:
         print(f"  [MISSING] {rel_missing}", file=sys.stderr)
     print(f"Synced {result['synced_count']}/{expected_total} files.")
+
+    audit_res = result.get("audit_share")
+    if isinstance(audit_res, dict):
+        print(f"\n=== Audit Share Sync ===")
+        print(f"Audit Share Destination: {audit_res['dest_dir']}")
+        for item in audit_res["synced"]:
+            print(f"  [OK] {item['src']} -> {item['dst_name']} ({item['size']:,} bytes)")
+        for rel_missing in audit_res["missing"]:
+            print(f"  [MISSING] {rel_missing}", file=sys.stderr)
+        print(
+            f"Audit Share synced {audit_res['synced_count']}/{len(AUDIT_SHARE_ALLOWED_FILES)} files."
+        )
     return 0 if result["ok"] else 1
 
 
