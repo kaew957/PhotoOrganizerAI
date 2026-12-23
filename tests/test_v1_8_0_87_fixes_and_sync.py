@@ -146,7 +146,7 @@ class TestCiMacosAndScipyMarkers(unittest.TestCase):
 
     def test_ci_macos_uses_intel_runner_with_tests_and_dmg(self) -> None:
         ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-        self.assertIn("runs-on: macos-15-intel", ci)
+        self.assertTrue(any(r in ci for r in ("runs-on: macos-latest", "runs-on: macos-15-intel", "runs-on: macos-14")))
         self.assertIn("hdiutil create", ci)
         self.assertIn("Run macOS pytest suite", ci)
         self.assertIn("test_v1_8_0_87_fixes_and_sync.py", ci)

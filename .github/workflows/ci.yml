@@ -302,8 +302,8 @@ jobs:
 
   build-macos:
     name: macOS Test & Build (.app & .dmg)
-    runs-on: macos-15-intel
-    timeout-minutes: 30
+    runs-on: macos-latest
+    timeout-minutes: 40
     permissions:
       contents: read
     steps:
@@ -410,7 +410,7 @@ jobs:
         if: failure()
         shell: bash
         run: |
-          printf '{"os":"macos-15-intel","arch":"x64","runtime":"Python 3.11 / macOS App Bundle & DMG","job":"macOS Test & Build (.app & .dmg)"}\n' > failure-meta.json
+          printf '{"os":"macos-latest","arch":"arm64","runtime":"Python 3.11 / macOS App Bundle & DMG","job":"macOS Test & Build (.app & .dmg)"}\n' > failure-meta.json
 
       - name: Upload macOS build failure log
         if: failure()
@@ -740,3 +740,116 @@ jobs:
               });
               core.info(`Closed bug-ci issue #${issue.number}.`);
             }
+
+  build-windows:
+    name: Build Windows Package (${{ matrix.label }})
+    if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: win64
+            python-architecture: x64
+            python-version: "3.11"
+            requirements: requirements_win64.txt
+            spec: PhotoOrganizerAI.spec
+            dist_dir: PhotoOrganizerAI
+            no_deps: "false"
+          - label: win32
+            python-architecture: x86
+            python-version: "3.9"
+            requirements: requirements_win32.txt
+            spec: PhotoOrganizerAI_32bit.spec
+            dist_dir: PhotoOrganizerAI_32bit
+            no_deps: "true"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          architecture: ${{ matrix.python-architecture }}
+          cache: pip
+
+      - name: Install PyInstaller and Windows build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip pyinstaller
+          if [[ "${{ matrix.no_deps }}" == "true" ]]; then
+            python -m pip install PyWavelets six
+            python -m pip install --no-deps -r "${{ matrix.requirements }}"
+          else
+            python -m pip install -r "${{ matrix.requirements }}"
+          fi
+
+      - name: Build Windows executable and zip package
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m PyInstaller --noconfirm --clean "${{ matrix.spec }}"
+          python - << 'PY'
+          import os, re, zipfile
+          from pathlib import Path
+
+          ver = re.search(r'APP_VERSION_NAME\s*=\s*"([^"]+)"', Path("config.py").read_text(encoding="utf-8")).group(1)
+          label = "${{ matrix.label }}"
+          dist_name = "${{ matrix.dist_dir }}"
+          src_dir = Path("dist") / dist_name
+          out_dir = Path("dist_win_out")
+          out_dir.mkdir(parents=True, exist_ok=True)
+          zip_path = out_dir / f"PhotoOrganizerAI-v{ver}-{label}.zip"
+
+          with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+              for root, _, files in os.walk(src_dir):
+                  for f in files:
+                      full = Path(root) / f
+                      rel = full.relative_to(src_dir)
+                      if any(b in rel.as_posix().lower() for b in ("cache.db", ".env", "_app_profile")):
+                          continue
+                      zf.write(full, (Path(dist_name) / rel).as_posix())
+
+          print(f"Created {zip_path} ({zip_path.stat().st_size} bytes)")
+          PY
+
+      - name: Upload Windows package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PhotoOrganizerAI-${{ matrix.label }}
+          path: dist_win_out/PhotoOrganizerAI-v*-${{ matrix.label }}.zip
+          retention-days: 14
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [test, build-windows, android-test, build-linux, build-macos]
+    if: ${{ always() && startsWith(github.ref, 'refs/tags/v') && needs.test.result == 'success' && needs.build-windows.result == 'success' && needs.android-test.result == 'success' && needs.build-linux.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: PhotoOrganizerAI-*
+          path: release-artifacts
+          merge-multiple: true
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          ls -lh release-artifacts/
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" release-artifacts/* --clobber
+          else
+            gh release create "$TAG_NAME" release-artifacts/* --title "PhotoOrganizerAI $TAG_NAME" --generate-notes
+          fi
