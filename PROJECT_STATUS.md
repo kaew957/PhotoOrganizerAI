@@ -5,14 +5,14 @@
 ---
 
 ## 1. เวอร์ชันล่าสุด (Current Release)
-- **Version:** `v1.8.0.91` (`versionCode: 91`)
+- **Version:** `v1.8.0.92` (`versionCode: 92`)
 - **Repository:** `https://github.com/kaew957/PhotoOrganizerAI` (branch `main`)
 - **Supported Platforms (ครบทั้ง 5 แพลตฟอร์ม + Auto Platform & CPU Detection):**
-  1. **Windows 64-bit (`win64`)** — `PhotoOrganizerAI-v1.8.0.91-win64.zip` (Full AI Mode: SigLIP/ONNX + MUSIQ + OpenCV)
-  2. **Windows 32-bit (`win32`)** — `PhotoOrganizerAI-v1.8.0.91-win32.zip` (Lite Mode: OpenCV Fast, Windows 7/8/10/11 x86)
-  3. **Linux (`linux-x64` / `linux-arm64`)** — `PhotoOrganizerAI-v1.8.0.91-linux-x64.tar.gz` (Desktop Mode + Headless Personal Web App + Tailscale + `start_linux.sh` + `.desktop`)
-  4. **macOS (`macos-arm64` / `macos-x64`)** — `PhotoOrganizerAI-v1.8.0.91-macos-arm64.zip` & `PhotoOrganizerAI-v1.8.0.91-macos.dmg` (`PhotoOrganizerAI.app` universal bundle + `.dmg` installer)
-  5. **Android (`android`)** — `PhotoOrganizerAI-v1.8.0.91.apk` (Native Java `PhotoEngine` + `ScanService` + WebView UI + `librclone.so`)
+  1. **Windows 64-bit (`win64`)** — `PhotoOrganizerAI-v1.8.0.92-win64.zip` (Full AI Mode: SigLIP/ONNX + MUSIQ + OpenCV)
+  2. **Windows 32-bit (`win32`)** — `PhotoOrganizerAI-v1.8.0.92-win32.zip` (Lite Mode: OpenCV Fast, Windows 7/8/10/11 x86)
+  3. **Linux (`linux-x64` / `linux-arm64`)** — `PhotoOrganizerAI-v1.8.0.92-linux-x64.tar.gz` (Desktop Mode + Headless Personal Web App + Tailscale + `start_linux.sh` + `.desktop`)
+  4. **macOS (`macos-arm64` / `macos-x64`)** — `PhotoOrganizerAI-v1.8.0.92-macos-arm64.zip` & `PhotoOrganizerAI-v1.8.0.92-macos.dmg` (`PhotoOrganizerAI.app` universal bundle + `.dmg` installer)
+  5. **Android (`android`)** — `PhotoOrganizerAI-v1.8.0.92.apk` (Native Java `PhotoEngine` + `ScanService` + WebView UI + `librclone.so`)
 - **Universal Auto-Detect Installers:**
   - **Linux & macOS:** `curl -fsSL https://raw.githubusercontent.com/kaew957/PhotoOrganizerAI/main/install.sh | bash`
   - **Windows (PowerShell):** `irm https://raw.githubusercontent.com/kaew957/PhotoOrganizerAI/main/install.ps1 | iex` (คง `_app_profile` และ `cache.db` เดิมไว้ครบถ้วน)
@@ -22,7 +22,20 @@
 
 ---
 
-## 2.0 ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.0.91`
+## 2.0 ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.0.92`
+- **QA Bugfixes 5 รายการ (`a48876d`):**
+  1. **ระบบเลขา & i18n / เสียงเปิดระบบ / รูปลอย:** ผูก `data-i18n` และ `data-i18n-title` ครบทุกปุ่ม/tooltip, ปุ่มล่าง (`ปัดคัดรูป`, `ประหยัดพื้นที่`), ผลลัพธ์เลขา (แก้ mojibake `????????`), และโซน Collections & Smart Albums ครบ 8 ภาษา; จัดลำดับเสียงเปิดระบบให้คำกล่าวต้อนรับเล่นก่อนเสียงแจ้งงานค้าง (`enqueue`); รวมรูปลอยเลขาให้เหลือ `#aiSecWidget` จุดเดียว และตรวจอ้างอิงพอร์ต `8080`
+  2. **ประสิทธิภาพ Blurry / Duplicates & แคช DOM:** ปรับ `dup_gid_lookup` เป็น $O(N+M)$ และเพิ่ม `_galReqSeq` + `_galRenderedSig` + `DocumentFragment` + `replaceChildren()` + debounce SSE เพื่อป้องกันการล้าง DOM ทับระหว่างโหลด thumbnail
+  3. **ความหน่วง Voice Search + `secretary_search` + `/api/tts`:** ปิด `allow_online` ระหว่างค้นหาไม่พบ, จำกัด candidate retry, เพิ่ม time budget `1.5s` ใน `_scan_local_folder_fallback`, เพิ่ม `AbortController` (12s) ใน `submitTopSearch()`, และปรับ timeout `/api/tts` เป็น `4.5s`
+  4. **ข้อความแจ้งเตือนค้นหาไม่พบ i18n:** ส่ง `lang` ไปยัง `/api/secretary/search` และรองรับ `sec_reply_not_found` ครบ 8 ภาษาใน `locales/*.json`
+  5. **People & Pets / Places Indexing:** ขยาย SQL `LIMIT` เป็น `2500` ใน `get_collections_overview_payload()`, เพิ่ม `refresh_collections_index()` + `POST /api/collections/refresh-index` + ปุ่ม `⚡ รีเฟรชดัชนี (People & Places)`, และซิงก์หลังสแกนเสร็จอัตโนมัติ
+- **Pre-Release Hardening 4 รายการ (`462fe4b`):**
+  1. รวม route ซ้ำ `/api/collections/refresh-index` ใน `web_app.py` ให้เหลือ handler เดียวใน `do_POST`
+  2. แยก `start_background_geocode_enrich()` เป็น non-blocking daemon thread (จำกัด 25 พิกัด, timeout 10s, กันซ้อน) พร้อมคืน `network_enrich_started`
+  3. ยืนยัน `sec_reply_not_found` ครบทั้ง 8 ภาษาด้วย `tests/test_v1_8_0_91_bugfixes.py`
+  4. เพิ่ม `Audit_Share/`, `android-app/*.jss`, `hk_bokeh.json`, `trip_manifest.json` ใน `.gitignore`
+
+## 2.0.1 ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.0.91`
 - **Local Server Security (`eac8de4`):** บังคับใช้ Session Token (`X-Session-Token`) สำหรับ API สำคัญ/เปลี่ยนแปลงข้อมูล, ตรวจสอบ `Host`/`Origin` ป้องกัน CSRF & DNS rebinding, และเพิ่ม HTTPS + Zip-Slip guards ในระบบอัปเดต
 - **Windows External Self-Updater (`03dfcbe`):** เพิ่มตัวอัปเดตภายนอกสำหรับ Windows ที่คง `cache.db` และ `_app_profile` ไว้ครบถ้วน พร้อมแก้ Python 3.9 type hints และลบ BOM
 
