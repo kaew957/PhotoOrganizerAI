@@ -74,6 +74,7 @@ jobs:
               tests/test_v1_8_0_88_blur_finalize_secretary.py \
               tests/test_v1_8_0_89_release.py \
               tests/test_v1_8_0_90_intent_search_and_sync.py \
+              tests/test_v1_8_0_92_geo_i18n.py \
               2>&1 | tee error.log
           else
             python -m pytest -v --tb=short \
@@ -99,6 +100,8 @@ jobs:
               tests/test_v1_8_0_88_blur_finalize_secretary.py \
               tests/test_v1_8_0_89_release.py \
               tests/test_v1_8_0_90_intent_search_and_sync.py \
+              tests/test_v1_8_0_92_geo_i18n.py \
+              tests/test_web_app.py \
               2>&1 | tee error.log
           fi
 
@@ -341,6 +344,8 @@ jobs:
             tests/test_v1_8_0_88_blur_finalize_secretary.py \
             tests/test_v1_8_0_89_release.py \
             tests/test_v1_8_0_90_intent_search_and_sync.py \
+            tests/test_v1_8_0_92_geo_i18n.py \
+            tests/test_web_app.py \
             2>&1 | tee -a error.log
 
       - name: Package PhotoOrganizerAI.app (.zip & .dmg)

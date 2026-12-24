@@ -222,7 +222,7 @@ def _run_hybrid_query(cur, q: str, limit: int):
     if intent["gps"]:
         t_lat, t_lon, radius, kw_fb = intent["gps"]
         gps_clause_idx = len(where)
-        where.append("(lat IS NOT NULL AND lon IS NOT NULL AND abs(lat - ?) <= ? AND abs(lon - ?) <= ?)")
+        where.append("(gps_lat IS NOT NULL AND gps_lon IS NOT NULL AND abs(gps_lat - ?) <= ? AND abs(gps_lon - ?) <= ?)")
         params.extend([t_lat, radius, t_lon, radius])
     elif intent["district_kw"]:
         d_sub = []
@@ -616,7 +616,7 @@ def _query_photo_cache_keywords(cache_manager, query_text: str, limit: int = 500
         if _norm_thai_place(lm_name) in q_norm:
             try:
                 rows = [dict(r) for r in cur.execute(
-                    "SELECT * FROM photo_cache WHERE lat IS NOT NULL AND lon IS NOT NULL AND abs(lat - ?) <= ? AND abs(lon - ?) <= ? ORDER BY quality_score DESC LIMIT ?",
+                    "SELECT * FROM photo_cache WHERE gps_lat IS NOT NULL AND gps_lon IS NOT NULL AND abs(gps_lat - ?) <= ? AND abs(gps_lon - ?) <= ? ORDER BY quality_score DESC LIMIT ?",
                     (t_lat, radius, t_lon, radius, limit)
                 ).fetchall()]
                 con.close()

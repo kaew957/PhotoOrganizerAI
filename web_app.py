@@ -4941,6 +4941,22 @@ class MobileAppState:
         place_groups: dict[str, list[dict[str, Any]]] = {}
         person_groups: dict[str, list[dict[str, Any]]] = {}
         doc_items: list[dict[str, Any]] = []
+        unknown_location_labels = (
+            "ไม่ระบุสถานที่",
+            "ไม่ระบุ",
+            "unknown location",
+            "unknown",
+            "unknown place",
+            "no location",
+            "未知地点",
+            "未知地點",
+            "場所不明",
+            "위치 알 수 없음",
+            "ubicación desconocida",
+            "lieu inconnu",
+            "unbekannter ort",
+        )
+        unknown_loc_placeholders = ", ".join("?" for _ in unknown_location_labels)
 
         try:
             with self.cache_manager._lock:
@@ -5015,8 +5031,8 @@ class MobileAppState:
                 place_rows = self.cache_manager._conn.execute(
                     cols_sql + f"""
                     WHERE location_name IS NOT NULL
-                      AND location_name != ''
-                      AND location_name != 'ไม่ระบุสถานที่'
+                      AND TRIM(location_name) != ''
+                      AND LOWER(TRIM(location_name)) NOT IN ({unknown_loc_placeholders})
                       AND COALESCE(category, '') NOT IN (?, ?)
                       AND COALESCE(border_flat_ratio, 0) < 0.36
                       AND COALESCE(border_white_ratio, 0) < 0.26
@@ -5024,7 +5040,7 @@ class MobileAppState:
                     ORDER BY CASE WHEN timestamp_source = 'exif' THEN 0 ELSE 1 END, updated_at DESC
                     LIMIT 300
                     """,
-                    (config.FOLDER_BLURRY_OR_CLOSED_EYES, config.FOLDER_DUPLICATES),
+                    (*unknown_location_labels, config.FOLDER_BLURRY_OR_CLOSED_EYES, config.FOLDER_DUPLICATES),
                 ).fetchall()
                 person_rows = self.cache_manager._conn.execute(
                     cols_sql + """
@@ -5129,7 +5145,7 @@ class MobileAppState:
             if active_p in seen_place or self._is_document_or_screenshot_row(rd, fname, active_p):
                 continue
             loc = entry["location_name"]
-            if not loc or loc == "ไม่ระบุสถานที่":
+            if not loc or loc.strip().lower() in unknown_location_labels:
                 continue
             seen_place.add(active_p)
             if str(rd.get("timestamp_source") or "").lower() == "exif":
@@ -18260,7 +18276,7 @@ bootV89Ui();
     const box = document.createElement("div");
     box.className = "v1890-cat-preview";
     box.innerHTML =
-      '<div style="font-weight:600;margin-bottom:6px;">📂 ฟลเดอรที่คัดแยกแล้ว (ตรวจสอบก่อนคืนรป):</div>' +
+      '<div style="font-weight:600;margin-bottom:6px;">📂 โฟลเดอร์ที่คัดแยกแล้ว (ตรวจสอบก่อนคืนรูป):</div>' +
       '<label><input type="checkbox" checked data-cat="travel"> ✈️ ท่องเที่ยว</label>' +
       '<label><input type="checkbox" checked data-cat="people"> 👤 บุคคล</label>' +
       '<label><input type="checkbox" checked data-cat="other"> 📁 อื่น ๆ</label>';
@@ -18740,6 +18756,8 @@ def make_handler(state: MobileAppState):
                     self._send_json({"error": "not found"}, status=HTTPStatus.NOT_FOUND)
                 return
             if path == "/api/tts":
+                tts_lang = "th"
+                tts_gender = "female"
                 try:
                     tts_text = (qs.get("text", [""])[0] or "").strip()
                     tts_lang = (qs.get("lang", ["th"])[0] or "th").strip()

@@ -301,9 +301,12 @@ def sync_audit_share(
     if not audit_dir.exists():
         audit_dir.mkdir(parents=True, exist_ok=True)
 
-    # Remove stale .txt / .md files (including old parts or PROJECT_STATUS.md) before writing
+    # Remove stale .txt / .md files (including old parts or PROJECT_STATUS.md) before writing,
+    # while preserving full audit archive files (audit_full_part* and audit_index.txt).
     for existing in list(audit_dir.iterdir()):
         if existing.is_file() and existing.suffix.lower() in (".txt", ".md"):
+            if existing.name.startswith("audit_full_part") or existing.name == "audit_index.txt":
+                continue
             try:
                 existing.unlink()
             except OSError:
