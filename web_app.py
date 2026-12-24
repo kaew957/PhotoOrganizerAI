@@ -42,7 +42,7 @@ def _generate_edge_tts_mp3(
     text: str,
     gender: str = "female",
     lang: str = "th",
-    timeout: float = 8.0,
+    timeout: float = 4.5,
 ) -> bytes:
     lang_code, voice = _resolve_tts_voice(lang=lang, gender=gender)
     clean_text = str(text or "").strip()
@@ -3561,6 +3561,12 @@ class MobileAppState:
                             self.status_message = (
                                 f"เสร็จสิ้น! สแกนทั้งหมด {res.total_scanned:,} รูป{cache_note}"
                             )
+                    if not res.cancelled:
+                        threading.Thread(
+                            target=self.refresh_collections_index,
+                            kwargs={"max_gps": 250, "max_faces": 150, "allow_network_geocode": False},
+                            daemon=True,
+                        ).start()
                 except Exception as exc:
                     with self.lock:
                         self.run_state = "idle"
@@ -3663,9 +3669,12 @@ class MobileAppState:
             dup_orig_keys: set[str] = set()
             if category == config.FOLDER_DUPLICATES and raw_records:
                 all_non_dup_lookup: dict[str, PhotoRecord] = {}
+                dup_gid_lookup: dict[int, PhotoRecord] = {}
                 for src_od in (best_od, set_od):
                     for sk, srec in src_od.items():
                         all_non_dup_lookup[sk] = srec
+                        if srec.dup_group_id is not None and srec.dup_group_id not in dup_gid_lookup:
+                            dup_gid_lookup[srec.dup_group_id] = srec
                 # Map each dup item to a group key (dup_group_id or duplicate_of path key)
                 dup_groups: dict[str, list[PhotoRecord]] = {}
                 orig_added: set[str] = set()
@@ -3682,10 +3691,7 @@ class MobileAppState:
                         okey = normalize_path_key(drec.duplicate_of)
                         orig_rec = all_non_dup_lookup.get(okey)
                     if orig_rec is None and drec.dup_group_id is not None:
-                        for sk, srec in all_non_dup_lookup.items():
-                            if srec.dup_group_id == drec.dup_group_id:
-                                orig_rec = srec
-                                break
+                        orig_rec = dup_gid_lookup.get(drec.dup_group_id)
                     if orig_rec is not None:
                         ok = normalize_path_key(orig_rec.path)
                         if ok not in items_od and ok not in orig_added:
@@ -5011,7 +5017,7 @@ class MobileAppState:
                              CASE WHEN blur_type IN ('sharp', 'bokeh', 'portrait_dof') THEN 0 ELSE 1 END,
                              COALESCE(effective_sharpness, 0) DESC,
                              updated_at DESC
-                    LIMIT 300
+                    LIMIT 2500
                     """,
                     (config.FOLDER_BLURRY_OR_CLOSED_EYES, config.FOLDER_DUPLICATES),
                 ).fetchall()
@@ -5024,7 +5030,7 @@ class MobileAppState:
                       {not_screenshot_sql}
                     ORDER BY CASE WHEN timestamp_source = 'exif' THEN 0 ELSE 1 END,
                              COALESCE(bokeh_score, 0) DESC, COALESCE(effective_sharpness, 0) DESC, updated_at DESC
-                    LIMIT 300
+                    LIMIT 600
                     """,
                     (config.FOLDER_BLURRY_OR_CLOSED_EYES, config.FOLDER_DUPLICATES),
                 ).fetchall()
@@ -5038,7 +5044,7 @@ class MobileAppState:
                       AND COALESCE(border_white_ratio, 0) < 0.26
                       {not_screenshot_sql}
                     ORDER BY CASE WHEN timestamp_source = 'exif' THEN 0 ELSE 1 END, updated_at DESC
-                    LIMIT 300
+                    LIMIT 2500
                     """,
                     (*unknown_location_labels, config.FOLDER_BLURRY_OR_CLOSED_EYES, config.FOLDER_DUPLICATES),
                 ).fetchall()
@@ -5049,7 +5055,7 @@ class MobileAppState:
                       AND COALESCE(border_flat_ratio, 0) < 0.36
                       AND COALESCE(border_white_ratio, 0) < 0.26
                     ORDER BY COALESCE(effective_sharpness, 0) DESC, updated_at DESC
-                    LIMIT 200
+                    LIMIT 2500
                     """,
                     (config.FOLDER_BLURRY_OR_CLOSED_EYES, config.FOLDER_DUPLICATES),
                 ).fetchall()
@@ -5293,6 +5299,143 @@ class MobileAppState:
             "ok": True,
             "memories": memories,
             "collections": collections,
+        }
+
+    def refresh_collections_index(
+        self,
+        max_gps: int = 350,
+        max_faces: int = 200,
+        allow_network_geocode: bool = True,
+        lang: str = "th",
+        time_budget_sec: float = 8.0,
+    ) -> dict[str, Any]:
+        """Enrich missing EXIF GPS/location_name and face-cluster person_labels in cache.db."""
+        from core.smart_organizer import (
+            cluster_face_labels,
+            extract_exif_gps,
+            reverse_geocode_location,
+            DEFAULT_UNKNOWN_LOCATION,
+        )
+        deadline = time.monotonic() + max(1.0, float(time_budget_sec or 8.0))
+        gps_updated = 0
+        people_updated = 0
+        lang_code = str(lang or "th").strip().lower().split("-")[0].split("_")[0] or "th"
+
+        # 1. Enrich missing GPS / location_name for existing files
+        try:
+            with self.cache_manager._lock:
+                gps_rows = self.cache_manager._conn.execute(
+                    """
+                    SELECT input_dir, file_path, destination_path, gps_lat, gps_lon, location_name
+                    FROM photo_cache
+                    WHERE (gps_lat IS NULL OR gps_lon IS NULL OR COALESCE(TRIM(location_name), '') = '')
+                      AND COALESCE(category, '') NOT IN (?, ?)
+                    ORDER BY updated_at DESC
+                    LIMIT ?
+                    """,
+                    (config.FOLDER_BLURRY_OR_CLOSED_EYES, config.FOLDER_DUPLICATES, int(max_gps) * 2),
+                ).fetchall()
+        except Exception:
+            gps_rows = []
+
+        checked_gps = 0
+        for r in gps_rows:
+            if checked_gps >= max_gps or time.monotonic() > deadline:
+                break
+            rd = dict(r)
+            in_dir = str(rd.get("input_dir") or "").strip()
+            fp_raw = str(rd.get("file_path") or "").strip()
+            dst_raw = str(rd.get("destination_path") or "").strip()
+            active_p = Path(dst_raw) if (dst_raw and Path(dst_raw).is_file()) else (Path(fp_raw) if (fp_raw and Path(fp_raw).is_file()) else None)
+            if active_p is None:
+                continue
+            checked_gps += 1
+            lat = rd.get("gps_lat")
+            lon = rd.get("gps_lon")
+            if lat is None or lon is None:
+                coords = extract_exif_gps(active_p)
+                if coords is not None:
+                    lat, lon = coords
+            if lat is None or lon is None:
+                continue
+            loc = str(rd.get("location_name") or "").strip()
+            if not loc or loc == DEFAULT_UNKNOWN_LOCATION:
+                loc = reverse_geocode_location(
+                    float(lat),
+                    float(lon),
+                    cache_manager=self.cache_manager,
+                    allow_network=allow_network_geocode and (time.monotonic() < deadline),
+                    lang=lang_code,
+                )
+                if loc == DEFAULT_UNKNOWN_LOCATION:
+                    loc = ""
+            self.cache_manager.save_photo_metadata_tags(
+                in_dir or str(active_p.parent),
+                fp_raw or str(active_p),
+                gps_lat=float(lat),
+                gps_lon=float(lon),
+                location_name=loc,
+            )
+            gps_updated += 1
+
+        # 2. Cluster faces & persist person_labels for photos with faces_detected > 0
+        try:
+            with self.cache_manager._lock:
+                face_rows = self.cache_manager._conn.execute(
+                    """
+                    SELECT input_dir, file_path, destination_path, faces_detected, person_labels
+                    FROM photo_cache
+                    WHERE COALESCE(faces_detected, 0) > 0
+                      AND COALESCE(TRIM(person_labels), '') = ''
+                      AND COALESCE(category, '') NOT IN (?, ?)
+                    ORDER BY COALESCE(effective_sharpness, 0) DESC, updated_at DESC
+                    LIMIT ?
+                    """,
+                    (config.FOLDER_BLURRY_OR_CLOSED_EYES, config.FOLDER_DUPLICATES, int(max_faces) * 2),
+                ).fetchall()
+        except Exception:
+            face_rows = []
+
+        face_items: list[dict[str, Any]] = []
+        key_to_orig: dict[str, tuple[str, str]] = {}
+        for r in face_rows:
+            if len(face_items) >= max_faces or time.monotonic() > deadline:
+                break
+            rd = dict(r)
+            in_dir = str(rd.get("input_dir") or "").strip()
+            fp_raw = str(rd.get("file_path") or "").strip()
+            dst_raw = str(rd.get("destination_path") or "").strip()
+            active_p = Path(dst_raw) if (dst_raw and Path(dst_raw).is_file()) else (Path(fp_raw) if (fp_raw and Path(fp_raw).is_file()) else None)
+            if active_p is None:
+                continue
+            k = os.path.normcase(os.path.abspath(str(active_p)))
+            key_to_orig[k] = (in_dir or str(active_p.parent), fp_raw or str(active_p))
+            face_items.append({"path": str(active_p), "faces_detected": int(rd.get("faces_detected") or 0)})
+
+        if face_items and time.monotonic() < deadline:
+            try:
+                labels_map = cluster_face_labels(face_items, multi_face_mode="family_group")
+                for k, lbls in labels_map.items():
+                    orig_pair = key_to_orig.get(k)
+                    if orig_pair and lbls:
+                        self.cache_manager.save_photo_metadata_tags(
+                            orig_pair[0],
+                            orig_pair[1],
+                            person_labels=lbls,
+                        )
+                        people_updated += 1
+            except Exception:
+                pass
+
+        overview = self.get_collections_overview_payload()
+        C = overview.get("collections") or {}
+        return {
+            "ok": True,
+            "gps_updated": gps_updated,
+            "people_updated": people_updated,
+            "places_photo_count": int((C.get("places") or {}).get("photo_count") or 0),
+            "people_photo_count": int((C.get("people_pets") or {}).get("photo_count") or 0),
+            "overview": overview,
         }
 
 
@@ -6933,7 +7076,7 @@ MOBILE_HTML = r"""<!doctype html>
     background: linear-gradient(135deg, #10B981, #06B6D4);
     color: #fff;
     z-index: 66;
-    display: flex; align-items: center; justify-content: center;
+    display: none !important; align-items: center; justify-content: center;
     cursor: pointer;
     box-shadow: 0 12px 28px rgba(6, 182, 212, 0.42);
     transition: transform 0.18s cubic-bezier(.22,1,.36,1), box-shadow 0.18s ease;
@@ -7115,16 +7258,17 @@ MOBILE_HTML = r"""<!doctype html>
         spellcheck="false"
         placeholder="ค้นหารูปภาพ, สถานที่, บุคคล, โบเก้, วันที่ หรือถามเลขา AI (กด Enter เพื่อค้นหา)..."
         data-i18n-placeholder="top_search_ph"
+        data-i18n-title="tip_search_input"
         oninput="onTopSearchInput()"
         onkeydown="onTopSearchKeydown(event)"
         onfocus="AiSecretary.noteUserTyping()"
       >
-      <button type="button" class="top-search-clear" id="btnTopSearchClear" onclick="clearTopSearch()" title="ล้างคำค้นหา" aria-label="Clear search">✕</button>
-      <button type="button" class="top-search-icon-btn" id="btnTopSearchMic" onclick="startVoiceAsk('top')" title="ค้นหาด้วยเสียง (รอพูดจบประโยคแล้วค้นหาอัตโนมัติ)" aria-label="Voice Search">🎙️</button>
-      <button type="button" class="top-search-submit-btn" id="btnTopSearchSubmit" onclick="submitTopSearch()" title="ค้นหา">
+      <button type="button" class="top-search-clear" id="btnTopSearchClear" onclick="clearTopSearch()" title="ล้างคำค้นหา" data-i18n-title="tip_search_clear" aria-label="Clear search">✕</button>
+      <button type="button" class="top-search-icon-btn" id="btnTopSearchMic" onclick="startVoiceAsk('top')" title="ค้นหาด้วยเสียง (รอพูดจบประโยคแล้วค้นหาอัตโนมัติ)" data-i18n-title="tip_search_mic" aria-label="Voice Search">🎙️</button>
+      <button type="button" class="top-search-submit-btn" id="btnTopSearchSubmit" onclick="submitTopSearch()" title="ค้นหา" data-i18n-title="tip_search_submit">
         <span>🔍</span><span class="sub-lbl" data-i18n="top_search_btn">ค้นหา</span>
       </button>
-      <button type="button" class="top-sec-chat-pill" id="btnTopOpenSecChat" onclick="openSecretaryChatFromTop()" title="เปิดเลขา AI / ตั้งค่าเลขา">
+      <button type="button" class="top-sec-chat-pill" id="btnTopOpenSecChat" onclick="openSecretaryChatFromTop()" title="เปิดเลขา AI / ตั้งค่าเลขา" data-i18n-title="tip_sec_chat">
         <span class="top-sec-mini-avatar" id="topSecMiniAvatar">👩‍💼</span>
         <span class="top-sec-pill-lbl" id="topSecPillName" data-i18n="top_sec_chat">เลขา AI</span>
       </button>
@@ -7133,7 +7277,7 @@ MOBILE_HTML = r"""<!doctype html>
 
   <div class="topbar-row1">
     <div style="display:flex;align-items:center;gap:8px;min-width:0;flex:1 1 auto;">
-      <button type="button" class="quick-nav-trigger" id="btnQuickNavMenu" onclick="toggleQuickNavMenu()" aria-expanded="false" aria-controls="quickNavDrawer" title="เมนูนำทางด่วน (Quick Menu)">
+      <button type="button" class="quick-nav-trigger" id="btnQuickNavMenu" onclick="toggleQuickNavMenu()" aria-expanded="false" aria-controls="quickNavDrawer" title="เมนูนำทางด่วน (Quick Menu)" data-i18n-title="tip_quick_nav">
         <span>☰</span><span class="qnav-btn-txt">เมนูหน้าหลัก</span><span class="qnav-caret">▾</span>
       </button>
       <div class="brand">
@@ -7158,7 +7302,7 @@ MOBILE_HTML = r"""<!doctype html>
       <div class="brand-text">
         <div class="brand-title" style="display:flex;align-items:center;gap:6px;flex-wrap:nowrap;">
           <span>PhotoOrganizerAI</span>
-          <span id="appVersionBadge" onclick="openInstallModal('update')" title="คลิกเพื่อดูสถานะเวอร์ชัน / อัปเดตแอป" style="cursor:pointer;font-size:0.68rem;font-weight:700;padding:2px 7px;border-radius:999px;background:rgba(59,130,246,0.18);border:1px solid rgba(96,165,250,0.45);color:#93c5fd;letter-spacing:0.01em;">v__APP_VERSION__</span>
+          <span id="appVersionBadge" onclick="openInstallModal('update')" title="คลิกเพื่อดูสถานะเวอร์ชัน / อัปเดตแอป" data-i18n-title="tip_app_ver" style="cursor:pointer;font-size:0.68rem;font-weight:700;padding:2px 7px;border-radius:999px;background:rgba(59,130,246,0.18);border:1px solid rgba(96,165,250,0.45);color:#93c5fd;letter-spacing:0.01em;">v__APP_VERSION__</span>
         </div>
         <div class="brand-sub" id="engineSub">Loading...</div>
       </div>
@@ -7166,12 +7310,12 @@ MOBILE_HTML = r"""<!doctype html>
     </div>
     <div class="top-gp-actions">
       <span class="pill-badge" id="runStatePill">Ready</span>
-      <button type="button" class="top-gp-circle gp-add" id="btnTopAddFolder" onclick="onTopQuickAddClick()" title="เพิ่มโฟลเดอร์ / เริ่มสแกนรูปภาพ (+)">＋</button>
-      <button type="button" class="top-gp-circle" id="btnTopBell" onclick="toggleTopNotifications()" title="การแจ้งเตือนและสถานะ AI">
+      <button type="button" class="top-gp-circle gp-add" id="btnTopAddFolder" onclick="onTopQuickAddClick()" title="เพิ่มโฟลเดอร์ / เริ่มสแกนรูปภาพ (+)" data-i18n-title="tip_top_add">＋</button>
+      <button type="button" class="top-gp-circle" id="btnTopBell" onclick="toggleTopNotifications()" title="การแจ้งเตือนและสถานะ AI" data-i18n-title="tip_top_bell">
         <span>🔔</span><span class="top-bell-dot" id="topBellDot" style="display:none;"></span>
       </button>
-      <button type="button" class="top-gp-circle gp-profile" id="btnTopProfile" onclick="openSecPersonalizeModal()" title="โปรไฟล์ &amp; ตั้งค่าตัวตนเลขา AI (ชื่อ + รูป Avatar)">
-        <span id="topProfileAvatarWrap">👩‍💼</span>
+      <button type="button" class="top-gp-circle gp-profile" id="btnTopProfile" onclick="openSecPersonalizeModal()" title="โปรไฟล์ &amp; ตั้งค่าตัวตนเลขา AI (ชื่อ + รูป Avatar)" data-i18n-title="tip_top_profile">
+        <span id="topProfileAvatarWrap">⚙️</span>
       </button>
     </div>
   </div>
@@ -7252,10 +7396,10 @@ MOBILE_HTML = r"""<!doctype html>
   <div class="top-search-results-drawer" id="topSearchResultsPanel">
     <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;flex-wrap:wrap;">
       <strong style="font-size:0.92rem;display:inline-flex;align-items:center;gap:7px;">
-        <span>✨ ผลการค้นหาจากเลขา AI</span>
+        <span data-i18n="top_search_res_title">✨ ผลการค้นหาจากเลขา AI</span>
         <span id="topSearchQueryBadge" style="font-size:0.74rem;padding:2px 9px;border-radius:999px;background:rgba(37,99,235,0.16);color:#38BDF8;"></span>
       </strong>
-      <button type="button" class="btn btn-soft" style="padding:5px 11px;font-size:0.74rem;" onclick="closeTopSearchResults()">✕ ปิดผลการค้นหา</button>
+      <button type="button" class="btn btn-soft" style="padding:5px 11px;font-size:0.74rem;" onclick="closeTopSearchResults()" data-i18n="top_search_res_close">✕ ปิดผลการค้นหา</button>
     </div>
     <div id="topSearchResultsBody"></div>
   </div>
@@ -7565,7 +7709,7 @@ MOBILE_HTML = r"""<!doctype html>
     <div class="gal-toolbar">
       <span style="font-size:0.8rem;color:var(--muted);" id="galInfo">0 photos</span>
       <div style="display:flex;gap:6px;flex-wrap:wrap;">
-        <button class="btn btn-primary" id="btnSwipeMode" style="padding:7px 11px;font-size:0.76rem;width:auto;" onclick="openSwipeMode()">👆 ปัดคัดรูป</button>
+        <button class="btn btn-primary" id="btnSwipeMode" style="padding:7px 11px;font-size:0.76rem;width:auto;" onclick="openSwipeMode()" data-i18n="btn_swipe_mode">👆 ปัดคัดรูป</button>
         <button class="btn btn-soft" style="padding:7px 11px;font-size:0.76rem;" onclick="selectAllGal(true)" data-i18n="gal_sel_all">Select All</button>
         <button class="btn btn-soft" style="padding:7px 11px;font-size:0.76rem;" onclick="selectAllGal(false)" data-i18n="gal_sel_none">Clear Selection</button>
       </div>
@@ -7924,10 +8068,13 @@ MOBILE_HTML = r"""<!doctype html>
     <div class="card" style="background:linear-gradient(135deg,rgba(124,58,237,0.16),rgba(236,72,153,0.12));border-color:rgba(236,72,153,0.34);">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
         <div>
-          <div style="font-size:1.06rem;font-weight:800;">📚 คอลเล็กชัน &amp; อัลบั้มอัจฉริยะ (Collections)</div>
-          <div style="font-size:0.78rem;color:var(--muted);margin-top:3px;">จัดหมวดหมู่ตามที่ปักหมุด อุปกรณ์ สถานที่ อัลบั้ม ผู้คน และเอกสาร สไตล์ Google Photos</div>
+          <div style="font-size:1.06rem;font-weight:800;" data-i18n="col_hub_title">📚 คอลเล็กชัน &amp; อัลบั้มอัจฉริยะ (Collections)</div>
+          <div style="font-size:0.78rem;color:var(--muted);margin-top:3px;" data-i18n="col_hub_sub">จัดหมวดหมู่ตามที่ปักหมุด อุปกรณ์ สถานที่ อัลบั้ม ผู้คน และเอกสาร สไตล์ Google Photos</div>
         </div>
-        <button type="button" class="btn btn-soft" style="padding:6px 12px;font-size:0.76rem;border-radius:999px;" onclick="loadCollectionsView()">🔄 รีเฟรชคอลเล็กชัน</button>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-primary" id="btnRefreshColIndex" style="width:auto;padding:6px 12px;font-size:0.76rem;border-radius:999px;" onclick="refreshCollectionsIndex()" data-i18n="col_refresh_idx_btn">⚡ รีเฟรชดัชนี (People &amp; Places)</button>
+          <button type="button" class="btn btn-soft" style="padding:6px 12px;font-size:0.76rem;border-radius:999px;" onclick="loadCollectionsView()" data-i18n="col_refresh_btn">🔄 รีเฟรชคอลเล็กชัน</button>
+        </div>
       </div>
     </div>
 
@@ -7935,58 +8082,58 @@ MOBILE_HTML = r"""<!doctype html>
       <div class="collection-tile" onclick="openCollectionCategory('pinned')">
         <div class="collection-tile-accent" style="background:linear-gradient(135deg,#2563EB,#38BDF8);">📌</div>
         <div>
-          <div class="collection-tile-title">ที่ปักหมุด (Pinned)</div>
-          <div class="collection-tile-sub" id="colSubPinned">Best Picks &amp; โฟลเดอร์โปรด</div>
+          <div class="collection-tile-title" data-i18n="col_pinned_title">ที่ปักหมุด (Pinned)</div>
+          <div class="collection-tile-sub" id="colSubPinned" data-i18n="col_pinned_sub">Best Picks &amp; โฟลเดอร์โปรด</div>
         </div>
       </div>
       <div class="collection-tile" onclick="openCollectionCategory('on_device')">
         <div class="collection-tile-accent" style="background:linear-gradient(135deg,#6366F1,#38BDF8);">📱</div>
         <div>
-          <div class="collection-tile-title">บนอุปกรณ์นี้ (On this device)</div>
-          <div class="collection-tile-sub" id="colSubOnDevice">โฟลเดอร์รูปในเครื่อง &amp; USB</div>
+          <div class="collection-tile-title" data-i18n="col_ondevice_title">บนอุปกรณ์นี้ (On this device)</div>
+          <div class="collection-tile-sub" id="colSubOnDevice" data-i18n="col_ondevice_sub">โฟลเดอร์รูปในเครื่อง &amp; USB</div>
         </div>
       </div>
       <div class="collection-tile" onclick="openCollectionCategory('places')">
         <div class="collection-tile-accent" style="background:linear-gradient(135deg,#10B981,#06B6D4);">📍</div>
         <div>
-          <div class="collection-tile-title">สถานที่ (Places)</div>
-          <div class="collection-tile-sub" id="colSubPlaces">จัดตามพิกัด GPS &amp; ทริป</div>
+          <div class="collection-tile-title" data-i18n="col_places_title">สถานที่ (Places)</div>
+          <div class="collection-tile-sub" id="colSubPlaces" data-i18n="col_places_sub">จัดตามพิกัด GPS &amp; ทริป</div>
         </div>
       </div>
       <div class="collection-tile" onclick="openCollectionCategory('albums')">
         <div class="collection-tile-accent" style="background:linear-gradient(135deg,#7C3AED,#EC4899);">📚</div>
         <div>
-          <div class="collection-tile-title">อัลบั้ม (Albums)</div>
-          <div class="collection-tile-sub" id="colSubAlbums">ชุดภาพ &amp; เซสชันที่จัดแล้ว</div>
+          <div class="collection-tile-title" data-i18n="col_albums_title">อัลบั้ม (Albums)</div>
+          <div class="collection-tile-sub" id="colSubAlbums" data-i18n="col_albums_sub">ชุดภาพ &amp; เซสชันที่จัดแล้ว</div>
         </div>
       </div>
       <div class="collection-tile" onclick="openCollectionCategory('people_pets')">
         <div class="collection-tile-accent" style="background:linear-gradient(135deg,#F43F5E,#FB7185);">👥</div>
         <div>
-          <div class="collection-tile-title">ผู้คนและสัตว์เลี้ยง (People &amp; Pets)</div>
-          <div class="collection-tile-sub" id="colSubPeople">ใบหน้าบุคคล &amp; ครอบครัว</div>
+          <div class="collection-tile-title" data-i18n="col_people_title">ผู้คนและสัตว์เลี้ยง (People &amp; Pets)</div>
+          <div class="collection-tile-sub" id="colSubPeople" data-i18n="col_people_sub">ใบหน้าบุคคล &amp; ครอบครัว</div>
         </div>
       </div>
       <div class="collection-tile" onclick="openCollectionCategory('documents')">
         <div class="collection-tile-accent" style="background:linear-gradient(135deg,#F59E0B,#EF4444);">📄</div>
         <div>
-          <div class="collection-tile-title">เอกสาร (Documents)</div>
-          <div class="collection-tile-sub" id="colSubDocs">สกรีนช็อต สลิป &amp; เอกสาร</div>
+          <div class="collection-tile-title" data-i18n="col_docs_title">เอกสาร (Documents)</div>
+          <div class="collection-tile-sub" id="colSubDocs" data-i18n="col_docs_sub">สกรีนช็อต สลิป &amp; เอกสาร</div>
         </div>
       </div>
     </div>
 
     <!-- Utility Shortcuts inside Collections (Connect / Cloud, 30-Day Trash, Scan History) -->
     <div class="btn-row" style="margin-bottom:14px;">
-      <button type="button" class="btn btn-soft" style="border-radius:18px;padding:12px;" onclick="switchView('connect')">🔗 เชื่อมต่อคลาวด์ / Wi-Fi / USB</button>
-      <button type="button" class="btn btn-soft" style="border-radius:18px;padding:12px;border-color:rgba(251,113,133,0.38);" onclick="switchView('trash')">🗑️ ถังขยะ 30 วัน &amp; รูปเบลอ</button>
-      <button type="button" class="btn btn-soft" style="border-radius:18px;padding:12px;" onclick="switchView('history')">🕒 ประวัติการสแกนทั้งหมด</button>
+      <button type="button" class="btn btn-soft" style="border-radius:18px;padding:12px;" onclick="switchView('connect')" data-i18n="col_sc_connect">🔗 เชื่อมต่อคลาวด์ / Wi-Fi / USB</button>
+      <button type="button" class="btn btn-soft" style="border-radius:18px;padding:12px;border-color:rgba(251,113,133,0.38);" onclick="switchView('trash')" data-i18n="col_sc_trash">🗑️ ถังขยะ 30 วัน &amp; รูปเบลอ</button>
+      <button type="button" class="btn btn-soft" style="border-radius:18px;padding:12px;" onclick="switchView('history')" data-i18n="col_sc_history">🕒 ประวัติการสแกนทั้งหมด</button>
     </div>
 
     <div class="card" id="collectionDetailPanel" style="display:none;">
       <div class="card-title">
-        <span id="collectionDetailTitle">📚 รายการในคอลเล็กชัน</span>
-        <button type="button" class="btn btn-soft" style="padding:4px 10px;font-size:0.74rem;" onclick="document.getElementById('collectionDetailPanel').style.display='none'">✕ ปิด</button>
+        <span id="collectionDetailTitle" data-i18n="col_detail_title">📚 รายการในคอลเล็กชัน</span>
+        <button type="button" class="btn btn-soft" style="padding:4px 10px;font-size:0.74rem;" onclick="document.getElementById('collectionDetailPanel').style.display='none'" data-i18n="col_detail_close">✕ ปิด</button>
       </div>
       <div id="collectionDetailBody"></div>
     </div>
@@ -8636,12 +8783,12 @@ MOBILE_HTML = r"""<!doctype html>
   </div>
   <div class="sec-bubble" id="aiSecBubble">
     <div class="sec-bubble-head">
-      <span id="aiSecName" class="sec-name-chip" onclick="AiSecretary.toggleInlineRename()" title="Rename AI Secretary">👩‍💼 เลขา AI (น้องแก้ว)</span>
+      <span id="aiSecName" class="sec-name-chip" onclick="AiSecretary.toggleInlineRename()" title="Rename AI Secretary" data-i18n-title="tip_sec_rename">👩‍💼 เลขา AI (น้องแก้ว)</span>
       <div style="display:flex;gap:5px;align-items:center;flex-shrink:0;">
-        <button type="button" id="btnSecRename" class="sec-rename-pill" onclick="AiSecretary.toggleInlineRename()" title="Rename Secretary">✏️ ตั้งชื่อเลขา</button>
-        <button type="button" id="btnSecAvatarModal" class="sec-rename-pill" onclick="openSecPersonalizeModal()" title="เปลี่ยนรูป Avatar เลขา">📷 รูปเลขา</button>
-        <button type="button" id="btnSecMuteBubble" style="background:none;border:none;color:var(--muted);cursor:pointer;font-size:0.8rem;padding:0 3px;" onclick="AiSecretary.toggleMute()" title="Mute / Unmute Voice">🔊</button>
-        <button type="button" style="background:none;border:none;color:var(--muted);cursor:pointer;font-size:0.78rem;padding:0 3px;" onclick="AiSecretary.hideBubble()" title="Close">✕</button>
+        <button type="button" id="btnSecRename" class="sec-rename-pill" onclick="AiSecretary.toggleInlineRename()" title="Rename Secretary" data-i18n-title="tip_sec_rename">✏️ ตั้งชื่อเลขา</button>
+        <button type="button" id="btnSecAvatarModal" class="sec-rename-pill" onclick="openSecPersonalizeModal()" title="เปลี่ยนรูป Avatar เลขา" data-i18n-title="tip_sec_avatar">📷 รูปเลขา</button>
+        <button type="button" id="btnSecMuteBubble" style="background:none;border:none;color:var(--muted);cursor:pointer;font-size:0.8rem;padding:0 3px;" onclick="AiSecretary.toggleMute()" title="Mute / Unmute Voice" data-i18n-title="tip_sec_mute">🔊</button>
+        <button type="button" style="background:none;border:none;color:var(--muted);cursor:pointer;font-size:0.78rem;padding:0 3px;" onclick="AiSecretary.hideBubble()" title="Close" data-i18n-title="tip_sec_close">✕</button>
       </div>
     </div>
     <div id="aiSecText"></div>
@@ -8655,9 +8802,9 @@ MOBILE_HTML = r"""<!doctype html>
     </div>
   </div>
   <div class="sec-avatar-dock">
-    <button type="button" class="sec-mute-fab" id="btnSecMuteFab" onclick="event.stopPropagation();AiSecretary.toggleMute()" title="Mute / Unmute Voice">🔊</button>
-    <button type="button" class="sec-mic-fab" id="btnSecMic" onclick="event.stopPropagation();startVoiceAsk('secretary')" title="Voice Ask">🎙️</button>
-    <div class="sec-svg-wrap" id="aiSecAvatarBtn" onclick="AiSecretary.onAvatarClick()" title="AI Secretary">
+    <button type="button" class="sec-mute-fab" id="btnSecMuteFab" onclick="event.stopPropagation();AiSecretary.toggleMute()" title="Mute / Unmute Voice" data-i18n-title="tip_sec_mute">🔊</button>
+    <button type="button" class="sec-mic-fab" id="btnSecMic" onclick="event.stopPropagation();startVoiceAsk('secretary')" title="Voice Ask" data-i18n-title="tip_sec_mic">🎙️</button>
+    <div class="sec-svg-wrap" id="aiSecAvatarBtn" onclick="AiSecretary.onAvatarClick()" title="AI Secretary" data-i18n-title="tip_sec_avatar_btn">
       <img id="secCustomAvatarImg" class="sec-custom-avatar-img" alt="AI Secretary Avatar">
       <div class="sec-voice-eq" id="secVoiceEq" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
       <svg viewBox="0 0 100 100" width="68" height="68" aria-hidden="true">
@@ -9036,8 +9183,8 @@ function renderSecretarySearchResults(data, keepPage) {
     folders.slice(0, 6).forEach(f => {
       const fPath = (f.input_dir || f.folder || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
       const extra = f.blurry_count != null
-        ? `เบลอ ${f.blurry_count} / ทั้งหมด ${f.total_count} รูป`
-        : `${f.total_count} รูป`;
+        ? tr('sec_folder_blur_tpl').replace('{blur}', f.blurry_count).replace('{total}', f.total_count)
+        : tr('sec_folder_total_tpl').replace('{total}', f.total_count);
       html += `<button type="button" class="btn btn-soft" style="text-align:left;padding:5px 8px;font-size:0.72rem;justify-content:space-between;display:flex;" onclick="openSecretaryFolder('${fPath}')"><span>📂 ${f.input_dir || f.folder}</span><span style="color:#fde68a;">${extra}</span></button>`;
     });
     html += '</div>';
@@ -9060,13 +9207,13 @@ function renderSecretarySearchResults(data, keepPage) {
     html += '</div>';
   if (typeof _secTotalPages !== 'undefined' && _secTotalPages > 1) {
         html += '<div style="display:flex;flex-wrap:wrap;gap:4px;align-items:center;margin:8px 0;">';
-        html += `<button type="button" class="btn btn-soft" style="padding:3px 8px;font-size:0.72rem;" ${_secCurPage<=1?'disabled':''} onclick="setSecretaryPage(${_secCurPage-1})">????????</button>`;
+        html += `<button type="button" class="btn btn-soft" style="padding:3px 8px;font-size:0.72rem;" ${_secCurPage<=1?'disabled':''} onclick="setSecretaryPage(${_secCurPage-1})">${tr('pg_prev')}</button>`;
         for (let _p = 1; _p <= _secTotalPages; _p++) {
           const _act = _p === _secCurPage ? 'btn-amber' : 'btn-soft';
           html += `<button type="button" class="btn ${_act}" style="padding:3px 8px;font-size:0.72rem;min-width:26px;" onclick="setSecretaryPage(${_p})">${_p}</button>`;
         }
-        html += `<button type="button" class="btn btn-soft" style="padding:3px 8px;font-size:0.72rem;" ${_secCurPage>=_secTotalPages?'disabled':''} onclick="setSecretaryPage(${_secCurPage+1})">?????</button>`;
-        html += `<span style="font-size:0.7rem;opacity:0.8;margin-left:4px;">???? ${_secCurPage}/${_secTotalPages} (??????? ${items.length} ???)</span>`;
+        html += `<button type="button" class="btn btn-soft" style="padding:3px 8px;font-size:0.72rem;" ${_secCurPage>=_secTotalPages?'disabled':''} onclick="setSecretaryPage(${_secCurPage+1})">${tr('pg_next')}</button>`;
+        html += `<span style="font-size:0.7rem;opacity:0.8;margin-left:4px;">${tr('pg_info_tpl').replace('{cur}', _secCurPage).replace('{tot}', _secTotalPages).replace('{n}', items.length)}</span>`;
         html += '</div>';
       }
       }
@@ -9078,7 +9225,7 @@ function renderSecretarySearchResults(data, keepPage) {
     html += '</div>';
   }
   resBox._actions = actions;
-  resBox.innerHTML = html || '<div style="font-size:0.74rem;color:var(--muted);">ไม่พบผลลัพธ์</div>';
+  resBox.innerHTML = html || `<div style="font-size:0.74rem;color:var(--muted);">${tr('sec_no_results')}</div>`;
 }
 
 function openSecretaryFolder(folderPath, keepPage) {
@@ -9122,15 +9269,15 @@ function openSecretaryFolder(folderPath, keepPage) {
             </div>`;
         });
         html += '</div>';
-                if (_fpTotalPages > 1) {
+        if (_fpTotalPages > 1) {
           html += '<div style="display:flex;flex-wrap:wrap;gap:4px;align-items:center;margin:8px 0;">';
-          html += `<button type="button" class="btn btn-soft" style="padding:3px 8px;font-size:0.72rem;" ${_fpCurPage<=1?'disabled':''} onclick="setSecFolderPage(${_fpCurPage-1})">????????</button>`;
+          html += `<button type="button" class="btn btn-soft" style="padding:3px 8px;font-size:0.72rem;" ${_fpCurPage<=1?'disabled':''} onclick="setSecFolderPage(${_fpCurPage-1})">${tr('pg_prev')}</button>`;
           for (let _p = 1; _p <= _fpTotalPages; _p++) {
             const _act = _p === _fpCurPage ? 'btn-amber' : 'btn-soft';
             html += `<button type="button" class="btn ${_act}" style="padding:3px 8px;font-size:0.72rem;min-width:26px;" onclick="setSecFolderPage(${_p})">${_p}</button>`;
           }
-          html += `<button type="button" class="btn btn-soft" style="padding:3px 8px;font-size:0.72rem;" ${_fpCurPage>=_fpTotalPages?'disabled':''} onclick="setSecFolderPage(${_fpCurPage+1})">?????</button>`;
-          html += `<span style="font-size:0.7rem;opacity:0.8;margin-left:4px;">???? ${_fpCurPage}/${_fpTotalPages} (??????? ${filtered.length} ???)</span>`;
+          html += `<button type="button" class="btn btn-soft" style="padding:3px 8px;font-size:0.72rem;" ${_fpCurPage>=_fpTotalPages?'disabled':''} onclick="setSecFolderPage(${_fpCurPage+1})">${tr('pg_next')}</button>`;
+          html += `<span style="font-size:0.7rem;opacity:0.8;margin-left:4px;">${tr('pg_info_tpl').replace('{cur}', _fpCurPage).replace('{tot}', _fpTotalPages).replace('{n}', filtered.length)}</span>`;
           html += '</div>';
         }
 resBox.innerHTML = html;
@@ -9465,19 +9612,28 @@ function connectSyncEvents() {
     if (syncEventSource) syncEventSource.close();
     const es = new EventSource(withPin('/api/events'));
     syncEventSource = es;
+    let _galSyncTimer = null;
+    const scheduleGalRefresh = () => {
+      if (currentView !== 'gallery') return;
+      if (_galSyncTimer) clearTimeout(_galSyncTimer);
+      _galSyncTimer = setTimeout(() => {
+        _galSyncTimer = null;
+        if (currentView === 'gallery') loadGallery();
+      }, 280);
+    };
     const onSync = (ev) => {
       try {
         const d = JSON.parse(ev.data || '{}');
         if (d.sync_ver != null) lastSyncVer = Math.max(lastSyncVer, d.sync_ver);
         if (d.message && d.event === 'gallery_action') toast('🔄 ' + d.message);
       } catch (_) {}
-      if (currentView === 'gallery') loadGallery();
+      scheduleGalRefresh();
       if (currentView === 'trash') loadTrash();
       pollStatus();
     };
     es.addEventListener('gallery_action', onSync);
     es.addEventListener('trash_update', onSync);
-    es.addEventListener('selection', () => { if (currentView === 'gallery') loadGallery(); });
+    es.addEventListener('selection', scheduleGalRefresh);
     es.addEventListener('sync', onSync);
     es.onerror = () => {
       try { es.close(); } catch (_) {}
@@ -11117,6 +11273,11 @@ function setLanguage(lang, silent) {
     const val = (UI_I18N[lang] && UI_I18N[lang][k]) || (UI_I18N.en && UI_I18N.en[k]);
     if (val) el.placeholder = val;
   });
+  document.querySelectorAll('[data-i18n-title]').forEach(el => {
+    const k = el.getAttribute('data-i18n-title');
+    const val = (UI_I18N[lang] && UI_I18N[lang][k]) || (UI_I18N.en && UI_I18N.en[k]);
+    if (val) el.title = val;
+  });
 
   document.getElementById('btnStart').textContent = t.btn_start;
   document.getElementById('btnPause').textContent = t.btn_pause;
@@ -11151,6 +11312,7 @@ function setLanguage(lang, silent) {
   if (typeof renderScanTelemetry === 'function') renderScanTelemetry(window._lastTelemetry || null, lastRunState);
   renderResumeBanner();
   if (typeof renderMemoriesCarousel === 'function' && window._lastMemoriesData) renderMemoriesCarousel(window._lastMemoriesData);
+  if (typeof applyCollectionsSubtitles === 'function') applyCollectionsSubtitles();
   if (typeof window._syncGenderBarLabels === 'function') window._syncGenderBarLabels();
   renderInstallPlatformCard();
   if (typeof syncUserGuideLanguage === 'function') syncUserGuideLanguage(lang);
@@ -13344,6 +13506,9 @@ async function pollStatus() {
     if (window.AiSecretary) {
       AiSecretary.onStatusPoll(s, lastRunState);
     }
+    if (lastRunState === 'running' && s.run_state === 'idle' && typeof loadCollectionsView === 'function') {
+      loadCollectionsView();
+    }
 
     const isRunning = s.run_state === 'running';
     const isPaused = s.run_state === 'paused';
@@ -13610,10 +13775,15 @@ function renderMonthFilterChips(monthCounts, monthProgress) {
   }
 }
 
+let _galReqSeq = 0;
+let _galRenderedSig = '';
+
 async function loadGallery() {
+  const reqSeq = ++_galReqSeq;
   const data = await api('/api/gallery?category=' + encodeURIComponent(activeCat)
     + '&page=' + galPage + '&page_size=60&blur_type=' + encodeURIComponent(activeBlurFilter)
     + '&month=' + encodeURIComponent(activeMonthFilter));
+  if (reqSeq !== _galReqSeq) return;
   renderBlurFilterChips(data.blur_counts || {}, data.total_unfiltered != null ? data.total_unfiltered : data.total);
   renderMonthFilterChips(data.month_counts || {}, data.month_progress || null);
   galTotalPages = Math.max(1, Math.ceil((data.total || 0) / (data.page_size || 60)));
@@ -13622,90 +13792,123 @@ async function loadGallery() {
     return loadGallery();
   }
   galItems = data.items || [];
-  document.getElementById('galInfo').textContent = `${data.total} รูป • เลือกแล้ว ${data.checked_count} รูป`;
+  document.getElementById('galInfo').textContent = tr('gal_info_tpl')
+    .replace('{total}', data.total)
+    .replace('{checked}', data.checked_count);
   const grid = document.getElementById('photoGrid');
   const empty = document.getElementById('galEmpty');
   const pager = document.getElementById('galPager');
-  grid.innerHTML = '';
   empty.style.display = galItems.length ? 'none' : 'block';
 
   if (galTotalPages > 1) {
     pager.style.display = 'flex';
-    document.getElementById('galPageInfo').textContent = `หน้า ${galPage} / ${galTotalPages} (ทั้งหมด ${data.total} รูป)`;
+    document.getElementById('galPageInfo').textContent = tr('gal_page_info_tpl')
+      .replace('{cur}', galPage)
+      .replace('{tot}', galTotalPages)
+      .replace('{total}', data.total);
     document.getElementById('btnGalPrev').disabled = galPage <= 1;
     document.getElementById('btnGalNext').disabled = galPage >= galTotalPages;
   } else {
     pager.style.display = 'none';
   }
 
-  let lastRenderedSetId = null;
-  let lastRenderedDupGid = null;
-  galItems.forEach((it, idx) => {
-    // In Review Sets, insert a clear Set Recommendation Header before each set group (>= 2 photos)
-    if (activeCat === '2_Review_Sets' && it.set_id != null && it.set_id !== lastRenderedSetId) {
-      lastRenderedSetId = it.set_id;
-      const hdr = document.createElement('div');
-      hdr.className = 'set-group-hdr';
-      const bestTxt = it.best_in_set_name ? `⭐ ภาพแนะนำดีที่สุด: ${it.best_in_set_name}` : 'เปรียบเทียบภาพในชุด';
-      hdr.innerHTML = `<span>📸 ชุดที่ #${it.set_id}${it.set_size ? ' (' + it.set_size + ' รูป)' : ''}</span><span style="color:#fde68a;">${bestTxt}</span>`;
-      grid.appendChild(hdr);
-    }
-    // In Duplicates, insert a clear Duplicate Group Header before each duplicate group (>= 2 photos)
-    if (activeCat === '3_Duplicates' && it.dup_group_id != null && it.dup_group_id !== lastRenderedDupGid) {
-      lastRenderedDupGid = it.dup_group_id;
-      const hdr = document.createElement('div');
-      hdr.className = 'set-group-hdr';
-      const szTxt = it.dup_group_size ? ` (${it.dup_group_size} รูป)` : '';
-      hdr.innerHTML = `<span>👯 ชุดรูปซ้ำ #${it.dup_group_id}${szTxt}</span><span style="color:#fde68a;">เปรียบเทียบและเลือกลบรูปที่ซ้ำได้ทันที</span>`;
-      grid.appendChild(hdr);
-    }
+  const nextSig = activeCat + '|' + galPage + '|' + activeBlurFilter + '|' + activeMonthFilter + '|'
+    + galItems.map(it => (it.key || '') + ':' + (it.active_path || '')).join(',');
 
-    const card = document.createElement('div');
-    card.className = 'pcard' + ((it.is_set_best || it.is_dup_original) ? ' is-best' : '') + (it.checked ? ' checked' : '');
-    const thumbUrl = withPin('/api/thumb?size=300&path=' + encodeURIComponent(it.active_path));
-
-    const blurTip = (it.blur_metrics_tooltip || `blur_type=${it.blur_type || 'sharp'} | center_lap=${it.center_sharpness || 0}, border_lap=${it.border_sharpness || 0}, max_patch_lap=${it.max_patch_lap || 0}, motion_ratio=${it.motion_ratio || 1}, edge_sharpness=${it.edge_sharpness || 0}`).replace(/"/g, '&quot;');
-    let badgeHtml = '';
-    if (activeCat === '3_Duplicates') {
-      if (it.is_dup_original) {
-        badgeHtml = `<div class="pcard-badge best-one" title="${blurTip}">⭐ ต้นฉบับแนะนำเก็บ</div>`;
-      } else {
-        badgeHtml = `<div class="pcard-badge blur-warn" title="${blurTip}">👯 ภาพซ้ำ</div>`;
+  // Patch checkmarks in place without wiping DOM/aborting in-flight thumbnails when item list is unchanged
+  if (nextSig === _galRenderedSig && grid.querySelectorAll('.pcard').length === galItems.length) {
+    const cards = grid.querySelectorAll('.pcard');
+    galItems.forEach((it, idx) => {
+      const card = cards[idx];
+      if (!card) return;
+      card.classList.toggle('checked', !!it.checked);
+      const chk = card.querySelector('.pcard-chk');
+      if (chk) chk.textContent = it.checked ? '✓' : '';
+    });
+  } else {
+    _galRenderedSig = nextSig;
+    const frag = document.createDocumentFragment();
+    let lastRenderedSetId = null;
+    let lastRenderedDupGid = null;
+    galItems.forEach((it, idx) => {
+      // In Review Sets, insert a clear Set Recommendation Header before each set group (>= 2 photos)
+      if (activeCat === '2_Review_Sets' && it.set_id != null && it.set_id !== lastRenderedSetId) {
+        lastRenderedSetId = it.set_id;
+        const hdr = document.createElement('div');
+        hdr.className = 'set-group-hdr';
+        const bestTxt = it.best_in_set_name ? `⭐ ภาพแนะนำดีที่สุด: ${it.best_in_set_name}` : 'เปรียบเทียบภาพในชุด';
+        hdr.innerHTML = `<span>📸 ชุดที่ #${it.set_id}${it.set_size ? ' (' + it.set_size + ' รูป)' : ''}</span><span style="color:#fde68a;">${bestTxt}</span>`;
+        frag.appendChild(hdr);
       }
-    } else if ((activeCat === '1_Best_Picks' || activeCat === '2_Review_Sets') && it.star_rating > 0) {
-      if (it.is_set_best) {
-        badgeHtml = `<div class="pcard-badge best-one" title="${blurTip}">⭐#1 ${renderStars(it.star_rating)}</div>`;
-      } else {
-        const rankTag = it.set_rank > 0 ? `#${it.set_rank} ` : '';
-        badgeHtml = `<div class="pcard-badge stars" title="${blurTip}">${rankTag}${renderStars(it.star_rating)}</div>`;
+      // In Duplicates, insert a clear Duplicate Group Header before each duplicate group (>= 2 photos)
+      if (activeCat === '3_Duplicates' && it.dup_group_id != null && it.dup_group_id !== lastRenderedDupGid) {
+        lastRenderedDupGid = it.dup_group_id;
+        const hdr = document.createElement('div');
+        hdr.className = 'set-group-hdr';
+        const szTxt = it.dup_group_size ? ` (${it.dup_group_size} รูป)` : '';
+        hdr.innerHTML = `<span>👯 ชุดรูปซ้ำ #${it.dup_group_id}${szTxt}</span><span style="color:#fde68a;">เปรียบเทียบและเลือกลบรูปที่ซ้ำได้ทันที</span>`;
+        frag.appendChild(hdr);
       }
-    } else {
-      const bb = shortBlurBadge(it.blur_type);
-      if (bb) badgeHtml = `<div class="pcard-badge ${bb.cls}" title="${blurTip}">${bb.txt}</div>`;
-    }
 
-    const metaExtra = (activeCat === '2_Review_Sets' || activeCat === '1_Best_Picks') && it.recommend_note
-      ? it.recommend_note
-      : `คม ${it.sharpness} • C:${it.center_sharpness || 0}/B:${it.border_sharpness || 0}`;
-    card.title = it.blur_metrics_tooltip || '';
-    card.innerHTML = `
-      <img loading="lazy" decoding="async" src="${thumbUrl}" alt="">
-      <div class="pcard-chk">${it.checked ? '✓' : ''}</div>
-      ${badgeHtml}
-      <div class="pcard-meta" title="${blurTip}">${it.filename} • ${metaExtra}</div>
-    `;
-    card.querySelector('.pcard-chk').onclick = (ev) => {
-      ev.stopPropagation();
-      toggleItemCheck(it.key, !it.checked);
-    };
-    card.onclick = () => openZoom(idx);
-    grid.appendChild(card);
-  });
+      const card = document.createElement('div');
+      card.className = 'pcard' + ((it.is_set_best || it.is_dup_original) ? ' is-best' : '') + (it.checked ? ' checked' : '');
+      const thumbUrl = withPin('/api/thumb?size=300&path=' + encodeURIComponent(it.active_path));
+
+      const blurTip = (it.blur_metrics_tooltip || `blur_type=${it.blur_type || 'sharp'} | center_lap=${it.center_sharpness || 0}, border_lap=${it.border_sharpness || 0}, max_patch_lap=${it.max_patch_lap || 0}, motion_ratio=${it.motion_ratio || 1}, edge_sharpness=${it.edge_sharpness || 0}`).replace(/"/g, '&quot;');
+      let badgeHtml = '';
+      if (activeCat === '3_Duplicates') {
+        if (it.is_dup_original) {
+          badgeHtml = `<div class="pcard-badge best-one" title="${blurTip}">⭐ ต้นฉบับแนะนำเก็บ</div>`;
+        } else {
+          badgeHtml = `<div class="pcard-badge blur-warn" title="${blurTip}">👯 ภาพซ้ำ</div>`;
+        }
+      } else if ((activeCat === '1_Best_Picks' || activeCat === '2_Review_Sets') && it.star_rating > 0) {
+        if (it.is_set_best) {
+          badgeHtml = `<div class="pcard-badge best-one" title="${blurTip}">⭐#1 ${renderStars(it.star_rating)}</div>`;
+        } else {
+          const rankTag = it.set_rank > 0 ? `#${it.set_rank} ` : '';
+          badgeHtml = `<div class="pcard-badge stars" title="${blurTip}">${rankTag}${renderStars(it.star_rating)}</div>`;
+        }
+      } else {
+        const bb = shortBlurBadge(it.blur_type);
+        if (bb) badgeHtml = `<div class="pcard-badge ${bb.cls}" title="${blurTip}">${bb.txt}</div>`;
+      }
+
+      const metaExtra = (activeCat === '2_Review_Sets' || activeCat === '1_Best_Picks') && it.recommend_note
+        ? it.recommend_note
+        : `คม ${it.sharpness} • C:${it.center_sharpness || 0}/B:${it.border_sharpness || 0}`;
+      card.title = it.blur_metrics_tooltip || '';
+      card.innerHTML = `
+        <img loading="lazy" decoding="async" src="${thumbUrl}" alt="">
+        <div class="pcard-chk">${it.checked ? '✓' : ''}</div>
+        ${badgeHtml}
+        <div class="pcard-meta" title="${blurTip}">${it.filename} • ${metaExtra}</div>
+      `;
+      const imgEl = card.querySelector('img');
+      if (imgEl) {
+        imgEl.onerror = () => {
+          if (!imgEl.dataset.retried) {
+            imgEl.dataset.retried = '1';
+            imgEl.src = thumbUrl + '&_r=' + Date.now();
+          } else {
+            imgEl.style.opacity = '0.25';
+          }
+        };
+      }
+      card.querySelector('.pcard-chk').onclick = (ev) => {
+        ev.stopPropagation();
+        toggleItemCheck(it.key, !it.checked);
+      };
+      card.onclick = () => openZoom(idx);
+      frag.appendChild(card);
+    });
+    grid.replaceChildren(frag);
+  }
 
   galHasImported = !!data.has_imported;
   const bar = document.getElementById('galActionBar');
-  document.getElementById('selSummary').textContent = `เลือกไว้ ${data.checked_count} รูป`;
-  document.getElementById('selBytes').textContent = `ประหยัดพื้นที่ ${data.checked_bytes_fmt}`;
+  document.getElementById('selSummary').textContent = tr('gal_sel_summary_tpl').replace('{n}', data.checked_count);
+  document.getElementById('selBytes').textContent = tr('gal_sel_bytes_tpl').replace('{sz}', data.checked_bytes_fmt);
   const btnIos = document.getElementById('btnIosDelete');
   if (btnIos) btnIos.style.display = isIOSClient ? 'flex' : 'none';
   bar.classList.toggle('show', currentView === 'gallery' && data.checked_count > 0);
@@ -16823,7 +17026,11 @@ window.AiSecretary = {
         const safeDir = cp.input_dir.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
         const acts = `<button type="button" class="btn btn-green" style="padding:5px 10px;font-size:0.74rem;" onclick="resumeUnfinishedCheckpoint('${safeDir}')">${p.btnResumeNow}</button>`
           + `<button type="button" class="btn btn-soft" style="padding:5px 10px;font-size:0.74rem;" onclick="dismissUnfinishedCheckpoint('${safeDir}')">${p.btnStartFresh}</button>`;
-        this.speakNow(msg, 'welcome', { actionsHtml: acts, keepOpen: true });
+        if (!this._startupSpoken) {
+          this._startupSpoken = true;
+          this.speakNow(this.getWelcomeText(currentLang), 'welcome', { isWelcome: true, autoHideMs: 4200 });
+        }
+        this.enqueue(msg, 'welcome', { actionsHtml: acts, keepOpen: true });
       }
     }
 
@@ -17233,7 +17440,7 @@ openUserGuide = function() {
       if (wrap && wrap.classList) wrap.classList.toggle('has-custom-avatar', !!url);
       const img = byId('secCustomAvatarImg');
       if (img) { if (url) img.src = url; else if (img.removeAttribute) img.removeAttribute('src'); }
-      ['secSettingsAvatarPreview', 'secModalAvatarPreview', 'topSecMiniAvatar', 'topProfileAvatarWrap'].forEach((id) => {
+      ['secSettingsAvatarPreview', 'secModalAvatarPreview', 'topSecMiniAvatar'].forEach((id) => {
         const el = byId(id);
         if (!el) return;
         el.textContent = '';
@@ -17570,31 +17777,56 @@ function _mkEl(tag, cls, text, css) {
   if (css) el.style.cssText = css;
   return el;
 }
+let _topSearchAbort = null;
+let _topSearchSeq = 0;
+
 async function submitTopSearch(overrideQ) {
   const inp = document.getElementById('topSearchInput');
   const q = (overrideQ != null ? String(overrideQ) : (inp ? inp.value : '')).trim();
-  if (!q) { toast('กรุณาพิมพ์คำค้นหาก่อน'); return; }
+  if (!q) { toast(tr('top_search_empty_q')); return; }
   if (inp && overrideQ != null) inp.value = q;
   AiSecretary.noteUserSubmitted();
+  if (_topSearchAbort) {
+    try { _topSearchAbort.abort(); } catch (e) {}
+    _topSearchAbort = null;
+  }
+  const reqSeq = ++_topSearchSeq;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  _topSearchAbort = controller;
+  const timeoutId = controller ? setTimeout(() => { try { controller.abort(); } catch (e) {} }, 12000) : null;
+
   const inEl = document.getElementById('inputDir');
   const activeIn = inEl ? (inEl.value || '').trim() : '';
   const panel = document.getElementById('topSearchResultsPanel');
   const body = document.getElementById('topSearchResultsBody');
   const badge = document.getElementById('topSearchQueryBadge');
   if (badge) badge.textContent = q;
-  if (body) { body.textContent = '⏳ กำลังค้นหา...'; }
+  if (body) { body.textContent = tr('top_search_loading'); }
   if (panel) panel.classList.add('open');
   try {
-    const data = await api('/api/secretary/search', {
-      method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({ query: q, session_key: _topSearchSession, active_input_dir: activeIn }),
-    });
+    const fetchOpts = {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ query: q, session_key: _topSearchSession, active_input_dir: activeIn, lang: currentLang }),
+    };
+    if (controller) fetchOpts.signal = controller.signal;
+    const data = await api('/api/secretary/search', fetchOpts);
+    if (timeoutId) clearTimeout(timeoutId);
+    if (reqSeq !== _topSearchSeq) return;
     renderTopSearchResults(data);
     if (data && data.reply && AiSecretary.enabled) {
       AiSecretary.speakNow(data.reply, 'speaking', { userTriggeredReply: true });
     }
   } catch (e) {
-    if (body) body.textContent = 'ค้นหาไม่สำเร็จ: ' + (e && e.message ? e.message : e);
+    if (timeoutId) clearTimeout(timeoutId);
+    if (reqSeq !== _topSearchSeq) return;
+    if (e && e.name === 'AbortError') {
+      if (body) body.textContent = tr('top_search_err') + 'Timeout (12s)';
+    } else {
+      if (body) body.textContent = tr('top_search_err') + (e && e.message ? e.message : e);
+    }
+  } finally {
+    if (_topSearchAbort === controller) _topSearchAbort = null;
   }
 }
 function renderTopSearchResults(data) {
@@ -17607,7 +17839,9 @@ function renderTopSearchResults(data) {
   if (data && data.reply) body.appendChild(_mkEl('div', '', data.reply, 'font-size:0.82rem;color:#38BDF8;margin-bottom:8px;line-height:1.45;'));
   folders.slice(0, 6).forEach((f) => {
     const path = f.input_dir || f.folder || '';
-    const extra = f.blurry_count != null ? ('เบลอ ' + f.blurry_count + ' / ทั้งหมด ' + f.total_count + ' รูป') : (f.total_count + ' รูป');
+    const extra = f.blurry_count != null
+      ? tr('sec_folder_blur_tpl').replace('{blur}', f.blurry_count).replace('{total}', f.total_count)
+      : tr('sec_folder_total_tpl').replace('{total}', f.total_count);
     const b = _mkEl('button', 'btn btn-soft', '📂 ' + path + '  •  ' + extra, 'display:block;width:100%;text-align:left;margin-bottom:5px;padding:7px 10px;font-size:0.76rem;');
     b.type = 'button';
     b.onclick = () => { closeTopSearchResults(); openSecretaryFolder(path); };
@@ -17636,7 +17870,7 @@ function renderTopSearchResults(data) {
       });
       if (_topTotalPages > 1) {
         pager.innerHTML = '';
-        const prevBtn = _mkEl('button', 'btn btn-soft', 'ก่อนหน้า', 'padding:4px 10px;font-size:0.74rem;');
+        const prevBtn = _mkEl('button', 'btn btn-soft', tr('pg_prev'), 'padding:4px 10px;font-size:0.74rem;');
         prevBtn.type = 'button';
         prevBtn.disabled = cur <= 1;
         prevBtn.onclick = () => { _renderTopPage(cur - 1); grid.scrollIntoView({behavior:'smooth', block:'start'}); };
@@ -17647,19 +17881,19 @@ function renderTopSearchResults(data) {
           pBtn.onclick = () => { _renderTopPage(_p); grid.scrollIntoView({behavior:'smooth', block:'start'}); };
           pager.appendChild(pBtn);
         }
-        const nextBtn = _mkEl('button', 'btn btn-soft', 'ถัดไป', 'padding:4px 10px;font-size:0.74rem;');
+        const nextBtn = _mkEl('button', 'btn btn-soft', tr('pg_next'), 'padding:4px 10px;font-size:0.74rem;');
         nextBtn.type = 'button';
         nextBtn.disabled = cur >= _topTotalPages;
         nextBtn.onclick = () => { _renderTopPage(cur + 1); grid.scrollIntoView({behavior:'smooth', block:'start'}); };
         pager.appendChild(nextBtn);
-        pager.appendChild(_mkEl('span', '', 'หน้า ' + cur + '/' + _topTotalPages + ' (ทั้งหมด ' + items.length + ' รูป)', 'font-size:0.72rem;opacity:0.85;margin-left:6px;'));
+        pager.appendChild(_mkEl('span', '', tr('pg_info_tpl').replace('{cur}', cur).replace('{tot}', _topTotalPages).replace('{n}', items.length), 'font-size:0.72rem;opacity:0.85;margin-left:6px;'));
       }
     };
     body.appendChild(grid);
     if (_topTotalPages > 1) body.appendChild(pager);
     _renderTopPage(1);
   }
-  if (!items.length && !folders.length) body.appendChild(_mkEl('div', '', 'ไม่พบผลลัพธ์ที่ตรงกับคำค้นหา', 'color:var(--muted);font-size:0.8rem;'));
+  if (!items.length && !folders.length) body.appendChild(_mkEl('div', '', tr('top_search_not_found'), 'color:var(--muted);font-size:0.8rem;'));
   const qActions = (data && data.quick_actions) || [];
   if (qActions.length) {
     const actRow = _mkEl('div', '', null, 'display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;padding-top:8px;border-top:1px solid rgba(148,163,184,0.2);');
@@ -17837,6 +18071,16 @@ function onHistSearchInput() {
 // ---------- Memories carousel & Collections ----------
 let _memoriesData = [];
 let _collectionsData = {};
+function applyCollectionsSubtitles() {
+  const setSub = (id, txt) => { const el = document.getElementById(id); if (el) el.textContent = txt; };
+  const C = _collectionsData || {};
+  if (C.pinned) setSub('colSubPinned', tr('col_sub_pinned_tpl').replace('{n}', C.pinned.count || 0));
+  if (C.on_device) setSub('colSubOnDevice', tr('col_sub_ondevice_tpl').replace('{n}', C.on_device.count || 0));
+  if (C.places) setSub('colSubPlaces', tr('col_sub_places_tpl').replace('{n}', C.places.count || 0).replace('{p}', C.places.photo_count || 0));
+  if (C.albums) setSub('colSubAlbums', tr('col_sub_albums_tpl').replace('{n}', C.albums.count || 0));
+  if (C.people_pets) setSub('colSubPeople', tr('col_sub_people_tpl').replace('{n}', C.people_pets.count || 0).replace('{p}', C.people_pets.photo_count || 0));
+  if (C.documents) setSub('colSubDocs', tr('col_sub_docs_tpl').replace('{n}', C.documents.count || 0));
+}
 async function loadCollectionsView() {
   try {
     const d = await api('/api/collections/overview');
@@ -17844,15 +18088,35 @@ async function loadCollectionsView() {
     _memoriesData = d.memories || [];
     _collectionsData = d.collections || {};
     renderMemoriesCarousel(_memoriesData);
-    const setSub = (id, txt) => { const el = document.getElementById(id); if (el) el.textContent = txt; };
-    const C = _collectionsData;
-    if (C.pinned) setSub('colSubPinned', (C.pinned.count || 0) + ' รายการที่ปักหมุด');
-    if (C.on_device) setSub('colSubOnDevice', (C.on_device.count || 0) + ' โฟลเดอร์ในเครื่อง');
-    if (C.places) setSub('colSubPlaces', (C.places.count || 0) + ' สถานที่ • ' + (C.places.photo_count || 0) + ' รูป');
-    if (C.albums) setSub('colSubAlbums', (C.albums.count || 0) + ' อัลบั้ม/เซสชัน');
-    if (C.people_pets) setSub('colSubPeople', (C.people_pets.count || 0) + ' กลุ่ม • ' + (C.people_pets.photo_count || 0) + ' รูป');
-    if (C.documents) setSub('colSubDocs', (C.documents.count || 0) + ' เอกสาร/สกรีนช็อต');
+    applyCollectionsSubtitles();
   } catch (e) {}
+}
+async function refreshCollectionsIndex() {
+  const btn = document.getElementById('btnRefreshColIndex');
+  if (btn) { btn.disabled = true; btn.textContent = tr('col_refresh_idx_busy'); }
+  try {
+    const d = await api('/api/collections/refresh-index', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ lang: currentLang }),
+    });
+    if (d && d.ok) {
+      if (d.overview && d.overview.ok) {
+        _memoriesData = d.overview.memories || [];
+        _collectionsData = d.overview.collections || {};
+        renderMemoriesCarousel(_memoriesData);
+        applyCollectionsSubtitles();
+      } else {
+        await loadCollectionsView();
+      }
+      toast(tr('col_refresh_idx_done')
+        .replace('{places}', d.places_photo_count || 0)
+        .replace('{people}', d.people_photo_count || 0));
+    }
+  } catch (e) {
+    toast(tr('top_search_err') + (e && e.message ? e.message : e));
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = tr('col_refresh_idx_btn'); }
+  }
 }
 function renderMemoriesCarousel(memories) {
   window._lastMemoriesData = memories;
@@ -17914,7 +18178,7 @@ function previewCollectionItem(path, name, sub) {
   document.getElementById('zoomModal').classList.add('open');
 }
 function _photoGrid(body, items) {
-  if (!items || !items.length) { body.appendChild(_mkEl('div', 'empty', 'ยังไม่มีรูปในหมวดนี้ — สแกนโฟลเดอร์ก่อนเพื่อให้ AI จัดหมวดหมู่ให้')); return; }
+  if (!items || !items.length) { body.appendChild(_mkEl('div', 'empty', tr('col_empty_photos'))); return; }
   const grid = _mkEl('div', '', null, 'display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:10px;');
   items.forEach((it) => {
     const card = _mkEl('div', '', null, 'cursor:pointer;border-radius:16px;overflow:hidden;border:1px solid var(--border);');
@@ -17930,7 +18194,7 @@ function _photoGrid(body, items) {
   body.appendChild(grid);
 }
 function _groupList(body, groups) {
-  if (!groups || !groups.length) { body.appendChild(_mkEl('div', 'empty', 'ยังไม่พบข้อมูลในหมวดนี้')); return; }
+  if (!groups || !groups.length) { body.appendChild(_mkEl('div', 'empty', tr('col_empty_groups'))); return; }
   groups.forEach((g) => {
     const row = _mkEl('div', 'list-row', null, 'cursor:pointer;');
     if (g.cover_path) {
@@ -17942,7 +18206,7 @@ function _groupList(body, groups) {
     }
     const b = _mkEl('div', 'list-body');
     b.appendChild(_mkEl('div', 'list-title', g.name));
-    b.appendChild(_mkEl('div', 'list-sub', g.count + ' รูป'));
+    b.appendChild(_mkEl('div', 'list-sub', g.count + ' ' + tr('col_photos_unit')));
     row.appendChild(b);
     row.onclick = () => _showCollectionDetail(g.name, (bd) => _photoGrid(bd, g.items));
     body.appendChild(row);
@@ -17955,19 +18219,31 @@ function openMemoryHighlight(id) {
     loadCollectionsView().then(() => { if ((_memoriesData || []).some((x) => x.id === id)) openMemoryHighlight(id); });
     return;
   }
-  _showCollectionDetail((currentLang === 'th' ? m.title_th : m.title_en), (bd) => _photoGrid(bd, m.items));
+  const memKeyMap = {
+    best_picks: 'mem_best_title',
+    golden_hour: 'mem_golden_title',
+    selfies: 'mem_selfie_title',
+    bokeh: 'mem_bokeh_title',
+    recent_places: 'mem_places_title',
+  };
+  const titleTxt = memKeyMap[m.id] ? tr(memKeyMap[m.id]) : (currentLang === 'th' ? m.title_th : m.title_en);
+  _showCollectionDetail(titleTxt, (bd) => _photoGrid(bd, m.items));
 }
 function openCollectionCategory(key) {
   const C = _collectionsData || {};
   const titles = {
-    pinned: '📌 ที่ปักหมุด', on_device: '📱 บนอุปกรณ์นี้', places: '📍 สถานที่', albums: '📚 อัลบั้ม',
-    people_pets: '👥 ผู้คนและสัตว์เลี้ยง', documents: '📄 เอกสาร',
+    pinned: '📌 ' + tr('col_pinned_title'),
+    on_device: '📱 ' + tr('col_ondevice_title'),
+    places: '📍 ' + tr('col_places_title'),
+    albums: '📚 ' + tr('col_albums_title'),
+    people_pets: '👥 ' + tr('col_people_title'),
+    documents: '📄 ' + tr('col_docs_title'),
   };
   const build = (bd) => {
     const c = C[key] || {};
     if (key === 'pinned') {
       if (c.pinned_folder) {
-        const b = _mkEl('button', 'btn btn-soft', '📂 โฟลเดอร์ที่ใช้งานอยู่: ' + c.pinned_folder, 'display:block;width:100%;text-align:left;margin-bottom:8px;');
+        const b = _mkEl('button', 'btn btn-soft', '📂 ' + c.pinned_folder, 'display:block;width:100%;text-align:left;margin-bottom:8px;');
         b.type = 'button';
         b.onclick = () => openSecretaryFolder(c.pinned_folder);
         bd.appendChild(b);
@@ -17978,12 +18254,12 @@ function openCollectionCategory(key) {
         const row = _mkEl('div', 'list-row', null, 'cursor:pointer;');
         const b = _mkEl('div', 'list-body');
         b.appendChild(_mkEl('div', 'list-title', f.label || f.path));
-        b.appendChild(_mkEl('div', 'list-sub', (f.photo_count || 0) + ' รูป • ' + f.path));
+        b.appendChild(_mkEl('div', 'list-sub', (f.photo_count || 0) + ' ' + tr('col_photos_unit') + ' • ' + f.path));
         row.appendChild(b);
         row.onclick = () => openSecretaryFolder(f.path);
         bd.appendChild(row);
       });
-      if (!(c.folders || []).length) bd.appendChild(_mkEl('div', 'empty', 'ไม่พบโฟลเดอร์รูปภาพ'));
+      if (!(c.folders || []).length) bd.appendChild(_mkEl('div', 'empty', tr('col_empty_folders')));
     } else if (key === 'places' || key === 'people_pets') {
       _groupList(bd, c.groups);
     } else if (key === 'albums') {
@@ -17991,12 +18267,12 @@ function openCollectionCategory(key) {
         const row = _mkEl('div', 'list-row', null, 'cursor:pointer;');
         const b = _mkEl('div', 'list-body');
         b.appendChild(_mkEl('div', 'list-title', s.title));
-        b.appendChild(_mkEl('div', 'list-sub', s.total_files + ' รูป • Best ' + s.best_count + ' • ' + s.timestamp));
+        b.appendChild(_mkEl('div', 'list-sub', s.total_files + ' ' + tr('col_photos_unit') + ' • Best ' + s.best_count + ' • ' + s.timestamp));
         row.appendChild(b);
         row.onclick = () => loadSessionById(s.session_id, true);
         bd.appendChild(row);
       });
-      if (!(c.sessions || []).length) bd.appendChild(_mkEl('div', 'empty', 'ยังไม่มีอัลบั้มที่สแกนไว้'));
+      if (!(c.sessions || []).length) bd.appendChild(_mkEl('div', 'empty', tr('col_empty_albums')));
     } else if (key === 'documents') {
       _photoGrid(bd, c.items);
     }
@@ -18429,7 +18705,7 @@ bootV89Ui();
       const url = "/api/tts?lang=" + encodeURIComponent(lang) + "&gender=" + encodeURIComponent(gender) + "&text=" + encodeURIComponent(text);
       const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
       currentAbort = controller;
-      const timer = controller ? setTimeout(() => controller.abort(), 8000) : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 4500) : null;
 
       fetch(url, controller ? { signal: controller.signal, headers: ttsHeaders } : { headers: ttsHeaders })
         .then(resp => {
@@ -18795,6 +19071,16 @@ def make_handler(state: MobileAppState):
                     "default_output_dir": _default_output_dir(),
                     "is_desktop": state.is_desktop,
                 })
+                return
+            if path == "/api/collections/refresh-index":
+                _req_lang = str(body.get("lang", "") or "th").strip() or "th"
+                res = state.refresh_collections_index(
+                    max_gps=350,
+                    max_faces=200,
+                    allow_network_geocode=True,
+                    lang=_req_lang,
+                )
+                self._send_json(res, status=200 if res.get("ok") else 400)
                 return
             if path == "/api/secretary/profile":
                 self._send_json(state.get_secretary_profile_payload())
@@ -19321,6 +19607,16 @@ def make_handler(state: MobileAppState):
                 )
                 self._send_json(res, status=200 if res.get("ok") else 400)
                 return
+            if path == "/api/collections/refresh-index":
+                _req_lang = str(body.get("lang", "") or "th").strip() or "th"
+                res = state.refresh_collections_index(
+                    max_gps=350,
+                    max_faces=200,
+                    allow_network_geocode=True,
+                    lang=_req_lang,
+                )
+                self._send_json(res, status=200 if res.get("ok") else 400)
+                return
             if path == "/api/secretary/profile":
                 res = state.save_secretary_profile_payload(body)
                 self._send_json(res, status=200 if res.get("ok") else 400)
@@ -19330,22 +19626,27 @@ def make_handler(state: MobileAppState):
                 _sess = str(body.get("session_key", "default") or "default")
                 _act_dir = str(body.get("active_input_dir", "") or state.current_input_dir or "")
                 _lim = int(body.get("limit", 5000) or 5000)
+                _req_lang = str(body.get("lang", "") or "").strip() or None
                 res = state.secretary_search.search(
                     query=_raw_q,
                     session_key=_sess,
                     active_input_dir=_act_dir,
                     limit=_lim,
+                    lang=_req_lang,
                 )
                 if not res.get("items"):
                     try:
                         from smart_search_helper import generate_candidate_queries, learn_alias, log_unmatched_query
                         _found_alt = False
-                        for _cand in generate_candidate_queries(_raw_q, allow_online=True):
+                        for _cand in generate_candidate_queries(_raw_q, allow_online=False)[:2]:
                             _alt = state.secretary_search.search(
                                 query=_cand,
                                 session_key=_sess,
                                 active_input_dir=_act_dir,
                                 limit=_lim,
+                                lang=_req_lang,
+                                allow_siglip=False,
+                                allow_fs_fallback=False,
                             )
                             if _alt.get("items"):
                                 learn_alias(_raw_q, _cand)

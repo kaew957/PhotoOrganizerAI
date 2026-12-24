@@ -971,8 +971,11 @@ def _scan_local_folder_fallback(
     date_to: str = "",
     extra_roots: Optional[list[Path]] = None,
     limit: int = 5000,
+    max_seconds: float = 1.5,
 ) -> list[dict[str, Any]]:
     """Scan local filesystem folders when cache.db has no indexed rows matching folder_hint."""
+    import time as _time
+    deadline = _time.monotonic() + max(0.2, float(max_seconds or 1.5))
     candidates: list[Path] = []
     if folder_hint:
         p_direct = Path(folder_hint)
@@ -992,10 +995,16 @@ def _scan_local_folder_fallback(
     items: list[dict[str, Any]] = []
     hint_low = (text_hint or "").strip().lower()
     for root in candidates:
+        if _time.monotonic() > deadline:
+            break
         for dirpath, dnames, fnames in os.walk(root):
+            if _time.monotonic() > deadline:
+                break
             # Skip hidden/output/venv folders
             dnames[:] = [d for d in dnames if not d.startswith(".") and d not in ("venv", "__pycache__", config.OUTPUT_SUBDIR_NAME)]
             for fn in fnames:
+                if _time.monotonic() > deadline:
+                    return items
                 fp = Path(dirpath) / fn
                 if not is_supported_image_file(fp):
                     continue
@@ -1058,6 +1067,9 @@ class SecretarySearchEngine:
         active_input_dir: Optional[str] = None,
         now: Optional[datetime] = None,
         limit: int = 5000,
+        lang: Optional[str] = None,
+        allow_siglip: bool = True,
+        allow_fs_fallback: bool = True,
     ) -> dict[str, Any]:
         """Execute a natural-language search or multi-turn follow-up filter (with Multi-Alias Union Search)."""
         q_str = str(query or "").strip()
@@ -1091,6 +1103,8 @@ class SecretarySearchEngine:
                         now=now,
                         limit=limit,
                         allow_siglip=False,
+                        lang=lang,
+                        allow_fs_fallback=allow_fs_fallback,
                     )
                     if last_res is None:
                         last_res = sub_res
@@ -1113,14 +1127,14 @@ class SecretarySearchEngine:
                 quick_actions = []
                 if merged_items:
                     quick_actions = [
-                        {"id": "open_folder", "label": t("sec_act_open_folder"), "folder": merged_items[0]["folder"]},
-                        {"id": "compare_preview", "label": t("sec_act_compare_preview")},
-                        {"id": "move_to_new_folder", "label": t("sec_act_move_to_new_folder")},
-                        {"id": "return_to_source", "label": t("sec_act_return_to_source")},
+                        {"id": "open_folder", "label": t("sec_act_open_folder", lang=lang), "folder": merged_items[0]["folder"]},
+                        {"id": "compare_preview", "label": t("sec_act_compare_preview", lang=lang)},
+                        {"id": "move_to_new_folder", "label": t("sec_act_move_to_new_folder", lang=lang)},
+                        {"id": "return_to_source", "label": t("sec_act_return_to_source", lang=lang)},
                     ]
-                    reply = t("sec_reply_found_photos", count=f"{len(merged_items):,}", folders=f"{len(found_folders):,}")
+                    reply = t("sec_reply_found_photos", lang=lang, count=f"{len(merged_items):,}", folders=f"{len(found_folders):,}")
                 else:
-                    reply = t("sec_reply_not_found", query=query)
+                    reply = t("sec_reply_not_found", lang=lang, query=query)
                 return {
                     "ok": True,
                     "session_key": session_key,
@@ -1138,6 +1152,9 @@ class SecretarySearchEngine:
             active_input_dir=active_input_dir,
             now=now,
             limit=limit,
+            allow_siglip=allow_siglip,
+            lang=lang,
+            allow_fs_fallback=allow_fs_fallback,
         )
 
     def _search_single(
@@ -1148,6 +1165,8 @@ class SecretarySearchEngine:
         now: Optional[datetime] = None,
         limit: int = 5000,
         allow_siglip: bool = True,
+        lang: Optional[str] = None,
+        allow_fs_fallback: bool = True,
     ) -> dict[str, Any]:
         # Top-level Thai -> English landmark alias normalization
         _TH_ALIAS_TOP = {
@@ -1170,13 +1189,14 @@ class SecretarySearchEngine:
                 top = folders[0]
                 reply = t(
                     "sec_reply_blur_ranking",
+                    lang=lang,
                     folder_name=Path(top["input_dir"]).name,
                     blurry_count=f"{int(top['blurry_count']):,}",
                     total_count=f"{int(top['total_count']):,}",
                     folder_count=len(folders),
                 )
             else:
-                reply = t("sec_reply_no_cache_folders")
+                reply = t("sec_reply_no_cache_folders", lang=lang)
             sess["last_query"] = query
             sess["history"].append({"query": query, "intent": intent, "count": len(folders)})
             return {
@@ -1189,7 +1209,7 @@ class SecretarySearchEngine:
                 "items": [],
                 "total": len(folders),
                 "quick_actions": [
-                    {"id": "open_folder", "label": t("sec_act_open_top_folder"), "folder": folders[0]["input_dir"]}
+                    {"id": "open_folder", "label": t("sec_act_open_top_folder", lang=lang), "folder": folders[0]["input_dir"]}
                 ] if folders else [],
             }
 
@@ -1234,7 +1254,7 @@ class SecretarySearchEngine:
                 quick_actions.append(
                     {
                         "id": "create_and_copy",
-                        "label": t("sec_act_create_folder", target_name=target_name, count=len(filtered)),
+                        "label": t("sec_act_create_folder", lang=lang, target_name=target_name, count=len(filtered)),
                         "target_folder": target_path,
                         "action_mode": parsed["action_mode"],
                         "paths": [it["active_path"] for it in filtered],
@@ -1242,17 +1262,18 @@ class SecretarySearchEngine:
                 )
                 reply = t(
                     "sec_reply_followup_ready",
+                    lang=lang,
                     count=f"{len(filtered):,}",
                     target_name=target_name,
                     target_path=target_path,
                 )
             else:
-                reply = t("sec_reply_followup_filtered", count=f"{len(filtered):,}")
+                reply = t("sec_reply_followup_filtered", lang=lang, count=f"{len(filtered):,}")
                 if filtered:
                     quick_actions.extend(
                         [
-                            {"id": "move_to_new_folder", "label": t("sec_act_move_to_new_folder")},
-                            {"id": "open_folder", "label": t("sec_act_open_folder"), "folder": filtered[0]["folder"]},
+                            {"id": "move_to_new_folder", "label": t("sec_act_move_to_new_folder", lang=lang)},
+                            {"id": "open_folder", "label": t("sec_act_open_folder", lang=lang), "folder": filtered[0]["folder"]},
                         ]
                     )
 
@@ -1324,7 +1345,7 @@ class SecretarySearchEngine:
                 if _kw_rows:
                     rows = _kw_rows
                     items = [_row_to_search_item(r) for r in rows]
-            if not rows:
+            if not rows and allow_fs_fallback:
                 items = _scan_local_folder_fallback(
                 folder_hint=parsed["folder_filter"],
                 text_hint=hint,
@@ -1350,14 +1371,14 @@ class SecretarySearchEngine:
         quick_actions = []
         if items:
             quick_actions = [
-                {"id": "open_folder", "label": t("sec_act_open_folder"), "folder": items[0]["folder"]},
-                {"id": "compare_preview", "label": t("sec_act_compare_preview")},
-                {"id": "move_to_new_folder", "label": t("sec_act_move_to_new_folder")},
-                {"id": "return_to_source", "label": t("sec_act_return_to_source")},
+                {"id": "open_folder", "label": t("sec_act_open_folder", lang=lang), "folder": items[0]["folder"]},
+                {"id": "compare_preview", "label": t("sec_act_compare_preview", lang=lang)},
+                {"id": "move_to_new_folder", "label": t("sec_act_move_to_new_folder", lang=lang)},
+                {"id": "return_to_source", "label": t("sec_act_return_to_source", lang=lang)},
             ]
-            reply = t("sec_reply_found_photos", count=f"{len(items):,}", folders=f"{len(found_folders):,}")
+            reply = t("sec_reply_found_photos", lang=lang, count=f"{len(items):,}", folders=f"{len(found_folders):,}")
         else:
-            reply = t("sec_reply_not_found", query=query)
+            reply = t("sec_reply_not_found", lang=lang, query=query)
 
         return {
             "ok": True,
