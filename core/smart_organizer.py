@@ -27,6 +27,7 @@ import numpy as np
 from PIL import Image
 
 import config
+from core.i18n import t
 from core.image_loader import load_cv2_bgr
 
 if TYPE_CHECKING:
@@ -141,14 +142,17 @@ def reverse_geocode_location(
     cache_manager: Optional["CacheManager"] = None,
     allow_network: bool = True,
     http_fetcher: Optional[Callable[[str], dict]] = None,
+    lang: str = "th",
 ) -> str:
-    """Resolve (lat, lon) to a clean Province/District/Landmark folder name with SQLite caching."""
+    """Resolve (lat, lon) to a clean Province/District/Landmark folder name with SQLite caching per language."""
     if lat is None or lon is None:
         return DEFAULT_UNKNOWN_LOCATION
 
+    lang_code = str(lang or "th").strip().lower().split("-")[0].split("_")[0] or "th"
+
     if cache_manager is not None:
         try:
-            cached = cache_manager.get_cached_geocode(lat, lon)
+            cached = cache_manager.get_cached_geocode(lat, lon, lang=lang_code)
             if cached:
                 return sanitize_folder_segment(cached, fallback=DEFAULT_UNKNOWN_LOCATION)
         except Exception:
@@ -157,6 +161,7 @@ def reverse_geocode_location(
     if not allow_network and http_fetcher is None:
         return DEFAULT_UNKNOWN_LOCATION
 
+    accept_lang = f"{lang_code},en" if lang_code != "en" else "en"
     url = (
         "https://nominatim.openstreetmap.org/reverse?"
         + urllib.parse.urlencode(
@@ -165,7 +170,7 @@ def reverse_geocode_location(
                 "lat": f"{float(lat):.5f}",
                 "lon": f"{float(lon):.5f}",
                 "zoom": "14",
-                "accept-language": "th,en",
+                "accept-language": accept_lang,
             }
         )
     )
@@ -223,7 +228,7 @@ def reverse_geocode_location(
     loc_name = sanitize_folder_segment("_".join(parts), fallback=DEFAULT_UNKNOWN_LOCATION) if parts else DEFAULT_UNKNOWN_LOCATION
     if cache_manager is not None and loc_name != DEFAULT_UNKNOWN_LOCATION:
         try:
-            cache_manager.save_cached_geocode(lat, lon, loc_name)
+            cache_manager.save_cached_geocode(lat, lon, loc_name, lang=lang_code)
         except Exception:
             pass
     return loc_name
@@ -407,6 +412,7 @@ def build_finalize_plan(
     allow_geocode_network: bool = True,
     http_fetcher: Optional[Callable[[str], dict]] = None,
     descriptor_extractor: Optional[Callable[[Path], list[np.ndarray]]] = None,
+    lang: str = "th",
 ) -> dict[str, Any]:
     """Build a complete dry-run preview plan for finalizing outputs to source or splitting into new folders."""
     norm_strategy = (strategy or "return_all").strip().lower()
@@ -529,6 +535,7 @@ def build_finalize_plan(
                         cache_manager=cache_manager,
                         allow_network=allow_geocode_network,
                         http_fetcher=http_fetcher,
+                        lang=lang,
                     )
                 sub_segments.append(sanitize_folder_segment(loc_name, fallback=DEFAULT_UNKNOWN_LOCATION))
 
@@ -618,17 +625,24 @@ def build_finalize_plan(
     ]
 
     if norm_strategy == "split_new_folder":
-        mode_desc = "แยกสร้างโฟลเดอร์ใหม่"
-        msg = (
-            f"สรุปแผนก่อนดำเนินการ ({mode_desc}): "
-            f"จัดเข้าโฟลเดอร์ใหม่ {split_count:,} รายการ ({len(folder_buckets):,} โฟลเดอร์)"
-            + (f" • ส่งคืนโฟลเดอร์เดิม {return_count:,} ไฟล์" if return_count else "")
-            + (f" • ลบสำเนาซ้ำซ้อน {redundant_count:,} ไฟล์" if redundant_count else "")
+        mode_desc = t("org_mode_split_new", lang=lang)
+        msg = t(
+            "org_plan_summary_split",
+            lang=lang,
+            mode_desc=mode_desc,
+            split_count=f"{split_count:,}",
+            folder_count=f"{len(folder_buckets):,}",
         )
+        if return_count:
+            msg += t("org_plan_return_suffix", lang=lang, return_count=f"{return_count:,}")
+        if redundant_count:
+            msg += t("org_plan_redundant_suffix", lang=lang, redundant_count=f"{redundant_count:,}")
     else:
-        msg = (
-            f"สรุปแผนก่อนเก็บงาน (ส่งคืนโฟลเดอร์เดิมทั้งหมด): "
-            f"ย้ายกลับต้นทาง {return_count:,} ไฟล์ • ลบสำเนาซ้ำซ้อน {redundant_count:,} ไฟล์"
+        msg = t(
+            "org_plan_summary_return",
+            lang=lang,
+            return_count=f"{return_count:,}",
+            redundant_count=f"{redundant_count:,}",
         )
 
     return {
@@ -741,7 +755,7 @@ def undo_organize_transaction(
             if op == "move":
                 if not dst.is_file():
                     skipped += 1
-                    errors.append(f"ไม่พบไฟล์ปลายทางเพื่อย้อนกลับ: {dst.name}")
+                    errors.append(t("org_undo_missing_dst", name=dst.name))
                     continue
                 touched_parents.add(dst.parent)
                 safe_move_file(dst, src)
@@ -753,12 +767,12 @@ def undo_organize_transaction(
                     removed_copies += 1
         except PermissionError as exc:
             skipped += 1
-            pe = f"ติดสิทธิ์การเข้าถึง (Permission Error) ({dst.name}): {exc}"
+            pe = t("org_undo_permission_error", name=dst.name, exc=exc)
             permission_errors.append(pe)
             errors.append(pe)
         except OSError as exc:
             skipped += 1
-            errors.append(f"ย้อนกลับไม่สำเร็จ ({dst.name}): {exc}")
+            errors.append(t("org_undo_failed", name=dst.name, exc=exc))
 
     for pdir in sorted(touched_parents, key=lambda d: len(str(d)), reverse=True):
         try:
@@ -768,6 +782,11 @@ def undo_organize_transaction(
             pass
 
     clear_organize_transaction(tx_log_path=tx_log_path)
+    undo_msg = t("org_undo_success", restored=f"{restored:,}")
+    if removed_copies:
+        undo_msg += t("org_undo_removed_copies_suffix", removed_copies=f"{removed_copies:,}")
+    if skipped:
+        undo_msg += t("org_undo_skipped_suffix", skipped=f"{skipped:,}")
     return {
         "ok": True,
         "restored": restored,
@@ -775,11 +794,7 @@ def undo_organize_transaction(
         "skipped_count": skipped,
         "permission_errors": permission_errors,
         "errors": errors,
-        "message": (
-            f"↩️ ย้อนกลับการจัดระเบียบสำเร็จ! ย้ายคืน {restored:,} ไฟล์"
-            + (f" • ลบสำเนาที่คัดลอก {removed_copies:,} ไฟล์" if removed_copies else "")
-            + (f" • ⚠️ ข้าม {skipped:,} ไฟล์" if skipped else "")
-        ),
+        "message": undo_msg,
     }
 
 
@@ -887,8 +902,10 @@ def execute_finalize_plan(
         "undo_available": bool(executed_ops),
         "permission_errors": permission_errors,
         "errors": errors,
-        "message": (
-            f"ดำเนินการเสร็จแล้ว! ย้าย {moved:,} ไฟล์ • คัดลอก {copied:,} ไฟล์ • "
-            f"ลบสำเนาซ้ำ {redundant_deleted:,} ไฟล์"
+        "message": t(
+            "org_execute_done",
+            moved=f"{moved:,}",
+            copied=f"{copied:,}",
+            redundant_deleted=f"{redundant_deleted:,}",
         ),
     }

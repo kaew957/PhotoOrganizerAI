@@ -1,0 +1,141 @@
+{
+  "ui": {
+    "topbar_btn": "📖 Guía",
+    "title": "📖 Guía visual de PhotoOrganizerAI",
+    "subtitle": "Guía paso a paso con diagramas • Multilingüe • Exportar PDF y Búsqueda IA",
+    "search_placeholder": "Pregunta a la IA (ej. \"borrar fotos iPhone\", \"conectar Google Drive\", \"¿se borran fotos al escanear?\")...",
+    "search_btn": "✨ Buscar IA",
+    "floating_search_btn": "🔍 Buscar IA",
+    "floating_search_title": "✨ Búsqueda IA (Multilingüe)",
+    "matches_count_tpl": "{n} coincidencias",
+    "collapse_btn": "Minimizar",
+    "search_clear": "Limpiar",
+    "pdf_btn": "📄 Guardar PDF / Imprimir",
+    "close_btn": "Cerrar",
+    "toc_title": "Índice rápido",
+    "ai_answer_title": "🤖 Respuesta del asistente IA",
+    "ai_source_api": "API IA",
+    "ai_source_offline": "Búsqueda inteligente sin conexión",
+    "matched_sections": "Secciones relacionadas",
+    "no_results": "No se encontraron resultados — prueba con iPhone, Google Drive, borrosas, papelera o USB.",
+    "jump_prefix": "Ir a: ",
+    "tip_label": "💡 Consejo",
+    "print_footer": "PhotoOrganizerAI — Guía visual de usuario",
+    "suggested_queries": [
+      "borrar fotos iPhone",
+      "conectar Google Drive",
+      "se borran fotos al escanear",
+      "proteccion bokeh",
+      "Google Photos Takeout",
+      "restaurar papelera"
+    ]
+  },
+  "sections": [
+    {
+      "id": "scan_modes",
+      "badge": "Paso 1",
+      "title": "Selección de carpeta y modos de escaneo (In-Place / Copiar / Mover)",
+      "summary": "Elige cualquier carpeta local, USB/SSD o en la nube y selecciona el modo más seguro.",
+      "jump_label": "Ir a Escanear",
+      "steps": [
+        {
+          "num": "1",
+          "title": "Elige tu carpeta de fotos",
+          "desc": "Pulsa '📂 Elegir' o un acceso rápido. Todas las subcarpetas se escanean en modo Solo Imágenes (omite todos los vídeos)."
+        },
+        {
+          "num": "2",
+          "title": "Selecciona el modo de escaneo",
+          "desc": "• In-Place (Recomendado): Sin copiar archivos ni usar espacio extra; los originales no se tocan.\n• Copy: Copia las fotos clasificadas conservando el 100% de originales.\n• Move: Mueve directamente a las carpetas de salida."
+        },
+        {
+          "num": "3",
+          "title": "Pausar y reanudar cuando quieras",
+          "desc": "El progreso se guarda en caché SQLite para reanudar sin volver a analizar fotos ya procesadas."
+        }
+      ],
+      "tip": "Los modos In-Place y Copy nunca eliminan tus fotos originales automáticamente."
+    },
+    {
+      "id": "ai_settings",
+      "badge": "Paso 2",
+      "title": "Ajustes de IA (Desenfoque / Ojos cerrados / Duplicados / Ráfagas y Bokeh)",
+      "summary": "Activa solo las tareas de IA necesarias y protege tus retratos con fondo desenfocado (Bokeh).",
+      "jump_label": "Abrir ajustes de IA",
+      "steps": [
+        {
+          "num": "1",
+          "title": "Tareas modulares de IA",
+          "desc": "Activa (1) Borrosas/Ojos cerrados, (2) Duplicados exactos y similares, (3) Grupos de ráfaga y Mejor Toma ⭐."
+        },
+        {
+          "num": "2",
+          "title": "Nivel de desenfoque y protección Bokeh",
+          "desc": "Ajusta el deslizador de rigor. La protección Bokeh verifica nitidez en sujeto/rostro para conservar retratos con bokeh."
+        },
+        {
+          "num": "3",
+          "title": "Mejor Foto automática ⭐",
+          "desc": "La puntuación híbrida MUSIQ + MediaPipe elige y marca con ⭐ la mejor toma de cada ráfaga."
+        }
+      ],
+      "tip": "Para limpiar solo duplicados a máxima velocidad, activa únicamente la Tarea 2."
+    },
+    {
+      "id": "gallery_trash",
+      "badge": "Paso 3",
+      "title": "Revisión en Galería y Papelera Segura de 30 días",
+      "summary": "Compara fotos con zoom y envíalas a la papelera de 30 días con restauración en 1 clic.",
+      "jump_label": "Abrir Galería",
+      "secondary_jump_label": "Abrir Papelera 30 días",
+      "steps": [
+        {
+          "num": "1",
+          "title": "Revisa por categoría",
+          "desc": "Cambia entre 😵 Borrosas, ♊ Duplicados, 🎞 Ráfagas y ⭐ Mejores Tomas y marca solo lo que desees limpiar."
+        },
+        {
+          "num": "2",
+          "title": "Zoom y atajos de teclado",
+          "desc": "Toca una foto para ampliar. En PC/Mac usa ← / → para navegar, Espacio para seleccionar y Esc para cerrar."
+        },
+        {
+          "num": "3",
+          "title": "Papelera de 30 días y restauración",
+          "desc": "Mueve archivos a la Papelera de 30 días para recuperarlos en cualquier momento; también sincroniza la papelera en la nube (rclone)."
+        }
+      ],
+      "tip": "Consulta la pestaña '🕘 Historial' para reabrir escaneos anteriores al instante."
+    },
+    {
+      "id": "connect_cloud",
+      "badge": "Paso 4",
+      "title": "Conectar iPhone/iPad (PhotoAI Send), USB/SSD, Wi-Fi/BT, WebDAV y Nube",
+      "summary": "Importa y analiza fotos desde cualquier dispositivo o servicio en la nube.",
+      "jump_label": "Abrir Conectar",
+      "steps": [
+        {
+          "num": "1",
+          "title": "iPhone / iPad con PhotoAI Send",
+          "desc": "Activa compartir Wi-Fi/LAN para obtener PIN de 6 dígitos y QR. Envía fotos con PhotoAI Send y borra originales en Apple Photos desde el botón '🍎 Eliminar de iPhone'."
+        },
+        {
+          "num": "2",
+          "title": "USB/SSD, Wi-Fi, Bluetooth y WebDAV",
+          "desc": "Conecta discos USB-C/SSD o importa desde PC/Mac/NAS mediante Wi-Fi, Bluetooth Direct o WebDAV/HTTP."
+        },
+        {
+          "num": "3",
+          "title": "Cloud Storage (Google Drive, OneDrive, iCloud, Dropbox, pCloud, Box)",
+          "desc": "Instala rclone en 1 clic, conecta por OAuth y sincroniza escaneo, papelera y borrado real en la nube."
+        },
+        {
+          "num": "4",
+          "title": "Google Photos (Modo Picker / Takeout)",
+          "desc": "Debido a que Google retiró la lectura automática total por Library API, usa (1) Google Photos Web/Picker para importar fotos rápidas o (2) selecciona tu carpeta descargada de Google Takeout para escanear en modo Recursive Image-Only (la eliminación en Google Photos debe hacerse desde la app de Google Photos)."
+        }
+      ],
+      "tip": "Todas las fuentes omiten automáticamente los vídeos para ahorrar tiempo y espacio."
+    }
+  ]
+}

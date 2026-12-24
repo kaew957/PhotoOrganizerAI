@@ -1,0 +1,141 @@
+{
+  "ui": {
+    "topbar_btn": "📖 Guide",
+    "title": "📖 Guide visuel PhotoOrganizerAI",
+    "subtitle": "Guide illustré étape par étape • Multilingue • Export PDF et Recherche IA",
+    "search_placeholder": "Demandez à l'IA (ex. \"supprimer photos iPhone\", \"connecter Google Drive\", \"le scan efface-t-il mes photos ?\")...",
+    "search_btn": "✨ Recherche IA",
+    "floating_search_btn": "🔍 Recherche IA",
+    "floating_search_title": "✨ Recherche IA (Multilingue)",
+    "matches_count_tpl": "{n} résultats",
+    "collapse_btn": "Réduire",
+    "search_clear": "Effacer",
+    "pdf_btn": "📄 Enregistrer PDF / Imprimer",
+    "close_btn": "Fermer",
+    "toc_title": "Sommaire rapide",
+    "ai_answer_title": "🤖 Réponse de l'assistant IA",
+    "ai_source_api": "API IA",
+    "ai_source_offline": "Recherche sémantique hors ligne",
+    "matched_sections": "Étapes correspondantes",
+    "no_results": "Aucun résultat exact — essayez iPhone, Google Drive, flou, corbeille ou USB.",
+    "jump_prefix": "Aller à : ",
+    "tip_label": "💡 Astuce",
+    "print_footer": "PhotoOrganizerAI — Guide utilisateur illustré",
+    "suggested_queries": [
+      "supprimer photos iPhone",
+      "connecter Google Drive",
+      "le scan efface-t-il mes photos",
+      "protection bokeh",
+      "Google Photos Takeout",
+      "restaurer corbeille"
+    ]
+  },
+  "sections": [
+    {
+      "id": "scan_modes",
+      "badge": "Étape 1",
+      "title": "Choix du dossier et modes d'analyse (Sur place / Copier / Déplacer)",
+      "summary": "Sélectionnez un dossier local, USB/SSD ou cloud et choisissez le mode le plus sûr.",
+      "jump_label": "Aller à Scanner",
+      "steps": [
+        {
+          "num": "1",
+          "title": "Choisir le dossier photo",
+          "desc": "Cliquez sur « 📂 Choisir » ou un dossier rapide. Les sous-dossiers sont analysés en mode Images uniquement (toutes les vidéos sont ignorées)."
+        },
+        {
+          "num": "2",
+          "title": "Choisir le mode d'analyse",
+          "desc": "• Sur place (Recommandé) : zéro copie, aucun espace supplémentaire, originaux intacts.\n• Copier : copie les résultats triés tout en gardant 100 % des originaux.\n• Déplacer : déplace les fichiers vers les dossiers de catégories."
+        },
+        {
+          "num": "3",
+          "title": "Pause et reprise à tout moment",
+          "desc": "La progression est enregistrée dans le cache SQLite pour reprendre sans tout recalculer."
+        }
+      ],
+      "tip": "Les modes Sur place et Copier ne suppriment jamais automatiquement vos photos originales."
+    },
+    {
+      "id": "ai_settings",
+      "badge": "Étape 2",
+      "title": "Réglages IA (Flou / Yeux fermés / Doublons / Rafales et Bokeh)",
+      "summary": "Activez uniquement les tâches IA utiles et protégez vos portraits avec flou d'arrière-plan (Bokeh).",
+      "jump_label": "Ouvrir les réglages IA",
+      "steps": [
+        {
+          "num": "1",
+          "title": "Tâches IA modulaires",
+          "desc": "Activez séparément (1) Flou & yeux fermés, (2) Doublons exacts/similaires, (3) Groupes de rafales et Meilleur Cliché ⭐."
+        },
+        {
+          "num": "2",
+          "title": "Sensibilité au flou et protection Bokeh",
+          "desc": "Réglez le curseur de sévérité. La protection Bokeh vérifie la netteté du sujet/visage afin de conserver vos portraits."
+        },
+        {
+          "num": "3",
+          "title": "Sélection du meilleur cliché ⭐",
+          "desc": "Le score hybride MUSIQ + MediaPipe attribue automatiquement une étoile ⭐ à la photo la plus nette de chaque rafale."
+        }
+      ],
+      "tip": "Pour un nettoyage ultra-rapide des doublons uniquement, cochez seulement la Tâche 2."
+    },
+    {
+      "id": "gallery_trash",
+      "badge": "Étape 3",
+      "title": "Vérification dans la Galerie et Corbeille 30 jours",
+      "summary": "Comparez les résultats en plein écran et supprimez en toute sécurité avec restauration sous 30 jours.",
+      "jump_label": "Ouvrir la Galerie",
+      "secondary_jump_label": "Ouvrir la Corbeille 30 jours",
+      "steps": [
+        {
+          "num": "1",
+          "title": "Vérifier par catégorie",
+          "desc": "Parcourez 😵 Flou/Yeux fermés, ♊ Doublons, 🎞 Rafales et ⭐ Meilleurs Clichés puis cochez les photos à nettoyer."
+        },
+        {
+          "num": "2",
+          "title": "Zoom plein écran et raccourcis",
+          "desc": "Touchez une photo pour zoomer. Sur ordinateur : ← / → naviguer, Espace sélectionner, Échap fermer."
+        },
+        {
+          "num": "3",
+          "title": "Corbeille 30 jours et restauration en 1 clic",
+          "desc": "Les photos envoyées à la corbeille restent restaurables 30 jours ; la corbeille cloud (rclone) est synchronisée automatiquement."
+        }
+      ],
+      "tip": "Retrouvez toutes vos analyses précédentes dans l'onglet « 🕘 Historique »."
+    },
+    {
+      "id": "connect_cloud",
+      "badge": "Étape 4",
+      "title": "Connecter iPhone/iPad (PhotoAI Send), USB/SSD, Wi-Fi/BT, WebDAV & Cloud",
+      "summary": "Centralisez les photos de tous vos appareils et clouds dans un seul flux.",
+      "jump_label": "Ouvrir Connecter",
+      "steps": [
+        {
+          "num": "1",
+          "title": "iPhone / iPad via PhotoAI Send",
+          "desc": "Activez le partage Wi-Fi/LAN pour obtenir le code PIN à 6 chiffres et le QR. Envoyez via PhotoAI Send, puis supprimez sur Apple Photos avec le bouton « 🍎 Supprimer de l'iPhone »."
+        },
+        {
+          "num": "2",
+          "title": "USB/SSD, Wi-Fi, Bluetooth & WebDAV",
+          "desc": "Branchez un SSD USB-C ou importez depuis PC/Mac/NAS en Wi-Fi, Bluetooth Direct ou WebDAV/HTTP."
+        },
+        {
+          "num": "3",
+          "title": "Cloud Storage (Google Drive, OneDrive, iCloud, Dropbox, pCloud, Box)",
+          "desc": "Installez rclone en 1 clic, connectez-vous en OAuth et synchronisez analyse, corbeille et suppression cloud."
+        },
+        {
+          "num": "4",
+          "title": "Google Photos (Mode Picker / Takeout)",
+          "desc": "Google ayant retiré la lecture automatique complète de Library API, utilisez (1) l'import rapide Google Photos Web/Picker ou (2) l'analyse récursive Images uniquement d'un dossier Google Takeout (la suppression sur Google Photos doit être effectuée dans l'app Google Photos)."
+        }
+      ],
+      "tip": "Tous les canaux filtrent uniquement les images et ignorent automatiquement les vidéos."
+    }
+  ]
+}

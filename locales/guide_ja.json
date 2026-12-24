@@ -1,0 +1,141 @@
+{
+  "ui": {
+    "topbar_btn": "📖 ガイド",
+    "title": "📖 PhotoOrganizerAI 使い方ガイド",
+    "subtitle": "図解ステップバイステップ • 多言語対応 • PDF保存＆AI検索",
+    "search_placeholder": "AIに質問（例：「iPhone 写真を削除」「Google Drive 接続」「スキャンで写真は消える？」）...",
+    "search_btn": "✨ AI検索",
+    "floating_search_btn": "🔍 AI検索",
+    "floating_search_title": "✨ AIガイド検索（多言語対応）",
+    "matches_count_tpl": "{n}件一致",
+    "collapse_btn": "折りたたむ",
+    "search_clear": "クリア",
+    "pdf_btn": "📄 PDF保存 / 印刷",
+    "close_btn": "閉じる",
+    "toc_title": "目次",
+    "ai_answer_title": "🤖 AIヘルプ回答",
+    "ai_source_api": "AI API",
+    "ai_source_offline": "オフライン意図検索",
+    "matched_sections": "関連ガイド手順",
+    "no_results": "一致する項目が見つかりません — iPhone、Google Drive、ブレ、ゴミ箱、USBなどでお試しください。",
+    "jump_prefix": "移動：",
+    "tip_label": "💡 ヒント",
+    "print_footer": "PhotoOrganizerAI — ビジュアルユーザーガイド",
+    "suggested_queries": [
+      "iPhone 写真を削除",
+      "Google Drive 接続",
+      "スキャンで写真は消える",
+      "ボケ保護 ポートレート",
+      "Google Photos Takeout",
+      "ゴミ箱から復元"
+    ]
+  },
+  "sections": [
+    {
+      "id": "scan_modes",
+      "badge": "ステップ 1",
+      "title": "フォルダ選択とスキャンモード（そのまま / コピー / 移動）",
+      "summary": "端末内・USB/SSD・クラウドのフォルダを選び、安全な整理モードでスキャンします。",
+      "jump_label": "スキャンタブを開く",
+      "steps": [
+        {
+          "num": "1",
+          "title": "写真フォルダを選択",
+          "desc": "「📂 選択」またはクイックフォルダから指定します。サブフォルダも含め画像のみを再帰スキャンし、動画はすべて自動スキップされます。"
+        },
+        {
+          "num": "2",
+          "title": "スキャンモードを選択",
+          "desc": "• In-Place（推奨）：容量を消費せず元の場所で解析。削除を確定するまで元ファイルは安全です。\n• Copy：元写真を100%残したまま出力先へコピー。\n• Move：分類フォルダへ直接移動します。"
+        },
+        {
+          "num": "3",
+          "title": "一時停止と再開（SQLiteキャッシュ）",
+          "desc": "「▶ 開始」で解析結果がリアルタイム保存され、中断しても「▶ 再開」から続きを実行できます。"
+        }
+      ],
+      "tip": "In-Place または Copy モードでは、確認なしに元写真が消えることはありません。"
+    },
+    {
+      "id": "ai_settings",
+      "badge": "ステップ 2",
+      "title": "AI設定（ブレ / 目つぶり / 重複 / 連写セット＆ボケ保護）",
+      "summary": "必要なAI機能だけを有効にし、ブレ判定の厳しさやポートレートのボケ保護を調整できます。",
+      "jump_label": "AI設定を開く",
+      "steps": [
+        {
+          "num": "1",
+          "title": "必要なAIタスクを選択",
+          "desc": "(1) ブレ・目つぶり検出、(2) 完全・類似重複検出、(3) 連写グループ化＆ベストショット ⭐ 選定を個別にオン/オフ可能。"
+        },
+        {
+          "num": "2",
+          "title": "ブレ強度とボケ（Bokeh）保護",
+          "desc": "スライダーで厳しさを調整できます。ボケ保護により背景がぼけたポートレート写真の誤検出を防ぎます。"
+        },
+        {
+          "num": "3",
+          "title": "AIベストショット選定 ⭐",
+          "desc": "ハイブリッド MUSIQ + MediaPipe 評価でピント・表情・構図を判定し、最良の1枚に ⭐ を付けます。"
+        }
+      ],
+      "tip": "重複削除だけを高速に行いたい場合は、タスク2のみオンにしてください。"
+    },
+    {
+      "id": "gallery_trash",
+      "badge": "ステップ 3",
+      "title": "ギャラリー確認と30日間安全ゴミ箱",
+      "summary": "結果をリアルタイムで確認し、拡大比較のうえ30日間復元可能なゴミ箱へ移動できます。",
+      "jump_label": "ギャラリーを開く",
+      "secondary_jump_label": "30日間ゴミ箱を開く",
+      "steps": [
+        {
+          "num": "1",
+          "title": "カテゴリ別に確認",
+          "desc": "😵 ブレ/目つぶり、♊ 重複、🎞 連写セット、⭐ ベストショットを切り替えてチェック選択できます。"
+        },
+        {
+          "num": "2",
+          "title": "全画面ズーム＆ショートカット",
+          "desc": "写真をタップして拡大。PCでは ← / → で移動、Space で選択、Esc で閉じられます。"
+        },
+        {
+          "num": "3",
+          "title": "30日間ゴミ箱とワンクリック復元",
+          "desc": "削除前に30日間安全に保管され、いつでも元に戻せます。rclone クラウドのファイルもクラウド側ゴミ箱と同期します。"
+        }
+      ],
+      "tip": "「🕘 履歴」タブから過去のスキャン結果をいつでも検索・再表示できます。"
+    },
+    {
+      "id": "connect_cloud",
+      "badge": "ステップ 4",
+      "title": "iPhone/iPad (PhotoAI Send)・USB/SSD・Wi-Fi/BT・WebDAV・クラウド連携",
+      "summary": "あらゆるデバイスやクラウドストレージの写真をまとめて安全に整理できます。",
+      "jump_label": "接続タブを開く",
+      "steps": [
+        {
+          "num": "1",
+          "title": "iPhone / iPad（PhotoAI Send＆削除ショートカット）",
+          "desc": "Wi-Fi/LAN共有をオンにして6桁PINとQRコードを表示。PhotoAI Sendで写真を取り込み、整理後は「🍎 iPhoneライブラリから削除」で元写真を削除できます。"
+        },
+        {
+          "num": "2",
+          "title": "USB/SSD・Wi-Fi・Bluetooth・WebDAV",
+          "desc": "USB-C外付けSSDの直接選択、Wi-Fi/Bluetoothダイレクト転送、PC/Mac/NASのWebDAV取得に対応します。"
+        },
+        {
+          "num": "3",
+          "title": "クラウドストレージ（Google Drive / OneDrive / iCloud / Dropbox / pCloud / Box）",
+          "desc": "rcloneをワンクリック導入し、OAuth連携で全サブフォルダの画像をスキャン＆ゴミ箱/削除を同期できます。"
+        },
+        {
+          "num": "4",
+          "title": "Google Photos（Picker / Takeout モード）",
+          "desc": "GoogleのLibrary API全庫自動読取廃止に伴い、(1) Google Photos Web/Pickerから素早く選択取込、または (2) Google Takeoutフォルダの画像のみ再帰スキャンに対応します（※Google Photos上の削除はGoogle Photosアプリから手動で行ってください）。"
+        }
+      ],
+      "tip": "すべての連携経路で動画は自動除外され、静止画（JPG/PNG/HEIC/RAW等）のみ処理されます。"
+    }
+  ]
+}

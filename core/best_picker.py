@@ -11,6 +11,7 @@ import cv2
 import numpy as np
 
 import config
+from core.i18n import t
 from core.image_loader import load_cv2_bgr, open_pil_image
 from core.models import ComparisonPair, PhotoRecord, PhotoSet
 from core.set_grouper import filter_best_pick_candidates
@@ -330,12 +331,12 @@ def pick_best_in_sets(
             second = ranked[1]
             diff_pct = int(round(max(0.0, (best.quality_score - second.quality_score) / max(1.0, second.quality_score) * 100.0)))
             best.recommend_note = (
-                f"⭐ แนะนำดีที่สุดในชุด #{photo_set.set_id} (ดีกว่าอันดับ 2 +{diff_pct}%)"
+                t("best_note_top_diff", set_id=photo_set.set_id, diff_pct=diff_pct)
                 if diff_pct >= 5
-                else f"⭐ แนะนำดีที่สุดในชุด #{photo_set.set_id} (คมชัดและแสงสมดุลสุด)"
+                else t("best_note_top_balanced", set_id=photo_set.set_id)
             )
         else:
-            best.recommend_note = "⭐ ภาพเดี่ยวคมชัดแนะนำเก็บไว้"
+            best.recommend_note = t("best_note_single_sharp")
         photo_set.best_photo = best
         best_picks.append(best)
         if cache_manager is not None and input_dir is not None:
@@ -354,16 +355,16 @@ def pick_best_in_sets(
             gap_pct = int(round(max(0.0, (1.0 - ratio) * 100.0)))
             if ratio >= 0.92:
                 other.star_rating = 4
-                other.recommend_note = f"ใกล้เคียงภาพแนะนำ ({best.path.name}) ต่างเพียง {gap_pct}% • เก็บสำรองได้"
+                other.recommend_note = t("best_note_close_backup", best_name=best.path.name, gap_pct=gap_pct)
             elif ratio >= 0.78:
                 other.star_rating = 3
-                other.recommend_note = f"รองจาก {best.path.name} (-{gap_pct}%) • พิจารณาคัดออก"
+                other.recommend_note = t("best_note_runner_up", best_name=best.path.name, gap_pct=gap_pct)
             elif ratio >= 0.60:
                 other.star_rating = 2
-                other.recommend_note = f"คมชัด/แสงน้อยกว่า {best.path.name} (-{gap_pct}%) • แนะนำลบ"
+                other.recommend_note = t("best_note_lower_quality", best_name=best.path.name, gap_pct=gap_pct)
             else:
                 other.star_rating = 1
-                other.recommend_note = f"ด้อยสุดในชุดเทียบกับ {best.path.name} (-{gap_pct}%) • แนะนำลบ"
+                other.recommend_note = t("best_note_lowest_in_set", best_name=best.path.name, gap_pct=gap_pct)
             review_sets.append(other)
             if cache_manager is not None and input_dir is not None:
                 cache_manager.save_final_classification(input_dir, other)

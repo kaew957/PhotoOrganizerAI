@@ -4,8 +4,60 @@ from __future__ import annotations
 import json
 import re
 import sys
+import unicodedata
 from pathlib import Path
 from typing import Any, Optional
+
+_LATIN_RE = re.compile(r"[a-zA-Z\u00C0-\u024F]")
+
+
+def strip_latin_diacritics(text: str) -> str:
+    """Strip combining diacritical marks from Latin characters while keeping Thai/CJK/Hangul intact."""
+    out: list[str] = []
+    for ch in unicodedata.normalize("NFC", text or ""):
+        if "\u00C0" <= ch <= "\u024F":
+            decomposed = unicodedata.normalize("NFKD", ch)
+            out.append("".join(c for c in decomposed if unicodedata.category(c) != "Mn"))
+        elif ch == "ß":
+            out.append("ss")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def normalize_multilingual_text(text: str) -> str:
+    """Lowercase, strip Latin diacritics (EN/FR/ES/DE), and compact intra-Thai/CJK/Hangul spaces."""
+    s = strip_latin_diacritics((text or "").strip()).lower()
+    s = re.sub(r"(?<=[\u0E00-\u0E7F])\s+(?=[\u0E00-\u0E7F])", "", s)
+    s = re.sub(r"(?<=[\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF])\s+(?=[\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF])", "", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _keyword_matches(q_norm: str, kw: str) -> bool:
+    """Match intent keyword safely: word-boundary for Latin terms, substring for non-Latin scripts."""
+    kw_norm = normalize_multilingual_text(kw)
+    if not kw_norm:
+        return False
+    if _LATIN_RE.search(kw_norm) and re.fullmatch(r"[a-z0-9\s\-]+", kw_norm):
+        return bool(re.search(rf"(?<!\w){re.escape(kw_norm)}(?!\w)", q_norm))
+    return kw_norm in q_norm
+
+
+def _is_pure_location_query(q_norm: str) -> bool:
+    """Return True when the query matches a known place/landmark in places_data.json."""
+    if not q_norm:
+        return False
+    data = load_places_data()
+    q_compact = q_norm.replace(" ", "")
+    for section in ("location_synonyms", "gps_landmarks", "gps_landmarks_exact", "district_aliases", "location_aliases"):
+        mapping = data.get(section, {})
+        if not isinstance(mapping, dict):
+            continue
+        for k in mapping.keys():
+            kn = normalize_multilingual_text(k)
+            if kn and (kn == q_norm or kn.replace(" ", "") == q_compact):
+                return True
+    return False
 
 _PLACES_CACHE: Optional[dict[str, Any]] = None
 
@@ -108,30 +160,50 @@ def expand_location_terms(query: str) -> list[str]:
     q = (query or "").strip().lower()
     if not q:
         return []
-    q_th = re.sub(r"(?<=[\u0E00-\u0E7F])\s+(?=[\u0E00-\u0E7F])", "", q)
-    q_th = re.sub(r"(?<=[\u4E00-\u9FFF\u3040-\u30FF])\s+(?=[\u4E00-\u9FFF\u3040-\u30FF])", "", q_th)
-    terms = {q}
-    if q_th != q:
-        terms.add(q_th)
-    for key, synonyms in LOCATION_SYNONYMS.items():
-        if key in q or q in key or key in q_th or q_th in key:
-            terms.add(key)
-            for s in synonyms:
-                terms.add(s.lower())
-    return sorted(terms)
+    q_norm = normalize_multilingual_text(q)
+    q_compact = q_norm.replace(" ", "")
+    terms = {q, q_norm}
+    places = load_places_data()
+    all_maps: list[dict[str, Any]] = [
+        places.get("location_synonyms", {}),
+        places.get("location_aliases", {}),
+        places.get("district_aliases", {}),
+    ]
+    for mapping in all_maps:
+        if not isinstance(mapping, dict):
+            continue
+        for key, synonyms in mapping.items():
+            key_norm = normalize_multilingual_text(key)
+            if not key_norm:
+                continue
+            key_compact = key_norm.replace(" ", "")
+            if (
+                key_norm in q_norm
+                or q_norm in key_norm
+                or key_compact == q_compact
+            ):
+                terms.add(key.lower())
+                terms.add(key_norm)
+                if isinstance(synonyms, list):
+                    for s in synonyms:
+                        s_str = str(s).strip()
+                        if s_str:
+                            terms.add(s_str.lower())
+                            terms.add(normalize_multilingual_text(s_str))
+    return sorted(t for t in terms if t)
 
 def _match_intent_keys(query: str) -> list[str]:
-    q = (query or "").strip().lower()
-    if not q:
+    q_norm = normalize_multilingual_text(query)
+    if not q_norm or _is_pure_location_query(q_norm):
         return []
     # 1) เช็ก sharp_bokeh ก่อน เพราะคำว่า "หน้าชัดหลังเบลอ" มีทั้ง "ชัด" และ "เบลอ"
-    if any(kw in q for kw in INTENT_SYNONYMS["sharp_bokeh"]["keywords"]):
+    if any(_keyword_matches(q_norm, kw) for kw in INTENT_SYNONYMS["sharp_bokeh"]["keywords"]):
         return ["sharp_bokeh"]
 
     matched: list[str] = []
     # 2) เช็ก blur และ negative keywords ก่อน best_sharp เพื่อไม่ให้ "ไม่ชัด" ชนกับ "ชัด"
-    blur_matched = any(kw in q for kw in INTENT_SYNONYMS["blur"]["keywords"])
-    has_negative_focus = blur_matched or any(neg in q for neg in _NEGATIVE_FOCUS_KEYWORDS)
+    blur_matched = any(_keyword_matches(q_norm, kw) for kw in INTENT_SYNONYMS["blur"]["keywords"])
+    has_negative_focus = blur_matched or any(_keyword_matches(q_norm, neg) for neg in _NEGATIVE_FOCUS_KEYWORDS)
     if blur_matched:
         matched.append("blur")
 
@@ -140,7 +212,7 @@ def _match_intent_keys(query: str) -> list[str]:
             continue
         if name == "best_sharp" and has_negative_focus:
             continue
-        if any(kw in q for kw in cfg["keywords"]):
+        if any(_keyword_matches(q_norm, kw) for kw in cfg["keywords"]):
             matched.append(name)
     return matched
 

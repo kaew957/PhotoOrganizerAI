@@ -1,0 +1,141 @@
+{
+  "ui": {
+    "topbar_btn": "📖 가이드",
+    "title": "📖 PhotoOrganizerAI 사용 가이드",
+    "subtitle": "시각적 단계별 안내 • 다국어 지원 • PDF 저장 및 AI 검색",
+    "search_placeholder": "AI에게 질문하세요 (예: \"iPhone 사진 삭제\", \"Google Drive 연결\", \"스캔하면 사진이 삭제되나요?\")...",
+    "search_btn": "✨ AI 검색",
+    "floating_search_btn": "🔍 AI 검색",
+    "floating_search_title": "✨ AI 가이드 검색 (다국어)",
+    "matches_count_tpl": "{n}개 일치",
+    "collapse_btn": "접기",
+    "search_clear": "지우기",
+    "pdf_btn": "📄 PDF 저장 / 인쇄",
+    "close_btn": "닫기",
+    "toc_title": "빠른 목차",
+    "ai_answer_title": "🤖 AI 도우미 요약",
+    "ai_source_api": "AI API",
+    "ai_source_offline": "오프라인 스마트 검색",
+    "matched_sections": "관련 단계",
+    "no_results": "일치하는 항목이 없습니다 — iPhone, Google Drive, 흐림, 휴지통, USB 등으로 검색해 보세요.",
+    "jump_prefix": "이동: ",
+    "tip_label": "💡 팁",
+    "print_footer": "PhotoOrganizerAI — 비주얼 사용자 가이드",
+    "suggested_queries": [
+      "iPhone 사진 삭제",
+      "Google Drive 연결",
+      "스캔하면 사진이 삭제되나요",
+      "보케 인물 보호",
+      "Google Photos Takeout",
+      "휴지통 복원"
+    ]
+  },
+  "sections": [
+    {
+      "id": "scan_modes",
+      "badge": "1단계",
+      "title": "폴더 선택 및 스캔 모드 (제자리 / 복사 / 이동)",
+      "summary": "기기, USB/SSD 또는 클라우드 폴더를 선택하고 가장 안전한 정리 모드를 고르세요.",
+      "jump_label": "스캔 탭으로 이동",
+      "steps": [
+        {
+          "num": "1",
+          "title": "사진 폴더 선택",
+          "desc": "'📂 선택' 또는 빠른 폴더 칩을 누르세요. 모든 하위 폴더에서 이미지만 재귀 스캔하며 동영상은 자동으로 건너뜁니다."
+        },
+        {
+          "num": "2",
+          "title": "스캔 모드 선택",
+          "desc": "• In-Place (권장): 추가 저장공간 없이 원본 위치에서 안전하게 스캔합니다.\n• Copy: 원본을 100% 유지하면서 분류 폴더로 복사합니다.\n• Move: 분류 폴더로 직접 이동합니다."
+        },
+        {
+          "num": "3",
+          "title": "언제든 일시정지 및 이어하기",
+          "desc": "SQLite 캐시에 진행 상황이 실시간 저장되어 앱을 닫아도 '▶ 재개'로 바로 이어서 스캔할 수 있습니다."
+        }
+      ],
+      "tip": "In-Place 또는 Copy 모드에서는 사용자가 직접 확인하기 전까지 원본 사진이 삭제되지 않습니다."
+    },
+    {
+      "id": "ai_settings",
+      "badge": "2단계",
+      "title": "AI 감지 설정 (흐림 / 눈감음 / 중복 / 연사 그룹 & 보케 보호)",
+      "summary": "원하는 AI 작업만 켜고 흐림 민감도와 인물 보케 보호 기능을 조정하세요.",
+      "jump_label": "AI 설정 열기",
+      "steps": [
+        {
+          "num": "1",
+          "title": "모듈형 AI 작업",
+          "desc": "(1) 흐림/눈감음 감지, (2) 완전/유사 중복 감지, (3) 연사 묶음 및 베스트 컷 ⭐ 선정을 개별 선택할 수 있습니다."
+        },
+        {
+          "num": "2",
+          "title": "흐림 강도 및 보케(Bokeh) 보호",
+          "desc": "슬라이더로 민감도를 조절하세요. 보케 보호 기능이 피사체/얼굴 선명도를 확인해 배경 흐림 인물 사진을 안전하게 지켜줍니다."
+        },
+        {
+          "num": "3",
+          "title": "AI 베스트 컷 추천 ⭐",
+          "desc": "하이브리드 MUSIQ + MediaPipe 점수로 초점과 표정을 평가해 최고의 사진에 ⭐ 표시를 자동으로 붙입니다."
+        }
+      ],
+      "tip": "중복 사진만 빠르게 정리하려면 작업 2만 선택하면 훨씬 빠르게 완료됩니다."
+    },
+    {
+      "id": "gallery_trash",
+      "badge": "3단계",
+      "title": "갤러리 검토 및 30일 안전 휴지통",
+      "summary": "실시간 분류 결과를 확대 비교하고, 30일간 복원 가능한 휴지통으로 안전하게 정리하세요.",
+      "jump_label": "갤러리 열기",
+      "secondary_jump_label": "30일 휴지통 열기",
+      "steps": [
+        {
+          "num": "1",
+          "title": "카테고리별 검토",
+          "desc": "😵 흐림/눈감음, ♊ 중복, 🎞 연사 세트, ⭐ 베스트 컷 탭을 오가며 원하는 사진만 체크하세요."
+        },
+        {
+          "num": "2",
+          "title": "전체화면 줌 및 단축키",
+          "desc": "사진을 눌러 확대할 수 있으며, PC에서는 ← / → 이동, Space 선택, Esc 닫기를 지원합니다."
+        },
+        {
+          "num": "3",
+          "title": "30일 휴지통 및 원클릭 복원",
+          "desc": "휴지통으로 보낸 사진은 30일간 언제든 복원할 수 있으며 rclone 클라우드 파일도 클라우드 휴지통과 동기화됩니다."
+        }
+      ],
+      "tip": "'🕘 기록' 탭에서 이전 스캔 내역을 검색하고 즉시 다시 불러올 수 있습니다."
+    },
+    {
+      "id": "connect_cloud",
+      "badge": "4단계",
+      "title": "iPhone/iPad (PhotoAI Send), USB/SSD, Wi-Fi/BT, WebDAV 및 클라우드 연결",
+      "summary": "모든 기기와 클라우드 저장소의 사진을 한곳에서 불러와 스캔하세요.",
+      "jump_label": "연결 탭 열기",
+      "steps": [
+        {
+          "num": "1",
+          "title": "iPhone / iPad (PhotoAI Send & 삭제 단축어)",
+          "desc": "Wi-Fi/LAN 공유를 켜 6자리 PIN과 QR 코드를 확인하고 PhotoAI Send로 사진을 전송하세요. 정리 후 갤러리에서 '🍎 iPhone 보관함에서 삭제' 버튼으로 원본을 정리할 수 있습니다."
+        },
+        {
+          "num": "2",
+          "title": "USB/SSD, Wi-Fi, 블루투스 & WebDAV",
+          "desc": "USB-C 외장 SSD를 바로 선택하거나 Wi-Fi/블루투스 직접 전송 및 PC/Mac/NAS WebDAV를 지원합니다."
+        },
+        {
+          "num": "3",
+          "title": "클라우드 스토리지 (Google Drive, OneDrive, iCloud, Dropbox, pCloud, Box)",
+          "desc": "원클릭으로 rclone을 설치하고 OAuth 연결 후 모든 하위 폴더 이미지를 스캔 및 휴지통/삭제 동기화할 수 있습니다."
+        },
+        {
+          "num": "4",
+          "title": "Google Photos (Picker / Takeout 모드)",
+          "desc": "Google이 전체 라이브러리 자동 읽기 Library API를 중단했으므로 (1) 웹/피커 빠른 가져오기 또는 (2) Google Takeout 폴더의 이미지 전용 재귀 스캔을 사용하세요. (참고: Google Photos 원본 삭제는 Google Photos 앱에서 직접 해야 합니다.)"
+        }
+      ],
+      "tip": "모든 연결 방식에서 동영상은 자동 제외되고 이미지 파일만 안전하게 처리됩니다."
+    }
+  ]
+}

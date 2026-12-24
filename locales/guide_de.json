@@ -1,0 +1,141 @@
+{
+  "ui": {
+    "topbar_btn": "📖 Anleitung",
+    "title": "📖 PhotoOrganizerAI Benutzerhandbuch",
+    "subtitle": "Visuelle Schritt-für-Schritt-Anleitung • Mehrsprachig • PDF-Export & KI-Suche",
+    "search_placeholder": "KI fragen (z. B. \"iPhone Fotos löschen\", \"Google Drive verbinden\", \"löscht der Scan meine Fotos?\")...",
+    "search_btn": "✨ KI-Suche",
+    "floating_search_btn": "🔍 KI-Suche",
+    "floating_search_title": "✨ KI-Suche (Mehrsprachig)",
+    "matches_count_tpl": "{n} Treffer",
+    "collapse_btn": "Minimieren",
+    "search_clear": "Leeren",
+    "pdf_btn": "📄 Als PDF speichern / Drucken",
+    "close_btn": "Schließen",
+    "toc_title": "Schnellübersicht",
+    "ai_answer_title": "🤖 KI-Hilfe Zusammenfassung",
+    "ai_source_api": "KI-API",
+    "ai_source_offline": "Offline-Intelligenzsuche",
+    "matched_sections": "Passende Abschnitte",
+    "no_results": "Keine Treffer — versuchen Sie iPhone, Google Drive, unscharf, Papierkorb oder USB.",
+    "jump_prefix": "Öffnen: ",
+    "tip_label": "💡 Tipp",
+    "print_footer": "PhotoOrganizerAI — Visuelles Benutzerhandbuch",
+    "suggested_queries": [
+      "iPhone Fotos löschen",
+      "Google Drive verbinden",
+      "löscht der Scan meine Fotos",
+      "Bokeh Schutz",
+      "Google Photos Takeout",
+      "Papierkorb wiederherstellen"
+    ]
+  },
+  "sections": [
+    {
+      "id": "scan_modes",
+      "badge": "Schritt 1",
+      "title": "Ordnerwahl & Scan-Modi (In-Place / Kopieren / Verschieben)",
+      "summary": "Wählen Sie einen lokalen, USB/SSD- oder Cloud-Ordner und den sichersten Dateimodus.",
+      "jump_label": "Zum Scan-Tab",
+      "steps": [
+        {
+          "num": "1",
+          "title": "Foto-Ordner auswählen",
+          "desc": "Klicken Sie auf „📂 Wählen“ oder einen Schnellordner. Unterordner werden im Nur-Bilder-Modus gescannt (alle Videos werden übersprungen)."
+        },
+        {
+          "num": "2",
+          "title": "Scan-Modus festlegen",
+          "desc": "• In-Place (Empfohlen): Kein zusätzlicher Speicherbedarf, Originale bleiben unangetastet.\n• Kopieren: Kopiert sortierte Fotos und behält 100 % der Originale.\n• Verschieben: Verschiebt Dateien direkt in Zielordner."
+        },
+        {
+          "num": "3",
+          "title": "Jederzeit pausieren & fortsetzen",
+          "desc": "Der Fortschritt wird im SQLite-Cache gespeichert, sodass Sie jederzeit nahtlos fortfahren können."
+        }
+      ],
+      "tip": "Im In-Place- oder Kopier-Modus werden Ihre Originalfotos niemals automatisch gelöscht."
+    },
+    {
+      "id": "ai_settings",
+      "badge": "Schritt 2",
+      "title": "KI-Einstellungen (Unschärfe / Geschlossene Augen / Duplikate / Serien & Bokeh)",
+      "summary": "Aktivieren Sie gezielt einzelne KI-Aufgaben und schützen Sie Porträts mit Hintergrundunschärfe (Bokeh).",
+      "jump_label": "KI-Einstellungen öffnen",
+      "steps": [
+        {
+          "num": "1",
+          "title": "Modulare KI-Aufgaben",
+          "desc": "Wählen Sie einzeln: (1) Unschärfe & geschlossene Augen, (2) Exakte & ähnliche Duplikate, (3) Serienbilder & Beste Aufnahme ⭐."
+        },
+        {
+          "num": "2",
+          "title": "Unschärfe-Strenge & Bokeh-Schutz",
+          "desc": "Passen Sie den Regler an. Der Bokeh-Schutz prüft Motiv- und Gesichtsschärfe, damit Porträts erhalten bleiben."
+        },
+        {
+          "num": "3",
+          "title": "KI Best-Pick-Auswahl ⭐",
+          "desc": "Hybrid MUSIQ + MediaPipe bewertet Schärfe, Gesichter und Augen und markiert das beste Foto automatisch mit ⭐."
+        }
+      ],
+      "tip": "Für ultraschnelle Duplikatbereinigung aktivieren Sie einfach nur Aufgabe 2."
+    },
+    {
+      "id": "gallery_trash",
+      "badge": "Schritt 3",
+      "title": "Galerie-Prüfung & 30-Tage-Papierkorb",
+      "summary": "Prüfen Sie Ergebnisse im Vollbild und nutzen Sie den 30-Tage-Papierkorb mit 1-Klick-Wiederherstellung.",
+      "jump_label": "Galerie öffnen",
+      "secondary_jump_label": "30-Tage-Papierkorb öffnen",
+      "steps": [
+        {
+          "num": "1",
+          "title": "Nach Kategorien prüfen",
+          "desc": "Wechseln Sie zwischen 😵 Unscharf, ♊ Duplikate, 🎞 Serien und ⭐ Beste Aufnahmen und wählen Sie Dateien aus."
+        },
+        {
+          "num": "2",
+          "title": "Vollbild-Zoom & Tastenkürzel",
+          "desc": "Tippen zum Zoomen. Am Desktop: ← / → blättern, Leertaste auswählen, Esc schließen."
+        },
+        {
+          "num": "3",
+          "title": "30-Tage-Papierkorb & Wiederherstellung",
+          "desc": "Verschobene Fotos bleiben 30 Tage lang wiederherstellbar; Cloud-Dateien (rclone) werden synchronisiert."
+        }
+      ],
+      "tip": "Im Tab „🕘 Verlauf“ können Sie frühere Scans jederzeit durchsuchen und erneut laden."
+    },
+    {
+      "id": "connect_cloud",
+      "badge": "Schritt 4",
+      "title": "iPhone/iPad (PhotoAI Send), USB/SSD, WLAN/BT, WebDAV & Cloud verbinden",
+      "summary": "Importieren und scannen Sie Fotos von allen Geräten und Cloud-Diensten.",
+      "jump_label": "Verbinden-Tab öffnen",
+      "steps": [
+        {
+          "num": "1",
+          "title": "iPhone / iPad via PhotoAI Send",
+          "desc": "WLAN/LAN-Freigabe aktivieren für 6-stellige PIN & QR-Code. Fotos per PhotoAI Send übertragen und danach über „🍎 Aus iPhone-Mediathek löschen“ bereinigen."
+        },
+        {
+          "num": "2",
+          "title": "USB/SSD, WLAN, Bluetooth & WebDAV",
+          "desc": "USB-C-Laufwerke direkt wählen oder Fotos von PC/Mac/NAS per WLAN, Bluetooth Direct oder WebDAV/HTTP abrufen."
+        },
+        {
+          "num": "3",
+          "title": "Cloud Storage (Google Drive, OneDrive, iCloud, Dropbox, pCloud, Box)",
+          "desc": "rclone mit 1 Klick installieren, per OAuth verbinden und Scan sowie Papierkorb/Löschen direkt mit der Cloud synchronisieren."
+        },
+        {
+          "num": "4",
+          "title": "Google Photos (Picker- / Takeout-Modus)",
+          "desc": "Da Google das automatische Auslesen der gesamten Bibliothek über die Library API eingestellt hat, nutzen Sie (1) Google Photos Web/Picker oder (2) den rekursiven Nur-Bilder-Scan eines Google-Takeout-Ordners (Löschen erfolgt direkt in der Google-Photos-App)."
+        }
+      ],
+      "tip": "Alle Kanäle filtern strikt nach Bildern und überspringen sämtliche Videoformate."
+    }
+  ]
+}

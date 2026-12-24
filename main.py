@@ -16,6 +16,7 @@ from PIL import Image, ImageOps
 import config
 from core.blur_detector import format_blur_metrics_tooltip
 from core.cache_manager import CacheManager, normalize_path_key
+from core.i18n import t
 from core.smart_organizer import build_finalize_plan, execute_finalize_plan
 from core.telemetry import format_duration_short
 from core.image_loader import open_pil_image
@@ -48,9 +49,9 @@ from core.ui_theme import (
     secondary_button_style,
 )
 
-TAB_COMPARE = "1. เปรียบเทียบ (Compare)"
-TAB_GALLERY = "2. แกลเลอรี (Gallery)"
-TAB_HISTORY = "3. ประวัติการสแกน (Scan History)"
+TAB_COMPARE = t("main_tab_compare")
+TAB_GALLERY = t("main_tab_gallery")
+TAB_HISTORY = t("main_tab_history")
 TAB_ORGANIZER = TAB_GALLERY  # Backwards-compatible alias for tests & external callers
 
 # Gallery category tabs in display order
@@ -76,13 +77,13 @@ FILE_MODES = ["copy", "move", "inplace"]
 BLUR_MODES = ["protect_bokeh", "strict", "shake_only"]
 
 BLUR_MODE_HINTS: dict[str, str] = {
-    "protect_bokeh": "protect_bokeh: รักษาภาพหน้าชัดหลังเบลอ (Bokeh/Portrait)",
-    "strict": "strict: เข้มงวด — คัดภาพที่ขอบหรือฉากหลังเบลอออกด้วย",
-    "shake_only": "shake_only: คัดออกเฉพาะภาพสั่นไหว/เบลอทั้งเฟรม",
+    "protect_bokeh": t("main_blur_hint_protect_bokeh"),
+    "strict": t("main_blur_hint_strict"),
+    "shake_only": t("main_blur_hint_shake_only"),
 }
 
 HISTORY_CATEGORY_OPTIONS: dict[str, str] = {
-    "ทั้งหมด (All)": "ALL",
+    t("main_history_all"): "ALL",
     "Best Picks": config.FOLDER_BEST_PICKS,
     "Review Sets": config.FOLDER_REVIEW_SETS,
     "Duplicates": config.FOLDER_DUPLICATES,
@@ -94,9 +95,9 @@ CATEGORY_DISPLAY_MAP: dict[str, str] = {
     config.FOLDER_REVIEW_SETS: "Review Set",
     config.FOLDER_DUPLICATES: "Duplicate",
     config.FOLDER_BLURRY_OR_CLOSED_EYES: "Blurry / Closed Eyes",
-    "Passed": "Passed (ไม่ถูกคัดออก)",
-    "Trashed": "อยู่ในถังขยะ 30 วัน",
-    "Deleted": "ลบถาวรแล้ว",
+    "Passed": t("main_cat_passed"),
+    "Trashed": t("main_cat_trashed"),
+    "Deleted": t("main_cat_deleted"),
 }
 
 STATUS_COLOR_MAP: dict[str, str] = {
@@ -138,11 +139,13 @@ class PhotoOrganizerApp(ctk.CTk):
         self._blur_mode_var = ctk.StringVar(value="protect_bokeh")
         self._bokeh_sens_var = ctk.StringVar(value=config.BOKEH_SENSITIVITY)
 
-        initial_status = "Ready — เลือกโฟลเดอร์ Input/Output และขั้นตอนที่ต้องการแล้วกด Start"
+        initial_status = t("main_ready_status")
         if startup_purge.succeeded_count > 0:
-            initial_status = (
-                f"ล้างไฟล์ในถังขยะที่ครบ {config.TRASH_RETENTION_DAYS} วันอัตโนมัติแล้ว "
-                f"{startup_purge.succeeded_count:,} ไฟล์ (คืนพื้นที่ {format_bytes(startup_purge.bytes_affected)})"
+            initial_status = t(
+                "main_startup_purge",
+                days=config.TRASH_RETENTION_DAYS,
+                count=f"{startup_purge.succeeded_count:,}",
+                size=format_bytes(startup_purge.bytes_affected),
             )
         self._status_var = ctk.StringVar(value=initial_status)
         self._resume_banner_var = ctk.StringVar(value="")
@@ -182,7 +185,7 @@ class PhotoOrganizerApp(ctk.CTk):
         # Scan History Tab state
         self._history_search_var = ctk.StringVar(value="")
         self._history_search_after_id: Optional[str] = None
-        self._history_category_var = ctk.StringVar(value="ทั้งหมด (All)")
+        self._history_category_var = ctk.StringVar(value=t("main_history_all"))
         self._history_sessions: list[ScanSession] = []
         self._session_cards: dict[int, ctk.CTkFrame] = {}
         self._selected_session: Optional[ScanSession] = None

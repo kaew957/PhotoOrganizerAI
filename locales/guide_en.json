@@ -1,0 +1,141 @@
+{
+  "ui": {
+    "topbar_btn": "📖 Guide",
+    "title": "📖 PhotoOrganizerAI User Guide",
+    "subtitle": "Interactive visual step-by-step guide • Multilingual • PDF Export & AI Search",
+    "search_placeholder": "Ask AI e.g. \"delete iPhone photos\", \"connect Google Drive\", \"will scan delete photos?\"...",
+    "search_btn": "✨ AI Search",
+    "floating_search_btn": "🔍 AI Search",
+    "floating_search_title": "✨ AI Guide Search (Cross-Language)",
+    "matches_count_tpl": "{n} matches",
+    "collapse_btn": "Minimize",
+    "search_clear": "Clear",
+    "pdf_btn": "📄 Save PDF / Print Guide",
+    "close_btn": "Close",
+    "toc_title": "Quick Contents",
+    "ai_answer_title": "🤖 AI Help Summary",
+    "ai_source_api": "AI API",
+    "ai_source_offline": "Offline Smart Intent",
+    "matched_sections": "Relevant Guide Sections",
+    "no_results": "No exact match found — try keywords like iPhone, Google Drive, blur, trash, or USB.",
+    "jump_prefix": "Open: ",
+    "tip_label": "💡 Pro Tip",
+    "print_footer": "PhotoOrganizerAI — Interactive Visual User Guide",
+    "suggested_queries": [
+      "delete iPhone photos",
+      "connect Google Drive",
+      "will scan delete photos",
+      "bokeh portrait protection",
+      "Google Photos Takeout",
+      "restore from trash"
+    ]
+  },
+  "sections": [
+    {
+      "id": "scan_modes",
+      "badge": "Step 1",
+      "title": "Folder Selection & Scan Modes (In-Place / Copy / Move)",
+      "summary": "Choose any local, USB/SSD, or cloud folder and pick the safest file handling mode for your workflow.",
+      "jump_label": "Go to Scan Tab",
+      "steps": [
+        {
+          "num": "1",
+          "title": "Pick Your Photo Folder",
+          "desc": "Tap '📂 Choose' or a quick folder chip (Camera, Screenshots, Downloads). Subfolders are scanned recursively in Image-Only mode (all video formats are skipped automatically)."
+        },
+        {
+          "num": "2",
+          "title": "Choose a Safe Scan Mode",
+          "desc": "• In-Place (Recommended): Scans directly with zero extra disk usage; originals stay untouched until you confirm delete.\n• Copy: Copies sorted photos into an output folder while keeping 100% of originals.\n• Move: Moves sorted files directly into output category folders."
+        },
+        {
+          "num": "3",
+          "title": "Start, Pause & Resume Anytime",
+          "desc": "Tap '▶ Start'. Progress is continuously cached in SQLite (cache.db) so you can pause or restart the app and hit '▶ Resume' without re-analyzing processed photos."
+        }
+      ],
+      "tip": "Scanning in In-Place or Copy mode never deletes your original photos automatically — you stay in full control!"
+    },
+    {
+      "id": "ai_settings",
+      "badge": "Step 2",
+      "title": "AI Detection Settings (Blur / Closed Eyes / Duplicates / Burst Sets & Bokeh)",
+      "summary": "Enable only the AI tasks you need, tune blur strictness, protect bokeh portraits, and let AI pick the sharpest shot.",
+      "jump_label": "Open AI Settings",
+      "steps": [
+        {
+          "num": "1",
+          "title": "Modular AI Tasks",
+          "desc": "Toggle individual tasks: (1) Blurry & Closed-Eyes detection, (2) Exact & Near Duplicate detection, (3) Burst Set grouping with automatic Best Pick ⭐."
+        },
+        {
+          "num": "2",
+          "title": "Blur Strictness & Bokeh Protection",
+          "desc": "Adjust the Blur Strictness slider (Gentle → Strict). Built-in Bokeh protection checks subject/face sharpness so portraits with creamy blurred backgrounds are kept safely."
+        },
+        {
+          "num": "3",
+          "title": "Hybrid AI Best Pick ⭐",
+          "desc": "For burst shots taken seconds apart, Hybrid MUSIQ + MediaPipe scoring evaluates focus, faces, eyes, and framing to star ⭐ the winning shot automatically."
+        }
+      ],
+      "tip": "Need the fastest duplicate cleanup? Enable only Task 2 to skip face and burst models."
+    },
+    {
+      "id": "gallery_trash",
+      "badge": "Step 3",
+      "title": "Gallery Review & 30-Day Safe Trash",
+      "summary": "Inspect AI results in real time, zoom with keyboard shortcuts, and safely move unwanted photos to 30-Day Trash.",
+      "jump_label": "Open Gallery",
+      "secondary_jump_label": "Open 30-Day Trash",
+      "steps": [
+        {
+          "num": "1",
+          "title": "Review by Category",
+          "desc": "Switch between 4 categories: 😵 Blurry/Closed Eyes, ♊ Duplicates, 🎞 Review Sets, and ⭐ Best Picks. Check or uncheck any photo before taking action."
+        },
+        {
+          "num": "2",
+          "title": "Fullscreen Lightbox & Shortcuts",
+          "desc": "Click any photo to zoom in. On desktop, use ← / → to step, Space to toggle selection, and Esc to close."
+        },
+        {
+          "num": "3",
+          "title": "30-Day Safe Trash & 1-Click Restore",
+          "desc": "Tap '🗑 Move to 30-Day Trash' to keep deleted files recoverable for 30 days. For rclone Cloud Storage files, trash and restore sync directly with your cloud."
+        }
+      ],
+      "tip": "Visit the '🕘 History' tab anytime to search past scan sessions and reload results immediately."
+    },
+    {
+      "id": "connect_cloud",
+      "badge": "Step 4",
+      "title": "Connect iPhone/iPad (PhotoAI Send), USB/SSD, Wi-Fi/BT, WebDAV & Cloud Storage",
+      "summary": "Bring photos from every device and cloud provider into one unified workflow.",
+      "jump_label": "Open Connect Tab",
+      "steps": [
+        {
+          "num": "1",
+          "title": "iPhone / iPad via PhotoAI Send & iOS Delete Shortcut",
+          "desc": "Enable Wi-Fi/LAN sharing to get your 6-digit PIN & QR code. Send photos with the 'PhotoAI Send' shortcut, then use '🍎 Delete from iPhone Library' in Gallery to remove unwanted originals from Apple Photos."
+        },
+        {
+          "num": "2",
+          "title": "USB / SSD, Wi-Fi LAN, Bluetooth & PC/Mac/NAS WebDAV",
+          "desc": "Connect USB-C drives/SSDs directly, pair nearby devices over Wi-Fi/Bluetooth Direct, or pull folders from PC/Mac/NAS via WebDAV/HTTP."
+        },
+        {
+          "num": "3",
+          "title": "Cloud Storage (Google Drive, OneDrive, iCloud, Dropbox, pCloud, Box)",
+          "desc": "Auto-install rclone in 1 click, sign in via OAuth/Credentials, scan all image subfolders recursively (skipping videos), and sync Trash/Delete directly to the cloud."
+        },
+        {
+          "num": "4",
+          "title": "Google Photos (Picker / Takeout Mode)",
+          "desc": "Because Google deprecated automatic full-library read via Library API, use Google Photos in Connect via (1) Quick Picker / Web import or (2) full-library Google Takeout folder scan in Recursive Image-Only mode. Note: Google blocks third-party direct deletion — delete originals in the Google Photos app."
+        }
+      ],
+      "tip": "Every connection channel uses the Recursive Image-Only filter (JPG, PNG, HEIC, WebP, RAW, etc.) and automatically skips all video files."
+    }
+  ]
+}

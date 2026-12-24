@@ -1,0 +1,141 @@
+{
+  "ui": {
+    "topbar_btn": "📖 指南",
+    "title": "📖 PhotoOrganizerAI 使用指南",
+    "subtitle": "图文分步教程 • 多语言同步 • 导出 PDF 与 AI 智能搜索",
+    "search_placeholder": "向 AI 提问，例如「删除 iPhone 照片」「连接 Google Drive」「扫描会删原图吗」...",
+    "search_btn": "✨ AI 搜索",
+    "floating_search_btn": "🔍 AI 搜索",
+    "floating_search_title": "✨ AI 指南搜索（跨语言）",
+    "matches_count_tpl": "找到 {n} 项",
+    "collapse_btn": "收起",
+    "search_clear": "清除",
+    "pdf_btn": "📄 导出 PDF / 打印指南",
+    "close_btn": "关闭",
+    "toc_title": "快速目录",
+    "ai_answer_title": "🤖 AI 智能解答",
+    "ai_source_api": "AI API",
+    "ai_source_offline": "离线语义匹配",
+    "matched_sections": "相关教程步骤",
+    "no_results": "未找到匹配结果 — 可尝试搜索 iPhone、Google Drive、模糊、回收站或 USB。",
+    "jump_prefix": "前往：",
+    "tip_label": "💡 小贴士",
+    "print_footer": "PhotoOrganizerAI — 图文使用指南",
+    "suggested_queries": [
+      "删除 iPhone 照片",
+      "连接 Google Drive",
+      "扫描会删原图吗",
+      "人像背景虚化保护",
+      "Google Photos Takeout",
+      "回收站恢复照片"
+    ]
+  },
+  "sections": [
+    {
+      "id": "scan_modes",
+      "badge": "步骤 1",
+      "title": "选择文件夹与扫描模式（原地 / 复制 / 移动）",
+      "summary": "选择本地、USB/SSD 或云端文件夹，并选择最安全的文件整理方式。",
+      "jump_label": "前往扫描页 (Scan)",
+      "steps": [
+        {
+          "num": "1",
+          "title": "选择照片文件夹",
+          "desc": "点击「📂 选择」或快捷文件夹标签，系统会自动递归扫描所有子文件夹中的图片，并跳过全部视频文件。"
+        },
+        {
+          "num": "2",
+          "title": "选择整理模式",
+          "desc": "• 原地扫描 (In-Place，推荐)：不占额外空间，未确认删除前不改动原图。\n• 复制 (Copy)：将分类结果复制到输出目录，100% 保留原图。\n• 移动 (Move)：直接将照片移动到分类输出目录。"
+        },
+        {
+          "num": "3",
+          "title": "随时暂停与续扫",
+          "desc": "点击「▶ 开始」后进度实时写入 SQLite 缓存，暂停或重启应用后点击「▶ 继续」即可无缝续扫。"
+        }
+      ],
+      "tip": "使用原地或复制模式扫描绝不会自动删除原图，完全安全！"
+    },
+    {
+      "id": "ai_settings",
+      "badge": "步骤 2",
+      "title": "AI 模糊/闭眼/重复/连拍分组与背景虚化保护设置",
+      "summary": "按需勾选 AI 任务、调节模糊检测严格度，并自动保护人像虚化 (Bokeh) 照片。",
+      "jump_label": "调整 AI 设置",
+      "steps": [
+        {
+          "num": "1",
+          "title": "模块化 AI 任务",
+          "desc": "可自由勾选：(1) 模糊与闭眼检测，(2) 完全/相似重复图检测，(3) 连拍分组与最佳照片 ⭐ 推荐。"
+        },
+        {
+          "num": "2",
+          "title": "模糊严格度与虚化保护",
+          "desc": "拖动严格度滑块调节阈值；内置 Bokeh 保护会检测主体与人脸清晰度，避免误判背景虚化人像。"
+        },
+        {
+          "num": "3",
+          "title": "AI 智能选最佳 ⭐",
+          "desc": "通过混合 MUSIQ + MediaPipe 综合评估清晰度、表情与睁眼状态，自动为连拍组标出最佳照片 ⭐。"
+        }
+      ],
+      "tip": "只想快速去重时，仅勾选任务 2 即可大幅提速。"
+    },
+    {
+      "id": "gallery_trash",
+      "badge": "步骤 3",
+      "title": "图库审核与 30 天安全回收站",
+      "summary": "实时预览分类结果，大图缩放对比，支持 30 天内一键恢复误删照片。",
+      "jump_label": "打开图库 (Gallery)",
+      "secondary_jump_label": "打开 30 天回收站",
+      "steps": [
+        {
+          "num": "1",
+          "title": "按分类审核照片",
+          "desc": "在 😵 模糊/闭眼、♊ 重复、🎞 连拍组、⭐ 最佳照片四个分类间切换并勾选处理。"
+        },
+        {
+          "num": "2",
+          "title": "全屏缩放与快捷键",
+          "desc": "点击图片放大查看细节；电脑端支持 ← / → 切换、空格键勾选、Esc 关闭。"
+        },
+        {
+          "num": "3",
+          "title": "30 天安全回收站",
+          "desc": "移入回收站的照片可保留 30 天随时一键还原；云盘 (rclone) 文件同样支持云端回收与还原同步。"
+        }
+      ],
+      "tip": "可在「🕘 历史记录」随时搜索并重新打开以往扫描结果。"
+    },
+    {
+      "id": "connect_cloud",
+      "badge": "步骤 4",
+      "title": "连接 iPhone/iPad (PhotoAI Send)、USB/SSD、Wi-Fi/蓝牙、WebDAV 与云存储",
+      "summary": "跨设备与多云盘一站式导入扫描照片，并安全同步清理。",
+      "jump_label": "打开连接页 (Connect)",
+      "steps": [
+        {
+          "num": "1",
+          "title": "iPhone / iPad（PhotoAI Send 快捷指令）",
+          "desc": "开启局域网分享获取 6 位 PIN 与二维码，用 PhotoAI Send 快捷指令传图扫描；完成后在图库点击「🍎 从 iPhone 图库删除」同步清理原图。"
+        },
+        {
+          "num": "2",
+          "title": "USB/SSD、Wi-Fi、蓝牙与 WebDAV",
+          "desc": "支持直接读取 USB-C 移动硬盘、Wi-Fi/蓝牙直连传输，以及通过 WebDAV/HTTP 拉取 PC/Mac/NAS 照片。"
+        },
+        {
+          "num": "3",
+          "title": "多云盘直连（Google Drive / OneDrive / iCloud / Dropbox / pCloud / Box）",
+          "desc": "一键安装 rclone 并通过 OAuth 登录，递归扫描云盘图片并同步移入回收站或删除。"
+        },
+        {
+          "num": "4",
+          "title": "Google Photos（Picker / Takeout 模式）",
+          "desc": "因 Google 已停用全库自动读取 Library API，可通过 (1) Google Photos 网页/选择器快速导入，或 (2) 选择 Google Takeout 导出文件夹进行全库纯图片递归扫描（注意：Google 不允许第三方直接删云端原图，需在 Google Photos 应用内手动删除）。"
+        }
+      ],
+      "tip": "所有连接方式均自动启用纯图片过滤，自动跳过所有视频格式。"
+    }
+  ]
+}

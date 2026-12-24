@@ -7,6 +7,7 @@ from typing import Callable, Optional
 
 from PIL import Image, ImageOps
 
+from core.i18n import t
 from core.image_loader import open_pil_image
 from core.models import PhotoRecord, TrashItem
 from core.trash_manager import TrashManager, format_bytes
@@ -49,7 +50,7 @@ class ImageZoomDialog(ctk.CTkToplevel):
         toggle_select_fn: Callable[[PhotoRecord, bool], None],
     ) -> None:
         super().__init__(master)
-        self.title("ขยายดูรูปเต็ม (Zoom / Quick View)")
+        self.title(t("dlg_zoom_title"))
         self.geometry("1040x780")
         self.minsize(780, 560)
         self.transient(master)
@@ -73,7 +74,7 @@ class ImageZoomDialog(ctk.CTkToplevel):
 
         self._btn_prev = ctk.CTkButton(
             top,
-            text="◀ ก่อนหน้า",
+            text=t("dlg_prev_btn"),
             width=96,
             height=32,
             corner_radius=8,
@@ -89,7 +90,7 @@ class ImageZoomDialog(ctk.CTkToplevel):
 
         self._btn_next = ctk.CTkButton(
             top,
-            text="ถัดไป ▶",
+            text=t("dlg_next_btn"),
             width=96,
             height=32,
             corner_radius=8,
@@ -117,7 +118,7 @@ class ImageZoomDialog(ctk.CTkToplevel):
 
         self._chk_delete = ctk.CTkCheckBox(
             top,
-            text="ติ๊กเลือกรูปนี้ (สำหรับลบ/ย้ายลงถังขยะ)",
+            text=t("dlg_chk_delete"),
             variable=self._check_var,
             font=font(12),
             text_color=PALETTE["text_secondary"],
@@ -130,7 +131,7 @@ class ImageZoomDialog(ctk.CTkToplevel):
 
         self._btn_zoom = ctk.CTkButton(
             top,
-            text="🔍 ซูม 100%",
+            text=t("dlg_zoom_100"),
             width=110,
             height=32,
             corner_radius=8,
@@ -184,7 +185,7 @@ class ImageZoomDialog(ctk.CTkToplevel):
     def _toggle_zoom_mode(self) -> None:
         self._zoom_mode = "100%" if self._zoom_mode == "fit" else "fit"
         self._btn_zoom.configure(
-            text="🔍 พอดีหน้าจอ" if self._zoom_mode == "100%" else "🔍 ซูม 100%"
+            text=t("dlg_zoom_fit") if self._zoom_mode == "100%" else t("dlg_zoom_100")
         )
         self._render_current()
 
@@ -206,8 +207,8 @@ class ImageZoomDialog(ctk.CTkToplevel):
 
     def _render_current(self) -> None:
         if not self._records:
-            self._title_label.configure(text="ไม่มีรูปภาพ")
-            self._category_badge.configure(text="ไม่มีข้อมูล", tone="neutral")
+            self._title_label.configure(text=t("dlg_no_images"))
+            self._category_badge.configure(text=t("dlg_no_data"), tone="neutral")
             return
 
         rec = self._records[self._index]
@@ -242,23 +243,32 @@ class ImageZoomDialog(ctk.CTkToplevel):
                     self._img_label.configure(image=self._ctk_img, text="")
             except Exception as exc:
                 self._ctk_img = None
-                self._img_label.configure(image=None, text=f"โหลดภาพไม่สำเร็จ: {exc}")
+                self._img_label.configure(image=None, text=t("dlg_img_load_failed", exc=exc))
         else:
             self._ctk_img = None
-            self._img_label.configure(image=None, text="ไม่พบไฟล์ภาพบนดิสก์")
+            self._img_label.configure(image=None, text=t("dlg_img_not_found"))
 
         eye_status = (
-            "หลับตา"
+            t("dlg_eye_closed")
             if rec.eyes_closed
-            else (f"ปกติ ({rec.faces_detected} หน้า)" if rec.faces_detected > 0 else "ไม่พบใบหน้า")
+            else (
+                t("dlg_eye_normal_faces", count=rec.faces_detected)
+                if rec.faces_detected > 0
+                else t("dlg_eye_no_faces")
+            )
         )
         size_text = format_bytes(rec.file_size) if rec.file_size > 0 else "-"
-        reason_text = f" | เหตุผล: {rec.reject_reason}" if rec.reject_reason else ""
+        reason_text = t("dlg_reason_suffix", reason=rec.reject_reason) if rec.reject_reason else ""
         self._meta_label.configure(
-            text=(
-                f"หมวดหมู่: {rec.category or '-'}  |  ความคมชัด (Laplacian): {rec.effective_sharpness:.1f}  |  "
-                f"คะแนนคุณภาพ: {rec.quality_score:.1f}  |  ดวงตา: {eye_status}  |  ขนาด: {size_text}{reason_text}\n"
-                f"พาธ: {img_path or rec.path}"
+            text=t(
+                "dlg_zoom_meta",
+                category=rec.category or "-",
+                sharpness=f"{rec.effective_sharpness:.1f}",
+                quality=f"{rec.quality_score:.1f}",
+                eye_status=eye_status,
+                size_text=size_text,
+                reason_text=reason_text,
+                path=img_path or rec.path,
             )
         )
 
@@ -273,7 +283,7 @@ class TrashDialog(ctk.CTkToplevel):
         on_changed_callback: Optional[Callable[[], None]] = None,
     ) -> None:
         super().__init__(master)
-        self.title("ถังขยะพักไฟล์ 30 วัน (_Trash_30Days)")
+        self.title(t("dlg_trash_title"))
         self.geometry("920x640")
         self.minsize(720, 480)
         self.transient(master)
@@ -304,7 +314,7 @@ class TrashDialog(ctk.CTkToplevel):
 
         ctk.CTkButton(
             top,
-            text="เลือกทั้งหมด",
+            text=t("dlg_select_all"),
             width=96,
             height=30,
             corner_radius=8,
@@ -317,7 +327,7 @@ class TrashDialog(ctk.CTkToplevel):
 
         ctk.CTkButton(
             top,
-            text="ยกเลิกทั้งหมด",
+            text=t("dlg_deselect_all"),
             width=100,
             height=30,
             corner_radius=8,
@@ -348,7 +358,7 @@ class TrashDialog(ctk.CTkToplevel):
 
         self._btn_restore = ctk.CTkButton(
             bottom,
-            text="↩ กู้คืนไฟล์ที่เลือก (Restore)",
+            text=t("dlg_restore_selected"),
             height=38,
             corner_radius=8,
             font=font(13, bold=True),
@@ -361,7 +371,7 @@ class TrashDialog(ctk.CTkToplevel):
 
         self._btn_empty = ctk.CTkButton(
             bottom,
-            text="🔥 ล้างถังขยะทั้งหมดทันที (Empty Trash Now)",
+            text=t("dlg_empty_trash_now"),
             height=38,
             corner_radius=8,
             font=font(13, bold=True),
@@ -374,7 +384,7 @@ class TrashDialog(ctk.CTkToplevel):
 
         ctk.CTkButton(
             bottom,
-            text="ปิด",
+            text=t("dlg_close"),
             width=84,
             height=38,
             corner_radius=8,
@@ -398,16 +408,13 @@ class TrashDialog(ctk.CTkToplevel):
         self._items = self._trash_manager.list_trash_items()
         total_bytes = sum(i.file_size for i in self._items)
         self._summary_label.configure(
-            text=(
-                f"ไฟล์ในถังขยะพัก 30 วัน: {len(self._items):,} ไฟล์ ({format_bytes(total_bytes)}) "
-                f"— ระบบจะลบอัตโนมัติเมื่อครบ 30 วัน"
-            )
+            text=t("dlg_trash_summary", count=f"{len(self._items):,}", size=format_bytes(total_bytes))
         )
 
         if not self._items:
             ctk.CTkLabel(
                 self._list_scroll,
-                text="ถังขยะว่างเปล่า ไม่มีไฟล์พักค้างอยู่",
+                text=t("dlg_trash_empty"),
                 font=font(13),
                 text_color=PALETTE["text_muted"],
             ).grid(row=0, column=0, pady=40)
@@ -463,10 +470,12 @@ class TrashDialog(ctk.CTkToplevel):
             ts_short = item.trashed_at.replace("T", " ")[:19]
             ctk.CTkLabel(
                 row,
-                text=(
-                    f"{item.original_filename}  ({format_bytes(item.file_size)})\n"
-                    f"ต้นทางเดิม: {item.original_path}\n"
-                    f"ย้ายลงถังขยะเมื่อ: {ts_short}"
+                text=t(
+                    "dlg_trash_item_meta",
+                    name=item.original_filename,
+                    size=format_bytes(item.file_size),
+                    orig_path=item.original_path,
+                    trashed_at=ts_short,
                 ),
                 font=font(11),
                 text_color=PALETTE["text_secondary"],
@@ -477,7 +486,7 @@ class TrashDialog(ctk.CTkToplevel):
             badge_tone = "blurry" if item.days_remaining <= 3 else "duplicates"
             create_badge(
                 row,
-                text=f"เหลือ {item.days_remaining} วัน",
+                text=t("dlg_days_remaining", days=item.days_remaining),
                 tone=badge_tone,
             ).grid(row=0, column=3, padx=(4, 14), pady=8)
 
@@ -492,15 +501,15 @@ class TrashDialog(ctk.CTkToplevel):
     def _restore_selected(self) -> None:
         selected_ids = [tid for tid, v in self._check_vars.items() if v.get()]
         if not selected_ids:
-            messagebox.showinfo("ยังไม่ได้เลือกไฟล์", "กรุณาติ๊กเลือกไฟล์ที่ต้องการกู้คืนก่อนครับ", parent=self)
+            messagebox.showinfo(t("dlg_no_file_selected_title"), t("dlg_no_file_selected_msg"), parent=self)
             return
         res = self._trash_manager.restore_items(selected_ids)
         self.refresh()
         if self._on_changed:
             self._on_changed()
         messagebox.showinfo(
-            "กู้คืนเรียบร้อย",
-            f"กู้คืนไฟล์กลับไปยังตำแหน่งเดิมแล้ว {res.succeeded_count:,} ไฟล์",
+            t("dlg_restore_done_title"),
+            t("dlg_restore_done_msg", count=f"{res.succeeded_count:,}"),
             parent=self,
         )
 
@@ -509,9 +518,8 @@ class TrashDialog(ctk.CTkToplevel):
             return
         total_bytes = sum(i.file_size for i in self._items)
         confirm = messagebox.askyesno(
-            "ยืนยันล้างถังขยะทั้งหมด",
-            f"ต้องการลบถาวรทั้งหมด {len(self._items):,} ไฟล์ (คืนพื้นที่ {format_bytes(total_bytes)})?\n"
-            "การลบนี้ไม่สามารถกู้คืนได้",
+            t("dlg_empty_confirm_title"),
+            t("dlg_empty_confirm_msg", count=f"{len(self._items):,}", size=format_bytes(total_bytes)),
             parent=self,
         )
         if not confirm:
@@ -521,7 +529,7 @@ class TrashDialog(ctk.CTkToplevel):
         if self._on_changed:
             self._on_changed()
         messagebox.showinfo(
-            "ล้างถังขยะเรียบร้อย",
-            f"ลบถาวรแล้ว {res.succeeded_count:,} ไฟล์ (คืนพื้นที่ {format_bytes(res.bytes_affected)})",
+            t("dlg_empty_done_title"),
+            t("dlg_empty_done_msg", count=f"{res.succeeded_count:,}", size=format_bytes(res.bytes_affected)),
             parent=self,
         )

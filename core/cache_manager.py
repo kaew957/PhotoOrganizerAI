@@ -230,12 +230,38 @@ class CacheManager:
                 CREATE TABLE IF NOT EXISTS geocode_cache (
                     lat_key TEXT NOT NULL,
                     lon_key TEXT NOT NULL,
+                    lang TEXT NOT NULL DEFAULT 'th',
                     location_name TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
-                    PRIMARY KEY (lat_key, lon_key)
+                    PRIMARY KEY (lat_key, lon_key, lang)
                 );
                 """
             )
+            geo_cols = {
+                row[1]
+                for row in cur.execute("PRAGMA table_info(geocode_cache)").fetchall()
+            }
+            if "lang" not in geo_cols:
+                cur.execute("ALTER TABLE geocode_cache RENAME TO geocode_cache_legacy;")
+                cur.execute(
+                    """
+                    CREATE TABLE geocode_cache (
+                        lat_key TEXT NOT NULL,
+                        lon_key TEXT NOT NULL,
+                        lang TEXT NOT NULL DEFAULT 'th',
+                        location_name TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        PRIMARY KEY (lat_key, lon_key, lang)
+                    );
+                    """
+                )
+                cur.execute(
+                    """
+                    INSERT OR IGNORE INTO geocode_cache (lat_key, lon_key, lang, location_name, updated_at)
+                    SELECT lat_key, lon_key, 'th', location_name, updated_at FROM geocode_cache_legacy;
+                    """
+                )
+                cur.execute("DROP TABLE geocode_cache_legacy;")
             cur.execute(
                 """
                 CREATE TABLE IF NOT EXISTS app_settings (
@@ -1522,32 +1548,39 @@ class CacheManager:
     # ------------------------------------------------------------------
     # Geocode Cache & Extended Metadata / Cross-Folder AI Search (v1.8.0.88)
     # ------------------------------------------------------------------
-    def get_cached_geocode(self, lat: float, lon: float) -> Optional[str]:
-        """Look up a cached reverse-geocoded location name (rounded to ~110m grid)."""
+    @staticmethod
+    def _normalize_geocode_lang(lang: str = "th") -> str:
+        code = str(lang or "th").strip().lower().split("-")[0].split("_")[0]
+        return code or "th"
+
+    def get_cached_geocode(self, lat: float, lon: float, lang: str = "th") -> Optional[str]:
+        """Look up a cached reverse-geocoded location name (rounded to ~110m grid, keyed by language)."""
         lat_k = f"{float(lat):.3f}"
         lon_k = f"{float(lon):.3f}"
+        lang_k = self._normalize_geocode_lang(lang)
         with self._lock:
             row = self._conn.execute(
-                "SELECT location_name FROM geocode_cache WHERE lat_key = ? AND lon_key = ?",
-                (lat_k, lon_k),
+                "SELECT location_name FROM geocode_cache WHERE lat_key = ? AND lon_key = ? AND lang = ?",
+                (lat_k, lon_k, lang_k),
             ).fetchone()
             return str(row["location_name"]) if row else None
 
-    def save_cached_geocode(self, lat: float, lon: float, location_name: str) -> None:
-        """Persist a reverse-geocoded location name into SQLite cache."""
+    def save_cached_geocode(self, lat: float, lon: float, location_name: str, lang: str = "th") -> None:
+        """Persist a reverse-geocoded location name into SQLite cache keyed by (lat, lon, lang)."""
         lat_k = f"{float(lat):.3f}"
         lon_k = f"{float(lon):.3f}"
+        lang_k = self._normalize_geocode_lang(lang)
         now = _now_iso()
         with self._lock:
             self._conn.execute(
                 """
-                INSERT INTO geocode_cache (lat_key, lon_key, location_name, updated_at)
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT(lat_key, lon_key) DO UPDATE SET
+                INSERT INTO geocode_cache (lat_key, lon_key, lang, location_name, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(lat_key, lon_key, lang) DO UPDATE SET
                     location_name = excluded.location_name,
                     updated_at = excluded.updated_at
                 """,
-                (lat_k, lon_k, str(location_name), now),
+                (lat_k, lon_k, lang_k, str(location_name), now),
             )
             self._conn.commit()
 

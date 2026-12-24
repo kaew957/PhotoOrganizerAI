@@ -3,18 +3,25 @@ from __future__ import annotations
 import logging
 import re
 
+from core.i18n import t
+
 logger = logging.getLogger(__name__)
 
 
 def _compact_thai_spaces(s: str) -> str:
-    """Remove whitespace between adjacent Thai or CJK characters without altering mixed-script or multi-term spaces."""
+    """Remove whitespace between adjacent Thai, CJK, or Hangul characters without altering mixed-script spaces."""
     txt = re.sub(r"(?<=[\u0E00-\u0E7F])\s+(?=[\u0E00-\u0E7F])", "", s or "")
-    return re.sub(r"(?<=[\u4E00-\u9FFF\u3040-\u30FF])\s+(?=[\u4E00-\u9FFF\u3040-\u30FF])", "", txt)
+    return re.sub(r"(?<=[\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF])\s+(?=[\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF])", "", txt)
 
 
 def _norm_thai_place(s: str) -> str:
-    """Strip spaces, dots, hyphens, and Thai tone/cancellation marks for flexible matching."""
-    return re.sub(r"[\s\.\-_่้]+", "", (s or "").lower())
+    """Normalize multilingual place names: lowercase, strip Latin diacritics, spaces, dots, hyphens, and Thai tones."""
+    try:
+        from core.search_synonyms import normalize_multilingual_text
+    except ImportError:
+        from search_synonyms import normalize_multilingual_text
+    norm = normalize_multilingual_text(s or "")
+    return re.sub(r"[\s\.\-_่้]+", "", norm)
 
 
 # --- Multilingual Year / Month / Day Normalizer ---
@@ -127,7 +134,7 @@ def _parse_hybrid_intent(q: str):
         k: (float(v[0]), float(v[1]), float(v[2]), list(v[3]))
         for k, v in _places.get("gps_landmarks", {}).items()
     }
-    for lm_name, spec in gps_landmarks.items():
+    for lm_name, spec in sorted(gps_landmarks.items(), key=lambda kv: len(_norm_thai_place(kv[0])), reverse=True):
         if _norm_thai_place(lm_name) in q_norm:
             intent["gps"] = spec
             break
@@ -604,9 +611,9 @@ def _query_photo_cache_keywords(cache_manager, query_text: str, limit: int = 500
         k: (float(v[0]), float(v[1]), float(v[2]))
         for k, v in _places.get("gps_landmarks_exact", {}).items()
     }
-    q_norm = q.replace(" ", "").lower()
-    for lm_name, (t_lat, t_lon, radius) in gps_landmarks.items():
-        if lm_name.replace(" ", "").lower() in q_norm:
+    q_norm = _norm_thai_place(q)
+    for lm_name, (t_lat, t_lon, radius) in sorted(gps_landmarks.items(), key=lambda kv: len(_norm_thai_place(kv[0])), reverse=True):
+        if _norm_thai_place(lm_name) in q_norm:
             try:
                 rows = [dict(r) for r in cur.execute(
                     "SELECT * FROM photo_cache WHERE lat IS NOT NULL AND lon IS NOT NULL AND abs(lat - ?) <= ? AND abs(lon - ?) <= ? ORDER BY quality_score DESC LIMIT ?",
@@ -1106,20 +1113,14 @@ class SecretarySearchEngine:
                 quick_actions = []
                 if merged_items:
                     quick_actions = [
-                        {"id": "open_folder", "label": "📂 เปิดโฟลเดอร์", "folder": merged_items[0]["folder"]},
-                        {"id": "compare_preview", "label": "🔍 พรีวิวเปรียบเทียบ"},
-                        {"id": "move_to_new_folder", "label": "📁 ย้าย/คัดลอกไปโฟลเดอร์ใหม่"},
-                        {"id": "return_to_source", "label": "🧹 ส่งคืนโฟลเดอร์เดิม"},
+                        {"id": "open_folder", "label": t("sec_act_open_folder"), "folder": merged_items[0]["folder"]},
+                        {"id": "compare_preview", "label": t("sec_act_compare_preview")},
+                        {"id": "move_to_new_folder", "label": t("sec_act_move_to_new_folder")},
+                        {"id": "return_to_source", "label": t("sec_act_return_to_source")},
                     ]
-                    reply = (
-                        f"พบทั้งหมด {len(merged_items):,} รูป จาก {len(found_folders):,} โฟลเดอร์ค่ะ — "
-                        f"คลิกดูรูปหรือถามต่อได้เลย เช่น \"คัดเฉพาะรูปที่ชัดจากผลค้นหานี้แล้วสร้างโฟลเดอร์ชื่อ ตามชื่อที่ค้นหา\""
-                    )
+                    reply = t("sec_reply_found_photos", count=f"{len(merged_items):,}", folders=f"{len(found_folders):,}")
                 else:
-                    reply = (
-                        f"ไม่พบรูปภาพที่ตรงกับ \"{query}\" ในดัชนี cache.db หรือโฟลเดอร์ที่ค้นหาค่ะ "
-                        "ลองเปลี่ยนคำค้นหา หรือสแกนโฟลเดอร์เป้าหมายเพิ่มเติมนะคะ"
-                    )
+                    reply = t("sec_reply_not_found", query=query)
                 return {
                     "ok": True,
                     "session_key": session_key,
@@ -1167,13 +1168,15 @@ class SecretarySearchEngine:
             folders = self.cache_manager.get_folder_blur_stats(limit=15)
             if folders:
                 top = folders[0]
-                reply = (
-                    f"พบโฟลเดอร์ที่มีรูปเบลอมากที่สุดคือ {Path(top['input_dir']).name} "
-                    f"({int(top['blurry_count']):,} รูปเบลอ จากทั้งหมด {int(top['total_count']):,} รูป) "
-                    f"— แสดงอันดับทั้งหมด {len(folders)} โฟลเดอร์ด้านล่างค่ะ"
+                reply = t(
+                    "sec_reply_blur_ranking",
+                    folder_name=Path(top["input_dir"]).name,
+                    blurry_count=f"{int(top['blurry_count']):,}",
+                    total_count=f"{int(top['total_count']):,}",
+                    folder_count=len(folders),
                 )
             else:
-                reply = "ยังไม่มีข้อมูลดัชนีโฟลเดอร์ใน cache.db ค่ะ ลองสแกนโฟลเดอร์รูปภาพก่อนนะคะ"
+                reply = t("sec_reply_no_cache_folders")
             sess["last_query"] = query
             sess["history"].append({"query": query, "intent": intent, "count": len(folders)})
             return {
@@ -1186,7 +1189,7 @@ class SecretarySearchEngine:
                 "items": [],
                 "total": len(folders),
                 "quick_actions": [
-                    {"id": "open_folder", "label": "📂 เปิดโฟลเดอร์อันดับ 1", "folder": folders[0]["input_dir"]}
+                    {"id": "open_folder", "label": t("sec_act_open_top_folder"), "folder": folders[0]["input_dir"]}
                 ] if folders else [],
             }
 
@@ -1231,23 +1234,25 @@ class SecretarySearchEngine:
                 quick_actions.append(
                     {
                         "id": "create_and_copy",
-                        "label": f"📁 สร้างโฟลเดอร์ '{target_name}' ({len(filtered)} รูป)",
+                        "label": t("sec_act_create_folder", target_name=target_name, count=len(filtered)),
                         "target_folder": target_path,
                         "action_mode": parsed["action_mode"],
                         "paths": [it["active_path"] for it in filtered],
                     }
                 )
-                reply = (
-                    f"คัดกรองจากผลค้นหาเดิมได้ {len(filtered):,} รูปแล้วค่ะ — "
-                    f"พร้อมสร้างโฟลเดอร์ \"{target_name}\" ที่ {target_path} กดปุ่มยืนยันด้านล่างได้เลยค่ะ"
+                reply = t(
+                    "sec_reply_followup_ready",
+                    count=f"{len(filtered):,}",
+                    target_name=target_name,
+                    target_path=target_path,
                 )
             else:
-                reply = f"คัดกรองต่อจากผลค้นหาเดิมเรียบร้อย เหลือ {len(filtered):,} รูปค่ะ"
+                reply = t("sec_reply_followup_filtered", count=f"{len(filtered):,}")
                 if filtered:
                     quick_actions.extend(
                         [
-                            {"id": "move_to_new_folder", "label": "📁 ย้าย/คัดลอกไปโฟลเดอร์ใหม่"},
-                            {"id": "open_folder", "label": "📂 เปิดโฟลเดอร์", "folder": filtered[0]["folder"]},
+                            {"id": "move_to_new_folder", "label": t("sec_act_move_to_new_folder")},
+                            {"id": "open_folder", "label": t("sec_act_open_folder"), "folder": filtered[0]["folder"]},
                         ]
                     )
 
@@ -1345,20 +1350,14 @@ class SecretarySearchEngine:
         quick_actions = []
         if items:
             quick_actions = [
-                {"id": "open_folder", "label": "📂 เปิดโฟลเดอร์", "folder": items[0]["folder"]},
-                {"id": "compare_preview", "label": "🔍 พรีวิวเปรียบเทียบ"},
-                {"id": "move_to_new_folder", "label": "📁 ย้าย/คัดลอกไปโฟลเดอร์ใหม่"},
-                {"id": "return_to_source", "label": "🧹 ส่งคืนโฟลเดอร์เดิม"},
+                {"id": "open_folder", "label": t("sec_act_open_folder"), "folder": items[0]["folder"]},
+                {"id": "compare_preview", "label": t("sec_act_compare_preview")},
+                {"id": "move_to_new_folder", "label": t("sec_act_move_to_new_folder")},
+                {"id": "return_to_source", "label": t("sec_act_return_to_source")},
             ]
-            reply = (
-                f"พบทั้งหมด {len(items):,} รูป จาก {len(found_folders):,} โฟลเดอร์ค่ะ — "
-                f"คลิกดูรูปหรือถามต่อได้เลย เช่น \"คัดเฉพาะรูปที่ชัดจากผลค้นหานี้แล้วสร้างโฟลเดอร์ชื่อ ตามชื่อที่ค้นหา\""
-            )
+            reply = t("sec_reply_found_photos", count=f"{len(items):,}", folders=f"{len(found_folders):,}")
         else:
-            reply = (
-                f"ไม่พบรูปภาพที่ตรงกับ \"{query}\" ในดัชนี cache.db หรือโฟลเดอร์ที่ค้นหาค่ะ "
-                "ลองเปลี่ยนคำค้นหา หรือสแกนโฟลเดอร์เป้าหมายเพิ่มเติมนะคะ"
-            )
+            reply = t("sec_reply_not_found", query=query)
 
         return {
             "ok": True,
@@ -1389,7 +1388,7 @@ class SecretarySearchEngine:
 
         if act in ("create_and_copy", "move_to_new_folder", "export_folder"):
             if not target_folder.strip():
-                return {"ok": False, "message": "กรุณาระบุชื่อหรือพาธโฟลเดอร์ปลายทาง"}
+                return {"ok": False, "message": t("sec_err_missing_target_folder")}
             dest_dir = Path(target_folder.strip())
             dest_dir.mkdir(parents=True, exist_ok=True)
             mode = "move" if str(action_mode or "copy").strip().lower() == "move" else "copy"
@@ -1415,7 +1414,7 @@ class SecretarySearchEngine:
                 except OSError as exc:
                     skipped += 1
                     errors.append(f"{src.name}: {exc}")
-            verb = "ย้าย" if mode == "move" else "คัดลอก"
+            verb = t("sec_verb_move") if mode == "move" else t("sec_verb_copy")
             return {
                 "ok": True,
                 "action": act,
@@ -1423,7 +1422,7 @@ class SecretarySearchEngine:
                 "processed": done,
                 "skipped": skipped,
                 "errors": errors,
-                "message": f"เรียบร้อยแล้วค่ะ! {verb}รูปเข้าโฟลเดอร์ {dest_dir.name} จำนวน {done:,} รูป",
+                "message": t("sec_act_done_msg", verb=verb, folder_name=dest_dir.name, count=f"{done:,}"),
             }
 
-        return {"ok": False, "message": f"ไม่รองรับคำสั่ง: {action}"}
+        return {"ok": False, "message": t("sec_err_unsupported_action", action=action)}

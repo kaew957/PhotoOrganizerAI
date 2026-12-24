@@ -120,7 +120,7 @@ def _load_external_locales(locales_dir: Optional[Path] = None) -> dict[str, dict
             continue
         for json_file in sorted(folder.glob("*.json")):
             code = json_file.stem.strip().lower()
-            if not code:
+            if not code or code.startswith("guide_"):
                 continue
             try:
                 raw = json.loads(json_file.read_text(encoding="utf-8"))
@@ -187,6 +187,7 @@ import config
 from core.cache_manager import CacheManager, normalize_path_key
 from core.cloud_manager import CLOUD_PROVIDERS, CloudStorageManager
 from core.file_manager import normalize_grouping_mode
+from core.i18n import t
 from core.image_loader import LIVE_PHOTO_VIDEO_EXTENSIONS, open_pil_image
 from core.models import PhotoRecord, PipelineResult, TaskSelection
 from core.blur_detector import BLUR_TYPE_LABELS, format_blur_metrics_tooltip
@@ -1663,11 +1664,13 @@ class MobileAppState:
         # Live job state
         self.run_state = "idle"  # idle | running | paused | stopping
         self.progress = 0.0
-        self.status_message = "พร้อมใช้งาน — เลือกโฟลเดอร์รูปภาพแล้วกดเริ่มสแกน"
+        self.status_message = t("web_ready_status")
         if self.startup_purge.succeeded_count > 0:
-            self.status_message = (
-                f"ล้างไฟล์ในถังขยะที่ครบ {config.TRASH_RETENTION_DAYS} วันอัตโนมัติ "
-                f"{self.startup_purge.succeeded_count} ไฟล์ ({format_bytes(self.startup_purge.bytes_affected)})"
+            self.status_message = t(
+                "web_startup_purge",
+                days=config.TRASH_RETENTION_DAYS,
+                count=self.startup_purge.succeeded_count,
+                size=format_bytes(self.startup_purge.bytes_affected),
             )
         self.counts = {"best": 0, "set": 0, "dup": 0, "blurry": 0}
         self.storage_saved: dict[str, Any] = {
@@ -1988,7 +1991,7 @@ class MobileAppState:
                 "ok": True,
                 "lan_enabled": self.lan_enabled,
                 "pin": self.lan_pin,
-                "message": "เปิดรับเชื่อมต่อ LAN/Tailscale แล้ว" if self.lan_enabled else "ปิดรับเชื่อมต่อแล้ว",
+                "message": t("web_lan_enabled") if self.lan_enabled else t("web_lan_disabled"),
             }
 
     def _get_profile_installed_version(self) -> str:
@@ -2026,7 +2029,7 @@ class MobileAppState:
             tok = str(body.get("auth_token", "") or "").strip()
             if tok:
                 self.update_auth_token = tok
-            self.update_last_message = "บันทึกการตั้งค่าการตรวจสอบอัปเดตแล้ว"
+            self.update_last_message = t("web_update_settings_saved")
         out = self.get_update_status()
         out["ok"] = True
         out["message"] = self.update_last_message
