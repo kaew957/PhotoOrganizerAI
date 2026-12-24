@@ -59,3 +59,9 @@ google_oauth.json
 **/google_oauth.json
 rclone.conf
 **/rclone.conf
+
+# Local audit bundles, Android signing scripts, and generated manifest JSONs
+Audit_Share/
+android-app/*.jss
+hk_bokeh.json
+trip_manifest.json

@@ -5438,6 +5438,87 @@ class MobileAppState:
             "overview": overview,
         }
 
+    def start_background_geocode_enrich(
+        self,
+        lang: str = "th",
+        max_unique_coords: int = 25,
+        time_budget_sec: float = 10.0,
+    ) -> bool:
+        """Run bounded network reverse-geocoding in a non-blocking single background thread."""
+        with self.lock:
+            if getattr(self, "_collections_bg_running", False):
+                return False
+            self._collections_bg_running = True
+
+        def _bg_worker() -> None:
+            try:
+                from core.smart_organizer import (
+                    DEFAULT_UNKNOWN_LOCATION,
+                    reverse_geocode_location,
+                )
+
+                deadline = time.monotonic() + max(1.0, float(time_budget_sec or 10.0))
+                lang_code = str(lang or "th").strip().lower().split("-")[0].split("_")[0] or "th"
+                try:
+                    with self.cache_manager._lock:
+                        rows = self.cache_manager._conn.execute(
+                            """
+                            SELECT input_dir, file_path, destination_path, gps_lat, gps_lon
+                            FROM photo_cache
+                            WHERE gps_lat IS NOT NULL AND gps_lon IS NOT NULL
+                              AND COALESCE(TRIM(location_name), '') = ''
+                              AND COALESCE(category, '') NOT IN (?, ?)
+                            ORDER BY updated_at DESC
+                            LIMIT 250
+                            """,
+                            (config.FOLDER_BLURRY_OR_CLOSED_EYES, config.FOLDER_DUPLICATES),
+                        ).fetchall()
+                except Exception:
+                    rows = []
+
+                seen_coords: set[tuple[str, str]] = set()
+                updated = 0
+                for r in rows:
+                    if time.monotonic() > deadline:
+                        break
+                    rd = dict(r)
+                    lat = float(rd["gps_lat"])
+                    lon = float(rd["gps_lon"])
+                    ck = (f"{lat:.3f}", f"{lon:.3f}")
+                    if ck not in seen_coords:
+                        if len(seen_coords) >= max_unique_coords:
+                            continue
+                        seen_coords.add(ck)
+                    loc = reverse_geocode_location(
+                        lat,
+                        lon,
+                        cache_manager=self.cache_manager,
+                        allow_network=(time.monotonic() < deadline),
+                        lang=lang_code,
+                    )
+                    if loc and loc != DEFAULT_UNKNOWN_LOCATION:
+                        in_dir = str(rd.get("input_dir") or "").strip()
+                        fp_raw = str(rd.get("file_path") or "").strip()
+                        if in_dir and fp_raw:
+                            self.cache_manager.save_photo_metadata_tags(
+                                in_dir,
+                                fp_raw,
+                                gps_lat=lat,
+                                gps_lon=lon,
+                                location_name=loc,
+                            )
+                            updated += 1
+                if updated and hasattr(self, "bump_sync"):
+                    self.bump_sync("sync", {"collections_enriched": updated})
+            except Exception:
+                pass
+            finally:
+                with self.lock:
+                    self._collections_bg_running = False
+
+        threading.Thread(target=_bg_worker, daemon=True).start()
+        return True
+
 
 MANIFEST_JSON = json.dumps(
     {
@@ -19072,16 +19153,6 @@ def make_handler(state: MobileAppState):
                     "is_desktop": state.is_desktop,
                 })
                 return
-            if path == "/api/collections/refresh-index":
-                _req_lang = str(body.get("lang", "") or "th").strip() or "th"
-                res = state.refresh_collections_index(
-                    max_gps=350,
-                    max_faces=200,
-                    allow_network_geocode=True,
-                    lang=_req_lang,
-                )
-                self._send_json(res, status=200 if res.get("ok") else 400)
-                return
             if path == "/api/secretary/profile":
                 self._send_json(state.get_secretary_profile_payload())
                 return
@@ -19609,12 +19680,22 @@ def make_handler(state: MobileAppState):
                 return
             if path == "/api/collections/refresh-index":
                 _req_lang = str(body.get("lang", "") or "th").strip() or "th"
+                _allow_net = bool(body.get("allow_network_geocode", True))
                 res = state.refresh_collections_index(
                     max_gps=350,
                     max_faces=200,
-                    allow_network_geocode=True,
+                    allow_network_geocode=False,
                     lang=_req_lang,
+                    time_budget_sec=3.0,
                 )
+                bg_started = False
+                if _allow_net:
+                    bg_started = state.start_background_geocode_enrich(
+                        lang=_req_lang,
+                        max_unique_coords=25,
+                        time_budget_sec=10.0,
+                    )
+                res["network_enrich_started"] = bg_started
                 self._send_json(res, status=200 if res.get("ok") else 400)
                 return
             if path == "/api/secretary/profile":

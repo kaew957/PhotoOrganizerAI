@@ -36,19 +36,26 @@ class TestV18091Bugfixes(unittest.TestCase):
                 self.assertTrue(str(data[k]).strip(), f"Empty {k} in {p}")
 
     def test_secretary_not_found_uses_requested_language_and_is_fast(self) -> None:
+        from core.i18n import t
+
         with tempfile.TemporaryDirectory() as tmp:
             cm = CacheManager(Path(tmp) / "cache.db")
             try:
                 eng = SecretarySearchEngine(cm)
                 t0 = time.monotonic()
-                res_en = eng.search("nonexistent_xyz_999", lang="en", allow_fs_fallback=False)
-                res_ja = eng.search("nonexistent_xyz_999", lang="ja", allow_fs_fallback=False)
+                for code in ("en", "th", "zh", "ja", "ko", "es", "fr", "de"):
+                    res = eng.search("nonexistent_xyz_999", lang=code, allow_fs_fallback=False)
+                    expected = t("sec_reply_not_found", lang=code, query="nonexistent_xyz_999")
+                    self.assertEqual(res["reply"], expected)
+                    self.assertIn("nonexistent_xyz_999", res["reply"])
                 elapsed = time.monotonic() - t0
                 self.assertLess(elapsed, 2.0)
-                self.assertIn("No photos matched", res_en["reply"])
-                self.assertIn("一致する写真が見つかりませんでした", res_ja["reply"])
             finally:
                 cm.close()
+
+    def test_refresh_index_route_is_not_duplicated_in_web_app(self) -> None:
+        src = Path("web_app.py").read_text(encoding="utf-8")
+        self.assertEqual(src.count('if path == "/api/collections/refresh-index":'), 1)
 
     def test_web_html_has_tooltips_single_avatar_and_dom_guards(self) -> None:
         html = web_app._render_mobile_html("tok123")
