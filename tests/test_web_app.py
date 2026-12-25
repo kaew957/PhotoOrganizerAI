@@ -120,7 +120,7 @@ class TestMobileWebApp(unittest.TestCase):
         self.assertTrue(started["ok"])
 
         # Wait for scan to finish (allow enough time for cold CLIP weight loading on CPU)
-        deadline = time.time() + 60.0
+        deadline = time.time() + 120.0
         status = {}
         while time.time() < deadline:
             status = self._get_json("/api/status")
@@ -495,10 +495,26 @@ class TestMobileWebApp(unittest.TestCase):
         self.assertIn("showReinstallDialog", html)
 
         # 5b. Verify /api/download-apk includes version in Content-Disposition filename when APK exists
-        dl_req = urllib.request.Request(self.base_url + "/api/download-apk", headers={"X-Session-Token": self.state.session_token})
-        with urllib.request.urlopen(dl_req, timeout=5) as dl_resp:
-            cd = dl_resp.headers.get("Content-Disposition", "")
-            self.assertRegex(cd, r'filename="PhotoOrganizerAI-v[0-9.]+\.apk"')
+        apk_dist_dir = PROJECT_ROOT / "android-app" / "dist"
+        existing_apks = list(apk_dist_dir.glob("*.apk")) if apk_dist_dir.is_dir() else []
+        temp_apk = None
+        created_dist_dir = False
+        if not existing_apks:
+            if not apk_dist_dir.exists():
+                apk_dist_dir.mkdir(parents=True, exist_ok=True)
+                created_dist_dir = True
+            temp_apk = apk_dist_dir / f"PhotoOrganizerAI-v{config.APP_VERSION_NAME}.apk"
+            temp_apk.write_bytes(b"PK\x03\x04dummy-apk-for-ci")
+        try:
+            dl_req = urllib.request.Request(self.base_url + "/api/download-apk", headers={"X-Session-Token": self.state.session_token})
+            with urllib.request.urlopen(dl_req, timeout=5) as dl_resp:
+                cd = dl_resp.headers.get("Content-Disposition", "")
+                self.assertRegex(cd, r'filename="PhotoOrganizerAI-v[0-9.]+\.apk"')
+        finally:
+            if temp_apk is not None and temp_apk.exists():
+                temp_apk.unlink()
+            if created_dist_dir and apk_dist_dir.exists() and not any(apk_dist_dir.iterdir()):
+                apk_dist_dir.rmdir()
 
         # 6. Verify Android Java sources implement App Info shortcut, versioned APK naming & native reinstall dialog
         main_java = (PROJECT_ROOT / "android-app" / "src" / "com" / "kaew957" / "photoorganizerai" / "MainActivity.java").read_text(encoding="utf-8")
