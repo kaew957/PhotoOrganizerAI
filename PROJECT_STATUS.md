@@ -5,14 +5,14 @@
 ---
 
 ## 1. เวอร์ชันล่าสุด (Current Release)
-- **Version:** `v1.8.0.92` (`versionCode: 92`)
+- **Version:** `v1.8.0.93` (`versionCode: 93`)
 - **Repository:** `https://github.com/kaew957/PhotoOrganizerAI` (branch `main`)
 - **Supported Platforms (ครบทั้ง 5 แพลตฟอร์ม + Auto Platform & CPU Detection):**
-  1. **Windows 64-bit (`win64`)** — `PhotoOrganizerAI-v1.8.0.92-win64.zip` (Full AI Mode: SigLIP/ONNX + MUSIQ + OpenCV)
-  2. **Windows 32-bit (`win32`)** — `PhotoOrganizerAI-v1.8.0.92-win32.zip` (Lite Mode: OpenCV Fast, Windows 7/8/10/11 x86)
-  3. **Linux (`linux-x64` / `linux-arm64`)** — `PhotoOrganizerAI-v1.8.0.92-linux-x64.tar.gz` (Desktop Mode + Headless Personal Web App + Tailscale + `start_linux.sh` + `.desktop`)
-  4. **macOS (`macos-arm64` / `macos-x64`)** — `PhotoOrganizerAI-v1.8.0.92-macos-arm64.zip` & `PhotoOrganizerAI-v1.8.0.92-macos.dmg` (`PhotoOrganizerAI.app` universal bundle + `.dmg` installer)
-  5. **Android (`android`)** — `PhotoOrganizerAI-v1.8.0.92.apk` (Native Java `PhotoEngine` + `ScanService` + WebView UI + `librclone.so`)
+  1. **Windows 64-bit (`win64`)** — `PhotoOrganizerAI-v1.8.0.93-win64.zip` (Full AI Mode: SigLIP/ONNX + MUSIQ + OpenCV)
+  2. **Windows 32-bit (`win32`)** — `PhotoOrganizerAI-v1.8.0.93-win32.zip` (Lite Mode: OpenCV Fast, Windows 7/8/10/11 x86)
+  3. **Linux (`linux-x64` / `linux-arm64`)** — `PhotoOrganizerAI-v1.8.0.93-linux-x64.tar.gz` (Desktop Mode + Headless Personal Web App + Tailscale + `start_linux.sh` + `.desktop`)
+  4. **macOS (`macos-arm64` / `macos-x64`)** — `PhotoOrganizerAI-v1.8.0.93-macos-arm64.zip` & `PhotoOrganizerAI-v1.8.0.93-macos.dmg` (`PhotoOrganizerAI.app` universal bundle + `.dmg` installer)
+  5. **Android (`android`)** — `PhotoOrganizerAI-v1.8.0.93.apk` (Native Java `PhotoEngine` + `ScanService` + WebView UI + `librclone.so`)
 - **Universal Auto-Detect Installers:**
   - **Linux & macOS:** `curl -fsSL https://raw.githubusercontent.com/kaew957/PhotoOrganizerAI/main/install.sh | bash`
   - **Windows (PowerShell):** `irm https://raw.githubusercontent.com/kaew957/PhotoOrganizerAI/main/install.ps1 | iex` (คง `_app_profile` และ `cache.db` เดิมไว้ครบถ้วน)
@@ -22,7 +22,13 @@
 
 ---
 
-## 2.0 ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.0.92`
+## 2.0 ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.0.93`
+1. **Mobile/PWA Secretary Cleanup (`web_app.py`):** นำวิดเจ็ตเลขาลอย (`#aiSecWidget` พร้อม `#btnSecMuteFab`, `#btnSecMic`) และปุ่มเลขาบน topbar (`#btnSecToggle`, `#btnSecMuteTop`) ออก เหลือปุ่ม/ฟังก์ชันเลขาเฉพาะในช่องค้นหา (`#btnTopOpenSecChat`, `#btnTopSearchMic`) เท่านั้น
+2. **Bottom-Nav Overlap & Safe-Area (`web_app.py`):** ลด `z-index` ของ `.bottom-nav` บนมือถือให้ต่ำกว่า `.modal`, ซ่อน `.bottom-nav` อัตโนมัติเมื่อเปิด modal หรือ `#galActionBar`, จัดกึ่งกลาง pill และเพิ่ม `padding-bottom` พร้อม `env(safe-area-inset-bottom)`
+3. **Inline Collections i18n (`web_app.py`):** เพิ่ม key `col_*` (`col_albums_title`, `col_photos_unit`, `col_pinned_title`, `col_refresh_idx_btn`, `col_sub_pinned_tpl`, `col_sub_ondevice_tpl`, `col_sub_places_tpl`, `col_sub_albums_tpl` ฯลฯ) ลงใน `UI_I18N.en` และ `UI_I18N.th` โดยตรง
+4. **Windows Installer (`install.ps1`):** ใช้ `#` นำหน้าคอมเมนต์ส่วนหัวบรรทัดบนสุดและบันทึกแบบ UTF-8 without BOM
+
+## 2.1 ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.0.92`
 - **QA Bugfixes 5 รายการ (`a48876d`):**
   1. **ระบบเลขา & i18n / เสียงเปิดระบบ / รูปลอย:** ผูก `data-i18n` และ `data-i18n-title` ครบทุกปุ่ม/tooltip, ปุ่มล่าง (`ปัดคัดรูป`, `ประหยัดพื้นที่`), ผลลัพธ์เลขา (แก้ mojibake `????????`), และโซน Collections & Smart Albums ครบ 8 ภาษา; จัดลำดับเสียงเปิดระบบให้คำกล่าวต้อนรับเล่นก่อนเสียงแจ้งงานค้าง (`enqueue`); รวมรูปลอยเลขาให้เหลือ `#aiSecWidget` จุดเดียว และตรวจอ้างอิงพอร์ต `8080`
   2. **ประสิทธิภาพ Blurry / Duplicates & แคช DOM:** ปรับ `dup_gid_lookup` เป็น $O(N+M)$ และเพิ่ม `_galReqSeq` + `_galRenderedSig` + `DocumentFragment` + `replaceChildren()` + debounce SSE เพื่อป้องกันการล้าง DOM ทับระหว่างโหลด thumbnail

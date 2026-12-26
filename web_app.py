@@ -5789,8 +5789,8 @@ MOBILE_HTML = r"""<!doctype html>
     height: auto !important;
   }
   main {
-    padding: 16px 14px calc(96px + env(safe-area-inset-bottom, 0px));
-    padding-bottom: calc(max(96px, 6.2rem) + env(safe-area-inset-bottom, 0px));
+    padding: 16px 14px calc(132px + env(safe-area-inset-bottom, 0px));
+    padding-bottom: calc(max(132px, 8.2rem) + env(safe-area-inset-bottom, 0px));
     max-width: 740px; margin: 0 auto;
   }
   .view { display: none; animation: fadeIn 0.18s ease-out; }
@@ -6037,7 +6037,7 @@ MOBILE_HTML = r"""<!doctype html>
   }
 
   #view-gallery {
-    padding-bottom: 186px;
+    padding-bottom: calc(max(196px, 12rem) + env(safe-area-inset-bottom, 0px));
   }
   .gal-pager {
     display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
@@ -6115,7 +6115,7 @@ MOBILE_HTML = r"""<!doctype html>
 
   /* Fullscreen Lightbox & Folder Browser Modal */
   .modal {
-    position: fixed; top: 0; right: 0; bottom: 0; left: 0; inset: 0; z-index: 60; background: rgba(2,6,23,0.92); backdrop-filter: blur(10px);
+    position: fixed; top: 0; right: 0; bottom: 0; left: 0; inset: 0; z-index: 75; background: rgba(2,6,23,0.92); backdrop-filter: blur(10px);
     display: none; flex-direction: column;
   }
   #zoomModal { z-index: 9450; }
@@ -6719,7 +6719,6 @@ MOBILE_HTML = r"""<!doctype html>
   .ai-sec-widget.sec-align-left.sec-dock-bottom .sec-bubble { border-radius: 16px 16px 16px 4px; }
   @media (min-width: 900px) {
     .ai-sec-widget { top: 12px; right: 18px; bottom: auto; }
-    .topbar { padding-right: 175px !important; }
   }
   .ai-sec-widget.sec-hidden { opacity: 0; pointer-events: none !important; transform: translateY(-28px) scale(0.85); }
   .sec-bubble {
@@ -7128,11 +7127,12 @@ MOBILE_HTML = r"""<!doctype html>
   .stat-box[data-cat-tone="dup"]  { border-color: rgba(245,158,11,0.40); background: linear-gradient(135deg, rgba(245,158,11,0.14), rgba(239,68,68,0.08)); }
   .stat-box[data-cat-tone="blur"] { border-color: rgba(251,113,133,0.38); background: linear-gradient(135deg, rgba(244,63,94,0.14), rgba(100,116,139,0.10)); }
 
-  /* Floating Pill Bottom Navigation + Separated Circular Assistant Button (Mobile/Tablet < 960px) */
+  /* Floating Pill Bottom Navigation (Mobile/Tablet < 960px) */
   @media (max-width: 959px) {
     .bottom-nav {
-      left: 12px; right: 76px; bottom: calc(10px + var(--safe-bottom));
+      left: 12px; right: 12px; bottom: calc(10px + var(--safe-bottom));
       max-width: 480px; margin: 0 auto;
+      z-index: 55;
       border-radius: 999px;
       border: 1px solid var(--border-strong);
       padding: 6px 8px;
@@ -7140,6 +7140,10 @@ MOBILE_HTML = r"""<!doctype html>
       grid-template-columns: repeat(3, minmax(0, 1fr));
       gap: 4px;
     }
+    body:has(.modal.open) .bottom-nav,
+    body:has(#galActionBar.show) .bottom-nav,
+    body.printing-guide .bottom-nav { display: none !important; }
+    body:has(#galActionBar.show) .sticky-action { bottom: calc(12px + var(--safe-bottom)); }
     .bottom-nav .nav-desktop-extra { display: none !important; }
     .nav-btn { border-radius: 999px; padding: 0.42rem 0.25rem; }
     .nav-btn.active {
@@ -7410,8 +7414,6 @@ MOBILE_HTML = r"""<!doctype html>
     <button class="btn btn-soft" style="padding:0.42rem 0.7rem;font-size:0.76rem;border-radius:10px;flex:1 1 auto;" onclick="openInstallModal()" id="btnTopInstall">📲 Install / Update</button>
     <button class="btn btn-soft" style="padding:0.42rem 0.65rem;font-size:0.76rem;border-radius:10px;flex:0 0 auto;border-color:rgba(96,165,250,0.42);" onclick="toggleUserGuide()" id="btnTopGuide" title="Interactive Visual User Guide">📖 คู่มือ / Guide</button>
     <button class="btn btn-soft" style="padding:0.42rem 0.65rem;font-size:0.75rem;border-radius:10px;flex:0 0 auto;border-color:rgba(251,191,36,0.42);color:#fde68a;" onclick="openFeedbackModal()" id="btnTopFeedback" data-i18n="feedback_btn" title="Report Bug / Suggest Idea">🐛 แจ้งปัญหา / ไอเดีย</button>
-    <button class="btn btn-soft" style="padding:0.42rem 0.65rem;font-size:0.75rem;border-radius:10px;flex:0 0 auto;border-color:rgba(52,211,153,0.45);color:#6ee7b7;" onclick="toggleAiSecretary()" id="btnSecToggle" title="AI Secretary ON/OFF">👩‍💼 เลขา AI: ON</button>
-    <button class="btn btn-soft" style="padding:0.42rem 0.6rem;font-size:0.75rem;border-radius:10px;flex:0 0 auto;border-color:rgba(96,165,250,0.45);color:#93c5fd;" onclick="toggleAiSecretaryMute()" id="btnSecMuteTop" title="Mute / Unmute AI Secretary Voice">🔊 เสียง: ON</button>
     <select id="langSelect" onchange="setLanguage(this.value)" style="width:auto;background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:0.42rem 0.6rem;font-size:0.76rem;font-weight:600;outline:none;flex:0 0 auto;">
       <option value="en">🇺🇸 English</option>
       <option value="th">🇹🇭 ภาษาไทย</option>
@@ -8853,88 +8855,6 @@ MOBILE_HTML = r"""<!doctype html>
   </div>
 </div>
 
-<!-- AI Secretary Minimalist SVG + CSS Animated Widget (Top-Right Unified Dock) -->
-<div class="ai-sec-widget sec-welcome" id="aiSecWidget" aria-live="polite" data-viseme="closed">
-  <div class="tts-voice-banner" id="ttsVoiceBanner" role="status">
-    <div id="ttsVoiceBannerText"></div>
-    <div class="tts-voice-banner-actions">
-      <button type="button" class="btn btn-amber" id="btnTtsInstallPack" style="padding:5px 10px;font-size:0.72rem;" onclick="AiSecretary.openSpeechSettings()">⚙️ ตั้งค่าเสียงพูด</button>
-      <button type="button" class="btn btn-soft" id="btnTtsDismiss" style="padding:5px 9px;font-size:0.72rem;" onclick="AiSecretary.dismissVoiceBanner()">✕</button>
-    </div>
-  </div>
-  <div class="sec-bubble" id="aiSecBubble">
-    <div class="sec-bubble-head">
-      <span id="aiSecName" class="sec-name-chip" onclick="AiSecretary.toggleInlineRename()" title="Rename AI Secretary" data-i18n-title="tip_sec_rename">👩‍💼 เลขา AI (น้องแก้ว)</span>
-      <div style="display:flex;gap:5px;align-items:center;flex-shrink:0;">
-        <button type="button" id="btnSecRename" class="sec-rename-pill" onclick="AiSecretary.toggleInlineRename()" title="Rename Secretary" data-i18n-title="tip_sec_rename">✏️ ตั้งชื่อเลขา</button>
-        <button type="button" id="btnSecAvatarModal" class="sec-rename-pill" onclick="openSecPersonalizeModal()" title="เปลี่ยนรูป Avatar เลขา" data-i18n-title="tip_sec_avatar">📷 รูปเลขา</button>
-        <button type="button" id="btnSecMuteBubble" style="background:none;border:none;color:var(--muted);cursor:pointer;font-size:0.8rem;padding:0 3px;" onclick="AiSecretary.toggleMute()" title="Mute / Unmute Voice" data-i18n-title="tip_sec_mute">🔊</button>
-        <button type="button" style="background:none;border:none;color:var(--muted);cursor:pointer;font-size:0.78rem;padding:0 3px;" onclick="AiSecretary.hideBubble()" title="Close" data-i18n-title="tip_sec_close">✕</button>
-      </div>
-    </div>
-    <div id="aiSecText"></div>
-    <div class="sec-bubble-actions" id="aiSecActions"></div>
-    <div class="sec-inline-rename" id="secInlineRenameWrap">
-      <div style="font-size:0.7rem;color:#93c5fd;font-weight:700;" id="secInlineRenameLbl">✏️ ตั้งชื่อเลขา AI ของคุณ:</div>
-      <div class="sec-inline-rename-row">
-        <input type="text" id="secInlineNameInput" maxlength="28" placeholder="น้องแก้ว / Mina" oninput="AiSecretary.noteUserTyping()" onkeydown="if(event.key==='Enter'){AiSecretary.saveInlineRename();}">
-        <button type="button" class="btn btn-primary" style="width:auto;padding:5px 9px;font-size:0.72rem;" onclick="AiSecretary.saveInlineRename()">✓</button>
-      </div>
-    </div>
-  </div>
-  <div class="sec-avatar-dock">
-    <button type="button" class="sec-mute-fab" id="btnSecMuteFab" onclick="event.stopPropagation();AiSecretary.toggleMute()" title="Mute / Unmute Voice" data-i18n-title="tip_sec_mute">🔊</button>
-    <button type="button" class="sec-mic-fab" id="btnSecMic" onclick="event.stopPropagation();startVoiceAsk('secretary')" title="Voice Ask" data-i18n-title="tip_sec_mic">🎙️</button>
-    <div class="sec-svg-wrap" id="aiSecAvatarBtn" onclick="AiSecretary.onAvatarClick()" title="AI Secretary" data-i18n-title="tip_sec_avatar_btn">
-      <img id="secCustomAvatarImg" class="sec-custom-avatar-img" alt="AI Secretary Avatar">
-      <div class="sec-voice-eq" id="secVoiceEq" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
-      <svg viewBox="0 0 100 100" width="68" height="68" aria-hidden="true">
-        <g class="sec-sparkles" fill="#fbbf24">
-          <path d="M16 20 L18 14 L20 20 L26 22 L20 24 L18 30 L16 24 L10 22 Z"/>
-          <path d="M82 14 L84 9 L86 14 L91 16 L86 18 L84 23 L82 18 L77 16 Z"/>
-        </g>
-        <!-- Shoulders / Blazer -->
-        <path d="M22 96 C24 76 34 70 50 70 C66 70 76 76 78 96 Z" fill="#2563eb"/>
-        <path d="M41 71 L50 86 L59 71 Z" fill="#ffffff"/>
-        <path d="M48 76 L52 76 L51 86 L49 86 Z" fill="#f43f5e"/>
-        <!-- Waving Hand -->
-        <g class="sec-hand">
-          <circle cx="84" cy="56" r="7" fill="#fde2c8" stroke="#f5b895" stroke-width="1.2"/>
-          <path d="M77 65 Q82 61 84 57" stroke="#2563eb" stroke-width="6" stroke-linecap="round" fill="none"/>
-        </g>
-        <!-- Head Group -->
-        <g class="sec-head-group">
-          <!-- Back Hair -->
-          <path d="M25 46 C23 26 36 16 50 16 C64 16 77 26 75 46 L76 66 C70 69 65 68 62 64 L38 64 C35 68 30 69 24 66 Z" fill="#1e293b"/>
-          <!-- Face -->
-          <ellipse cx="50" cy="48" rx="20" ry="21" fill="#fde2c8"/>
-          <!-- Cheek Blush -->
-          <ellipse cx="37" cy="54" rx="4" ry="2.2" fill="#fda4af" opacity="0.65"/>
-          <ellipse cx="63" cy="54" rx="4" ry="2.2" fill="#fda4af" opacity="0.65"/>
-          <!-- Front Bangs -->
-          <path d="M29 44 C31 27 42 22 50 22 C60 22 70 28 71 44 C64 36 58 34 52 38 C46 33 38 35 29 44 Z" fill="#1e293b"/>
-          <!-- Cute Headset Mic -->
-          <path d="M29 46 C27 32 37 19 50 19 C63 19 73 32 71 46" fill="none" stroke="#38bdf8" stroke-width="2.4"/>
-          <rect x="25" y="43" width="5" height="10" rx="2.5" fill="#0284c7"/>
-          <path d="M28 52 Q32 61 42 61" fill="none" stroke="#38bdf8" stroke-width="1.8" stroke-linecap="round"/>
-          <!-- Eyes -->
-          <g class="sec-eyes">
-            <circle cx="42" cy="47" r="3.1" fill="#0f172a"/>
-            <circle cx="58" cy="47" r="3.1" fill="#0f172a"/>
-            <circle cx="43" cy="45.8" r="1.1" fill="#ffffff"/>
-            <circle cx="59" cy="45.8" r="1.1" fill="#ffffff"/>
-          </g>
-          <!-- Multi-Viseme Lip-Sync Mouth Frames (closed smile / half / wide open / round) -->
-          <path class="sec-mouth-idle" d="M44 57 Q50 63 56 57" fill="none" stroke="#be123c" stroke-width="2.2" stroke-linecap="round"/>
-          <ellipse class="sec-mouth-half" cx="50" cy="58.8" rx="4.0" ry="1.9" fill="#e11d48"/>
-          <ellipse class="sec-mouth-open" cx="50" cy="59.2" rx="4.6" ry="3.8" fill="#e11d48"/>
-          <circle class="sec-mouth-round" cx="50" cy="59.2" r="2.8" fill="#be123c"/>
-        </g>
-      </svg>
-    </div>
-  </div>
-</div>
-
 <script>
 const CATEGORIES = __CATEGORIES_JSON__;
 let currentView = 'scan';
@@ -10280,7 +10200,41 @@ const UI_I18N = {
     trash_confirm_ok: 'Empty Trash',
     trash_confirm_cancel: 'Cancel',
     trash_emptied_toast: 'Trash emptied',
-    trash_restored_toast: 'Restored'
+    trash_restored_toast: 'Restored',
+    col_hub_title: '📚 Collections & Smart Albums',
+    col_hub_sub: 'Organized by pinned items, devices, places, albums, people & documents',
+    col_refresh_btn: '🔄 Refresh',
+    col_refresh_idx_btn: '⚡ Refresh Index (People & Places)',
+    col_refresh_idx_busy: '⏳ Indexing...',
+    col_refresh_idx_done: 'Refreshed index: {places} places, {people} people/face photos',
+    col_pinned_title: 'Pinned',
+    col_pinned_sub: 'Best Picks & favorite folders',
+    col_ondevice_title: 'On this device',
+    col_ondevice_sub: 'Local & USB photo folders',
+    col_places_title: 'Places',
+    col_places_sub: 'Grouped by GPS & trips',
+    col_albums_title: 'Albums',
+    col_albums_sub: 'Organized sets & sessions',
+    col_people_title: 'People & Pets',
+    col_people_sub: 'Faces, portraits & family',
+    col_docs_title: 'Documents',
+    col_docs_sub: 'Screenshots, slips & documents',
+    col_sc_connect: '🔗 Connect Cloud / Wi-Fi / USB',
+    col_sc_trash: '🗑️ 30-Day Trash & Blurry',
+    col_sc_history: '🕒 Full Scan History',
+    col_detail_title: '📚 Collection Items',
+    col_detail_close: '✕ Close',
+    col_sub_pinned_tpl: '{n} pinned items',
+    col_sub_ondevice_tpl: '{n} local folders',
+    col_sub_places_tpl: '{n} places • {p} photos',
+    col_sub_albums_tpl: '{n} albums/sessions',
+    col_sub_people_tpl: '{n} groups • {p} photos',
+    col_sub_docs_tpl: '{n} documents/screenshots',
+    col_empty_photos: 'No photos in this category yet — scan a folder first so AI can organize them',
+    col_empty_groups: 'No items found in this category yet',
+    col_empty_folders: 'No photo folders found',
+    col_empty_albums: 'No scanned albums yet',
+    col_photos_unit: 'photos'
   },
   th: {
     theme_light: '☀️ สว่าง', theme_dark: '🌙 มืด', quit_btn: 'ปิด',
@@ -10396,7 +10350,41 @@ const UI_I18N = {
     trash_confirm_ok: 'ล้างถังขยะ',
     trash_confirm_cancel: 'ยกเลิก',
     trash_emptied_toast: 'ล้างถังขยะแล้ว',
-    trash_restored_toast: 'กู้คืนแล้ว'
+    trash_restored_toast: 'กู้คืนแล้ว',
+    col_hub_title: '📚 คอลเล็กชัน & อัลบั้มอัจฉริยะ (Collections)',
+    col_hub_sub: 'จัดหมวดหมู่ตามที่ปักหมุด อุปกรณ์ สถานที่ อัลบั้ม ผู้คน และเอกสาร สไตล์ Google Photos',
+    col_refresh_btn: '🔄 รีเฟรชคอลเล็กชัน',
+    col_refresh_idx_btn: '⚡ รีเฟรชดัชนี (People & Places)',
+    col_refresh_idx_busy: '⏳ กำลังจัดทำดัชนี...',
+    col_refresh_idx_done: 'อัปเดตดัชนีแล้ว: สถานที่ {places} รูป, ใบหน้า/บุคคล {people} รูป',
+    col_pinned_title: 'ที่ปักหมุด (Pinned)',
+    col_pinned_sub: 'Best Picks & โฟลเดอร์โปรด',
+    col_ondevice_title: 'บนอุปกรณ์นี้ (On this device)',
+    col_ondevice_sub: 'โฟลเดอร์รูปในเครื่อง & USB',
+    col_places_title: 'สถานที่ (Places)',
+    col_places_sub: 'จัดตามพิกัด GPS & ทริป',
+    col_albums_title: 'อัลบั้ม (Albums)',
+    col_albums_sub: 'ชุดภาพ & เซสชันที่จัดแล้ว',
+    col_people_title: 'ผู้คนและสัตว์เลี้ยง (People & Pets)',
+    col_people_sub: 'ใบหน้าบุคคล & ครอบครัว',
+    col_docs_title: 'เอกสาร (Documents)',
+    col_docs_sub: 'สกรีนช็อต สลิป & เอกสาร',
+    col_sc_connect: '🔗 เชื่อมต่อคลาวด์ / Wi-Fi / USB',
+    col_sc_trash: '🗑️ ถังขยะ 30 วัน & รูปเบลอ',
+    col_sc_history: '🕒 ประวัติการสแกนทั้งหมด',
+    col_detail_title: '📚 รายการในคอลเล็กชัน',
+    col_detail_close: '✕ ปิด',
+    col_sub_pinned_tpl: '{n} รายการที่ปักหมุด',
+    col_sub_ondevice_tpl: '{n} โฟลเดอร์ในเครื่อง',
+    col_sub_places_tpl: '{n} สถานที่ • {p} รูป',
+    col_sub_albums_tpl: '{n} อัลบั้ม/เซสชัน',
+    col_sub_people_tpl: '{n} กลุ่ม • {p} รูป',
+    col_sub_docs_tpl: '{n} เอกสาร/สกรีนช็อต',
+    col_empty_photos: 'ยังไม่มีรูปในหมวดนี้ — สแกนโฟลเดอร์ก่อนเพื่อให้ AI จัดหมวดหมู่ให้',
+    col_empty_groups: 'ยังไม่พบข้อมูลในหมวดนี้',
+    col_empty_folders: 'ไม่พบโฟลเดอร์รูปภาพ',
+    col_empty_albums: 'ยังไม่มีอัลบั้มที่สแกนไว้',
+    col_photos_unit: 'รูป'
   },
   zh: {
     theme_light: '☀️ 浅色', theme_dark: '🌙 深色', quit_btn: '退出',
@@ -18011,11 +17999,9 @@ function renderTopSearchResults(data) {
 }
 function openSecretaryChatFromTop() {
   AiSecretary.noteUserSubmitted();
-  const w = document.getElementById('aiSecWidget');
-  if (w) { w.style.display = 'flex'; w.classList.remove('sec-hidden'); }
-  AiSecretary.showBubble(AiSecretary.getWelcomeText(currentLang), '', 0);
+  openSecPersonalizeModal();
   const si = document.getElementById('topSearchInput');
-  if (si) { try { si.focus(); si.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (e) {} }
+  if (si) { try { si.focus(); } catch (e) {} }
 }
 
 function _buildFeedbackDiagnostics() {

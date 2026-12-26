@@ -1361,7 +1361,7 @@ class TestMobileWebApp(unittest.TestCase):
 
         # 2. Main/wrapper containers must never lock vertical scrolling and must clear the bottom nav bar
         self.assertIn("overflow-y: visible !important", css)
-        self.assertIn("calc(96px + env(safe-area-inset-bottom, 0px))", css)
+        self.assertIn("calc(132px + env(safe-area-inset-bottom, 0px))", css)
         for sel_pattern in (
             r"(?:^|[\s,}])body\s*\{[^}]*overflow(?:-y)?\s*:\s*hidden",
             r"(?:^|[\s,}])main\s*\{[^}]*overflow(?:-y)?\s*:\s*hidden",

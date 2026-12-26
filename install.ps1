@@ -1,13 +1,11 @@
-﻿<#
-.SYNOPSIS
-    PhotoOrganizerAI — Universal Auto-Detect Installer for Windows (64-bit & 32-bit)
-.DESCRIPTION
-    Automatically detects Windows OS architecture ($env:PROCESSOR_ARCHITEW6432 / $env:PROCESSOR_ARCHITECTURE),
-    downloads the matching PhotoOrganizerAI win64.zip or win32.zip from GitHub Releases (kaew957/PhotoOrganizerAI),
-    stops any running PhotoOrganizerAI process, and installs in-place while preserving _app_profile and cache.db.
-.EXAMPLE
-    irm https://raw.githubusercontent.com/kaew957/PhotoOrganizerAI/main/install.ps1 | iex
-#>
+# .SYNOPSIS
+#     PhotoOrganizerAI — Universal Auto-Detect Installer for Windows (64-bit & 32-bit)
+# .DESCRIPTION
+#     Automatically detects Windows OS architecture ($env:PROCESSOR_ARCHITEW6432 / $env:PROCESSOR_ARCHITECTURE),
+#     downloads the matching PhotoOrganizerAI win64.zip or win32.zip from GitHub Releases (kaew957/PhotoOrganizerAI),
+#     stops any running PhotoOrganizerAI process, and installs in-place while preserving _app_profile and cache.db.
+# .EXAMPLE
+#     irm https://raw.githubusercontent.com/kaew957/PhotoOrganizerAI/main/install.ps1 | iex
 param(
     [string]$InstallDir = "$env:LOCALAPPDATA\PhotoOrganizerAI",
     [string]$VersionTag = "latest"

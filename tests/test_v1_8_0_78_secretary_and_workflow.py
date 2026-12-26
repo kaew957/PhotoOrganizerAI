@@ -28,10 +28,11 @@ class TestV18078SecretaryAndWorkflow(unittest.TestCase):
 
     def test_secretary_voice_and_scripts_cover_all_supported_languages(self) -> None:
         html = web_app.MOBILE_HTML
-        # Verify AI Secretary SVG widget, animations, toggle, voice ask & speech parameters
-        self.assertIn('id="aiSecWidget"', html)
-        self.assertIn('id="btnSecToggle"', html)
-        self.assertIn('id="btnSecMic"', html)
+        # Verify AI Secretary search-bar controls, animations & speech parameters
+        self.assertNotIn('id="aiSecWidget"', html)
+        self.assertNotIn('id="btnSecToggle"', html)
+        self.assertNotIn('id="btnSecMic"', html)
+        self.assertIn('id="btnTopOpenSecChat"', html)
         self.assertIn('id="btnTopSearchMic"', html)
         self.assertIn("utt.pitch = vPitch", html)
         self.assertIn("utt.rate = vRate", html)

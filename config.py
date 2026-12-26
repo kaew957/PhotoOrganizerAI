@@ -55,8 +55,8 @@ TRASH_DIR = BASE_DIR / "_Trash_30Days"
 TRASH_RETENTION_DAYS = 30
 
 # App version & auto-update sources
-APP_VERSION_NAME = "1.8.0.92"
-APP_VERSION_CODE = 92
+APP_VERSION_NAME = "1.8.0.93"
+APP_VERSION_CODE = 93
 MIN_COMPATIBLE_VERSION_CODE = 50
 REINSTALL_NOTICE = (
     "อัปเดตจาก v1.8.0.50 ขึ้นไปติดตั้งทับได้ทันที ไม่ต้องถอนการติดตั้ง — เฉพาะเครื่องที่ใช้เวอร์ชันเก่ากว่า v1.8.0.50 เท่านั้นที่ต้องถอนการติดตั้ง 1 ครั้งก่อนติดตั้งใหม่\\n"

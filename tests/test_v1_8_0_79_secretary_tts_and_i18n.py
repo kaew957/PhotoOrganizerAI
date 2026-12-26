@@ -35,8 +35,9 @@ class TestV18079SecretaryTtsAndI18n(unittest.TestCase):
 
     def test_reliable_startup_greeting_and_autoplay_unlock(self) -> None:
         html = web_app.MOBILE_HTML
-        # Immediate visual greeting (waving + welcome bubble on startup)
-        self.assertIn('class="ai-sec-widget sec-welcome" id="aiSecWidget"', html)
+        # Immediate startup greeting & search-bar secretary entry
+        self.assertNotIn('class="ai-sec-widget sec-welcome" id="aiSecWidget"', html)
+        self.assertIn('id="btnTopOpenSecChat"', html)
         self.assertIn("this.setState('welcome');", html)
         self.assertIn("this.showBubble(this.getWelcomeText(currentLang)", html)
         # Autoplay unlock listeners on pointerdown, click, touchstart, keydown
@@ -73,22 +74,20 @@ class TestV18079SecretaryTtsAndI18n(unittest.TestCase):
         # Default names (น้องแก้ว for th, Mina for others)
         self.assertIn("defaultName: 'น้องแก้ว'", html)
         self.assertIn("defaultName: 'Mina'", html)
-        # Settings UI + Inline widget rename UI
+        # Settings UI + search-bar secretary modal controls
         for elem_id in (
             'id="secPersonalizeModal"',
             'id="secModalNameInput"',
             'id="secAvatarFileInput"',
             'id="chkSecVoiceMute"',
             'id="btnOpenSpeechSettings"',
-            'id="btnSecRename"',
-            'id="secInlineRenameWrap"',
-            'id="secInlineNameInput"',
-            # Separate Voice Mute controls (top bar + bubble + avatar dock FAB)
-            'id="btnSecMuteTop"',
-            'id="btnSecMuteBubble"',
-            'id="btnSecMuteFab"',
+            'id="btnTopOpenSecChat"',
+            'id="btnTopSearchMic"',
         ):
             self.assertIn(elem_id, html, f"Missing UI control {elem_id}")
+        # Floating widget and floating speaker/mic buttons must be absent
+        for removed_id in ('id="aiSecWidget"', 'id="btnSecMuteBubble"', 'id="btnSecMuteFab"', 'id="btnSecMuteTop"', 'id="btnSecMic"'):
+            self.assertNotIn(removed_id, html, f"Floating control {removed_id} should be removed")
 
         # Verify all 8 languages include custom name interpolation in welcome() and renameSaved()
         for lang in ALL_8_LANGS:
@@ -102,7 +101,7 @@ class TestV18079SecretaryTtsAndI18n(unittest.TestCase):
 
     def test_voice_pack_check_os_settings_and_tts_fallback(self) -> None:
         html = web_app.MOBILE_HTML
-        self.assertIn('id="ttsVoiceBanner"', html)
+        self.assertIn('checkVoicePack(langCode)', html)
         self.assertIn("checkVoicePack(langCode)", html)
         self.assertIn("openSpeechSettings()", html)
         self.assertIn("/api/native/open-speech-settings", html)

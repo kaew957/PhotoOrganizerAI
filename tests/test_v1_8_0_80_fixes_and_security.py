@@ -61,15 +61,14 @@ class TestV18080Part1Fixes(unittest.TestCase):
 
     def test_1_secretary_rename_prominent_and_top_of_settings(self) -> None:
         html = web_app.MOBILE_HTML
-        # Prominent rename chip & pill button in bubble header
-        self.assertIn('id="aiSecName" class="sec-name-chip"', html)
-        self.assertIn('id="btnSecRename" class="sec-rename-pill"', html)
+        # Floating bubble header removed; secretary rename & settings live in #secPersonalizeModal + search bar
+        self.assertNotIn('id="aiSecName" class="sec-name-chip"', html)
+        self.assertNotIn('id="btnSecRename" class="sec-rename-pill"', html)
+        self.assertIn('id="btnTopOpenSecChat"', html)
         # Settings modal & left panel cleaned (secSettingsBox moved to #secPersonalizeModal)
         self.assertIn('id="secPersonalizeModal"', html)
         self.assertIn('data-i18n="task1_name"', html)
         self.assertNotIn('id="secSettingsBox"', html)
-        # AI Secretary widget floats above Guide modal
-        self.assertIn("z-index: 9400;", html)
 
     def test_2_guide_search_greeting_and_no_auto_close(self) -> None:
         html = web_app.MOBILE_HTML
