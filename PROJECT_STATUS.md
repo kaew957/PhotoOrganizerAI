@@ -5,14 +5,14 @@
 ---
 
 ## 1. เวอร์ชันล่าสุด (Current Release)
-- **Version:** `v1.8.0.94` (`versionCode: 94`)
+- **Version:** `v1.8.0.95` (`versionCode: 95`)
 - **Repository:** `https://github.com/kaew957/PhotoOrganizerAI` (branch `main`)
 - **Supported Platforms (ครบทั้ง 5 แพลตฟอร์ม + Auto Platform & CPU Detection):**
-  1. **Windows 64-bit (`win64`)** — `PhotoOrganizerAI-v1.8.0.94-win64.zip` (Full AI Mode: SigLIP/ONNX + MUSIQ + OpenCV)
-  2. **Windows 32-bit (`win32`)** — `PhotoOrganizerAI-v1.8.0.94-win32.zip` (Lite Mode: OpenCV Fast, Windows 7/8/10/11 x86)
-  3. **Linux (`linux-x64` / `linux-arm64`)** — `PhotoOrganizerAI-v1.8.0.94-linux-x64.tar.gz` (Desktop Mode + Headless Personal Web App + Tailscale + `start_linux.sh` + `.desktop`)
-  4. **macOS (`macos-arm64` / `macos-x64`)** — `PhotoOrganizerAI-v1.8.0.94-macos-arm64.zip` & `PhotoOrganizerAI-v1.8.0.94-macos.dmg` (`PhotoOrganizerAI.app` universal bundle + `.dmg` installer)
-  5. **Android (`android`)** — `PhotoOrganizerAI-v1.8.0.94.apk` (Native Java `PhotoEngine` + `ScanService` + WebView UI + `librclone.so`)
+  1. **Windows 64-bit (`win64`)** — `PhotoOrganizerAI-v1.8.0.95-win64.zip` (Full AI Mode: SigLIP/ONNX + MUSIQ + OpenCV)
+  2. **Windows 32-bit (`win32`)** — `PhotoOrganizerAI-v1.8.0.95-win32.zip` (Lite Mode: OpenCV Fast, Windows 7/8/10/11 x86)
+  3. **Linux (`linux-x64` / `linux-arm64`)** — `PhotoOrganizerAI-v1.8.0.95-linux-x64.tar.gz` (Desktop Mode + Headless Personal Web App + Tailscale + `start_linux.sh` + `.desktop`)
+  4. **macOS (`macos-arm64` / `macos-x64`)** — `PhotoOrganizerAI-v1.8.0.95-macos-arm64.zip` & `PhotoOrganizerAI-v1.8.0.95-macos.dmg` (`PhotoOrganizerAI.app` universal bundle + `.dmg` installer)
+  5. **Android (`android`)** — `PhotoOrganizerAI-v1.8.0.95.apk` (Native Java `PhotoEngine` + `ScanService` + WebView UI + `librclone.so`)
 - **Universal Auto-Detect Installers:**
   - **Linux & macOS:** `curl -fsSL https://raw.githubusercontent.com/kaew957/PhotoOrganizerAI/main/install.sh | bash`
   - **Windows (PowerShell):** `irm https://raw.githubusercontent.com/kaew957/PhotoOrganizerAI/main/install.ps1 | iex` (คง `_app_profile` และ `cache.db` เดิมไว้ครบถ้วน)
@@ -22,7 +22,12 @@
 
 ---
 
-## 2.0 ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.0.94`
+## 2.0 ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.0.95`
+1. **EXIF GPS & Memories Grouping (`core/smart_organizer.py`, `core/scanner.py`, `core/cache_manager.py`, `web_app.py`):** กู้คืนการอ่าน EXIF GPS (`gps_lat`, `gps_lon`) และทำ offline reverse-geocoding จาก `core/places_data.json` บันทึกลง `location_name` ใน `cache.db` ทุกครั้งที่สแกน/รีเฟรชดัชนี พร้อมจัดกลุ่ม Memories & Collections แยกตาม สถานที่ (Places), วันที่/ทริป (Dates & Trips), และ ปี (Years) และรองรับการค้นหาจากพิกัด GPS, `location_name`, EXIF date/year, ชื่อโฟลเดอร์ และแท็กภาพ
+2. **Headless AI Secretary & TTS Service (`web_app.py`):** แยก `AiSecretary`, `v1895-edge-tts-hook`, audio queue และ speech recognition ออกจาก `#aiSecWidget` ให้ทำงานเบื้องหลังได้สมบูรณ์ พร้อม `AiSecretary.setVoiceGender()` ให้ปุ่ม Female/Male พูดยืนยันและกล่าวต้อนรับทันทีตามภาษาที่เลือก
+3. **Expanded AI Secretary Assistant & Reporting (`core/secretary_search.py`, `core/cache_manager.py`, `web_app.py`):** เพิ่ม Guided step-by-step assistant, ค้นหารูปได้ทุกมิติ (รูปเบลอ, รูปซ้ำ, รูปคน, สัตว์เลี้ยง, สถานที่, โบเก้, วันที่, ปี) และรายงานความคืบหน้าการสแกนแบบเรียลไทม์ + สรุปผลลัพธ์เมื่อเสร็จ (Best Picks, ซ้ำ, เบลอ, Review Sets) พร้อมแนะนำขั้นตอนถัดไป
+
+## 2.0a ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.0.94`
 1. **Permanent Mobile `.bottom-nav` Removal (`web_app.py`):** ซ่อน `.bottom-nav` ถาวรในโหมดมือถือ/WebView (`@media (max-width: 959px)`) ไม่ให้ลอยทับหน้าหลัก, Gallery, Collections, Scan และผลการค้นหา พร้อมปรับระยะขอบล่าง `.sticky-action` และ `#guideModal`
 2. **TTS Gender & Welcome Greeting (`web_app.py`):** แก้ `maleRe` ให้ใช้ word boundary (`\bmale\b`, `\bman\b`) และไม่ชนกับชื่อเสียงหญิง, เพิ่ม `AiSecretary.pickVoiceByGender()` และ `AiSecretary.resetSession()` เพื่อผูกปุ่ม Female/Male กับเสียงจริงและเล่นคำกล่าวต้อนรับตามภาษาเมื่อเปิด/สลับภาษา/รีเซ็ตเซสชัน
 3. **Inline & Locale i18n Sweep (`web_app.py`, `locales/en.json`, `locales/th.json`):** เพิ่ม `gal_info_tpl`, `gal_sel_summary_tpl`, `gal_sel_bytes_tpl`, `top_search_not_found`, `btn_swipe_mode`, `top_search_res_title`, `top_search_res_close` และคีย์แปลสำหรับ Gallery / Duplicate Review / Swipe / Zoom / Search AI ครบทั้ง EN/TH

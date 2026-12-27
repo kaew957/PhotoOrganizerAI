@@ -374,6 +374,7 @@ def parse_secretary_query(query: str, now: Optional[datetime] = None) -> dict[st
         "date_to": "",
         "location_filter": "",
         "person_filter": "",
+        "people_only": False,
         "blur_types": [],
         "categories": [],
         "unmoved_only": False,
@@ -382,6 +383,49 @@ def parse_secretary_query(query: str, now: Optional[datetime] = None) -> dict[st
         "create_folder_name": "",
         "action_mode": "copy",
     }
+
+    # 0. Guided assistant & real-time scan status intents
+    if any(
+        tok in q_low
+        for tok in (
+            "สถานะ",
+            "ถึงไหน",
+            "เหลือเท่าไหร่",
+            "เหลืออีก",
+            "เหลือกี่รูป",
+            "สแกนไปได้",
+            "สรุปผล",
+            "scan status",
+            "progress",
+            "how many left",
+            "remaining",
+            "summary",
+        )
+    ):
+        parsed["intent"] = "scan_status"
+        return parsed
+
+    if any(
+        tok in q_low
+        for tok in (
+            "แนะนำการใช",
+            "วิธีใช้",
+            "เริ่มต้นยังไง",
+            "เริ่มต้นใช้งาน",
+            "ทำยังไง",
+            "ขั้นตอนต่อไป",
+            "ทำอะไรต่อ",
+            "ช่วยด้วย",
+            "how to use",
+            "guide",
+            "tutorial",
+            "next step",
+            "what should i do",
+            "help",
+        )
+    ):
+        parsed["intent"] = "guided_assistant"
+        return parsed
 
     # 1. Folder blur ranking intent
     if (
@@ -483,6 +527,22 @@ def parse_secretary_query(query: str, now: Optional[datetime] = None) -> dict[st
             parsed["person_filter"] = p_val
     elif "กลุ่มครอบครัว" in q_raw or "family" in q_low:
         parsed["person_filter"] = "กลุ่มครอบครัว"
+    elif any(
+        tok in q_low
+        for tok in (
+            "รูปคน",
+            "ภาพคน",
+            "ภาพบุคคล",
+            "บุคคล",
+            "people",
+            "portrait",
+            "portraits",
+            "เซลฟี่",
+            "selfie",
+            "selfies",
+        )
+    ):
+        parsed["people_only"] = True
 
     # 7. Location filter (e.g. "ไปเที่ยวเขาใหญ่", "เที่ยวเชียงใหม่", "at Khao Yai")
     m_loc = re.search(
@@ -512,12 +572,17 @@ def parse_secretary_query(query: str, now: Optional[datetime] = None) -> dict[st
         parsed["blur_types"] = ["back_focus", "motion_blur", "soft_blur"]
 
     # 9. Category filter
-    if "รูปซ้ำ" in q_raw or "ภาพซ้ำ" in q_raw or "duplicate" in q_low:
+    if "รูปซ้ำ" in q_raw or "ภาพซ้ำ" in q_raw or q_low in ("ซ้ำ", "duplicate", "duplicates") or "duplicate" in q_low:
         parsed["categories"] = [config.FOLDER_DUPLICATES]
     elif "ดีที่สุด" in q_raw or "best pick" in q_low:
         parsed["categories"] = [config.FOLDER_BEST_PICKS]
     elif "ชุดภาพ" in q_raw or "review set" in q_low:
         parsed["categories"] = [config.FOLDER_REVIEW_SETS]
+
+    # 9b. Pets filter
+    if any(tok in q_low for tok in ("สัตว์เลี้ยง", "น้องหมา", "น้องแมว", "หมา", "สุนัข", "แมว", "pet", "pets", "dog", "cat")):
+        if not parsed["text_query"]:
+            parsed["text_query"] = q_raw
 
     # 10. Unmoved filter
     if "ยังไม่เคยย้าย" in q_raw or "ยังไม่ย้าย" in q_raw or "unmoved" in q_low or "not moved" in q_low:
@@ -530,6 +595,7 @@ def parse_secretary_query(query: str, now: Optional[datetime] = None) -> dict[st
             parsed["date_from"],
             parsed["location_filter"],
             parsed["person_filter"],
+            parsed["people_only"],
             parsed["blur_types"],
             parsed["categories"],
             parsed["unmoved_only"],
@@ -1095,11 +1161,21 @@ class SecretarySearchEngine:
         lang: Optional[str] = None,
         allow_siglip: bool = True,
         allow_fs_fallback: bool = True,
+        status_snapshot: Optional[dict[str, Any]] = None,
     ) -> dict[str, Any]:
         """Execute a natural-language search or multi-turn follow-up filter (with Multi-Alias Union Search)."""
         q_str = str(query or "").strip()
         q_compact = _compact_thai_spaces(q_str)
         parsed_probe = parse_secretary_query(q_compact or q_str, now=now)
+        if parsed_probe.get("intent") in ("guided_assistant", "scan_status"):
+            return self._handle_assistant_or_status(
+                intent=parsed_probe["intent"],
+                query=q_str,
+                parsed=parsed_probe,
+                session_key=session_key,
+                lang=lang,
+                status_snapshot=status_snapshot or {},
+            )
         if (
             parsed_probe.get("intent") == "photo_search"
             and not parsed_probe.get("use_previous_results")
@@ -1181,6 +1257,114 @@ class SecretarySearchEngine:
             lang=lang,
             allow_fs_fallback=allow_fs_fallback,
         )
+
+    def _handle_assistant_or_status(
+        self,
+        intent: str,
+        query: str,
+        parsed: dict[str, Any],
+        session_key: str,
+        lang: Optional[str],
+        status_snapshot: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Provide step-by-step guided usage instructions or real-time scan progress & summary."""
+        is_th = str(lang or "th").lower().startswith("th")
+        run_state = str(status_snapshot.get("run_state") or "idle")
+        total_files = int(status_snapshot.get("total_files") or 0)
+        processed = int(status_snapshot.get("processed_files") or 0)
+        progress = float(status_snapshot.get("progress") or 0.0)
+        pct = int(round(progress * 100))
+        counts = status_snapshot.get("counts") or {}
+        best_c = int(counts.get("best") or 0)
+        dup_c = int(counts.get("dup") or 0)
+        blur_c = int(counts.get("blurry") or 0)
+        set_c = int(counts.get("set") or 0)
+        sorted_total = best_c + dup_c + blur_c + set_c
+        remaining = max(0, total_files - processed)
+        telem = status_snapshot.get("telemetry") or {}
+        eta = str(telem.get("remaining_human") or "").strip()
+        saved_human = str((status_snapshot.get("storage_saved") or {}).get("total_human") or "0 B")
+
+        if intent == "scan_status":
+            if run_state in ("running", "paused"):
+                if is_th:
+                    reply = (
+                        f"กำลัง{'สแกน' if run_state == 'running' else 'พักการสแกน'}: "
+                        f"คืบหน้า {pct}% ({processed:,}/{total_files:,} รูป, ยังเหลืออีก {remaining:,} รูป"
+                        f"{f', เหลือเวลาประมาณ {eta}' if eta else ''}) • "
+                        f"Best Picks: {best_c:,}, ซ้ำ: {dup_c:,}, เบลอ: {blur_c:,}, รอตรวจ: {set_c:,}"
+                    )
+                else:
+                    reply = (
+                        f"Scan {run_state}: {pct}% complete ({processed:,}/{total_files:,} photos, {remaining:,} remaining"
+                        f"{f', ~{eta} left' if eta else ''}) • "
+                        f"Best Picks: {best_c:,}, Duplicates: {dup_c:,}, Blurry: {blur_c:,}, Review Sets: {set_c:,}"
+                    )
+            elif sorted_total > 0:
+                if is_th:
+                    reply = (
+                        f"สแกนเสร็จแล้วค่ะ! สรุปผลทั้งหมด {sorted_total:,} รูป: "
+                        f"Best Picks {best_c:,} รูป, รูปซ้ำ {dup_c:,} รูป, รูปเบลอ {blur_c:,} รูป, ชุดภาพรอตรวจ {set_c:,} รูป "
+                        f"(ประหยัดพื้นที่ได้ {saved_human}) • ขั้นตอนต่อไป: แนะนำให้ตรวจสอบรูปซ้ำ/เบลอ หรือส่งออก Best Picks ค่ะ"
+                    )
+                else:
+                    reply = (
+                        f"Scan complete! Summary of {sorted_total:,} photos: "
+                        f"{best_c:,} Best Picks, {dup_c:,} Duplicates, {blur_c:,} Blurry, {set_c:,} Review Sets "
+                        f"(est. {saved_human} saved). Next step: review Duplicates/Blurry photos or export Best Picks."
+                    )
+            else:
+                reply = (
+                    "ยังไม่ได้เริ่มสแกนค่ะ ขั้นตอนต่อไป: เลือกโฟลเดอร์รูปภาพในแท็บสแกน แล้วกดปุ่ม Start ได้เลยค่ะ"
+                    if is_th
+                    else "No scan is currently running. Next step: select a photo folder on the Scan tab and press Start."
+                )
+            steps = []
+        else:
+            if is_th:
+                steps = [
+                    "1) เลือกโฟลเดอร์รูปภาพต้นทางในแท็บสแกน (หรือเชื่อมต่อ iPhone/USB)",
+                    "2) เลือกโหมดจัดระเบียบ (คัดลอก / ย้าย / จัดในโฟลเดอร์เดิม) แล้วกด Start",
+                    "3) ตรวจสอบผลในแกลเลอรี: Best Picks, รูปซ้ำ, รูปเบลอ และชุดภาพรอตรวจ (Review Sets)",
+                    "4) ลบรูปเบลอ/ซ้ำลงถังขยะ 30 วัน หรือกดส่งออก/คืนโฟลเดอร์ และสำรวจความทรงจำในแท็บ Collections",
+                ]
+                if run_state == "running":
+                    next_hint = f"ตอนนี้กำลังสแกนอยู่ ({pct}%, เหลืออีก {remaining:,} รูป) รอสักครู่นะคะ"
+                elif sorted_total > 0:
+                    next_hint = f"ตอนนี้มีผลสแกนแล้ว {sorted_total:,} รูป แนะนำขั้นตอนต่อไป: เปิดดู Best Picks หรือตรวจรูปซ้ำ ({dup_c:,} รูป) และรูปเบลอ ({blur_c:,} รูป) ค่ะ"
+                else:
+                    next_hint = "เริ่มต้นได้โดยเลือกโฟลเดอร์รูปภาพแล้วกดปุ่ม Start ค่ะ"
+                reply = f"คำแนะนำการใช้งานทีละขั้นตอน: {next_hint}"
+            else:
+                steps = [
+                    "1) Select your source photo folder on the Scan tab (or connect iPhone/USB).",
+                    "2) Choose an organization mode (Copy / Move / In-place) and press Start.",
+                    "3) Review results in Gallery: Best Picks, Duplicates, Blurry, and Review Sets.",
+                    "4) Move unwanted blurry/duplicate shots to 30-day Trash or export Best Picks, and browse Memories.",
+                ]
+                if run_state == "running":
+                    next_hint = f"Scan is running ({pct}%, {remaining:,} remaining)."
+                elif sorted_total > 0:
+                    next_hint = f"You have {sorted_total:,} analyzed photos. Next step: review Best Picks or clean up Duplicates ({dup_c:,}) and Blurry ({blur_c:,})."
+                else:
+                    next_hint = "Start by choosing a photo folder and clicking Start."
+                reply = f"Step-by-step guide: {next_hint}"
+
+        sess = self._get_session(session_key)
+        sess["last_query"] = query
+        sess["history"].append({"query": query, "intent": intent, "count": 0})
+        return {
+            "ok": True,
+            "session_key": session_key,
+            "result_type": "assistant",
+            "reply": reply,
+            "steps": steps,
+            "parsed": parsed,
+            "items": [],
+            "folders": [],
+            "total": 0,
+            "quick_actions": [],
+        }
 
     def _search_single(
         self,
@@ -1333,6 +1517,7 @@ class SecretarySearchEngine:
             date_to=parsed["date_to"],
             location_filter=parsed["location_filter"],
             person_filter=parsed["person_filter"],
+            people_only=parsed.get("people_only", False),
             blur_types=parsed["blur_types"] or None,
             categories=parsed["categories"] or None,
             unmoved_only=parsed["unmoved_only"],

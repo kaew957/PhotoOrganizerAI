@@ -4945,6 +4945,8 @@ class MobileAppState:
         selfie_items: list[dict[str, Any]] = []
         bokeh_items: list[dict[str, Any]] = []
         place_groups: dict[str, list[dict[str, Any]]] = {}
+        date_groups: dict[str, list[dict[str, Any]]] = {}
+        year_groups: dict[str, list[dict[str, Any]]] = {}
         person_groups: dict[str, list[dict[str, Any]]] = {}
         doc_items: list[dict[str, Any]] = []
         unknown_location_labels = (
@@ -5062,8 +5064,21 @@ class MobileAppState:
                 recent_rows = self.cache_manager._conn.execute(
                     cols_sql + " ORDER BY updated_at DESC LIMIT 400"
                 ).fetchall()
+                timeline_rows = self.cache_manager._conn.execute(
+                    cols_sql + f"""
+                    WHERE COALESCE(captured_at, '') != ''
+                      AND COALESCE(category, '') NOT IN (?, ?)
+                      AND COALESCE(border_flat_ratio, 0) < 0.36
+                      AND COALESCE(border_white_ratio, 0) < 0.26
+                      {not_screenshot_sql}
+                    ORDER BY CASE WHEN timestamp_source = 'exif' THEN 0 ELSE 1 END,
+                             captured_at DESC, updated_at DESC
+                    LIMIT 2500
+                    """,
+                    (config.FOLDER_BLURRY_OR_CLOSED_EYES, config.FOLDER_DUPLICATES),
+                ).fetchall()
         except Exception:
-            best_rows = golden_rows = selfie_rows = bokeh_rows = place_rows = person_rows = recent_rows = []
+            best_rows = golden_rows = selfie_rows = bokeh_rows = place_rows = person_rows = recent_rows = timeline_rows = []
 
         def _row_to_entry(r: Any) -> tuple[dict[str, Any], dict[str, Any], str, str] | None:
             rd = dict(r)
@@ -5192,6 +5207,31 @@ class MobileAppState:
         random.shuffle(recent_place_items)
         recent_place_items = recent_place_items[:24]
 
+        seen_timeline: set[str] = set()
+        for r in timeline_rows:
+            parsed = _row_to_entry(r)
+            if not parsed:
+                continue
+            rd, entry, fname, active_p = parsed
+            if active_p in seen_timeline or self._is_document_or_screenshot_row(rd, fname, active_p):
+                continue
+            cap_str = str(entry.get("captured_at") or "").strip()
+            if len(cap_str) >= 10 and cap_str[:4].isdigit():
+                seen_timeline.add(active_p)
+                date_key = cap_str[:10]
+                year_key = cap_str[:4]
+                date_groups.setdefault(date_key, []).append(entry)
+                year_groups.setdefault(year_key, []).append(entry)
+
+        sorted_date_groups = sorted(date_groups.items(), key=lambda kv: kv[0], reverse=True)
+        sorted_year_groups = sorted(year_groups.items(), key=lambda kv: kv[0], reverse=True)
+        recent_date_items: list[dict[str, Any]] = []
+        for _dk, dlist in sorted_date_groups[:8]:
+            recent_date_items.extend(dlist[:4])
+        recent_year_items: list[dict[str, Any]] = []
+        for _yk, ylist in sorted_year_groups[:6]:
+            recent_year_items.extend(ylist[:4])
+
         memories = [
             {
                 "id": "best_picks",
@@ -5248,7 +5288,36 @@ class MobileAppState:
                 "cover_path": recent_place_items[0]["path"] if recent_place_items else "",
                 "items": recent_place_items[:12],
             },
+            {
+                "id": "dates_trips",
+                "title_th": "วันที่ & ทริป (Dates & Trips)",
+                "title_en": "Dates & Trips",
+                "subtitle_th": f"{len(sorted_date_groups)} วัน/ทริปในความทรงจำ",
+                "subtitle_en": f"{len(sorted_date_groups)} memory days & trips",
+                "count": sum(len(v) for v in date_groups.values()),
+                "gradient": "linear-gradient(135deg, #0EA5E9, #6366F1)",
+                "cover_path": recent_date_items[0]["path"] if recent_date_items else "",
+                "items": recent_date_items[:12],
+            },
+            {
+                "id": "years",
+                "title_th": "ความทรงจำรายปี (Years)",
+                "title_en": "Years",
+                "subtitle_th": f"{len(sorted_year_groups)} ปีในคลังภาพ",
+                "subtitle_en": f"{len(sorted_year_groups)} years of memories",
+                "count": sum(len(v) for v in year_groups.values()),
+                "gradient": "linear-gradient(135deg, #8B5CF6, #3B82F6)",
+                "cover_path": recent_year_items[0]["path"] if recent_year_items else "",
+                "items": recent_year_items[:12],
+            },
         ]
+
+        def _date_group_label(dk: str, items_in_day: list[dict[str, Any]]) -> str:
+            locs = [str(it.get("location_name") or "").strip() for it in items_in_day if str(it.get("location_name") or "").strip()]
+            if locs:
+                top_loc = max(set(locs), key=locs.count)
+                return f"{dk} • {top_loc}"
+            return dk
 
         collections = {
             "pinned": {
@@ -5266,6 +5335,22 @@ class MobileAppState:
                 "groups": [
                     {"name": k, "count": len(v), "cover_path": v[0]["path"], "items": v[:12]}
                     for k, v in list(place_groups.items())[:16]
+                ],
+            },
+            "dates": {
+                "count": len(sorted_date_groups),
+                "photo_count": sum(len(v) for v in date_groups.values()),
+                "groups": [
+                    {"name": _date_group_label(k, v), "date": k, "count": len(v), "cover_path": v[0]["path"], "items": v[:12]}
+                    for k, v in sorted_date_groups[:24]
+                ],
+            },
+            "years": {
+                "count": len(sorted_year_groups),
+                "photo_count": sum(len(v) for v in year_groups.values()),
+                "groups": [
+                    {"name": k, "year": k, "count": len(v), "cover_path": v[0]["path"], "items": v[:12]}
+                    for k, v in sorted_year_groups[:16]
                 ],
             },
             "albums": {
@@ -7520,6 +7605,22 @@ MOBILE_HTML = r"""<!doctype html>
           <div class="memory-sub" data-i18n="mem_places_sub_default">พิกัดทริปและสถานที่</div>
         </div>
       </div>
+      <div class="memory-card" style="background:linear-gradient(135deg,#0EA5E9,#6366F1);" onclick="openMemoryHighlight('dates_trips')">
+        <div class="memory-card-overlay" style="background:linear-gradient(135deg,#0EA5E9,#6366F1);"></div>
+        <div class="memory-card-content">
+          <div class="memory-badge">📅 Dates</div>
+          <div class="memory-name" data-i18n="mem_dates_title">วันที่ &amp; ทริป</div>
+          <div class="memory-sub" data-i18n="mem_dates_sub_default">ความทรงจำตามวัน</div>
+        </div>
+      </div>
+      <div class="memory-card" style="background:linear-gradient(135deg,#8B5CF6,#3B82F6);" onclick="openMemoryHighlight('years')">
+        <div class="memory-card-overlay" style="background:linear-gradient(135deg,#8B5CF6,#3B82F6);"></div>
+        <div class="memory-card-content">
+          <div class="memory-badge">🗓️ Years</div>
+          <div class="memory-name" data-i18n="mem_years_title">ความทรงจำรายปี</div>
+          <div class="memory-sub" data-i18n="mem_years_sub_default">ย้อนดูภาพแต่ละปี</div>
+        </div>
+      </div>
     </div>
   </div>
   <div id="geoLangBanner" style="display:none;background:linear-gradient(135deg,rgba(59,130,246,0.16),rgba(99,102,241,0.16));border:1px solid rgba(96,165,250,0.45);border-radius:14px;padding:11px 14px;margin-bottom:12px;">
@@ -8165,6 +8266,20 @@ MOBILE_HTML = r"""<!doctype html>
         <div>
           <div class="collection-tile-title" data-i18n="col_places_title">สถานที่ (Places)</div>
           <div class="collection-tile-sub" id="colSubPlaces" data-i18n="col_places_sub">จัดตามพิกัด GPS &amp; ทริป</div>
+        </div>
+      </div>
+      <div class="collection-tile" onclick="openCollectionCategory('dates')">
+        <div class="collection-tile-accent" style="background:linear-gradient(135deg,#0EA5E9,#6366F1);">📅</div>
+        <div>
+          <div class="collection-tile-title" data-i18n="col_dates_title">วันที่ &amp; ทริป (Dates &amp; Trips)</div>
+          <div class="collection-tile-sub" id="colSubDates" data-i18n="col_dates_sub">จัดกลุ่มตามวันที่ถ่าย</div>
+        </div>
+      </div>
+      <div class="collection-tile" onclick="openCollectionCategory('years')">
+        <div class="collection-tile-accent" style="background:linear-gradient(135deg,#8B5CF6,#3B82F6);">🗓️</div>
+        <div>
+          <div class="collection-tile-title" data-i18n="col_years_title">รายปี (Years)</div>
+          <div class="collection-tile-sub" id="colSubYears" data-i18n="col_years_sub">ความทรงจำแยกตามปี</div>
         </div>
       </div>
       <div class="collection-tile" onclick="openCollectionCategory('albums')">
@@ -10128,6 +10243,8 @@ const UI_I18N = {
     mem_selfie_title: 'Selfies & Faces', mem_selfie_sub: 'Crisp portraits with open eyes',
     mem_bokeh_title: 'Bokeh & Portrait DOF', mem_bokeh_sub: 'Artistic shallow depth of field',
     mem_places_title: 'Recent Places', mem_places_sub: '{n} mapped locations', mem_places_sub_default: 'Mapped trip locations',
+    mem_dates_title: 'Dates & Trips', mem_dates_sub: '{n} memory days', mem_dates_sub_default: 'Memories by day & trip',
+    mem_years_title: 'Years', mem_years_sub: '{n} years', mem_years_sub_default: 'Browse memories by year',
     resume_unfinished: '⏸ Unfinished scan found ({cached}/{total} photos) — click "{resume}" to continue or "{rescan}" to restart.',
     resume_cached: '💾 Cached scan found for this folder ({cached} photos) — click "{start}" to reuse cache or "{rescan}" to re-analyze.',
     btn_sec_personalize: '🎨 Personalize AI Secretary',
@@ -10197,6 +10314,10 @@ const UI_I18N = {
     col_ondevice_sub: 'Local & USB photo folders',
     col_places_title: 'Places',
     col_places_sub: 'Grouped by GPS & trips',
+    col_dates_title: 'Dates & Trips',
+    col_dates_sub: 'Grouped by capture date',
+    col_years_title: 'Years',
+    col_years_sub: 'Memories grouped by year',
     col_albums_title: 'Albums',
     col_albums_sub: 'Organized sets & sessions',
     col_people_title: 'People & Pets',
@@ -10211,6 +10332,8 @@ const UI_I18N = {
     col_sub_pinned_tpl: '{n} pinned items',
     col_sub_ondevice_tpl: '{n} local folders',
     col_sub_places_tpl: '{n} places • {p} photos',
+    col_sub_dates_tpl: '{n} days/trips • {p} photos',
+    col_sub_years_tpl: '{n} years • {p} photos',
     col_sub_albums_tpl: '{n} albums/sessions',
     col_sub_people_tpl: '{n} groups • {p} photos',
     col_sub_docs_tpl: '{n} documents/screenshots',
@@ -10320,6 +10443,8 @@ const UI_I18N = {
     mem_selfie_title: 'เซลฟี่ & รอยยิ้ม', mem_selfie_sub: 'ภาพบุคคลตาเปิดคมชัด',
     mem_bokeh_title: 'หน้าชัดหลังเบลอ (Bokeh)', mem_bokeh_sub: 'โบเก้ละลายหลังสวยงาม',
     mem_places_title: 'สถานที่ล่าสุด', mem_places_sub: '{n} พิกัดสถานที่ในคลัง', mem_places_sub_default: 'พิกัดทริปและสถานที่',
+    mem_dates_title: 'วันที่ & ทริป', mem_dates_sub: '{n} วัน/ทริปในความทรงจำ', mem_dates_sub_default: 'ความทรงจำตามวัน',
+    mem_years_title: 'ความทรงจำรายปี', mem_years_sub: '{n} ปีในคลังภาพ', mem_years_sub_default: 'ย้อนดูภาพแต่ละปี',
     resume_unfinished: '⏸ พบข้อมูลที่สแกนค้างไว้ ({cached}/{total} รูป) — กด "{resume}" เพื่อสแกนต่อทันที หรือ "{rescan}" เพื่อเริ่มใหม่',
     resume_cached: '💾 พบแคชเดิมของโฟลเดอร์นี้ ({cached} รูป) — กด "{start}" เพื่อใช้แคช หรือ "{rescan}" เพื่อวิเคราะห์ใหม่ทั้งหมด',
     btn_sec_personalize: '🎨 เปิดหน้าตั้งค่าตัวตนเลขา',
@@ -10389,6 +10514,10 @@ const UI_I18N = {
     col_ondevice_sub: 'โฟลเดอร์รูปในเครื่อง & USB',
     col_places_title: 'สถานที่ (Places)',
     col_places_sub: 'จัดตามพิกัด GPS & ทริป',
+    col_dates_title: 'วันที่ & ทริป (Dates & Trips)',
+    col_dates_sub: 'จัดกลุ่มตามวันที่ถ่าย',
+    col_years_title: 'รายปี (Years)',
+    col_years_sub: 'ความทรงจำแยกตามปี',
     col_albums_title: 'อัลบั้ม (Albums)',
     col_albums_sub: 'ชุดภาพ & เซสชันที่จัดแล้ว',
     col_people_title: 'ผู้คนและสัตว์เลี้ยง (People & Pets)',
@@ -10403,6 +10532,8 @@ const UI_I18N = {
     col_sub_pinned_tpl: '{n} รายการที่ปักหมุด',
     col_sub_ondevice_tpl: '{n} โฟลเดอร์ในเครื่อง',
     col_sub_places_tpl: '{n} สถานที่ • {p} รูป',
+    col_sub_dates_tpl: '{n} วัน/ทริป • {p} รูป',
+    col_sub_years_tpl: '{n} ปี • {p} รูป',
     col_sub_albums_tpl: '{n} อัลบั้ม/เซสชัน',
     col_sub_people_tpl: '{n} กลุ่ม • {p} รูป',
     col_sub_docs_tpl: '{n} เอกสาร/สกรีนช็อต',
@@ -16016,10 +16147,10 @@ const SEC_SCRIPTS = {
     start_copy: 'รับทราบค่ะ! กำลังเริ่มสแกนและคัดลอกจัดระเบียบรูปภาพไปยังโฟลเดอร์ปลายทางให้นะคะ',
     start_move: 'รับทราบค่ะ! กำลังเริ่มสแกนและย้ายจัดระเบียบรูปภาพให้อย่างปลอดภัยนะคะ',
     start_trash: 'รับทราบค่ะ! กำลังย้ายรูปที่เลือกลงถังขยะ 30 วันให้นะคะ สามารถกู้คืนได้ตลอดเวลาค่ะ',
-    progress: (pct, sorted, eta) => `อัปเดตความคืบหน้าค่ะ! ตอนนี้เสร็จไปแล้ว ${pct}% คัดแยกได้แล้ว ${sorted} รูป${eta ? ' เหลือเวลาประมาณ ' + eta : ''} ค่ะ`,
+    progress: (pct, sorted, eta, remaining) => `อัปเดตความคืบหน้าค่ะ! ตอนนี้สแกนเสร็จไปแล้ว ${pct}% (${sorted} รูป${remaining > 0 ? ' ยังเหลืออีก ' + remaining + ' รูป' : ''})${eta ? ' เหลือเวลาประมาณ ' + eta : ''} ค่ะ`,
     pause: 'พักการสแกนชั่วคราวให้เรียบร้อยแล้วค่ะ บันทึกความคืบหน้าไว้ปลอดภัยแล้วนะคะ',
     stop: 'หยุดการทำงานและบันทึกความคืบหน้าไว้ให้เรียบร้อยแล้วค่ะ',
-    complete: (total, best, dup, blur, saved) => `จัดระเบียบเสร็จสมบูรณ์ 100% แล้วค่ะ! สแกนทั้งหมด ${total} รูป ได้ภาพสวยแนะนำ ${best} รูป พบภาพซ้ำ ${dup} รูป และภาพเบลอ ${blur} รูป ประหยัดพื้นที่จัดเก็บได้ถึง ${saved} เลยค่ะ ขอบคุณที่ใช้บริการนะคะ!`,
+    complete: (total, best, dup, blur, saved, reviewSets) => `สแกนเสร็จสมบูรณ์ 100% แล้วค่ะ! ทั้งหมด ${total} รูป ได้ Best Picks ${best} รูป, รูปซ้ำ ${dup} รูป, รูปเบลอ ${blur} รูป และชุดภาพรอตรวจสอบ ${reviewSets || 0} รูป ประหยัดพื้นที่ได้ถึง ${saved} ค่ะ ขั้นตอนต่อไป: แนะนำให้ตรวจสอบรูปซ้ำและรูปเบลอในคลังเพื่อคืนพื้นที่ หรือกดส่งออก Best Picks ได้เลยค่ะ`,
     resumePrompt: (folder, done, total) => `เอ๊ะ! หนูพบงานสแกนที่ค้างไว้ของโฟลเดอร์ "${folder}" (ทำไปแล้ว ${done}/${total || '?'} รูป) ให้หนูสแกนต่อจากจุดเดิมเลยไหมคะ?`,
     btnResumeNow: '▶ สแกนต่อจากจุดเดิม',
     btnStartFresh: 'เริ่มใหม่',
@@ -16061,10 +16192,10 @@ const SEC_SCRIPTS = {
     start_copy: 'Got it! Starting scan and copying organized photos to your output folder.',
     start_move: 'Got it! Starting scan and safely moving organized photos for you.',
     start_trash: 'On it! Moving selected photos to the 30-day Trash. You can restore them anytime.',
-    progress: (pct, sorted, eta) => `Progress update! ${pct}% complete, ${sorted} photos sorted so far${eta ? ', about ' + eta + ' remaining' : ''}.`,
+    progress: (pct, sorted, eta, remaining) => `Progress update! ${pct}% complete (${sorted} scanned${remaining > 0 ? ', ' + remaining + ' remaining' : ''})${eta ? ', about ' + eta + ' left' : ''}.`,
     pause: 'Paused politely! Your progress is safely saved to disk.',
     stop: 'Stopped and saved your checkpoint safely.',
-    complete: (total, best, dup, blur, saved) => `All done, 100% complete! Scanned ${total} photos: ${best} Best Picks, ${dup} Duplicates, and ${blur} Blurry shots, saving up to ${saved} of storage! Thank you for using PhotoOrganizerAI!`,
+    complete: (total, best, dup, blur, saved, reviewSets) => `Scan 100% complete! Analyzed ${total} photos: ${best} Best Picks, ${dup} Duplicates, ${blur} Blurry, and ${reviewSets || 0} Review Sets, saving up to ${saved}! Next step: review Duplicates and Blurry photos to free up space, or export your Best Picks.`,
     resumePrompt: (folder, done, total) => `I found an unfinished scan for "${folder}" (${done}/${total || '?'} photos). Would you like me to resume right where we left off?`,
     btnResumeNow: '▶ Resume Scan',
     btnStartFresh: 'Dismiss',
@@ -16355,6 +16486,7 @@ function getSecPack(lang) {
 const TTS_PRE_SPEECH_DELAY_MS = 300;
 
 window.AiSecretary = {
+  headless: true,
   enabled: localStorage.getItem('photoai_sec_enabled') !== '0',
   muted: localStorage.getItem('photoai_sec_muted') === '1',
   customName: (localStorage.getItem('photoai_sec_name') || '').trim(),
@@ -16468,6 +16600,31 @@ window.AiSecretary = {
 
   toggleMute() {
     this.setMuted(!this.muted);
+  },
+
+  isHeadless() {
+    return typeof document === 'undefined' || !document.getElementById('aiSecWidget');
+  },
+
+  setVoiceGender(gender, opts) {
+    const g = String(gender || 'female').toLowerCase() === 'male' ? 'male' : 'female';
+    try { localStorage.setItem('poai_tts_gender', g); } catch (e) {}
+    if (typeof window !== 'undefined') window._secVoiceGender = g;
+    try {
+      document.querySelectorAll('.v1890-gender-btn').forEach((b) => {
+        if (b && b.dataset) b.classList.toggle('active', b.dataset.g === g);
+      });
+    } catch (e) {}
+    if (!opts || !opts.silent) {
+      const lang = String((typeof currentLang !== 'undefined' && currentLang) || 'th').toLowerCase();
+      const msg = lang.startsWith('th')
+        ? (g === 'male' ? 'สลับเป็นเสียงเลขาชายเรียบร้อยครับ ยินดีรับใช้ครับ' : 'สลับเป็นเสียงเลขาหญิงเรียบร้อยค่ะ ยินดีรับใช้ค่ะ')
+        : (g === 'male' ? 'Switched to male assistant voice. Ready to help!' : 'Switched to female assistant voice. Ready to help!');
+      if (!this.enabled) this.enabled = true;
+      if (this.muted) this.setMuted(false, true);
+      this.speakNow(msg, 'speaking', { userTriggeredReply: true });
+    }
+    return g;
   },
 
   ensureVisible() {
@@ -17229,22 +17386,25 @@ window.AiSecretary = {
       const pct = Math.round((s.progress || 0) * 100);
       const c = s.counts || {};
       const sorted = (c.best || 0) + (c.set || 0) + (c.dup || 0) + (c.blurry || 0);
+      const totalFiles = Number(s.total_files || 0);
+      const processed = Number(s.processed_files || sorted || 0);
+      const remaining = Math.max(0, totalFiles - processed);
       const eta = (s.telemetry && s.telemetry.remaining_human) ? s.telemetry.remaining_human : '';
       const milestone = pct >= 75 ? 75 : (pct >= 50 ? 50 : (pct >= 25 ? 25 : 0));
       const elapsedSinceLast = Date.now() - (this._lastProgressSpeakAt || 0);
       if ((milestone > this._lastMilestone && milestone < 100) || (pct > 5 && pct < 98 && elapsedSinceLast >= 150000)) {
         if (milestone > this._lastMilestone) this._lastMilestone = milestone;
         this._lastProgressSpeakAt = Date.now();
-        this.enqueue(p.progress(pct, sorted, eta), 'speaking');
+        this.enqueue(p.progress(pct, processed, eta, remaining), 'speaking');
       }
     }
 
-    // 3. Celebrate at 100% completion with Storage Saved summary
+    // 3. Celebrate at 100% completion with Storage Saved summary + next step recommendation
     if (prevRunState === 'running' && s.run_state === 'idle' && !s.last_error && (s.progress || 0) >= 0.99) {
       const c = s.counts || {};
       const total = (c.best || 0) + (c.set || 0) + (c.dup || 0) + (c.blurry || 0);
       const savedHuman = (s.storage_saved && s.storage_saved.total_human) ? s.storage_saved.total_human : '0 B';
-      this.speakNow(p.complete(total, c.best || 0, c.dup || 0, c.blurry || 0, savedHuman), 'celebrate');
+      this.speakNow(p.complete(total, c.best || 0, c.dup || 0, c.blurry || 0, savedHuman, c.set || 0), 'celebrate');
     }
   },
 
@@ -18027,6 +18187,11 @@ function renderTopSearchResults(data) {
   const folders = (data && data.folders) || [];
   _secLastSearchItems = items;
   if (data && data.reply) body.appendChild(_mkEl('div', '', data.reply, 'font-size:0.82rem;color:#38BDF8;margin-bottom:8px;line-height:1.45;'));
+  if (data && Array.isArray(data.steps) && data.steps.length) {
+    const stepBox = _mkEl('div', '', null, 'display:flex;flex-direction:column;gap:5px;margin-bottom:8px;padding:8px 10px;border-radius:12px;background:rgba(56,189,248,0.08);border:1px solid rgba(56,189,248,0.25);');
+    data.steps.forEach((st) => stepBox.appendChild(_mkEl('div', '', st, 'font-size:0.78rem;line-height:1.4;color:var(--text);')));
+    body.appendChild(stepBox);
+  }
   folders.slice(0, 6).forEach((f) => {
     const path = f.input_dir || f.folder || '';
     const extra = f.blurry_count != null
@@ -18083,7 +18248,7 @@ function renderTopSearchResults(data) {
     if (_topTotalPages > 1) body.appendChild(pager);
     _renderTopPage(1);
   }
-  if (!items.length && !folders.length) body.appendChild(_mkEl('div', '', tr('top_search_not_found'), 'color:var(--muted);font-size:0.8rem;'));
+  if (!items.length && !folders.length && !(data && data.result_type === 'assistant')) body.appendChild(_mkEl('div', '', tr('top_search_not_found'), 'color:var(--muted);font-size:0.8rem;'));
   const qActions = (data && data.quick_actions) || [];
   if (qActions.length) {
     const actRow = _mkEl('div', '', null, 'display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;padding-top:8px;border-top:1px solid rgba(148,163,184,0.2);');
@@ -18268,6 +18433,8 @@ function applyCollectionsSubtitles() {
   if (C.pinned) setSub('colSubPinned', tr('col_sub_pinned_tpl').replace('{n}', C.pinned.count || 0));
   if (C.on_device) setSub('colSubOnDevice', tr('col_sub_ondevice_tpl').replace('{n}', C.on_device.count || 0));
   if (C.places) setSub('colSubPlaces', tr('col_sub_places_tpl').replace('{n}', C.places.count || 0).replace('{p}', C.places.photo_count || 0));
+  if (C.dates) setSub('colSubDates', tr('col_sub_dates_tpl').replace('{n}', C.dates.count || 0).replace('{p}', C.dates.photo_count || 0));
+  if (C.years) setSub('colSubYears', tr('col_sub_years_tpl').replace('{n}', C.years.count || 0).replace('{p}', C.years.photo_count || 0));
   if (C.albums) setSub('colSubAlbums', tr('col_sub_albums_tpl').replace('{n}', C.albums.count || 0));
   if (C.people_pets) setSub('colSubPeople', tr('col_sub_people_tpl').replace('{n}', C.people_pets.count || 0).replace('{p}', C.people_pets.photo_count || 0));
   if (C.documents) setSub('colSubDocs', tr('col_sub_docs_tpl').replace('{n}', C.documents.count || 0));
@@ -18320,6 +18487,8 @@ function renderMemoriesCarousel(memories) {
     selfies: ['mem_selfie_title', 'mem_selfie_sub'],
     bokeh: ['mem_bokeh_title', 'mem_bokeh_sub'],
     recent_places: ['mem_places_title', 'mem_places_sub'],
+    dates_trips: ['mem_dates_title', 'mem_dates_sub'],
+    years: ['mem_years_title', 'mem_years_sub'],
   };
   memories.forEach((m) => {
     const card = _mkEl('div', 'memory-card' + (m.cover_path ? ' has-cover' : ''), null, 'background:' + (m.gradient || '#2563EB') + ';');
@@ -18337,7 +18506,7 @@ function renderMemoriesCarousel(memories) {
     const keys = memKeyMap[m.id];
     const titleTxt = keys ? tr(keys[0]) : (th ? m.title_th : m.title_en);
     let subTxt = keys ? tr(keys[1]) : (th ? m.subtitle_th : m.subtitle_en);
-    if (m.id === 'recent_places' && subTxt.includes('{n}')) {
+    if ((m.id === 'recent_places' || m.id === 'dates_trips' || m.id === 'years') && subTxt.includes('{n}')) {
       const nPlaces = parseInt(m.subtitle_en || m.subtitle_th || '0', 10) || 0;
       subTxt = subTxt.replace('{n}', nPlaces);
     }
@@ -18416,8 +18585,23 @@ function openMemoryHighlight(id) {
     selfies: 'mem_selfie_title',
     bokeh: 'mem_bokeh_title',
     recent_places: 'mem_places_title',
+    dates_trips: 'mem_dates_title',
+    years: 'mem_years_title',
   };
   const titleTxt = memKeyMap[m.id] ? tr(memKeyMap[m.id]) : (currentLang === 'th' ? m.title_th : m.title_en);
+  const C = _collectionsData || {};
+  if (m.id === 'recent_places' && C.places && Array.isArray(C.places.groups) && C.places.groups.length) {
+    _showCollectionDetail(titleTxt, (bd) => _groupList(bd, C.places.groups));
+    return;
+  }
+  if (m.id === 'dates_trips' && C.dates && Array.isArray(C.dates.groups) && C.dates.groups.length) {
+    _showCollectionDetail(titleTxt, (bd) => _groupList(bd, C.dates.groups));
+    return;
+  }
+  if (m.id === 'years' && C.years && Array.isArray(C.years.groups) && C.years.groups.length) {
+    _showCollectionDetail(titleTxt, (bd) => _groupList(bd, C.years.groups));
+    return;
+  }
   _showCollectionDetail(titleTxt, (bd) => _photoGrid(bd, m.items));
 }
 function openCollectionCategory(key) {
@@ -18426,6 +18610,8 @@ function openCollectionCategory(key) {
     pinned: '📌 ' + tr('col_pinned_title'),
     on_device: '📱 ' + tr('col_ondevice_title'),
     places: '📍 ' + tr('col_places_title'),
+    dates: '📅 ' + tr('col_dates_title'),
+    years: '🗓️ ' + tr('col_years_title'),
     albums: '📚 ' + tr('col_albums_title'),
     people_pets: '👥 ' + tr('col_people_title'),
     documents: '📄 ' + tr('col_docs_title'),
@@ -18451,7 +18637,7 @@ function openCollectionCategory(key) {
         bd.appendChild(row);
       });
       if (!(c.folders || []).length) bd.appendChild(_mkEl('div', 'empty', tr('col_empty_folders')));
-    } else if (key === 'places' || key === 'people_pets') {
+    } else if (key === 'places' || key === 'dates' || key === 'years' || key === 'people_pets') {
       _groupList(bd, c.groups);
     } else if (key === 'albums') {
       (c.sessions || []).forEach((s) => {
@@ -18612,6 +18798,11 @@ bootV89Ui();
     bar.querySelectorAll(".v1890-gender-btn").forEach(b => {
       b.addEventListener("click", () => {
         const g = b.dataset.g === "male" ? "male" : "female";
+        if (window.AiSecretary && typeof window.AiSecretary.setVoiceGender === "function") {
+          window.AiSecretary.setVoiceGender(g);
+          sync();
+          return;
+        }
         localStorage.setItem(GENDER_KEY, g);
         window._secVoiceGender = g;
         sync();
@@ -18772,7 +18963,20 @@ bootV89Ui();
 <script id="v1895-edge-tts-hook">
 /* --- Unified Neural TTS hook (edge-tts /api/tts primary, Web Speech API fallback, autoplay queue) --- */
 (function() {
-  if (!window.speechSynthesis || window.__poaiUnifiedEdgeHooked) return;
+  if (window.__poaiUnifiedEdgeHooked) return;
+  if (!window.speechSynthesis) {
+    window.speechSynthesis = {
+      getVoices: () => [],
+      speak: () => {},
+      cancel: () => {},
+      resume: () => {},
+      paused: false,
+      speaking: false,
+    };
+    if (typeof window.SpeechSynthesisUtterance === "undefined") {
+      window.SpeechSynthesisUtterance = function(t) { this.text = t || ""; this.lang = "th-TH"; this.pitch = 1; this.rate = 1; };
+    }
+  }
   window.__poaiUnifiedEdgeHooked = true;
 
   const origSpeak = window.__poaiOrigSpeak || window.speechSynthesis.speak.bind(window.speechSynthesis);
@@ -19831,8 +20035,9 @@ def make_handler(state: MobileAppState):
                     active_input_dir=_act_dir,
                     limit=_lim,
                     lang=_req_lang,
+                    status_snapshot=state.get_status_payload(),
                 )
-                if not res.get("items"):
+                if not res.get("items") and res.get("result_type") != "assistant":
                     try:
                         from smart_search_helper import generate_candidate_queries, learn_alias, log_unmatched_query
                         _found_alt = False

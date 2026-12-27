@@ -508,13 +508,17 @@ class CacheManager:
                 """
                 INSERT INTO photo_cache (
                     input_dir, file_path, file_size, mtime_ns,
-                    captured_at, timestamp_source, width, height, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    captured_at, timestamp_source, width, height,
+                    gps_lat, gps_lon, location_name, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(input_dir, file_path) DO UPDATE SET
                     captured_at = excluded.captured_at,
                     timestamp_source = excluded.timestamp_source,
                     width = excluded.width,
                     height = excluded.height,
+                    gps_lat = COALESCE(excluded.gps_lat, photo_cache.gps_lat),
+                    gps_lon = COALESCE(excluded.gps_lon, photo_cache.gps_lon),
+                    location_name = CASE WHEN excluded.location_name != '' THEN excluded.location_name ELSE photo_cache.location_name END,
                     updated_at = excluded.updated_at
                 """,
                 (
@@ -526,6 +530,9 @@ class CacheManager:
                     record.timestamp_source,
                     int(record.width),
                     int(record.height),
+                    float(record.gps_lat) if getattr(record, "gps_lat", None) is not None else None,
+                    float(record.gps_lon) if getattr(record, "gps_lon", None) is not None else None,
+                    str(getattr(record, "location_name", "") or ""),
                     now,
                 ),
             )
@@ -554,8 +561,9 @@ class CacheManager:
                     border_flat_ratio, border_white_ratio, border_std,
                     edge_sharpness, has_bokeh_subject, night_bokeh_orbs, is_landscape_scene,
                     max_patch_lap, subject_zone_source, blur_type,
-                    smile_score, is_smiling_squint
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    smile_score, is_smiling_squint,
+                    gps_lat, gps_lon, location_name
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(input_dir, file_path) DO UPDATE SET
                     file_size = excluded.file_size,
                     mtime_ns = excluded.mtime_ns,
@@ -588,7 +596,10 @@ class CacheManager:
                     subject_zone_source = excluded.subject_zone_source,
                     blur_type = excluded.blur_type,
                     smile_score = excluded.smile_score,
-                    is_smiling_squint = excluded.is_smiling_squint
+                    is_smiling_squint = excluded.is_smiling_squint,
+                    gps_lat = COALESCE(excluded.gps_lat, photo_cache.gps_lat),
+                    gps_lon = COALESCE(excluded.gps_lon, photo_cache.gps_lon),
+                    location_name = CASE WHEN COALESCE(excluded.location_name, '') != '' THEN excluded.location_name ELSE photo_cache.location_name END
                 """,
                 (
                     in_key,
@@ -624,6 +635,9 @@ class CacheManager:
                     str(getattr(record, "blur_type", "sharp") or "sharp"),
                     float(record.smile_score) if getattr(record, "smile_score", None) is not None else None,
                     1 if getattr(record, "is_smiling_squint", False) else 0,
+                    float(record.gps_lat) if getattr(record, "gps_lat", None) is not None else None,
+                    float(record.gps_lon) if getattr(record, "gps_lon", None) is not None else None,
+                    str(getattr(record, "location_name", "") or ""),
                     config.FOLDER_BLURRY_OR_CLOSED_EYES,
                 ),
             )
@@ -1631,6 +1645,7 @@ class CacheManager:
         date_to: str = "",
         location_filter: str = "",
         person_filter: str = "",
+        people_only: bool = False,
         blur_types: Optional[list[str]] = None,
         categories: Optional[list[str]] = None,
         unmoved_only: bool = False,
@@ -1643,31 +1658,56 @@ class CacheManager:
 
         if query.strip():
             q_clean = query.strip()
-            q_compact = re.sub(r"(?<=[\u0E00-\u0E7F])\s+(?=[\u0E00-\u0E7F])", "", q_clean)
-            try:
-                from core.search_synonyms import expand_location_terms
-                syn_terms = expand_location_terms(q_clean)
-            except Exception:
-                syn_terms = [q_clean]
-            search_terms: list[str] = []
-            for cand in [q_clean, q_compact] + list(syn_terms or []):
-                c_str = str(cand or "").strip()
-                if c_str and c_str.lower() not in {s.lower() for s in search_terms}:
-                    search_terms.append(c_str)
-            term_clauses: list[str] = []
-            for term in search_terms[:16]:
-                pat = f"%{term}%"
-                term_clauses.append(
-                    "(file_path LIKE ? COLLATE NOCASE "
-                    "OR input_dir LIKE ? COLLATE NOCASE "
-                    "OR COALESCE(destination_path, '') LIKE ? COLLATE NOCASE "
-                    "OR COALESCE(location_name, '') LIKE ? COLLATE NOCASE "
-                    "OR COALESCE(person_labels, '') LIKE ? COLLATE NOCASE "
-                    "OR COALESCE(category, '') LIKE ? COLLATE NOCASE "
-                    "OR COALESCE(blur_type, '') LIKE ? COLLATE NOCASE)"
-                )
-                params.extend([pat, pat, pat, pat, pat, pat, pat])
-            clauses.append(f"({' OR '.join(term_clauses)})")
+            m_gps = re.match(r"^\s*(-?\d+(?:\.\d+)?)\s*[,\s]\s*(-?\d+(?:\.\d+)?)\s*$", q_clean)
+            if m_gps:
+                q_lat = float(m_gps.group(1))
+                q_lon = float(m_gps.group(2))
+                if -90.0 <= q_lat <= 90.0 and -180.0 <= q_lon <= 180.0:
+                    clauses.append(
+                        "(gps_lat IS NOT NULL AND gps_lon IS NOT NULL "
+                        "AND gps_lat BETWEEN ? AND ? AND gps_lon BETWEEN ? AND ?)"
+                    )
+                    params.extend([q_lat - 0.05, q_lat + 0.05, q_lon - 0.05, q_lon + 0.05])
+            else:
+                q_compact = re.sub(r"(?<=[\u0E00-\u0E7F])\s+(?=[\u0E00-\u0E7F])", "", q_clean)
+                try:
+                    from core.search_synonyms import expand_location_terms
+                    syn_terms = expand_location_terms(q_clean)
+                except Exception:
+                    syn_terms = [q_clean]
+                _pet_map = {
+                    "แมว": ["cat", "kitten", "kitty", "pet", "pets", "สัตว์เลี้ยง"],
+                    "น้องแมว": ["แมว", "cat", "kitten", "pet", "pets"],
+                    "cat": ["แมว", "kitten", "pet", "pets"],
+                    "หมา": ["สุนัข", "dog", "puppy", "pet", "pets", "สัตว์เลี้ยง"],
+                    "น้องหมา": ["หมา", "สุนัข", "dog", "puppy", "pet", "pets"],
+                    "สุนัข": ["หมา", "dog", "puppy", "pet", "pets", "สัตว์เลี้ยง"],
+                    "dog": ["หมา", "สุนัข", "puppy", "pet", "pets"],
+                    "สัตว์เลี้ยง": ["pet", "pets", "dog", "cat", "หมา", "สุนัข", "แมว"],
+                    "pet": ["pets", "สัตว์เลี้ยง", "dog", "cat", "หมา", "แมว"],
+                    "pets": ["pet", "สัตว์เลี้ยง", "dog", "cat", "หมา", "แมว"],
+                }
+                extra_pets = _pet_map.get(q_clean.lower(), [])
+                search_terms: list[str] = []
+                for cand in [q_clean, q_compact] + list(syn_terms or []) + extra_pets:
+                    c_str = str(cand or "").strip()
+                    if c_str and c_str.lower() not in {s.lower() for s in search_terms}:
+                        search_terms.append(c_str)
+                term_clauses: list[str] = []
+                for term in search_terms[:16]:
+                    pat = f"%{term}%"
+                    term_clauses.append(
+                        "(file_path LIKE ? COLLATE NOCASE "
+                        "OR input_dir LIKE ? COLLATE NOCASE "
+                        "OR COALESCE(destination_path, '') LIKE ? COLLATE NOCASE "
+                        "OR COALESCE(location_name, '') LIKE ? COLLATE NOCASE "
+                        "OR COALESCE(person_labels, '') LIKE ? COLLATE NOCASE "
+                        "OR COALESCE(category, '') LIKE ? COLLATE NOCASE "
+                        "OR COALESCE(blur_type, '') LIKE ? COLLATE NOCASE "
+                        "OR COALESCE(captured_at, '') LIKE ? COLLATE NOCASE)"
+                    )
+                    params.extend([pat, pat, pat, pat, pat, pat, pat, pat])
+                clauses.append(f"({' OR '.join(term_clauses)})")
 
         if folder_filter.strip():
             fpat = f"%{folder_filter.strip()}%"
@@ -1714,6 +1754,11 @@ class CacheManager:
                 "OR file_path LIKE ? COLLATE NOCASE)"
             )
             params.extend([ppat, ppat])
+
+        if people_only:
+            clauses.append(
+                "(COALESCE(faces_detected, 0) > 0 OR COALESCE(TRIM(person_labels), '') != '')"
+            )
 
         if blur_types:
             norm_b = [str(b).strip().lower() for b in blur_types]

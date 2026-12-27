@@ -240,6 +240,39 @@ def scan_photos(
                 source = str(cached_row.get("timestamp_source") or "exif")
                 width = int(cached_row.get("width") or 0)
                 height = int(cached_row.get("height") or 0)
+                gps_lat = cached_row.get("gps_lat")
+                gps_lon = cached_row.get("gps_lon")
+                loc_name = str(cached_row.get("location_name") or "").strip()
+                if gps_lat is None or gps_lon is None or not loc_name:
+                    try:
+                        from core.smart_organizer import (
+                            DEFAULT_UNKNOWN_LOCATION,
+                            extract_exif_gps,
+                            reverse_geocode_location,
+                        )
+                        if gps_lat is None or gps_lon is None:
+                            coords = extract_exif_gps(img_path)
+                            if coords is not None:
+                                gps_lat, gps_lon = coords
+                        if (gps_lat is not None and gps_lon is not None) and not loc_name:
+                            resolved = reverse_geocode_location(
+                                float(gps_lat),
+                                float(gps_lon),
+                                cache_manager=cache_manager,
+                                allow_network=False,
+                            )
+                            if resolved and resolved != DEFAULT_UNKNOWN_LOCATION:
+                                loc_name = resolved
+                        if cache_manager is not None and (gps_lat is not None or loc_name):
+                            cache_manager.save_photo_metadata_tags(
+                                input_root,
+                                img_path,
+                                gps_lat=float(gps_lat) if gps_lat is not None else None,
+                                gps_lon=float(gps_lon) if gps_lon is not None else None,
+                                location_name=loc_name,
+                            )
+                    except Exception:
+                        pass
                 rec = PhotoRecord(
                     path=img_path,
                     captured_at=captured_at,
@@ -248,9 +281,32 @@ def scan_photos(
                     height=height,
                     file_size=file_size,
                     mtime_ns=mtime_ns,
+                    gps_lat=float(gps_lat) if gps_lat is not None else None,
+                    gps_lon=float(gps_lon) if gps_lon is not None else None,
+                    location_name=loc_name,
                 )
             except Exception:
                 captured_at, source, width, height = extract_capture_info(img_path)
+                gps_lat, gps_lon, loc_name = None, None, ""
+                try:
+                    from core.smart_organizer import (
+                        DEFAULT_UNKNOWN_LOCATION,
+                        extract_exif_gps,
+                        reverse_geocode_location,
+                    )
+                    coords = extract_exif_gps(img_path)
+                    if coords is not None:
+                        gps_lat, gps_lon = coords
+                        resolved = reverse_geocode_location(
+                            float(gps_lat),
+                            float(gps_lon),
+                            cache_manager=cache_manager,
+                            allow_network=False,
+                        )
+                        if resolved and resolved != DEFAULT_UNKNOWN_LOCATION:
+                            loc_name = resolved
+                except Exception:
+                    pass
                 rec = PhotoRecord(
                     path=img_path,
                     captured_at=captured_at,
@@ -259,6 +315,9 @@ def scan_photos(
                     height=height,
                     file_size=file_size,
                     mtime_ns=mtime_ns,
+                    gps_lat=gps_lat,
+                    gps_lon=gps_lon,
+                    location_name=loc_name,
                 )
                 if cache_manager is not None:
                     cache_manager.upsert_scan_metadata(input_root, rec)
@@ -267,6 +326,26 @@ def scan_photos(
                 captured_at, source, width, height = extract_capture_info(img_path)
             except Exception:
                 captured_at, source, width, height = datetime.now(), "fallback", 0, 0
+            gps_lat, gps_lon, loc_name = None, None, ""
+            try:
+                from core.smart_organizer import (
+                    DEFAULT_UNKNOWN_LOCATION,
+                    extract_exif_gps,
+                    reverse_geocode_location,
+                )
+                coords = extract_exif_gps(img_path)
+                if coords is not None:
+                    gps_lat, gps_lon = coords
+                    resolved = reverse_geocode_location(
+                        float(gps_lat),
+                        float(gps_lon),
+                        cache_manager=cache_manager,
+                        allow_network=False,
+                    )
+                    if resolved and resolved != DEFAULT_UNKNOWN_LOCATION:
+                        loc_name = resolved
+            except Exception:
+                pass
             rec = PhotoRecord(
                 path=img_path,
                 captured_at=captured_at,
@@ -275,6 +354,9 @@ def scan_photos(
                 height=height,
                 file_size=file_size,
                 mtime_ns=mtime_ns,
+                gps_lat=gps_lat,
+                gps_lon=gps_lon,
+                location_name=loc_name,
             )
             if cache_manager is not None:
                 cache_manager.upsert_scan_metadata(input_root, rec)

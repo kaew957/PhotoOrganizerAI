@@ -136,6 +136,57 @@ def extract_exif_gps(image_path: Path) -> Optional[tuple[float, float]]:
     return None
 
 
+def offline_reverse_geocode_from_places(
+    lat: float,
+    lon: float,
+    lang: str = "th",
+) -> str:
+    """Resolve (lat, lon) offline against core/places_data.json landmarks."""
+    try:
+        from core.search_synonyms import load_places_data
+    except ImportError:
+        try:
+            from search_synonyms import load_places_data
+        except ImportError:
+            return DEFAULT_UNKNOWN_LOCATION
+
+    data = load_places_data() or {}
+    lang_code = str(lang or "th").strip().lower().split("-")[0].split("_")[0] or "th"
+
+    candidates: list[tuple[float, float, int, str]] = []
+    for section in ("gps_landmarks_exact", "gps_landmarks"):
+        mapping = data.get(section)
+        if not isinstance(mapping, dict):
+            continue
+        for name, spec in mapping.items():
+            if not isinstance(spec, (list, tuple)) or len(spec) < 3:
+                continue
+            try:
+                lm_lat = float(spec[0])
+                lm_lon = float(spec[1])
+                radius = float(spec[2])
+            except (TypeError, ValueError):
+                continue
+            if radius <= 0:
+                continue
+            if abs(lat - lm_lat) <= radius and abs(lon - lm_lon) <= radius:
+                dist = ((lat - lm_lat) ** 2 + (lon - lm_lon) ** 2) ** 0.5
+                is_thai = any("\u0E00" <= ch <= "\u0E7F" for ch in name)
+                is_ascii = all(ord(ch) < 128 for ch in name)
+                if lang_code == "th":
+                    lang_pref = 0 if is_thai else (1 if is_ascii else 2)
+                else:
+                    lang_pref = 0 if is_ascii else (1 if is_thai else 2)
+                candidates.append((radius, dist, lang_pref, str(name).strip()))
+
+    if not candidates:
+        return DEFAULT_UNKNOWN_LOCATION
+
+    candidates.sort(key=lambda item: (round(item[0], 5), item[2], round(item[1], 6), -len(item[3])))
+    best_name = candidates[0][3]
+    return best_name or DEFAULT_UNKNOWN_LOCATION
+
+
 def reverse_geocode_location(
     lat: Optional[float],
     lon: Optional[float],
@@ -159,6 +210,14 @@ def reverse_geocode_location(
             pass
 
     if not allow_network and http_fetcher is None:
+        offline_loc = offline_reverse_geocode_from_places(float(lat), float(lon), lang=lang_code)
+        if offline_loc and offline_loc != DEFAULT_UNKNOWN_LOCATION:
+            if cache_manager is not None:
+                try:
+                    cache_manager.save_cached_geocode(lat, lon, offline_loc, lang=lang_code)
+                except Exception:
+                    pass
+            return sanitize_folder_segment(offline_loc, fallback=DEFAULT_UNKNOWN_LOCATION)
         return DEFAULT_UNKNOWN_LOCATION
 
     accept_lang = f"{lang_code},en" if lang_code != "en" else "en"
