@@ -278,7 +278,7 @@ class TestUiUxAndAndroidParity(unittest.TestCase):
         self.assertIn('id="btnGuideBackHome"', html)
         self.assertIn("← กลับหน้าแรก (Scan)", html)
         self.assertIn("z-index: 65;", html)
-        self.assertIn("bottom: calc(4.4rem + var(--safe-bottom));", html)
+        self.assertIn("bottom: 0;", html)
 
         # Req 7 (v1.8.0.82): Replaced topbar ← → arrows with Slide-Down Quick Navigation Menu
         self.assertNotIn('id="btnNavBack"', html)

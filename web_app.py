@@ -6046,7 +6046,7 @@ MOBILE_HTML = r"""<!doctype html>
   }
   .gal-pager-info { font-size: 0.84rem; font-weight: 700; color: var(--text-soft); word-break: break-word; }
   .sticky-action {
-    position: fixed; left: 12px; right: 12px; bottom: calc(4.8rem + var(--safe-bottom));
+    position: fixed; left: 12px; right: 12px; bottom: calc(12px + var(--safe-bottom));
     max-width: 720px; margin: 0 auto; z-index: 25;
     background: var(--nav-bg); backdrop-filter: blur(18px);
     border: 1px solid rgba(239,68,68,0.42); border-radius: 18px; padding: 12px 14px;
@@ -6262,7 +6262,7 @@ MOBILE_HTML = r"""<!doctype html>
   #guideModal {
     padding: 0; align-items: stretch; justify-content: flex-end;
     z-index: 55;
-    bottom: calc(4.4rem + var(--safe-bottom));
+    bottom: 0;
   }
   .guide-shell {
     position: relative;
@@ -7127,29 +7127,13 @@ MOBILE_HTML = r"""<!doctype html>
   .stat-box[data-cat-tone="dup"]  { border-color: rgba(245,158,11,0.40); background: linear-gradient(135deg, rgba(245,158,11,0.14), rgba(239,68,68,0.08)); }
   .stat-box[data-cat-tone="blur"] { border-color: rgba(251,113,133,0.38); background: linear-gradient(135deg, rgba(244,63,94,0.14), rgba(100,116,139,0.10)); }
 
-  /* Floating Pill Bottom Navigation (Mobile/Tablet < 960px) */
+  /* Bottom Navigation removed permanently in Mobile/Tablet (< 960px); Quick Nav Drawer handles mobile navigation */
   @media (max-width: 959px) {
-    .bottom-nav {
-      left: 12px; right: 12px; bottom: calc(10px + var(--safe-bottom));
-      max-width: 480px; margin: 0 auto;
-      z-index: 55;
-      border-radius: 999px;
-      border: 1px solid var(--border-strong);
-      padding: 6px 8px;
-      box-shadow: 0 14px 36px rgba(2, 6, 23, 0.34);
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 4px;
-    }
+    .bottom-nav,
     body:has(.modal.open) .bottom-nav,
     body:has(#galActionBar.show) .bottom-nav,
     body.printing-guide .bottom-nav { display: none !important; }
     body:has(#galActionBar.show) .sticky-action { bottom: calc(12px + var(--safe-bottom)); }
-    .bottom-nav .nav-desktop-extra { display: none !important; }
-    .nav-btn { border-radius: 999px; padding: 0.42rem 0.25rem; }
-    .nav-btn.active {
-      background: linear-gradient(135deg, rgba(37,99,235,0.18), rgba(56,189,248,0.16));
-      color: var(--text);
-    }
   }
   .floating-assistant-orb {
     position: fixed;
@@ -10234,7 +10218,49 @@ const UI_I18N = {
     col_empty_groups: 'No items found in this category yet',
     col_empty_folders: 'No photo folders found',
     col_empty_albums: 'No scanned albums yet',
-    col_photos_unit: 'photos'
+    col_photos_unit: 'photos',
+    btn_swipe_mode: '👆 Swipe Review',
+    gal_sel_summary_tpl: '{n} selected',
+    gal_sel_bytes_tpl: 'Space saved {sz}',
+    gal_info_tpl: '{total} photos • {checked} selected',
+    gal_page_info_tpl: 'Page {cur} / {tot} ({total} photos)',
+    top_search_res_title: '✨ AI Secretary Search Results',
+    top_search_res_close: '✕ Close results',
+    top_search_empty_q: 'Please enter a search query first',
+    top_search_loading: '⏳ Searching...',
+    top_search_not_found: 'No results matched your search',
+    sec_no_results: 'No results found',
+    top_search_err: 'Search failed: ',
+    pg_prev: '◀ Prev',
+    pg_next: 'Next ▶',
+    pg_info_tpl: 'Page {cur}/{tot} ({n} photos)',
+    sec_folder_blur_tpl: '{blur} blurry / {total} total photos',
+    sec_folder_total_tpl: '{total} photos',
+    blur_badge_bokeh: '✨ Bokeh',
+    blur_badge_portrait_dof: '🎯 Portrait Bokeh',
+    blur_badge_back_focus: '🔄 Back-Focus',
+    blur_badge_motion: '💨 Motion Blur',
+    blur_badge_soft: '🌫 Out of Focus',
+    blur_filter_all: 'All',
+    blur_filter_sharp: '✅ All Sharp',
+    gal_set_hdr_tpl: '📸 Set #{id}',
+    gal_set_photos_tpl: ' ({n} photos)',
+    gal_set_best_tpl: '⭐ Best Pick: {name}',
+    gal_set_compare: 'Compare photos in this set',
+    gal_dup_hdr_tpl: '👯 Duplicate Group #{id}',
+    gal_dup_compare: 'Compare and select duplicates to remove',
+    gal_dup_orig_badge: '⭐ Original (Recommended)',
+    gal_dup_copy_badge: '👯 Duplicate',
+    gal_sharp_short: 'Sharp',
+    swipe_empty_toast: 'No photos in this category for swipe culling',
+    swipe_done_toast: '🎉 All photos in this view reviewed!',
+    swipe_sub_tpl: 'Sharp {s} • {lbl} • Right = Keep | Left = Trash | Z = Undo',
+    swipe_trashed_toast: '🗑 Moved to 30-day Trash ({sz})',
+    swipe_kept_toast: '✓ Kept',
+    zoom_selected_btn: '✓ Selected (Tap to unselect)',
+    zoom_select_btn: 'Select this photo',
+    top_search_prompt_folder: 'Enter new folder name:',
+    top_search_action_done: 'Done'
   },
   th: {
     theme_light: '☀️ สว่าง', theme_dark: '🌙 มืด', quit_btn: 'ปิด',
@@ -10384,7 +10410,49 @@ const UI_I18N = {
     col_empty_groups: 'ยังไม่พบข้อมูลในหมวดนี้',
     col_empty_folders: 'ไม่พบโฟลเดอร์รูปภาพ',
     col_empty_albums: 'ยังไม่มีอัลบั้มที่สแกนไว้',
-    col_photos_unit: 'รูป'
+    col_photos_unit: 'รูป',
+    btn_swipe_mode: '👆 ปัดคัดรูป',
+    gal_sel_summary_tpl: 'เลือกไว้ {n} รูป',
+    gal_sel_bytes_tpl: 'ประหยัดพื้นที่ {sz}',
+    gal_info_tpl: '{total} รูป • เลือกแล้ว {checked} รูป',
+    gal_page_info_tpl: 'หน้า {cur} / {tot} (ทั้งหมด {total} รูป)',
+    top_search_res_title: '✨ ผลการค้นหาจากเลขา AI',
+    top_search_res_close: '✕ ปิดผลการค้นหา',
+    top_search_empty_q: 'กรุณาพิมพ์คำค้นหาก่อน',
+    top_search_loading: '⏳ กำลังค้นหา...',
+    top_search_not_found: 'ไม่พบผลลัพธ์ที่ตรงกับคำค้นหา',
+    sec_no_results: 'ไม่พบผลลัพธ์',
+    top_search_err: 'ค้นหาไม่สำเร็จ: ',
+    pg_prev: '◀ ก่อนหน้า',
+    pg_next: 'ถัดไป ▶',
+    pg_info_tpl: 'หน้า {cur}/{tot} (ทั้งหมด {n} รูป)',
+    sec_folder_blur_tpl: 'เบลอ {blur} / ทั้งหมด {total} รูป',
+    sec_folder_total_tpl: '{total} รูป',
+    blur_badge_bokeh: '✨ โบเก้',
+    blur_badge_portrait_dof: '🎯 หน้าชัดหลังเบลอ',
+    blur_badge_back_focus: '🔄 หลังชัดหน้าเบลอ',
+    blur_badge_motion: '💨 สั่นไหว',
+    blur_badge_soft: '🌫 หลุดโฟกัส',
+    blur_filter_all: 'ทั้งหมด',
+    blur_filter_sharp: '✅ คมทั้งภาพ',
+    gal_set_hdr_tpl: '📸 ชุดที่ #{id}',
+    gal_set_photos_tpl: ' ({n} รูป)',
+    gal_set_best_tpl: '⭐ ภาพแนะนำดีที่สุด: {name}',
+    gal_set_compare: 'เปรียบเทียบภาพในชุด',
+    gal_dup_hdr_tpl: '👯 ชุดรูปซ้ำ #{id}',
+    gal_dup_compare: 'เปรียบเทียบและเลือกลบรูปที่ซ้ำได้ทันที',
+    gal_dup_orig_badge: '⭐ ต้นฉบับแนะนำเก็บ',
+    gal_dup_copy_badge: '👯 ภาพซ้ำ',
+    gal_sharp_short: 'คม',
+    swipe_empty_toast: 'ไม่มีรูปในหมวดนี้สำหรับปัดคัดรูป',
+    swipe_done_toast: '🎉 คัดรูปครบทุกรูปในหน้านี้แล้ว!',
+    swipe_sub_tpl: 'คม {s} • {lbl} • ขวา = เก็บไว้ | ซ้าย = ถังขยะ | Z = ย้อนกลับ',
+    swipe_trashed_toast: '🗑 ย้ายลงถังขยะ 30 วันแล้ว ({sz})',
+    swipe_kept_toast: '✓ เก็บไว้',
+    zoom_selected_btn: '✓ เลือกอยู่ (แตะเพื่อยกเลิก)',
+    zoom_select_btn: 'ติ๊กเลือกรูปนี้',
+    top_search_prompt_folder: 'ระบุชื่อโฟลเดอร์ใหม่:',
+    top_search_action_done: 'ดำเนินการเสร็จแล้ว'
   },
   zh: {
     theme_light: '☀️ 浅色', theme_dark: '🌙 深色', quit_btn: '退出',
@@ -11389,6 +11457,12 @@ function setLanguage(lang, silent) {
     AiSecretary.syncUiLabels();
     AiSecretary.ensureVisible();
     AiSecretary.checkVoicePack(lang);
+    if (!silent && AiSecretary.enabled && !AiSecretary.muted) {
+      AiSecretary.welcome();
+    }
+  }
+  if (typeof currentView !== 'undefined' && currentView === 'gallery' && typeof loadGallery === 'function') {
+    loadGallery();
   }
   if (!silent) toast('🌐 ' + lang.toUpperCase());
 }
@@ -13759,7 +13833,10 @@ async function clearCache() {
   const r = await api('/api/cache/clear', {
     method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({input_dir: dir})
   });
-  toast(r.message || 'ล้างแคชแล้ว');
+  toast(r.message || 'Cleared cache');
+  if (window.AiSecretary && typeof AiSecretary.resetSession === 'function') {
+    AiSecretary.resetSession();
+  }
   await checkFolderResume();
   pollStatus();
 }
@@ -13771,11 +13848,11 @@ function renderStars(n) {
 }
 
 function shortBlurBadge(bt) {
-  if (bt === 'bokeh') return {txt: '✨ โบเก้', cls: 'blur-bokeh'};
-  if (bt === 'portrait_dof') return {txt: '🎯 หน้าชัดหลังเบลอ', cls: 'blur-bokeh'};
-  if (bt === 'back_focus') return {txt: '🔄 หลังชัดหน้าเบลอ', cls: 'blur-warn'};
-  if (bt === 'motion_blur') return {txt: '💨 สั่นไหว', cls: 'blur-warn'};
-  if (bt === 'soft_blur') return {txt: '🌫 หลุดโฟกัส', cls: 'blur-warn'};
+  if (bt === 'bokeh') return {txt: tr('blur_badge_bokeh'), cls: 'blur-bokeh'};
+  if (bt === 'portrait_dof') return {txt: tr('blur_badge_portrait_dof'), cls: 'blur-bokeh'};
+  if (bt === 'back_focus') return {txt: tr('blur_badge_back_focus'), cls: 'blur-warn'};
+  if (bt === 'motion_blur') return {txt: tr('blur_badge_motion'), cls: 'blur-warn'};
+  if (bt === 'soft_blur') return {txt: tr('blur_badge_soft'), cls: 'blur-warn'};
   return null;
 }
 
@@ -13784,13 +13861,13 @@ function renderBlurFilterChips(counts, totalUnfiltered) {
   if (!wrap) return;
   const showCats = (activeCat === '4_Blurry_or_ClosedEyes' || activeCat === '1_Best_Picks');
   const defs = [
-    {k: 'all', lbl: 'ทั้งหมด', cnt: totalUnfiltered || 0},
-    {k: 'motion_blur', lbl: '💨 สั่นไหว', cnt: (counts && counts.motion_blur) || 0},
-    {k: 'back_focus', lbl: '🔄 หลังชัดหน้าเบลอ', cnt: (counts && counts.back_focus) || 0},
-    {k: 'soft_blur', lbl: '🌫 หลุดโฟกัส', cnt: (counts && counts.soft_blur) || 0},
-    {k: 'bokeh', lbl: '✨ โบเก้', cnt: (counts && counts.bokeh) || 0},
-    {k: 'portrait_dof', lbl: '🎯 หน้าชัดหลังเบลอ', cnt: (counts && counts.portrait_dof) || 0},
-    {k: 'sharp', lbl: '✅ คมทั้งภาพ', cnt: (counts && counts.sharp) || 0},
+    {k: 'all', lbl: tr('blur_filter_all'), cnt: totalUnfiltered || 0},
+    {k: 'motion_blur', lbl: tr('blur_badge_motion'), cnt: (counts && counts.motion_blur) || 0},
+    {k: 'back_focus', lbl: tr('blur_badge_back_focus'), cnt: (counts && counts.back_focus) || 0},
+    {k: 'soft_blur', lbl: tr('blur_badge_soft'), cnt: (counts && counts.soft_blur) || 0},
+    {k: 'bokeh', lbl: tr('blur_badge_bokeh'), cnt: (counts && counts.bokeh) || 0},
+    {k: 'portrait_dof', lbl: tr('blur_badge_portrait_dof'), cnt: (counts && counts.portrait_dof) || 0},
+    {k: 'sharp', lbl: tr('blur_filter_sharp'), cnt: (counts && counts.sharp) || 0},
   ];
   const nonZero = defs.filter(d => d.k !== 'all' && d.cnt > 0);
   if (!showCats || nonZero.length === 0) {
@@ -13905,8 +13982,9 @@ async function loadGallery() {
         lastRenderedSetId = it.set_id;
         const hdr = document.createElement('div');
         hdr.className = 'set-group-hdr';
-        const bestTxt = it.best_in_set_name ? `⭐ ภาพแนะนำดีที่สุด: ${it.best_in_set_name}` : 'เปรียบเทียบภาพในชุด';
-        hdr.innerHTML = `<span>📸 ชุดที่ #${it.set_id}${it.set_size ? ' (' + it.set_size + ' รูป)' : ''}</span><span style="color:#fde68a;">${bestTxt}</span>`;
+        const bestTxt = it.best_in_set_name ? tr('gal_set_best_tpl').replace('{name}', it.best_in_set_name) : tr('gal_set_compare');
+        const setSzTxt = it.set_size ? tr('gal_set_photos_tpl').replace('{n}', it.set_size) : '';
+        hdr.innerHTML = `<span>${tr('gal_set_hdr_tpl').replace('{id}', it.set_id)}${setSzTxt}</span><span style="color:#fde68a;">${bestTxt}</span>`;
         frag.appendChild(hdr);
       }
       // In Duplicates, insert a clear Duplicate Group Header before each duplicate group (>= 2 photos)
@@ -13914,8 +13992,8 @@ async function loadGallery() {
         lastRenderedDupGid = it.dup_group_id;
         const hdr = document.createElement('div');
         hdr.className = 'set-group-hdr';
-        const szTxt = it.dup_group_size ? ` (${it.dup_group_size} รูป)` : '';
-        hdr.innerHTML = `<span>👯 ชุดรูปซ้ำ #${it.dup_group_id}${szTxt}</span><span style="color:#fde68a;">เปรียบเทียบและเลือกลบรูปที่ซ้ำได้ทันที</span>`;
+        const szTxt = it.dup_group_size ? tr('gal_set_photos_tpl').replace('{n}', it.dup_group_size) : '';
+        hdr.innerHTML = `<span>${tr('gal_dup_hdr_tpl').replace('{id}', it.dup_group_id)}${szTxt}</span><span style="color:#fde68a;">${tr('gal_dup_compare')}</span>`;
         frag.appendChild(hdr);
       }
 
@@ -13927,9 +14005,9 @@ async function loadGallery() {
       let badgeHtml = '';
       if (activeCat === '3_Duplicates') {
         if (it.is_dup_original) {
-          badgeHtml = `<div class="pcard-badge best-one" title="${blurTip}">⭐ ต้นฉบับแนะนำเก็บ</div>`;
+          badgeHtml = `<div class="pcard-badge best-one" title="${blurTip}">${tr('gal_dup_orig_badge')}</div>`;
         } else {
-          badgeHtml = `<div class="pcard-badge blur-warn" title="${blurTip}">👯 ภาพซ้ำ</div>`;
+          badgeHtml = `<div class="pcard-badge blur-warn" title="${blurTip}">${tr('gal_dup_copy_badge')}</div>`;
         }
       } else if ((activeCat === '1_Best_Picks' || activeCat === '2_Review_Sets') && it.star_rating > 0) {
         if (it.is_set_best) {
@@ -13945,7 +14023,7 @@ async function loadGallery() {
 
       const metaExtra = (activeCat === '2_Review_Sets' || activeCat === '1_Best_Picks') && it.recommend_note
         ? it.recommend_note
-        : `คม ${it.sharpness} • C:${it.center_sharpness || 0}/B:${it.border_sharpness || 0}`;
+        : `${tr('gal_sharp_short')} ${it.sharpness} • C:${it.center_sharpness || 0}/B:${it.border_sharpness || 0}`;
       card.title = it.blur_metrics_tooltip || '';
       card.innerHTML = `
         <img loading="lazy" decoding="async" src="${thumbUrl}" alt="">
@@ -14639,7 +14717,7 @@ let _swipeDrag = null;
 
 function openSwipeMode() {
   if (!galItems.length) {
-    toast('ไม่มีรูปในหมวดนี้สำหรับปัดคัดรูป');
+    toast(tr('swipe_empty_toast'));
     return;
   }
   swipeIndex = 0;
@@ -14662,13 +14740,13 @@ function renderSwipeCard() {
   if (trashStamp) trashStamp.style.opacity = '0';
   if (!galItems.length) {
     closeSwipeMode();
-    toast('🎉 คัดรูปครบทุกรูปในหน้านี้แล้ว!');
+    toast(tr('swipe_done_toast'));
     return;
   }
   swipeIndex = Math.max(0, Math.min(swipeIndex, galItems.length - 1));
   const it = galItems[swipeIndex];
   document.getElementById('swipeTitle').textContent = `👆 ${swipeIndex + 1} / ${galItems.length} • ${it.filename}`;
-  document.getElementById('swipeSub').textContent = `คม ${it.sharpness ?? 0} • ${it.blur_type_label || it.blur_type || 'sharp'} • ขวา = เก็บไว้ | ซ้าย = ถังขยะ | Z = ย้อนกลับ`;
+  document.getElementById('swipeSub').textContent = tr('swipe_sub_tpl').replace('{s}', it.sharpness ?? 0).replace('{lbl}', it.blur_type_label || it.blur_type || 'sharp');
   document.getElementById('swipeImg').src = withPin('/api/thumb?size=1280&path=' + encodeURIComponent(it.active_path));
 }
 
@@ -14682,19 +14760,19 @@ async function swipeAction(action) {
       body: JSON.stringify({ action: 'trash_one', category: activeCat, key: it.key })
     });
     if (r && r.ok) {
-      toast(`🗑 ย้ายลงถังขยะ 30 วันแล้ว (${r.bytes_fmt || ''})`);
+      toast(tr('swipe_trashed_toast').replace('{sz}', r.bytes_fmt || ''));
       await loadGallery();
       renderSwipeCard();
       pollStatus();
     }
   } else {
-    toast('✓ เก็บไว้');
+    toast(tr('swipe_kept_toast'));
     if (swipeIndex + 1 < galItems.length) {
       swipeIndex += 1;
       renderSwipeCard();
     } else {
       closeSwipeMode();
-      toast('🎉 คัดรูปครบทุกรูปในหน้านี้แล้ว!');
+      toast(tr('swipe_done_toast'));
     }
   }
 }
@@ -14802,7 +14880,7 @@ function renderZoom() {
   }
   document.getElementById('zoomImg').src = withPin('/api/thumb?size=1280&path=' + encodeURIComponent(it.active_path));
   const btn = document.getElementById('zoomToggleBtn');
-  btn.textContent = it.checked ? '✓ เลือกอยู่ (แตะเพื่อยกเลิก)' : 'ติ๊กเลือกรูปนี้';
+  btn.textContent = it.checked ? tr('zoom_selected_btn') : tr('zoom_select_btn');
   btn.className = 'btn ' + (it.checked ? 'btn-danger' : 'btn-amber');
 }
 async function toggleZoomCheck() {
@@ -16709,6 +16787,38 @@ window.AiSecretary = {
     return SEC_YOUNG_FEMALE_PROFILES[shortLang] || SEC_YOUNG_FEMALE_PROFILES.en;
   },
 
+  pickVoiceByGender(langCode, gender) {
+    if (!window.speechSynthesis) return null;
+    const voices = window.speechSynthesis.getVoices() || [];
+    if (!voices.length) return null;
+    const g = String(gender || localStorage.getItem('poai_tts_gender') || window._secVoiceGender || 'female').toLowerCase() === 'male' ? 'male' : 'female';
+    if (g === 'female') return this.pickFemaleVoice(langCode);
+    const shortLang = String(langCode || 'th').slice(0, 2).toLowerCase();
+    const matching = voices.filter(v => (v.lang || '').toLowerCase().startsWith(shortLang));
+    let pool = matching;
+    this._lastVoiceFallback = false;
+    if (!pool.length) {
+      this._lastVoiceFallback = true;
+      const enVoices = voices.filter(v => (v.lang || '').toLowerCase().startsWith('en'));
+      pool = enVoices.length ? enVoices : voices;
+    }
+    const maleRe = /(นิวัฒน์|niwat|pattara|\bmale\b|\bman\b|david|mark|guy|christopher|roger|steffan|yunxi|yunjian|keita|daichi|injoon|alvaro|jorge|henri|paul|conrad|stefan)/i;
+    const femRe = /(เปรมวดี|premwadee|achara|female|woman|zira|aria|jenny|ava|emma|sonia|sara|kanya|narisa|xiaoxiao|nanami|sunhi|elvira|denise|katja)/i;
+    let best = pool[0];
+    let bestScore = -999;
+    pool.forEach(v => {
+      const nl = (v.name || '').toLowerCase();
+      let sc = 0;
+      if ((v.lang || '').toLowerCase() === (SEC_LOCALE_MAP[shortLang] || '').toLowerCase()) sc += 5;
+      if (maleRe.test(nl)) sc += 24;
+      if (femRe.test(nl)) sc -= 30;
+      if (nl.includes('natural') || nl.includes('neural') || nl.includes('online')) sc += 10;
+      else if (nl.includes('google')) sc += 5;
+      if (sc > bestScore) { bestScore = sc; best = v; }
+    });
+    return best;
+  },
+
   pickFemaleVoice(langCode) {
     if (!window.speechSynthesis) return null;
     const voices = window.speechSynthesis.getVoices() || [];
@@ -16804,10 +16914,11 @@ window.AiSecretary = {
     }
 
     const voiceProf = this.getVoiceProfile(currentLang);
-    const vPitch = (voiceProf && voiceProf.pitch) ? voiceProf.pitch : 1.08;
+    const activeGender = String(localStorage.getItem('poai_tts_gender') || window._secVoiceGender || 'female').toLowerCase() === 'male' ? 'male' : 'female';
+    const vPitch = activeGender === 'male' ? 0.90 : ((voiceProf && voiceProf.pitch) ? voiceProf.pitch : 1.08);
     const vRate = (voiceProf && voiceProf.rate) ? voiceProf.rate : 1.04;
 
-    // Native Android TTS Bridge (guarantees locale-aware 25-30yo female speech + 300ms pre-padding inside Android WebView)
+    // Native Android TTS Bridge (guarantees locale-aware speech + 300ms pre-padding inside Android WebView)
     if (window.AndroidBridge && typeof window.AndroidBridge.speakText === 'function') {
       try {
         window.AndroidBridge.speakText(item.text, locale, vPitch, vRate);
@@ -16828,7 +16939,7 @@ window.AiSecretary = {
     utt.lang = locale;
     utt.pitch = vPitch;
     utt.rate = vRate;
-    const voice = this.pickFemaleVoice(currentLang);
+    const voice = this.pickVoiceByGender(currentLang, activeGender);
     if (voice) {
       utt.voice = voice;
       if (this._lastVoiceFallback && voice.lang) {
@@ -16910,6 +17021,16 @@ window.AiSecretary = {
 
   welcome() {
     this.speakNow(this.getWelcomeText(currentLang), 'welcome', { isWelcome: true, autoHideMs: 4200 });
+  },
+
+  resetSession() {
+    this._startupSpoken = false;
+    this._pendingAutoplayText = null;
+    try { _topSearchSession = 'top_' + Date.now(); } catch (e) {}
+    if (this.enabled && !this.muted) {
+      this._startupSpoken = true;
+      this.welcome();
+    }
   },
 
   clampAndApplyPosition(left, top, persist) {
@@ -17975,7 +18096,7 @@ function renderTopSearchResults(data) {
         if (act.id === 'return_to_source') { closeTopSearchResults(); finalizeOutputToSource(); return; }
         let targetFolder = act.target_folder || '';
         if (!targetFolder && act.id === 'move_to_new_folder') {
-          const name = prompt('ระบุชื่อโฟลเดอร์ใหม่:', 'Best_Selection');
+          const name = prompt(tr('top_search_prompt_folder'), 'Best_Selection');
           if (!name || !name.trim()) return;
           const base = (document.getElementById('inputDir') && document.getElementById('inputDir').value.trim()) || (_secLastSearchItems[0] && _secLastSearchItems[0].folder) || '';
           targetFolder = base ? (base.replace(/[\\/]$/, '') + '/' + name.trim()) : name.trim();
@@ -17990,7 +18111,7 @@ function renderTopSearchResults(data) {
             session_key: _topSearchSession,
           }),
         });
-        toast((r && r.message) || 'ดำเนินการเสร็จแล้ว');
+        toast((r && r.message) || tr('top_search_action_done'));
       };
       actRow.appendChild(ab);
     });
@@ -18000,6 +18121,9 @@ function renderTopSearchResults(data) {
 function openSecretaryChatFromTop() {
   AiSecretary.noteUserSubmitted();
   openSecPersonalizeModal();
+  if (window.AiSecretary && AiSecretary.enabled && !AiSecretary.muted && !AiSecretary._speaking) {
+    AiSecretary.welcome();
+  }
   const si = document.getElementById('topSearchInput');
   if (si) { try { si.focus(); } catch (e) {} }
 }
@@ -18432,25 +18556,30 @@ bootV89Ui();
   const POS_KEY = "poai_secretary_pos";
   if (!localStorage.getItem(GENDER_KEY)) localStorage.setItem(GENDER_KEY, "female");
 
-  function pickVoiceByGender(gender) {
+  function pickVoiceByGender(gender, langCode) {
     const voices = window.speechSynthesis ? window.speechSynthesis.getVoices() : [];
     if (!voices || !voices.length) return null;
-    const th = voices.filter(v => (v.lang || "").toLowerCase().startsWith("th"));
-    const pool = th.length ? th : voices;
-    const femRe = /(premwadee|achara|female|woman|zira|aria|jenny|kanya|narisa|กานต)/i;
-    const maleRe = /(นิวัฒน์|niwat|male|man|david|mark|guy|pattara)/i;
-    const re = gender === "male" ? maleRe : femRe;
-    return pool.find(v => re.test(v.name)) || pool[0];
+    const prefix = String(langCode || (typeof currentLang !== "undefined" && currentLang) || "th").slice(0, 2).toLowerCase();
+    const matching = voices.filter(v => (v.lang || "").toLowerCase().startsWith(prefix));
+    const pool = matching.length ? matching : voices;
+    const femRe = /(เปรมวดี|premwadee|achara|female|woman|zira|aria|jenny|ava|emma|sonia|sara|kanya|narisa|xiaoxiao|nanami|sunhi|elvira|denise|katja|กานต)/i;
+    const maleRe = /(นิวัฒน์|niwat|pattara|\bmale\b|\bman\b|david|mark|guy|christopher|roger|steffan|yunxi|yunjian|keita|injoon|alvaro|henri|conrad)/i;
+    if (gender === "male") {
+      return pool.find(v => maleRe.test(v.name) && !femRe.test(v.name)) || pool[0];
+    }
+    return pool.find(v => femRe.test(v.name) && !maleRe.test(v.name)) || pool[0];
   }
 
   window.__poaiSpeakLocked = function(text) {
     if (!window.speechSynthesis || !text) return;
     const doSpeak = () => {
       try {
-        const g = localStorage.getItem(GENDER_KEY) || "female";
+        const g = (localStorage.getItem(GENDER_KEY) || "female").toLowerCase() === "male" ? "male" : "female";
+        const uiLang = (typeof currentLang !== "undefined" && currentLang) ? String(currentLang).slice(0, 2).toLowerCase() : "th";
         const u = new SpeechSynthesisUtterance(String(text));
-        const v = pickVoiceByGender(g);
-        if (v) { u.voice = v; u.lang = v.lang || "th-TH"; } else { u.lang = "th-TH"; }
+        const v = pickVoiceByGender(g, uiLang);
+        const fallbackLocale = (typeof SEC_LOCALE_MAP !== "undefined" && SEC_LOCALE_MAP[uiLang]) ? SEC_LOCALE_MAP[uiLang] : "en-US";
+        if (v) { u.voice = v; u.lang = v.lang || fallbackLocale; } else { u.lang = fallbackLocale; }
         u.rate = 1.0;
         u.pitch = g === "male" ? 0.92 : 1.08;
         window.speechSynthesis.cancel();
@@ -18719,10 +18848,12 @@ bootV89Ui();
     const prefix = langCode === "th" ? "th" : (langCode || "en");
     const pool = voices.filter(v => (v.lang || "").toLowerCase().startsWith(prefix));
     const candidates = pool.length ? pool : voices;
-    const femRe = /(เปรมวดี|premwadee|achara|female|woman|zira|aria|jenny|kanya|narisa)/i;
-    const maleRe = /(นิวัฒน์|niwat|male|man|david|mark|guy|pattara)/i;
-    const re = gender === "male" ? maleRe : femRe;
-    return candidates.find(v => re.test(v.name)) || candidates[0];
+    const femRe = /(เปรมวดี|premwadee|achara|female|woman|zira|aria|jenny|ava|emma|sonia|sara|kanya|narisa|xiaoxiao|nanami|sunhi|elvira|denise|katja)/i;
+    const maleRe = /(นิวัฒน์|niwat|pattara|\bmale\b|\bman\b|david|mark|guy|christopher|roger|steffan|yunxi|yunjian|keita|injoon|alvaro|henri|conrad)/i;
+    if (gender === "male") {
+      return candidates.find(v => maleRe.test(v.name) && !femRe.test(v.name)) || candidates[0];
+    }
+    return candidates.find(v => femRe.test(v.name) && !maleRe.test(v.name)) || candidates[0];
   }
 
   function fallbackWebSpeech(utterance, langCode, gender, reason) {

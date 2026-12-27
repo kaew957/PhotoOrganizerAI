@@ -5,14 +5,14 @@
 ---
 
 ## 1. เวอร์ชันล่าสุด (Current Release)
-- **Version:** `v1.8.0.93` (`versionCode: 93`)
+- **Version:** `v1.8.0.94` (`versionCode: 94`)
 - **Repository:** `https://github.com/kaew957/PhotoOrganizerAI` (branch `main`)
 - **Supported Platforms (ครบทั้ง 5 แพลตฟอร์ม + Auto Platform & CPU Detection):**
-  1. **Windows 64-bit (`win64`)** — `PhotoOrganizerAI-v1.8.0.93-win64.zip` (Full AI Mode: SigLIP/ONNX + MUSIQ + OpenCV)
-  2. **Windows 32-bit (`win32`)** — `PhotoOrganizerAI-v1.8.0.93-win32.zip` (Lite Mode: OpenCV Fast, Windows 7/8/10/11 x86)
-  3. **Linux (`linux-x64` / `linux-arm64`)** — `PhotoOrganizerAI-v1.8.0.93-linux-x64.tar.gz` (Desktop Mode + Headless Personal Web App + Tailscale + `start_linux.sh` + `.desktop`)
-  4. **macOS (`macos-arm64` / `macos-x64`)** — `PhotoOrganizerAI-v1.8.0.93-macos-arm64.zip` & `PhotoOrganizerAI-v1.8.0.93-macos.dmg` (`PhotoOrganizerAI.app` universal bundle + `.dmg` installer)
-  5. **Android (`android`)** — `PhotoOrganizerAI-v1.8.0.93.apk` (Native Java `PhotoEngine` + `ScanService` + WebView UI + `librclone.so`)
+  1. **Windows 64-bit (`win64`)** — `PhotoOrganizerAI-v1.8.0.94-win64.zip` (Full AI Mode: SigLIP/ONNX + MUSIQ + OpenCV)
+  2. **Windows 32-bit (`win32`)** — `PhotoOrganizerAI-v1.8.0.94-win32.zip` (Lite Mode: OpenCV Fast, Windows 7/8/10/11 x86)
+  3. **Linux (`linux-x64` / `linux-arm64`)** — `PhotoOrganizerAI-v1.8.0.94-linux-x64.tar.gz` (Desktop Mode + Headless Personal Web App + Tailscale + `start_linux.sh` + `.desktop`)
+  4. **macOS (`macos-arm64` / `macos-x64`)** — `PhotoOrganizerAI-v1.8.0.94-macos-arm64.zip` & `PhotoOrganizerAI-v1.8.0.94-macos.dmg` (`PhotoOrganizerAI.app` universal bundle + `.dmg` installer)
+  5. **Android (`android`)** — `PhotoOrganizerAI-v1.8.0.94.apk` (Native Java `PhotoEngine` + `ScanService` + WebView UI + `librclone.so`)
 - **Universal Auto-Detect Installers:**
   - **Linux & macOS:** `curl -fsSL https://raw.githubusercontent.com/kaew957/PhotoOrganizerAI/main/install.sh | bash`
   - **Windows (PowerShell):** `irm https://raw.githubusercontent.com/kaew957/PhotoOrganizerAI/main/install.ps1 | iex` (คง `_app_profile` และ `cache.db` เดิมไว้ครบถ้วน)
@@ -22,7 +22,13 @@
 
 ---
 
-## 2.0 ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.0.93`
+## 2.0 ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.0.94`
+1. **Permanent Mobile `.bottom-nav` Removal (`web_app.py`):** ซ่อน `.bottom-nav` ถาวรในโหมดมือถือ/WebView (`@media (max-width: 959px)`) ไม่ให้ลอยทับหน้าหลัก, Gallery, Collections, Scan และผลการค้นหา พร้อมปรับระยะขอบล่าง `.sticky-action` และ `#guideModal`
+2. **TTS Gender & Welcome Greeting (`web_app.py`):** แก้ `maleRe` ให้ใช้ word boundary (`\bmale\b`, `\bman\b`) และไม่ชนกับชื่อเสียงหญิง, เพิ่ม `AiSecretary.pickVoiceByGender()` และ `AiSecretary.resetSession()` เพื่อผูกปุ่ม Female/Male กับเสียงจริงและเล่นคำกล่าวต้อนรับตามภาษาเมื่อเปิด/สลับภาษา/รีเซ็ตเซสชัน
+3. **Inline & Locale i18n Sweep (`web_app.py`, `locales/en.json`, `locales/th.json`):** เพิ่ม `gal_info_tpl`, `gal_sel_summary_tpl`, `gal_sel_bytes_tpl`, `top_search_not_found`, `btn_swipe_mode`, `top_search_res_title`, `top_search_res_close` และคีย์แปลสำหรับ Gallery / Duplicate Review / Swipe / Zoom / Search AI ครบทั้ง EN/TH
+4. **AI Secretary Search Fix (`core/secretary_search.py`, `core/cache_manager.py`, `core/places_data.json`):** แก้ `_run_hybrid_query` ไม่ให้เอาคำว่า `หน้าชัดหลังเบลอ` ไปกรองชื่อไฟล์/สถานที่, เพิ่ม `has_bokeh_subject` / `bokeh_score` / `blur_type` ในการค้นหาโบเก้, เพิ่มข้อมูลสถานที่ `ญี่ปุ่น`, `ฮอกไกโด`, `สวนหลวงร.9`, `กรุงเทพ` และขยาย `expand_location_terms` ใน `search_indexed_photos()` แบบ case-insensitive
+
+## 2.0.1 ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.0.93`
 1. **Mobile/PWA Secretary Cleanup (`web_app.py`):** นำวิดเจ็ตเลขาลอย (`#aiSecWidget` พร้อม `#btnSecMuteFab`, `#btnSecMic`) และปุ่มเลขาบน topbar (`#btnSecToggle`, `#btnSecMuteTop`) ออก เหลือปุ่ม/ฟังก์ชันเลขาเฉพาะในช่องค้นหา (`#btnTopOpenSecChat`, `#btnTopSearchMic`) เท่านั้น
 2. **Bottom-Nav Overlap & Safe-Area (`web_app.py`):** ลด `z-index` ของ `.bottom-nav` บนมือถือให้ต่ำกว่า `.modal`, ซ่อน `.bottom-nav` อัตโนมัติเมื่อเปิด modal หรือ `#galActionBar`, จัดกึ่งกลาง pill และเพิ่ม `padding-bottom` พร้อม `env(safe-area-inset-bottom)`
 3. **Inline Collections i18n (`web_app.py`):** เพิ่ม key `col_*` (`col_albums_title`, `col_photos_unit`, `col_pinned_title`, `col_refresh_idx_btn`, `col_sub_pinned_tpl`, `col_sub_ondevice_tpl`, `col_sub_places_tpl`, `col_sub_albums_tpl` ฯลฯ) ลงใน `UI_I18N.en` และ `UI_I18N.th` โดยตรง

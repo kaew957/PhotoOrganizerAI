@@ -1644,24 +1644,30 @@ class CacheManager:
         if query.strip():
             q_clean = query.strip()
             q_compact = re.sub(r"(?<=[\u0E00-\u0E7F])\s+(?=[\u0E00-\u0E7F])", "", q_clean)
-            pat = f"%{q_clean}%"
-            sub_q = (
-                "(file_path LIKE ? COLLATE NOCASE "
-                "OR input_dir LIKE ? COLLATE NOCASE "
-                "OR COALESCE(location_name, '') LIKE ? COLLATE NOCASE "
-                "OR COALESCE(person_labels, '') LIKE ? COLLATE NOCASE "
-                "OR COALESCE(category, '') LIKE ? COLLATE NOCASE "
-                "OR COALESCE(blur_type, '') LIKE ? COLLATE NOCASE)"
-            )
-            if q_compact != q_clean:
-                pat_c = f"%{q_compact}%"
-                clauses.append(
-                    f"({sub_q} OR file_path LIKE ? COLLATE NOCASE OR COALESCE(location_name, '') LIKE ? COLLATE NOCASE)"
+            try:
+                from core.search_synonyms import expand_location_terms
+                syn_terms = expand_location_terms(q_clean)
+            except Exception:
+                syn_terms = [q_clean]
+            search_terms: list[str] = []
+            for cand in [q_clean, q_compact] + list(syn_terms or []):
+                c_str = str(cand or "").strip()
+                if c_str and c_str.lower() not in {s.lower() for s in search_terms}:
+                    search_terms.append(c_str)
+            term_clauses: list[str] = []
+            for term in search_terms[:16]:
+                pat = f"%{term}%"
+                term_clauses.append(
+                    "(file_path LIKE ? COLLATE NOCASE "
+                    "OR input_dir LIKE ? COLLATE NOCASE "
+                    "OR COALESCE(destination_path, '') LIKE ? COLLATE NOCASE "
+                    "OR COALESCE(location_name, '') LIKE ? COLLATE NOCASE "
+                    "OR COALESCE(person_labels, '') LIKE ? COLLATE NOCASE "
+                    "OR COALESCE(category, '') LIKE ? COLLATE NOCASE "
+                    "OR COALESCE(blur_type, '') LIKE ? COLLATE NOCASE)"
                 )
-                params.extend([pat, pat, pat, pat, pat, pat, pat_c, pat_c])
-            else:
-                clauses.append(sub_q)
-                params.extend([pat, pat, pat, pat, pat, pat])
+                params.extend([pat, pat, pat, pat, pat, pat, pat])
+            clauses.append(f"({' OR '.join(term_clauses)})")
 
         if folder_filter.strip():
             fpat = f"%{folder_filter.strip()}%"
@@ -1679,24 +1685,27 @@ class CacheManager:
         if location_filter.strip():
             l_clean = location_filter.strip()
             l_compact = re.sub(r"(?<=[\u0E00-\u0E7F])\s+(?=[\u0E00-\u0E7F])", "", l_clean)
-            lpat = f"%{l_clean}%"
-            if l_compact != l_clean:
-                lpat_c = f"%{l_compact}%"
-                clauses.append(
+            try:
+                from core.search_synonyms import expand_location_terms
+                loc_syns = expand_location_terms(l_clean)
+            except Exception:
+                loc_syns = [l_clean]
+            loc_terms: list[str] = []
+            for cand in [l_clean, l_compact] + list(loc_syns or []):
+                c_str = str(cand or "").strip()
+                if c_str and c_str.lower() not in {s.lower() for s in loc_terms}:
+                    loc_terms.append(c_str)
+            loc_clauses: list[str] = []
+            for term in loc_terms[:16]:
+                lpat = f"%{term}%"
+                loc_clauses.append(
                     "(COALESCE(location_name, '') LIKE ? COLLATE NOCASE "
                     "OR file_path LIKE ? COLLATE NOCASE "
                     "OR input_dir LIKE ? COLLATE NOCASE "
-                    "OR COALESCE(location_name, '') LIKE ? COLLATE NOCASE "
-                    "OR file_path LIKE ? COLLATE NOCASE)"
+                    "OR COALESCE(destination_path, '') LIKE ? COLLATE NOCASE)"
                 )
-                params.extend([lpat, lpat, lpat, lpat_c, lpat_c])
-            else:
-                clauses.append(
-                    "(COALESCE(location_name, '') LIKE ? COLLATE NOCASE "
-                    "OR file_path LIKE ? COLLATE NOCASE "
-                    "OR input_dir LIKE ? COLLATE NOCASE)"
-                )
-                params.extend([lpat, lpat, lpat])
+                params.extend([lpat, lpat, lpat, lpat])
+            clauses.append(f"({' OR '.join(loc_clauses)})")
 
         if person_filter.strip():
             ppat = f"%{person_filter.strip()}%"
@@ -1707,9 +1716,17 @@ class CacheManager:
             params.extend([ppat, ppat])
 
         if blur_types:
-            bph = ",".join("?" for _ in blur_types)
-            clauses.append(f"COALESCE(blur_type, 'sharp') IN ({bph})")
-            params.extend([str(b).strip().lower() for b in blur_types])
+            norm_b = [str(b).strip().lower() for b in blur_types]
+            bph = ",".join("?" for _ in norm_b)
+            if "bokeh" in norm_b or "portrait_dof" in norm_b:
+                clauses.append(
+                    f"(LOWER(COALESCE(blur_type, 'sharp')) IN ({bph}) "
+                    "OR COALESCE(has_bokeh_subject, 0) = 1 "
+                    "OR COALESCE(bokeh_score, 0.0) >= 0.5)"
+                )
+            else:
+                clauses.append(f"LOWER(COALESCE(blur_type, 'sharp')) IN ({bph})")
+            params.extend(norm_b)
 
         if categories:
             cph = ",".join("?" for _ in categories)

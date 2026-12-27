@@ -131,13 +131,24 @@ def _parse_hybrid_intent(q: str):
         _places = load_places_data()
 
     gps_landmarks = {
-        k: (float(v[0]), float(v[1]), float(v[2]), list(v[3]))
+        k: (float(v[0]), float(v[1]), float(v[2]), list(v[3]) if len(v) > 3 and isinstance(v[3], list) else [])
         for k, v in _places.get("gps_landmarks", {}).items()
+        if isinstance(v, (list, tuple)) and len(v) >= 3
     }
     for lm_name, spec in sorted(gps_landmarks.items(), key=lambda kv: len(_norm_thai_place(kv[0])), reverse=True):
         if _norm_thai_place(lm_name) in q_norm:
             intent["gps"] = spec
             break
+    if not intent["gps"]:
+        gps_exact = {
+            k: (float(v[0]), float(v[1]), float(v[2]), list(v[3]) if len(v) > 3 and isinstance(v[3], list) else [k])
+            for k, v in _places.get("gps_landmarks_exact", {}).items()
+            if isinstance(v, (list, tuple)) and len(v) >= 3
+        }
+        for lm_name, spec in sorted(gps_exact.items(), key=lambda kv: len(_norm_thai_place(kv[0])), reverse=True):
+            if _norm_thai_place(lm_name) in q_norm:
+                intent["gps"] = spec
+                break
 
     # 2. Broad District / Province Aliases (if no exact GPS landmark matched)
     if not intent["gps"]:
@@ -184,7 +195,7 @@ def _parse_hybrid_intent(q: str):
             break
 
     # 5. Visual Traits
-    if any(k in q_low for k in ["โบเก้", "หลังเบลอ", "หน้าชัดหลังเบลอ", "bokeh"]):
+    if any(k in q_low for k in ["โบเก้", "หลังเบลอ", "หน้าชัดหลังเบลอ", "หน้าชัดหลังละลาย", "ละลายหลัง", "bokeh"]):
         intent["bokeh"] = True
     if any(k in q_low for k in ["คมชัด", "รูปชัด", "คัดพิเศษ", "best", "sharp"]):
         intent["sharp"] = True
@@ -234,6 +245,12 @@ def _run_hybrid_query(cur, q: str, limit: int):
 
     else:
         _q_loc = re.sub(r'\b(19|20|25|26)\d{2}(\s*[-–]\s*(19|20|25|26)\d{2})?\b', '', str(q or ''))
+        for _trait_kw in (
+            "หน้าชัดหลังเบลอ", "หน้าชัดหลังละลาย", "หลังชัดหน้าเบลอ", "ละลายหลัง",
+            "โบเก้", "bokeh", "คมชัด", "รูปชัด", "คัดพิเศษ", "best", "sharp",
+            "เซลฟี่", "บุคคล", "portrait", "selfie", "รอยยิ้ม",
+        ):
+            _q_loc = re.sub(re.escape(_trait_kw), '', _q_loc, flags=re.IGNORECASE)
         _q_loc = _q_loc.replace(' ', '').strip().lower()
         if _q_loc:
             _lk = f"%{_q_loc}%"
@@ -270,8 +287,16 @@ def _run_hybrid_query(cur, q: str, limit: int):
         where.append(f"({' OR '.join(y_sub)})")
 
     # Visual traits filter
-    if intent["bokeh"] and "has_bokeh_subject" in cols:
-        where.append("has_bokeh_subject = 1")
+    if intent["bokeh"]:
+        bokeh_parts = []
+        if "has_bokeh_subject" in cols:
+            bokeh_parts.append("COALESCE(has_bokeh_subject, 0) = 1")
+        if "bokeh_score" in cols:
+            bokeh_parts.append("COALESCE(bokeh_score, 0.0) >= 0.5")
+        if "blur_type" in cols:
+            bokeh_parts.append("LOWER(COALESCE(blur_type, '')) IN ('bokeh', 'portrait_dof')")
+        if bokeh_parts:
+            where.append(f"({' OR '.join(bokeh_parts)})")
     if intent["sharp"] and "quality_score" in cols:
         where.append("quality_score >= 60")
 
@@ -778,10 +803,10 @@ def _query_photo_cache_keywords(cache_manager, query_text: str, limit: int = 500
                 pass
 
     # 1. Exact metadata queries for Bokeh & People (far more accurate than text guessing)
-    if any(k in q for k in ("โบเก้", "bokeh", "หน้าชัดหลังเบลอ")):
+    if any(k in q for k in ("โบเก้", "bokeh", "หน้าชัดหลังเบลอ", "หน้าชัดหลังละลาย", "ละลายหลัง")):
         try:
             rows = [dict(r) for r in cur.execute(
-                "SELECT * FROM photo_cache WHERE (has_bokeh_subject = 1 OR bokeh_score >= 0.65) ORDER BY bokeh_score DESC LIMIT ?",
+                "SELECT * FROM photo_cache WHERE (COALESCE(has_bokeh_subject, 0) = 1 OR COALESCE(bokeh_score, 0.0) >= 0.5 OR LOWER(COALESCE(blur_type, '')) IN ('bokeh', 'portrait_dof')) ORDER BY COALESCE(bokeh_score, 0.0) DESC, quality_score DESC LIMIT ?",
                 (limit,)
             ).fetchall()]
             con.close()
@@ -882,8 +907,8 @@ def _query_photo_cache_keywords(cache_manager, query_text: str, limit: int = 500
         params = []
         for t in terms:
             like_t = f"%{t}%"
-            clauses.append("(lower(coalesce(location_name, '')) LIKE ? OR lower(file_path) LIKE ?)")
-            params.extend([like_t, like_t])
+            clauses.append("(lower(coalesce(location_name, '')) LIKE ? OR lower(file_path) LIKE ? OR lower(coalesce(input_dir, '')) LIKE ? OR lower(coalesce(destination_path, '')) LIKE ?)")
+            params.extend([like_t, like_t, like_t, like_t])
         sql_loc = f"SELECT * FROM photo_cache WHERE {' OR '.join(clauses)} ORDER BY quality_score DESC LIMIT ?"
         params.append(limit)
         try:
@@ -1329,7 +1354,7 @@ class SecretarySearchEngine:
         items = [_row_to_search_item(r) for r in rows]
 
         # Local filesystem fallback when cache.db has no matches and user specified a folder/text query
-        if not items and (parsed["folder_filter"] or parsed["text_query"] or parsed["location_filter"] or parsed["person_filter"]):
+        if not items and (parsed["folder_filter"] or parsed["text_query"] or parsed["location_filter"] or parsed["person_filter"] or parsed["blur_types"] or query.strip()):
             home = Path.home()
             default_roots = [
                 home / "Pictures",
@@ -1338,14 +1363,14 @@ class SecretarySearchEngine:
                 home / "Documents",
             ]
             extra_roots = ([Path(active_input_dir)] if active_input_dir else []) + [r for r in default_roots if r.exists()]
-            hint = parsed["location_filter"] or parsed["person_filter"] or parsed["text_query"]
+            hint = parsed["location_filter"] or parsed["person_filter"] or parsed["text_query"] or query.strip()
             # Try smart photo_cache lookup first when cache.db has indexed rows
             if not rows:
                 _kw_rows = _query_photo_cache_keywords(self.cache_manager, hint or query, limit=limit, allow_siglip=allow_siglip)
                 if _kw_rows:
                     rows = _kw_rows
                     items = [_row_to_search_item(r) for r in rows]
-            if not rows and allow_fs_fallback:
+            if not rows and allow_fs_fallback and (parsed["folder_filter"] or parsed["text_query"] or parsed["location_filter"] or parsed["person_filter"]):
                 items = _scan_local_folder_fallback(
                 folder_hint=parsed["folder_filter"],
                 text_hint=hint,
