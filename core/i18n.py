@@ -83,16 +83,37 @@ def load_locale(lang: Optional[str] = None, locales_dir: Optional[Path] = None) 
     return data
 
 
+def _guard_fallback_key(key: str, target_lang: str, kwargs: dict[str, Any]) -> str:
+    """Prevent raw i18n keys (*_tpl, *_not_found) from leaking to the UI."""
+    k = str(key or "").strip()
+    is_th = str(target_lang or "").lower().startswith("th")
+    if k.endswith("_not_found"):
+        return "ไม่พบข้อมูลที่ค้นหา" if is_th else "No matching items found"
+    if k.endswith("_tpl"):
+        if kwargs:
+            parts = [str(v) for v in kwargs.values() if v is not None and str(v) != ""]
+            if parts:
+                return " • ".join(parts)
+        cleaned = k[:-4]
+        for prefix in ("col_sub_", "gal_sel_", "gal_", "sec_folder_", "pg_", "swipe_", "top_search_"):
+            if cleaned.startswith(prefix):
+                cleaned = cleaned[len(prefix):]
+                break
+        return cleaned.replace("_", " ").strip().capitalize() or ""
+    return k
+
+
 def t(key: str, lang: Optional[str] = None, **kwargs: Any) -> str:
-    """Translate `key` using fallback order: selected_lang -> 'en' -> key."""
+    """Translate `key` using fallback order: selected_lang -> 'en' -> guarded fallback."""
     target_lang = normalize_lang(lang or get_language(), default="en")
     val: Any = load_locale(target_lang).get(key)
     if val is None and target_lang != "en":
         val = load_locale("en").get(key)
     if val is None:
-        text = key
-    else:
-        text = str(val)
+        return _guard_fallback_key(key, target_lang, kwargs)
+    text = str(val)
+    if text == key and key.endswith(("_tpl", "_not_found")):
+        return _guard_fallback_key(key, target_lang, kwargs)
     if kwargs:
         try:
             return text.format(**kwargs)

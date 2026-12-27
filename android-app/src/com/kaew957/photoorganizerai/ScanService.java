@@ -45,6 +45,7 @@ public class ScanService extends Service {
     private static final int MAX_SSE_CLIENTS = 8;
 
     private PhotoEngine engine;
+    private CachePrewarmer cachePrewarmer;
     private CloudManager cloudManager;
     private GuideHelper guideHelper;
     private BluetoothHelper btHelper;
@@ -92,6 +93,8 @@ public class ScanService extends Service {
         });
         startAsForeground("พร้อมใช้งาน — แตะเพื่อเปิดแอป", 0, false);
         startHttpServer();
+        cachePrewarmer = new CachePrewarmer(this, engine);
+        cachePrewarmer.start();
     }
 
     @Override
@@ -108,6 +111,7 @@ public class ScanService extends Service {
     @Override
     public void onDestroy() {
         running = false;
+        if (cachePrewarmer != null) cachePrewarmer.stop();
         updateWakeLock(false);
         if (cloudManager != null) cloudManager.close();
         if (btHelper != null) btHelper.stopServer();
@@ -226,6 +230,7 @@ public class ScanService extends Service {
 
     private synchronized void stopHttpServerOnly() {
         running = false;
+        if (cachePrewarmer != null) cachePrewarmer.stop();
         try {
             if (serverSocket != null) {
                 serverSocket.close();

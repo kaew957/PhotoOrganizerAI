@@ -192,7 +192,8 @@ from core.image_loader import LIVE_PHOTO_VIDEO_EXTENSIONS, open_pil_image
 from core.models import PhotoRecord, PipelineResult, TaskSelection
 from core.blur_detector import BLUR_TYPE_LABELS, format_blur_metrics_tooltip
 from core.pipeline import PhotoPipeline
-from core.secretary_search import SecretarySearchEngine
+from core.cache_prewarmer import BackgroundCachePrewarmer
+from core.secretary_search import SecretaryActionRouter, SecretarySearchEngine
 from core.smart_organizer import (
     build_finalize_plan,
     clear_organize_transaction,
@@ -1649,6 +1650,11 @@ class MobileAppState:
         self.lock = threading.RLock()
         self.cache_manager = CacheManager(db_path=cache_db_path)
         self.secretary_search = SecretarySearchEngine(self.cache_manager)
+        self.secretary_router = SecretaryActionRouter(self.secretary_search)
+        self.cache_prewarmer = BackgroundCachePrewarmer(
+            self.cache_manager,
+            is_busy_fn=lambda: self.run_state == "running",
+        )
         self.trash_manager = TrashManager(self.cache_manager, trash_dir=trash_dir)
         self.cloud_manager = CloudStorageManager()
         self.has_siglip = _has_siglip_stack()
@@ -7366,6 +7372,40 @@ MOBILE_HTML = r"""<!doctype html>
   @media (max-width: 680px) {
     .split-zoom-wrap { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; }
   }
+  /* Back-to-Basic Simple 1-2-3 UI Mode (Default) vs Advanced Mode */
+  body.ui-simple .advanced-only { display: none !important; }
+  body.ui-advanced .simple-only { display: none !important; }
+  .simple-123-banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 12px 16px;
+    margin-bottom: 14px;
+    border-radius: 16px;
+    background: linear-gradient(135deg, rgba(37,99,235,0.14), rgba(16,185,129,0.12));
+    border: 1px solid rgba(56,189,248,0.32);
+  }
+  .simple-123-steps {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    font-size: 0.82rem;
+    font-weight: 700;
+    color: var(--text);
+  }
+  .simple-123-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: rgba(15,23,42,0.35);
+    border: 1px solid rgba(148,163,184,0.28);
+    font-size: 0.78rem;
+  }
 </style>
 </head>
 <body>
@@ -7483,6 +7523,7 @@ MOBILE_HTML = r"""<!doctype html>
     <button class="btn btn-soft" style="padding:0.42rem 0.7rem;font-size:0.76rem;border-radius:10px;flex:1 1 auto;" onclick="openInstallModal()" id="btnTopInstall">📲 Install / Update</button>
     <button class="btn btn-soft" style="padding:0.42rem 0.65rem;font-size:0.76rem;border-radius:10px;flex:0 0 auto;border-color:rgba(96,165,250,0.42);" onclick="toggleUserGuide()" id="btnTopGuide" title="Interactive Visual User Guide">📖 คู่มือ / Guide</button>
     <button class="btn btn-soft" style="padding:0.42rem 0.65rem;font-size:0.75rem;border-radius:10px;flex:0 0 auto;border-color:rgba(251,191,36,0.42);color:#fde68a;" onclick="openFeedbackModal()" id="btnTopFeedback" data-i18n="feedback_btn" title="Report Bug / Suggest Idea">🐛 แจ้งปัญหา / ไอเดีย</button>
+    <button type="button" class="btn btn-soft" style="padding:0.42rem 0.68rem;font-size:0.75rem;border-radius:10px;flex:0 0 auto;border-color:rgba(56,189,248,0.42);color:#7dd3fc;" onclick="toggleUiMode()" id="btnUiModeToggle" title="สลับโหมดง่าย 1-2-3 / โหมดขั้นสูง">✨ Simple 1-2-3</button>
     <select id="langSelect" onchange="setLanguage(this.value)" style="width:auto;background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:0.42rem 0.6rem;font-size:0.76rem;font-weight:600;outline:none;flex:0 0 auto;">
       <option value="en">🇺🇸 English</option>
       <option value="th">🇹🇭 ภาษาไทย</option>
@@ -7650,6 +7691,16 @@ MOBILE_HTML = r"""<!doctype html>
   </div>
   <!-- VIEW 1: SCAN -->
   <section class="view active" id="view-scan">
+   <div class="simple-123-banner simple-only" id="simple123Banner">
+     <div class="simple-123-steps">
+       <span class="simple-123-pill" id="s123Step1">1️⃣ เลือกโฟลเดอร์รูป</span>
+       <span style="opacity:0.55;">→</span>
+       <span class="simple-123-pill" id="s123Step2">2️⃣ กดเริ่มสแกน</span>
+       <span style="opacity:0.55;">→</span>
+       <span class="simple-123-pill" id="s123Step3">3️⃣ ดูผลและจัดการ</span>
+     </div>
+     <button type="button" class="btn btn-soft" style="width:auto;padding:5px 11px;font-size:0.74rem;border-color:rgba(148,163,184,0.35);" onclick="setUiMode('advanced')" id="btnSimpleToAdvanced">⚙️ เมนูขั้นสูง</button>
+   </div>
    <div class="scan-grid">
     <div class="scan-col-left">
     <div class="card">
@@ -7671,7 +7722,7 @@ MOBILE_HTML = r"""<!doctype html>
           <button class="btn btn-soft desktop-only" id="btnOpenInExplorer" style="white-space:nowrap;padding:10px 11px;" onclick="openFolderInExplorer('input')" title="Open in Explorer">↗</button>
         </div>
       </div>
-      <div class="field">
+      <div class="field advanced-only" id="outputDirField">
         <label data-i18n="lbl_output_dir">Output Folder (used for Copy / Move mode)</label>
         <div class="input-row">
           <input type="text" id="outputDir">
@@ -7682,30 +7733,36 @@ MOBILE_HTML = r"""<!doctype html>
     </div>
 
     <div class="card">
-      <div class="card-title"><span data-i18n="sec_ai">⚡ 2. AI Tasks &amp; Settings</span></div>
+      <div class="card-title">
+        <span data-i18n="sec_ai">⚡ 2. AI Tasks &amp; Settings</span>
+        <button type="button" class="btn btn-soft" id="btnToggleAdvancedFromCard" style="width:auto;padding:4px 10px;font-size:0.72rem;" onclick="toggleUiMode()">⚙️ เมนูขั้นสูง</button>
+      </div>
       <div class="task-item">
         <div class="task-info">
           <div class="task-name" data-i18n="task1_name">1. Detect Blurry &amp; Closed-Eye Photos</div>
-          <div class="task-desc" data-i18n="task1_desc">Analyze sharpness with OpenCV &amp; detect closed eyes with MediaPipe AI</div>
+          <div class="task-desc simple-only" id="task1SimpleDesc">ช่วยคัดภาพเบลอหรือหลับตาออกให้อัตโนมัติ</div>
+          <div class="task-desc advanced-only" data-i18n="task1_desc">Analyze sharpness with OpenCV &amp; detect closed eyes with MediaPipe AI</div>
         </div>
         <label class="switch"><input type="checkbox" id="chkBlur" checked><span class="slider-sw"></span></label>
       </div>
       <div class="task-item">
         <div class="task-info">
           <div class="task-name" data-i18n="task2_name">2. Find Duplicate Photos</div>
-          <div class="task-desc" data-i18n="task2_desc">Detect exact and near-duplicate photos using Perceptual Hash</div>
+          <div class="task-desc simple-only" id="task2SimpleDesc">ช่วยหารูปซ้ำที่เหมือนกันเพื่อประหยัดพื้นที่</div>
+          <div class="task-desc advanced-only" data-i18n="task2_desc">Detect exact and near-duplicate photos using Perceptual Hash</div>
         </div>
         <label class="switch"><input type="checkbox" id="chkDup" checked><span class="slider-sw"></span></label>
       </div>
       <div class="task-item">
         <div class="task-info">
           <div class="task-name" data-i18n="task3_name">3. Group Burst Sets &amp; Best Picks</div>
-          <div class="task-desc" data-i18n="task3_desc">Cluster similar burst shots with AI and auto-rank the sharpest Best Pick</div>
+          <div class="task-desc simple-only" id="task3SimpleDesc">จัดกลุ่มรูปถ่ายรัวและเลือกรูปที่สวยที่สุดให้</div>
+          <div class="task-desc advanced-only" data-i18n="task3_desc">Cluster similar burst shots with AI and auto-rank the sharpest Best Pick</div>
         </div>
         <label class="switch"><input type="checkbox" id="chkGroup" checked><span class="slider-sw"></span></label>
       </div>
 
-      <div class="field" style="margin-top:14px;">
+      <div class="field advanced-only" id="advancedBlurField" style="margin-top:14px;">
         <label data-i18n="lbl_blur_thresh">Blur Threshold (higher = stricter filtering)</label>
         <div class="range-row">
           <input type="range" id="blurRange" min="20" max="500" step="5" value="100" oninput="onBlurRangeChange(this.value)">
@@ -7718,7 +7775,7 @@ MOBILE_HTML = r"""<!doctype html>
         </div>
       </div>
 
-      <div class="field">
+      <div class="field advanced-only" id="advancedBlurModeField">
         <label data-i18n="lbl_blur_mode">Photography Blur Mode</label>
         <select id="blurModeSelect" style="width:100%;font-size:0.84rem;font-weight:600;">
           <option value="protect_bokeh" data-i18n="blur_opt_bokeh">✨ Protect Bokeh &amp; Portrait DOF (Recommended — only flag shake / back-focus / out-of-focus)</option>
@@ -7727,7 +7784,7 @@ MOBILE_HTML = r"""<!doctype html>
         </select>
       </div>
 
-      <div class="field">
+      <div class="field advanced-only" id="advancedBokehSensField">
         <label data-i18n="lbl_bokeh_sens">Bokeh Sensitivity</label>
         <select id="bokehSensSelect" style="width:100%;font-size:0.84rem;font-weight:600;">
           <option value="low" data-i18n="bokeh_sens_low">Low (lenient)</option>
@@ -7736,7 +7793,7 @@ MOBILE_HTML = r"""<!doctype html>
         </select>
       </div>
 
-      <div class="field">
+      <div class="field advanced-only" id="advancedTimeGapField">
         <label data-i18n="lbl_set_time_gap">⏱ ช่วงเวลาห่างสูงสุดในการจัดชุด (Set Capture Time Window)</label>
         <select id="setTimeGapSelect" style="width:100%;font-size:0.84rem;font-weight:600;">
           <option value="5" data-i18n="set_gap_5">⚡ 5 นาที (ถ่ายรัว/ต่อเนื่องทันที)</option>
@@ -7747,7 +7804,7 @@ MOBILE_HTML = r"""<!doctype html>
         </select>
       </div>
 
-      <div class="field">
+      <div class="field advanced-only" id="advancedFileModeField">
         <label data-i18n="lbl_file_mode">File Handling Mode</label>
         <div class="seg">
           <button type="button" id="modeInplace" class="active" onclick="setMode('inplace')" data-i18n="mode_inplace">⚡ In-Place (No Copy)</button>
@@ -7759,7 +7816,7 @@ MOBILE_HTML = r"""<!doctype html>
         </div>
       </div>
 
-      <div class="field" id="exportGroupingField">
+      <div class="field advanced-only" id="exportGroupingField">
         <label id="lblExportGrouping" data-i18n="lbl_export_grouping">🗂️ Smart Trip &amp; Event Grouping (Export Subfolders)</label>
         <select id="exportGroupingSelect" style="width:100%;font-size:0.82rem;font-weight:600;">
           <option value="flat" data-i18n="grp_flat">📁 Standard (Category Folders Only)</option>
@@ -7791,7 +7848,7 @@ MOBILE_HTML = r"""<!doctype html>
         <button class="btn btn-green" id="btnResume" onclick="resumeScan()" disabled>▶ Resume</button>
         <button class="btn btn-danger" id="btnStop" onclick="stopScan()" disabled>⏹ Stop</button>
       </div>
-      <div class="btn-row">
+      <div class="btn-row advanced-only" id="advancedCacheBtnRow">
         <button class="btn btn-soft" id="btnRescan" onclick="rescanFolder()">🔄 Rescan</button>
         <button class="btn btn-soft" id="btnClearCache" style="border-color:rgba(239,68,68,0.45);color:#ef4444;" onclick="clearCache()">🗑 Clear Cache</button>
       </div>
@@ -9694,7 +9751,8 @@ async function init() {
   });
   initTheme();
   initFontScale();
-  initLanguage();
+  initUiMode();
+initLanguage();
   renderCatChips({});
   loadExternalDrives();
   await checkFolderResume();
@@ -11242,14 +11300,84 @@ const UI_I18N = {
   }
 };
 
+function _i18nFallbackGuard(key, resolved) {
+  const k = String(key || '').trim();
+  const isTh = String(typeof currentLang !== 'undefined' ? currentLang : 'th').toLowerCase().startsWith('th');
+  if (resolved !== undefined && resolved !== null) {
+    const s = String(resolved);
+    if (s && s !== k && !/^[a-z0-9_]+(_tpl|_not_found)$/i.test(s)) {
+      return s;
+    }
+  }
+  if (k.endsWith('_not_found')) {
+    return isTh ? 'ไม่พบข้อมูลที่ค้นหา' : 'No matching items found';
+  }
+  if (k.endsWith('_tpl')) {
+    const cleaned = k.replace(/_tpl$/, '').replace(/^(col_sub_|gal_sel_|gal_|sec_folder_|pg_|swipe_|top_search_)/, '').replace(/_/g, ' ').trim();
+    return cleaned ? (cleaned + ': {n}') : '{n}';
+  }
+  return (resolved !== undefined && resolved !== null) ? String(resolved) : k;
+}
+
 function tr(key) {
   const pack = UI_I18N[currentLang] || UI_I18N.en;
-  if (pack && pack[key] !== undefined) return pack[key];
-  if (I18N[currentLang] && I18N[currentLang][key] !== undefined) return I18N[currentLang][key];
-  if (UI_I18N.en && UI_I18N.en[key] !== undefined) return UI_I18N.en[key];
-  if (I18N.en && I18N.en[key] !== undefined) return I18N.en[key];
-  return key;
+  if (pack && pack[key] !== undefined) return _i18nFallbackGuard(key, pack[key]);
+  if (I18N[currentLang] && I18N[currentLang][key] !== undefined) return _i18nFallbackGuard(key, I18N[currentLang][key]);
+  if (UI_I18N.en && UI_I18N.en[key] !== undefined) return _i18nFallbackGuard(key, UI_I18N.en[key]);
+  if (I18N.en && I18N.en[key] !== undefined) return _i18nFallbackGuard(key, I18N.en[key]);
+  if (UI_I18N.th && UI_I18N.th[key] !== undefined) return _i18nFallbackGuard(key, UI_I18N.th[key]);
+  return _i18nFallbackGuard(key, null);
 }
+
+let currentUiMode = localStorage.getItem('photoai_ui_mode') || 'simple';
+function getUiMode() {
+  return currentUiMode === 'advanced' ? 'advanced' : 'simple';
+}
+function setUiMode(mode, silent) {
+  const norm = String(mode || 'simple').toLowerCase() === 'advanced' ? 'advanced' : 'simple';
+  currentUiMode = norm;
+  try { localStorage.setItem('photoai_ui_mode', norm); } catch (e) {}
+  if (typeof document !== 'undefined' && document.body) {
+    document.body.classList.toggle('ui-simple', norm === 'simple');
+    document.body.classList.toggle('ui-advanced', norm === 'advanced');
+  }
+  const isTh = String(typeof currentLang !== 'undefined' ? currentLang : 'th').toLowerCase().startsWith('th');
+  const topBtn = document.getElementById('btnUiModeToggle');
+  if (topBtn) {
+    topBtn.textContent = norm === 'simple'
+      ? (isTh ? '✨ โหมดง่าย 1-2-3' : '✨ Simple 1-2-3')
+      : (isTh ? '⚙️ โหมดขั้นสูง' : '⚙️ Advanced');
+  }
+  const cardBtn = document.getElementById('btnToggleAdvancedFromCard');
+  if (cardBtn) {
+    cardBtn.textContent = norm === 'simple'
+      ? (isTh ? '⚙️ เมนูขั้นสูง' : '⚙️ Advanced')
+      : (isTh ? '✨ กลับโหมดง่าย 1-2-3' : '✨ Simple 1-2-3');
+  }
+  const s2a = document.getElementById('btnSimpleToAdvanced');
+  if (s2a) s2a.textContent = isTh ? '⚙️ เมนูขั้นสูง' : '⚙️ Advanced';
+  const s1 = document.getElementById('s123Step1');
+  const s2 = document.getElementById('s123Step2');
+  const s3 = document.getElementById('s123Step3');
+  if (s1) s1.textContent = isTh ? '1️⃣ เลือกโฟลเดอร์รูป' : '1️⃣ Pick Folder';
+  if (s2) s2.textContent = isTh ? '2️⃣ กดเริ่มสแกน' : '2️⃣ Start Scan';
+  if (s3) s3.textContent = isTh ? '3️⃣ ดูผลและจัดการ' : '3️⃣ Review & Clean';
+  if (!silent && typeof toast === 'function') {
+    toast(norm === 'simple' ? (isTh ? '✨ เปลี่ยนเป็นโหมดง่าย 1-2-3' : '✨ Switched to Simple 1-2-3 Mode') : (isTh ? '⚙️ เปิดโหมดขั้นสูงแล้ว' : '⚙️ Advanced Mode enabled'));
+  }
+  return norm;
+}
+function toggleUiMode() {
+  return setUiMode(getUiMode() === 'simple' ? 'advanced' : 'simple');
+}
+function initUiMode() {
+  const saved = localStorage.getItem('photoai_ui_mode') || 'simple';
+  setUiMode(saved, true);
+}
+window.getUiMode = getUiMode;
+window.setUiMode = setUiMode;
+window.toggleUiMode = toggleUiMode;
+window._i18nFallbackGuard = _i18nFallbackGuard;
 
 // Merge optional external language packs loaded from locales/*.json
 (function applyExternalLocales() {
@@ -11533,9 +11661,11 @@ function setLanguage(lang, silent) {
 
   document.querySelectorAll('[data-i18n]').forEach(el => {
     const k = el.getAttribute('data-i18n');
-    const val = (UI_I18N[lang] && UI_I18N[lang][k]) || t[k] || (UI_I18N.en && UI_I18N.en[k]);
-    if (val) el.textContent = val;
+    const raw = (UI_I18N[lang] && UI_I18N[lang][k]) || t[k] || (UI_I18N.en && UI_I18N.en[k]);
+    const val = _i18nFallbackGuard(k, raw);
+    if (val && !/^[a-z0-9_]+(_tpl|_not_found)$/i.test(val)) el.textContent = val;
   });
+  if (typeof setUiMode === 'function') setUiMode(getUiMode(), true);
   document.querySelectorAll('[data-i18n-placeholder]').forEach(el => {
     const k = el.getAttribute('data-i18n-placeholder');
     const val = (UI_I18N[lang] && UI_I18N[lang][k]) || (UI_I18N.en && UI_I18N.en[k]);
@@ -19602,6 +19732,9 @@ def make_handler(state: MobileAppState):
                 state.client_connected = True
                 self._send_json(state.get_status_payload())
                 return
+            if path == "/api/cache/prewarm-status":
+                self._send_json({"ok": True, **state.cache_prewarmer.get_status()})
+                return
             if path == "/api/resume":
                 req_dir = unquote(qs.get("input_dir", [""])[0])
                 self._send_json(state.get_resume_payload(req_dir))
@@ -20029,13 +20162,15 @@ def make_handler(state: MobileAppState):
                 _act_dir = str(body.get("active_input_dir", "") or state.current_input_dir or "")
                 _lim = int(body.get("limit", 5000) or 5000)
                 _req_lang = str(body.get("lang", "") or "").strip() or None
-                res = state.secretary_search.search(
-                    query=_raw_q,
+                _src = str(body.get("source", "text") or "text")
+                res = state.secretary_router.route(
+                    command=_raw_q,
+                    source=_src,
                     session_key=_sess,
                     active_input_dir=_act_dir,
-                    limit=_lim,
                     lang=_req_lang,
                     status_snapshot=state.get_status_payload(),
+                    undo_callback=lambda: state.undo_last_action(),
                 )
                 if not res.get("items") and res.get("result_type") != "assistant":
                     try:
@@ -20062,6 +20197,42 @@ def make_handler(state: MobileAppState):
                         pass
                 self._send_json(res, status=200 if res.get("ok") else 400)
                 return
+            if path == "/api/secretary/route":
+                _cmd = str(body.get("command", body.get("query", "")) or "")
+                _src = str(body.get("source", "text") or "text")
+                _sess = str(body.get("session_key", "default") or "default")
+                _act_dir = str(body.get("active_input_dir", "") or state.current_input_dir or "")
+                _req_lang = str(body.get("lang", "") or "").strip() or None
+                res = state.secretary_router.route(
+                    command=_cmd,
+                    source=_src,
+                    session_key=_sess,
+                    active_input_dir=_act_dir,
+                    lang=_req_lang,
+                    status_snapshot=state.get_status_payload(),
+                    undo_callback=lambda: state.undo_last_action(),
+                )
+                self._send_json(res, status=200 if res.get("ok") or res.get("action") == "undo" else 400)
+                return
+            if path == "/api/cache/prewarm":
+                _op = str(body.get("action", "run_once") or "run_once").strip().lower()
+                if _op == "start":
+                    started = state.cache_prewarmer.start()
+                    self._send_json({"ok": True, "started": started, **state.cache_prewarmer.get_status()})
+                elif _op == "pause":
+                    state.cache_prewarmer.pause()
+                    self._send_json({"ok": True, **state.cache_prewarmer.get_status()})
+                elif _op == "resume":
+                    state.cache_prewarmer.resume()
+                    self._send_json({"ok": True, **state.cache_prewarmer.get_status()})
+                elif _op == "stop":
+                    state.cache_prewarmer.stop()
+                    self._send_json({"ok": True, **state.cache_prewarmer.get_status()})
+                else:
+                    _max_f = int(body.get("max_files", 25) or 25)
+                    res = state.cache_prewarmer.run_once(max_files=_max_f)
+                    self._send_json(res, status=200)
+                return
             if path == "/api/secretary/action":
                 res = state.secretary_search.execute_action(
                     action=str(body.get("action", "") or ""),
@@ -20069,6 +20240,8 @@ def make_handler(state: MobileAppState):
                     target_folder=str(body.get("target_folder", "") or ""),
                     action_mode=str(body.get("action_mode", "copy") or "copy"),
                     session_key=str(body.get("session_key", "default") or "default"),
+                    lang=str(body.get("lang", "") or "").strip() or None,
+                    undo_callback=lambda: state.undo_last_action(),
                 )
                 self._send_json(res, status=200 if res.get("ok") else 400)
                 return
@@ -20513,12 +20686,14 @@ def main() -> None:
         _enrich_exif_gps()
         print("[AUTO-SYNC] All folders checked & synced.", flush=True)
 
-    # [DISABLED AUTO-SYNC] threading.Thread(target=_auto_sync_startup, daemon=True).start()
+    if os.environ.get("PHOTOAI_DISABLE_PREWARM", "").strip() != "1":
+        state.cache_prewarmer.start(initial_delay_sec=3.0)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        state.cache_prewarmer.stop()
         state.cloud_manager.close()
         server.server_close()
 

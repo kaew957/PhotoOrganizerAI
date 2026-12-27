@@ -384,7 +384,22 @@ def parse_secretary_query(query: str, now: Optional[datetime] = None) -> dict[st
         "action_mode": "copy",
     }
 
-    # 0. Guided assistant & real-time scan status intents
+    # 0. Undo intent
+    if any(
+        tok in q_low
+        for tok in (
+            "undo",
+            "ย้อนกลับ",
+            "เลิกทำ",
+            "กู้คืนล่าสุด",
+            "เอาคืน",
+            "revert",
+        )
+    ):
+        parsed["intent"] = "undo"
+        return parsed
+
+    # 0b. Guided assistant & real-time scan status intents
     if any(
         tok in q_low
         for tok in (
@@ -1149,7 +1164,10 @@ class SecretarySearchEngine:
 
     def _get_session(self, session_key: str) -> dict[str, Any]:
         key = (session_key or "default").strip() or "default"
-        return self._sessions.setdefault(key, {"last_results": [], "last_query": "", "history": []})
+        return self._sessions.setdefault(
+            key,
+            {"last_results": [], "last_query": "", "history": [], "undo_stack": []},
+        )
 
     def search(
         self,
@@ -1167,6 +1185,12 @@ class SecretarySearchEngine:
         q_str = str(query or "").strip()
         q_compact = _compact_thai_spaces(q_str)
         parsed_probe = parse_secretary_query(q_compact or q_str, now=now)
+        if parsed_probe.get("intent") == "undo":
+            return self.execute_action(
+                action="undo",
+                session_key=session_key,
+                lang=lang,
+            )
         if parsed_probe.get("intent") in ("guided_assistant", "scan_status"):
             return self._handle_assistant_or_status(
                 intent=parsed_probe["intent"],
@@ -1353,12 +1377,21 @@ class SecretarySearchEngine:
         sess = self._get_session(session_key)
         sess["last_query"] = query
         sess["history"].append({"query": query, "intent": intent, "count": 0})
+        action_name = "guide"
+        if intent == "scan_status":
+            action_name = "report_progress" if run_state in ("running", "paused") else "report_summary"
         return {
             "ok": True,
+            "action": action_name,
             "session_key": session_key,
             "result_type": "assistant",
             "reply": reply,
             "steps": steps,
+            "progress_pct": pct,
+            "processed_files": processed,
+            "total_files": total_files,
+            "remaining_files": remaining,
+            "next_step": steps[0] if steps else "",
             "parsed": parsed,
             "items": [],
             "folders": [],
@@ -1609,10 +1642,80 @@ class SecretarySearchEngine:
         target_folder: str = "",
         action_mode: str = "copy",
         session_key: str = "default",
+        lang: Optional[str] = None,
+        undo_callback: Optional[Callable[[], dict[str, Any]]] = None,
     ) -> dict[str, Any]:
-        """Execute an interactive chat action (copy/move found photos to a new folder)."""
+        """Execute an interactive chat action (copy/move/undo) headlessly."""
         sess = self._get_session(session_key)
         act = str(action or "").strip().lower()
+        is_th = str(lang or "th").lower().startswith("th")
+
+        if act == "undo":
+            stack = sess.setdefault("undo_stack", [])
+            if stack:
+                op = stack.pop()
+                reverted = 0
+                errors: list[str] = []
+                mode = op.get("mode", "copy")
+                for src_str, dst_str in reversed(op.get("records") or []):
+                    src = Path(src_str)
+                    dst = Path(dst_str)
+                    try:
+                        if mode == "move" and dst.is_file():
+                            src.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.move(str(dst), str(src))
+                            reverted += 1
+                        elif mode == "copy" and dst.is_file():
+                            dst.unlink()
+                            reverted += 1
+                    except OSError as exc:
+                        errors.append(f"{dst.name}: {exc}")
+                msg = (
+                    f"ย้อนกลับคำสั่งล่าสุดเรียบร้อยแล้ว ({reverted:,} ไฟล์)"
+                    if is_th
+                    else f"Undid last action ({reverted:,} file(s) reverted)."
+                )
+                return {
+                    "ok": True,
+                    "action": "undo",
+                    "result_type": "assistant",
+                    "reverted": reverted,
+                    "errors": errors,
+                    "reply": msg,
+                    "message": msg,
+                    "items": [],
+                    "folders": [],
+                    "total": 0,
+                }
+            if undo_callback is not None:
+                cb_res = undo_callback()
+                ok = bool(cb_res.get("ok"))
+                msg = str(
+                    cb_res.get("message")
+                    or ("ย้อนกลับการลบรายการล่าสุดเรียบร้อยแล้ว" if ok and is_th else "Undid last trash action." if ok else "Nothing to undo.")
+                )
+                return {
+                    "ok": ok,
+                    "action": "undo",
+                    "result_type": "assistant",
+                    "reply": msg,
+                    "message": msg,
+                    "items": [],
+                    "folders": [],
+                    "total": 0,
+                }
+            msg = "ยังไม่มีคำสั่งล่าสุดให้ย้อนกลับค่ะ" if is_th else "Nothing to undo yet."
+            return {
+                "ok": False,
+                "action": "undo",
+                "result_type": "assistant",
+                "reply": msg,
+                "message": msg,
+                "items": [],
+                "folders": [],
+                "total": 0,
+            }
+
         target_paths = list(paths or [])
         if not target_paths and sess.get("last_results"):
             target_paths = [it["active_path"] for it in sess["last_results"]]
@@ -1626,6 +1729,7 @@ class SecretarySearchEngine:
             done = 0
             skipped = 0
             errors: list[str] = []
+            op_records: list[tuple[str, str]] = []
             for p_str in target_paths:
                 src = Path(p_str)
                 if not src.is_file() or src.is_symlink():
@@ -1641,10 +1745,13 @@ class SecretarySearchEngine:
                         shutil.move(str(src), str(dst))
                     else:
                         shutil.copy2(str(src), str(dst))
+                    op_records.append((str(src), str(dst)))
                     done += 1
                 except OSError as exc:
                     skipped += 1
                     errors.append(f"{src.name}: {exc}")
+            if op_records:
+                sess.setdefault("undo_stack", []).append({"mode": mode, "records": op_records})
             verb = t("sec_verb_move") if mode == "move" else t("sec_verb_copy")
             return {
                 "ok": True,
@@ -1657,3 +1764,52 @@ class SecretarySearchEngine:
             }
 
         return {"ok": False, "message": t("sec_err_unsupported_action", action=action)}
+
+
+class SecretaryActionRouter:
+    """Headless background Action Router for voice and typed Secretary commands (no UI widget coupling)."""
+
+    def __init__(self, engine: SecretarySearchEngine) -> None:
+        self.engine = engine
+
+    def route(
+        self,
+        command: str,
+        source: str = "text",
+        session_key: str = "default",
+        active_input_dir: Optional[str] = None,
+        lang: Optional[str] = None,
+        status_snapshot: Optional[dict[str, Any]] = None,
+        undo_callback: Optional[Callable[[], dict[str, Any]]] = None,
+        allow_siglip: bool = True,
+        allow_fs_fallback: bool = True,
+    ) -> dict[str, Any]:
+        """Route a voice or typed command to search, progress, summary+next-step, or undo."""
+        q_str = str(command or "").strip()
+        src = "voice" if str(source or "text").strip().lower() == "voice" else "text"
+        parsed = parse_secretary_query(_compact_thai_spaces(q_str) or q_str)
+        intent = parsed.get("intent")
+
+        if intent == "undo":
+            res = self.engine.execute_action(
+                action="undo",
+                session_key=session_key,
+                lang=lang,
+                undo_callback=undo_callback,
+            )
+            res["source"] = src
+            res["intent"] = "undo"
+            return res
+
+        res = self.engine.search(
+            query=q_str,
+            session_key=session_key,
+            active_input_dir=active_input_dir,
+            lang=lang,
+            allow_siglip=allow_siglip,
+            allow_fs_fallback=allow_fs_fallback,
+            status_snapshot=status_snapshot,
+        )
+        res["source"] = src
+        res.setdefault("action", "search" if res.get("result_type") == "photos" else intent or "search")
+        return res
