@@ -164,6 +164,7 @@ class TestGoogleDriveSyncScript(unittest.TestCase):
                 "PROJECT_STATUS.md",
                 "blur_detector.txt",
                 "cache_manager.txt",
+                "cache_prewarmer.txt",
                 "set_grouper.txt",
                 "web_app_part1.txt",
                 "web_app_part2.txt",
@@ -182,6 +183,7 @@ class TestGoogleDriveSyncScript(unittest.TestCase):
                 "bg_learner.txt",
                 "export_trip_manifest.txt",
                 "desktop_launcher.txt",
+                "CachePrewarmer.java.txt",
                 "audit_bundle.txt",
             }
             actual_names = {p.name for p in dest.iterdir() if p.is_file()}
