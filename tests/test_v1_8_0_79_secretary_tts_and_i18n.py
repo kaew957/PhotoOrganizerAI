@@ -51,7 +51,7 @@ class TestV18079SecretaryTtsAndI18n(unittest.TestCase):
         # Android native TTS queues startup speech if TextToSpeech is still initializing
         java_src = MAIN_ACTIVITY_JAVA.read_text(encoding="utf-8")
         self.assertIn("pendingSpeechText", java_src)
-        self.assertIn("speakInternal(pText, pLoc, pPitch, pRate)", java_src)
+        self.assertIn("speakInternal(pText, pLoc, pPitch, pRate, pGender)", java_src)
 
     def test_tts_audio_warmup_and_prepadding(self) -> None:
         html = web_app.MOBILE_HTML

@@ -19,6 +19,32 @@ if TYPE_CHECKING:
 
 _EXCLUDED_VIDEO_EXT_SET = frozenset(ext.lower() for ext in config.EXCLUDED_VIDEO_EXTENSIONS)
 _DEFAULT_IMAGE_EXT_SET = frozenset(ext.lower() for ext in config.SUPPORTED_EXTENSIONS) - _EXCLUDED_VIDEO_EXT_SET
+_SCREENSHOT_DIR_NAMES = frozenset({
+    "screenshots", "screenshot", "screen_shot", "screen captures",
+    "screenrecord", "screen_record", "ภาพหน้าจอ", "สกรีนช็อต",
+})
+_SCREENSHOT_NAME_KEYWORDS = (
+    "screenshot", "screen_shot", "screen-shot",
+    "screenrecord", "screen_record", "ภาพหน้าจอ", "สกรีนช็อต",
+)
+
+
+def is_excluded_screenshot_file(name_or_path: Path | str) -> bool:
+    """Return True if filename or parent directory indicates a screenshot or screen capture."""
+    name_str = str(name_or_path or "").strip()
+    if not name_str:
+        return False
+    p = Path(name_str)
+    fn_low = p.name.lower()
+    if any(k in fn_low for k in _SCREENSHOT_NAME_KEYWORDS):
+        return True
+    try:
+        parts_low = {part.lower() for part in p.parts[:-1]}
+        if parts_low & _SCREENSHOT_DIR_NAMES:
+            return True
+    except Exception:
+        pass
+    return False
 
 
 def is_video_mime(mime_type: Optional[str]) -> bool:
@@ -50,11 +76,13 @@ def is_supported_image_file(
     mime_type: Optional[str] = None,
     supported_extensions: Optional[tuple[str, ...] | set[str] | frozenset[str]] = None,
 ) -> bool:
-    """Recursive Image-Only Filter: allow all supported image types, strictly exclude all videos & video/* MIME."""
+    """Recursive Image-Only Filter: allow supported image types, strictly exclude videos & screenshots."""
     name_str = str(name_or_path or "").strip()
     if not name_str:
         return False
     if is_excluded_video_file(name_str, mime_type=mime_type):
+        return False
+    if is_excluded_screenshot_file(name_str):
         return False
     suffix = Path(name_str).suffix.lower()
     if not suffix:
@@ -173,6 +201,8 @@ def scan_photos(
         for dname in dirnames:
             if dname.lower() == config.OUTPUT_SUBDIR_NAME.lower():
                 continue  # never rescan our own output folder
+            if dname.lower() in _SCREENSHOT_DIR_NAMES:
+                continue  # never scan screenshot folders
             sub = cur_dir / dname
             try:
                 if sub.is_symlink():

@@ -1316,32 +1316,36 @@ class SecretarySearchEngine:
                         f"กำลัง{'สแกน' if run_state == 'running' else 'พักการสแกน'}: "
                         f"คืบหน้า {pct}% ({processed:,}/{total_files:,} รูป, ยังเหลืออีก {remaining:,} รูป"
                         f"{f', เหลือเวลาประมาณ {eta}' if eta else ''}) • "
-                        f"Best Picks: {best_c:,}, ซ้ำ: {dup_c:,}, เบลอ: {blur_c:,}, รอตรวจ: {set_c:,}"
+                        f"Best Picks: {best_c:,}, ซ้ำ: {dup_c:,}, เบลอ: {blur_c:,}, รอตรวจ: {set_c:,} "
+                        f"(หมายเหตุ: ระบบไม่สแกนรูปแคปเจอร์หน้าจอ (Screenshot) และไม่สแกนวิดีโอ)"
                     )
                 else:
                     reply = (
                         f"Scan {run_state}: {pct}% complete ({processed:,}/{total_files:,} photos, {remaining:,} remaining"
                         f"{f', ~{eta} left' if eta else ''}) • "
-                        f"Best Picks: {best_c:,}, Duplicates: {dup_c:,}, Blurry: {blur_c:,}, Review Sets: {set_c:,}"
+                        f"Best Picks: {best_c:,}, Duplicates: {dup_c:,}, Blurry: {blur_c:,}, Review Sets: {set_c:,} "
+                        f"(Note: Screenshots and videos are excluded from scanning)"
                     )
             elif sorted_total > 0:
                 if is_th:
                     reply = (
                         f"สแกนเสร็จแล้วค่ะ! สรุปผลทั้งหมด {sorted_total:,} รูป: "
                         f"Best Picks {best_c:,} รูป, รูปซ้ำ {dup_c:,} รูป, รูปเบลอ {blur_c:,} รูป, ชุดภาพรอตรวจ {set_c:,} รูป "
-                        f"(ประหยัดพื้นที่ได้ {saved_human}) • ขั้นตอนต่อไป: แนะนำให้ตรวจสอบรูปซ้ำ/เบลอ หรือส่งออก Best Picks ค่ะ"
+                        f"(ประหยัดพื้นที่ได้ {saved_human}) • ระบบไม่สแกนรูปแคปเจอร์หน้าจอ (Screenshot) และไม่สแกนวิดีโอ • "
+                        f"ขั้นตอนต่อไป: แนะนำให้ตรวจสอบรูปซ้ำ/เบลอ หรือส่งออก Best Picks ค่ะ"
                     )
                 else:
                     reply = (
                         f"Scan complete! Summary of {sorted_total:,} photos: "
                         f"{best_c:,} Best Picks, {dup_c:,} Duplicates, {blur_c:,} Blurry, {set_c:,} Review Sets "
-                        f"(est. {saved_human} saved). Next step: review Duplicates/Blurry photos or export Best Picks."
+                        f"(est. {saved_human} saved). Note: Screenshots and videos are excluded from scanning. "
+                        f"Next step: review Duplicates/Blurry photos or export Best Picks."
                     )
             else:
                 reply = (
-                    "ยังไม่ได้เริ่มสแกนค่ะ ขั้นตอนต่อไป: เลือกโฟลเดอร์รูปภาพในแท็บสแกน แล้วกดปุ่ม Start ได้เลยค่ะ"
+                    "ยังไม่ได้เริ่มสแกนค่ะ ขั้นตอนต่อไป: เลือกโฟลเดอร์รูปภาพในแท็บสแกน แล้วกดปุ่ม Start ได้เลยค่ะ (ระบบไม่สแกนรูปแคปเจอร์หน้าจอ (Screenshot) และไม่สแกนวิดีโอ)"
                     if is_th
-                    else "No scan is currently running. Next step: select a photo folder on the Scan tab and press Start."
+                    else "No scan is currently running. Next step: select a photo folder on the Scan tab and press Start (Note: Screenshots and videos are excluded from scanning)."
                 )
             steps = []
         else:

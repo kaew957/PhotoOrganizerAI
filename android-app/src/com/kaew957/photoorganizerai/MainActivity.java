@@ -60,14 +60,39 @@ public class MainActivity extends Activity {
     private volatile String pendingSpeechLocale = null;
     private volatile float pendingSpeechPitch = 1.08f;
     private volatile float pendingSpeechRate = 1.04f;
+    private volatile String pendingSpeechGender = "female";
+
+    private boolean isMaleVoiceName(final String vn) {
+        if (vn == null) return false;
+        return vn.contains("niwat") || vn.contains("iom") || vn.contains("iog") || vn.contains("iol")
+            || vn.contains("tpd") || vn.contains("sfb") || vn.contains("guy") || vn.contains("yunxi")
+            || vn.contains("yunjian") || vn.contains("keita") || vn.contains("injoon")
+            || vn.contains("alvaro") || vn.contains("henri") || vn.contains("conrad")
+            || (vn.contains("male") && !vn.contains("female"));
+    }
+
+    private boolean isFemaleVoiceName(final String vn) {
+        if (vn == null) return false;
+        return vn.contains("premwadee") || vn.contains("th-th-x-mol") || vn.contains("thf")
+            || vn.contains("aria") || vn.contains("jenny") || vn.contains("sfg") || vn.contains("tpc")
+            || vn.contains("xiaoxiao") || vn.contains("nanami") || vn.contains("sunhi")
+            || vn.contains("elvira") || vn.contains("denise") || vn.contains("katja")
+            || vn.contains("kanya") || vn.contains("helena") || vn.contains("female");
+    }
 
     private void speakInternal(final String text, final String localeTag, final float pitch, final float rate) {
+        speakInternal(text, localeTag, pitch, rate, pitch < 0.96f ? "male" : "female");
+    }
+
+    private void speakInternal(final String text, final String localeTag, final float pitch, final float rate, final String gender) {
         if (text == null || text.trim().isEmpty()) return;
+        final String g = "male".equalsIgnoreCase(gender) ? "male" : "female";
         if (tts == null || !ttsReady) {
             pendingSpeechText = text;
             pendingSpeechLocale = localeTag;
             pendingSpeechPitch = pitch;
             pendingSpeechRate = rate;
+            pendingSpeechGender = g;
             return;
         }
         try {
@@ -92,40 +117,38 @@ public class MainActivity extends Activity {
                     String langPrefix = activeLoc.getLanguage().toLowerCase(Locale.US);
                     Voice bestVoice = null;
                     int bestScore = -999;
+                    boolean wantMale = "male".equals(g);
                     for (Voice v : tts.getVoices()) {
                         if (v == null || v.getLocale() == null) continue;
                         if (!v.getLocale().getLanguage().toLowerCase(Locale.US).equals(langPrefix)) continue;
                         String vn = v.getName() != null ? v.getName().toLowerCase(Locale.US) : "";
                         int sc = 0;
                         if (v.getLocale().getCountry().equalsIgnoreCase(activeLoc.getCountry())) sc += 4;
-                        // Prefer bright, natural 25-30yo young-adult female voices across all languages
-                        if (vn.contains("premwadee") || vn.contains("th-th-x-mol") || vn.contains("thf")
-                                || vn.contains("aria") || vn.contains("jenny") || vn.contains("sfg") || vn.contains("tpc")
-                                || vn.contains("xiaoxiao") || vn.contains("nanami") || vn.contains("sunhi")
-                                || vn.contains("elvira") || vn.contains("denise") || vn.contains("katja")
-                                || vn.contains("kanya") || vn.contains("helena") || vn.contains("female")) {
-                            sc += 18;
+                        if (wantMale) {
+                            if (isMaleVoiceName(vn)) sc += 22;
+                            if (isFemaleVoiceName(vn)) sc -= 30;
+                        } else {
+                            if (isFemaleVoiceName(vn)) sc += 18;
+                            if (isMaleVoiceName(vn)) sc -= 25;
                         }
                         if (vn.contains("neural") || vn.contains("network") || vn.contains("wavenet")) sc += 6;
                         if (v.getQuality() >= Voice.QUALITY_HIGH) sc += 4;
-                        // Strongly avoid male / deep / elderly voice profiles
-                        if (vn.contains("male") && !vn.contains("female")) sc -= 25;
-                        if (vn.contains("niwat") || vn.contains("iom") || vn.contains("iog") || vn.contains("iol")
-                                || vn.contains("tpd") || vn.contains("sfb") || vn.contains("man")
-                                || vn.contains("deep") || vn.contains("elder")) {
-                            sc -= 25;
-                        }
                         if (sc > bestScore) {
                             bestScore = sc;
                             bestVoice = v;
                         }
+                    }
+                    if (wantMale && (bestVoice == null || !isMaleVoiceName(bestVoice.getName() != null ? bestVoice.getName().toLowerCase(Locale.US) : ""))) {
+                        // Never fall back to a female system voice when Male was explicitly requested
+                        return;
                     }
                     if (bestVoice != null) {
                         tts.setVoice(bestVoice);
                     }
                 } catch (Exception ignored) {}
             }
-            tts.setPitch(pitch > 0.5f ? pitch : 1.08f);
+            float defaultPitch = "male".equals(g) ? 0.88f : 1.08f;
+            tts.setPitch(pitch > 0.5f ? pitch : defaultPitch);
             tts.setSpeechRate(rate > 0.5f ? rate : 1.04f);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                 // 300ms silent pre-padding prevents clipped first syllables on Android/Bluetooth audio
@@ -183,12 +206,35 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public boolean hasMaleVoice(final String localeTag) {
+            if (tts == null || !ttsReady || Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return false;
+            try {
+                Locale loc = (localeTag != null && !localeTag.trim().isEmpty())
+                    ? Locale.forLanguageTag(localeTag.trim())
+                    : Locale.getDefault();
+                String langPrefix = loc.getLanguage().toLowerCase(Locale.US);
+                for (Voice v : tts.getVoices()) {
+                    if (v == null || v.getLocale() == null) continue;
+                    if (!v.getLocale().getLanguage().toLowerCase(Locale.US).equals(langPrefix)) continue;
+                    String vn = v.getName() != null ? v.getName().toLowerCase(Locale.US) : "";
+                    if (isMaleVoiceName(vn)) return true;
+                }
+            } catch (Exception ignored) {}
+            return false;
+        }
+
+        @JavascriptInterface
         public void speakText(final String text, final String localeTag, final float pitch, final float rate) {
+            speakText(text, localeTag, pitch, rate, pitch < 0.96f ? "male" : "female");
+        }
+
+        @JavascriptInterface
+        public void speakText(final String text, final String localeTag, final float pitch, final float rate, final String gender) {
             if (text == null || text.trim().isEmpty()) return;
             runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
-                    speakInternal(text, localeTag, pitch, rate);
+                    speakInternal(text, localeTag, pitch, rate, gender);
                 }
             });
         }
@@ -459,12 +505,13 @@ public class MainActivity extends Activity {
                         final String pLoc = pendingSpeechLocale;
                         final float pPitch = pendingSpeechPitch;
                         final float pRate = pendingSpeechRate;
+                        final String pGender = pendingSpeechGender;
                         if (pText != null && !pText.trim().isEmpty()) {
                             pendingSpeechText = null;
                             handler.postDelayed(new Runnable() {
                                 @Override
                                 public void run() {
-                                    speakInternal(pText, pLoc, pPitch, pRate);
+                                    speakInternal(pText, pLoc, pPitch, pRate, pGender);
                                 }
                             }, 180L);
                         }
@@ -488,7 +535,7 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) {}
         }
         webView = new WebView(this);
-        webView.setBackgroundColor(Color.parseColor("#090d16"));
+        webView.setBackgroundColor(Color.parseColor("#F8FAFC"));
         webView.setLayoutParams(new ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT

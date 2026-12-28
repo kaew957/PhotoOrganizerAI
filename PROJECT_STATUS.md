@@ -5,14 +5,14 @@
 ---
 
 ## 1. เวอร์ชันล่าสุด (Current Release)
-- **Version:** `v1.8.0.97` (`versionCode: 97`)
+- **Version:** `v1.8.0.98` (`versionCode: 98`)
 - **Repository:** `https://github.com/kaew957/PhotoOrganizerAI` (branch `main`)
 - **Supported Platforms (ครบทั้ง 5 แพลตฟอร์ม + Auto Platform & CPU Detection):**
-  1. **Windows 64-bit (`win64`)** — `PhotoOrganizerAI-v1.8.0.97-win64.zip` (Full AI Mode: SigLIP/ONNX + MUSIQ + OpenCV)
-  2. **Windows 32-bit (`win32`)** — `PhotoOrganizerAI-v1.8.0.97-win32.zip` (Lite Mode: OpenCV Fast, Windows 7/8/10/11 x86)
-  3. **Linux (`linux-x64` / `linux-arm64`)** — `PhotoOrganizerAI-v1.8.0.97-linux-x64.tar.gz` (Desktop Mode + Headless Personal Web App + Tailscale + `start_linux.sh` + `.desktop`)
-  4. **macOS (`macos-arm64` / `macos-x64`)** — `PhotoOrganizerAI-v1.8.0.97-macos-arm64.zip` & `PhotoOrganizerAI-v1.8.0.97-macos.dmg` (`PhotoOrganizerAI.app` universal bundle + `.dmg` installer)
-  5. **Android (`android`)** — `PhotoOrganizerAI-v1.8.0.97.apk` (Native Java `PhotoEngine` + `ScanService` + WebView UI + `librclone.so`)
+  1. **Windows 64-bit (`win64`)** — `PhotoOrganizerAI-v1.8.0.98-win64.zip` (Full AI Mode: SigLIP/ONNX + MUSIQ + OpenCV)
+  2. **Windows 32-bit (`win32`)** — `PhotoOrganizerAI-v1.8.0.98-win32.zip` (Lite Mode: OpenCV Fast, Windows 7/8/10/11 x86)
+  3. **Linux (`linux-x64` / `linux-arm64`)** — `PhotoOrganizerAI-v1.8.0.98-linux-x64.tar.gz` (Desktop Mode + Headless Personal Web App + Tailscale + `start_linux.sh` + `.desktop`)
+  4. **macOS (`macos-arm64` / `macos-x64`)** — `PhotoOrganizerAI-v1.8.0.98-macos-arm64.zip` & `PhotoOrganizerAI-v1.8.0.98-macos.dmg` (`PhotoOrganizerAI.app` universal bundle + `.dmg` installer)
+  5. **Android (`android`)** — `PhotoOrganizerAI-v1.8.0.98.apk` (Native Java `PhotoEngine` + `ScanService` + WebView UI + `librclone.so`)
 - **Universal Auto-Detect Installers:**
   - **Linux & macOS:** `curl -fsSL https://raw.githubusercontent.com/kaew957/PhotoOrganizerAI/main/install.sh | bash`
   - **Windows (PowerShell):** `irm https://raw.githubusercontent.com/kaew957/PhotoOrganizerAI/main/install.ps1 | iex` (คง `_app_profile` และ `cache.db` เดิมไว้ครบถ้วน)
@@ -22,7 +22,19 @@
 
 ---
 
-## 2.0 ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.0.97`
+## 2.0 ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.0.98`
+1. **Mobile Male TTS Voice Fix (`web_app.py`, `MainActivity.java`):** แยก cache key ของ `/api/tts` ตาม `(lang, gender, voice, text)`, ส่ง `gender`/`voice` ตรงกับปุ่มที่กดเสมอ และไม่ fallback ไปใช้เสียงผู้หญิงของระบบทั้งใน Web Speech API และ Android native `TextToSpeech`
+2. **Unified AI Secretary Settings (`web_app.py`):** รวมการตั้งค่าเลขา AI (ผู้หญิง/ผู้ชาย, เสียง ON/OFF, Avatar, ชื่อ และทดสอบเสียงพูดตรงปาก) ไว้ใน `#secPersonalizeModal` อย่างเป็นระเบียบ
+3. **Mobile UI Layout, Light Theme & Memories (`web_app.py`, `MainActivity.java`):**
+   - ย้ายตัวเปลี่ยนภาษา `#langSelect` ไปไว้ในช่องค้นหาติดกับ avatar เลขาโดยไม่ซ้อนปุ่มไมค์/ค้นหา
+   - ย้ายปุ่มติดตั้ง, คู่มือ, แจ้งปัญหา/ไอเดีย, โหมดง่าย 1-2-3 และตัวช่วยขั้นตอน 1-2-3 ไปไว้ใน `#topSettingsDropdown` พร้อมลบบล็อก "วิธีใช้งานง่ายๆ ใน 3 ขั้นตอน" ออกถาวร
+   - บังคับโทนสว่าง (Light) เป็นค่าเริ่มต้นตั้งแต่เฟรมแรกของ WebView/CSS โดยยังสลับโทนมืดได้
+   - พับโฟลเดอร์ย่อยเป็นเมนู dropdown (`#subfolderSelect`) และย้าย Memories ลงไปอยู่ด้านล่างโซนสแกนพร้อมอ่านแคชรวมจาก `cache.db` ทันที
+4. **Scan UI & Screenshot/Video Exclusion (`web_app.py`, `core/scanner.py`, `core/secretary_search.py`, `PhotoEngine.java`):**
+   - ปรับสีตัวอักษร/ตัวเลข 4 การ์ดให้คมชัด, ขยายตัวเลข Storage Saved ให้ใหญ่เด่น และเพิ่มแผงรูปที่คัดแยกล่าสุดแบบเรียลไทม์ (`#liveSortedPanel`)
+   - ยืนยันการข้ามไฟล์ Screenshot และวิดีโอใน `core/scanner.py` และ `PhotoEngine.java` พร้อมแจ้งเตือนชัดเจนในโซนเลือกโฟลเดอร์, โซนสแกน, สรุปผล และคำตอบของเลขา AI
+
+## 2.0a ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.0.97`
 1. **Android WebView & Mobile TTS Playback Fix (`web_app.py`, `MainActivity.java`):**
    - เปิด `setMediaPlaybackRequiresUserGesture(false)` ใน `MainActivity.java` เพื่อให้ Android WebView เล่นเสียง MP3 จาก `/api/tts` ได้ทันทีหลังผู้ใช้แตะปุ่มแรก
    - อัปเกรด `v1895-edge-tts-hook`, `AiSecretary`, และ `warmUpTts()` ให้ปลดล็อกทั้ง `AudioContext` และ shared `HTMLAudioElement` (`window.__poaiUnlockAudio` / `window.__poaiSharedAudio`) ทันทีเมื่อมี user gesture (ปุ่ม Female/Male, ปุ่มไมค์, ปุ่มค้นหา, หรือ tap-for-voice)

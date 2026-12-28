@@ -45,12 +45,12 @@ def test_webview_tts_fallback_when_speech_synthesis_missing_or_blocked() -> None
     # When AndroidBridge is not ready or missing locale, must fall through to /api/tts
     assert "isTtsReady" in html
     assert "isTtsLanguageAvailable" in html
-    assert "using /api/tts MP3 audio" in html
+    assert "/api/tts MP3 audio" in html
 
     # When speechSynthesis is missing in WebView, _drainQueue must call __poaiPlayEdgeTts
-    drain_idx = html.find("_drainQueue()")
+    drain_idx = html.find("_drainQueue() {")
     assert drain_idx > 0
-    drain_slice = html[drain_idx : drain_idx + 2800]
+    drain_slice = html[drain_idx : drain_idx + 3500]
     assert "window.__poaiPlayEdgeTts" in drain_slice
 
     # Clear console error reporting & NotAllowedError autoplay queue

@@ -57,7 +57,8 @@ def _generate_edge_tts_mp3(
     if not clean_text:
         return b""
 
-    cache_key = hashlib.sha256(f"{voice}:{clean_text}".encode("utf-8")).hexdigest()[:32]
+    norm_gender = "male" if str(gender or "female").strip().lower() == "male" else "female"
+    cache_key = hashlib.sha256(f"{lang_code}:{norm_gender}:{voice}:{clean_text}".encode("utf-8")).hexdigest()[:32]
     with _TTS_CACHE_LOCK:
         cached = _TTS_CACHE.get(cache_key)
         if cached:
@@ -3384,12 +3385,28 @@ class MobileAppState:
                 else self.cache_manager.get_latest_unfinished_checkpoint()
             )
             storage_saved = self._compute_live_storage_saved()
+            from urllib.parse import quote as _url_quote
+            recent_sorted: list[dict[str, str]] = []
+            for cat_key in ("1_Best_Picks", "2_Review_Sets", "3_Duplicates", "4_Blurry_or_ClosedEyes"):
+                cat_raw = self.gallery_items.get(cat_key) or {}
+                cat_seq = list(cat_raw.values()) if isinstance(cat_raw, dict) else list(cat_raw)
+                for it in cat_seq[-2:]:
+                    p_str = str((it.get("path") if isinstance(it, dict) else getattr(it, "path", "")) or "")
+                    if not p_str:
+                        continue
+                    recent_sorted.append({
+                        "path": p_str,
+                        "filename": Path(p_str).name,
+                        "category": cat_key,
+                        "thumb_url": f"/api/thumb?path={_url_quote(p_str)}",
+                    })
             return {
                 "run_state": self.run_state,
                 "progress": round(self.progress, 4),
                 "status_message": self.status_message,
                 "last_error": self.last_error,
                 "counts": dict(self.counts),
+                "recent_sorted": recent_sorted[-8:],
                 "storage_saved": storage_saved,
                 "unfinished_checkpoint": unfinished_cp,
                 "can_undo_review": bool(self._review_undo_stack),
@@ -5678,9 +5695,9 @@ MOBILE_HTML = r"""<!doctype html>
 <meta charset="utf-8">
 <meta name="google" content="notranslate">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#0f172a">
+<meta name="theme-color" id="metaThemeColor" content="#F8FAFC">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="PhotoOrganizerAI">
 <meta name="mobile-web-app-capable" content="yes">
 <link rel="manifest" href="/manifest.json">
@@ -5689,6 +5706,16 @@ MOBILE_HTML = r"""<!doctype html>
 <title>PhotoOrganizerAI</title>
 <script>
 (function(){
+  try {
+    var savedTheme = localStorage.getItem('photoai_theme') || 'light';
+    var isLight = savedTheme !== 'dark';
+    document.documentElement.classList.toggle('theme-light', isLight);
+    document.documentElement.classList.toggle('theme-dark', !isLight);
+    var mt = document.getElementById('metaThemeColor');
+    if (mt) mt.setAttribute('content', isLight ? '#F8FAFC' : '#0F172A');
+  } catch (e) {
+    document.documentElement.classList.add('theme-light');
+  }
   try {
     var s = parseFloat(localStorage.getItem('photoai_font_scale') || '1');
     var valid = [1, 1.15, 1.3, 1.5];
@@ -5704,6 +5731,42 @@ MOBILE_HTML = r"""<!doctype html>
 <style>
   :root {
     --font-scale: 1;
+    /* Light Theme Default from Frame 1 */
+    --bg: #F8FAFC;
+    --bg-grad:
+      radial-gradient(circle at 10% 0%, rgba(56,189,248,0.16), transparent 40%),
+      radial-gradient(circle at 90% 8%, rgba(236,72,153,0.12), transparent 38%),
+      radial-gradient(circle at 50% 96%, rgba(16,185,129,0.11), transparent 42%);
+    --surface: rgba(255, 255, 255, 0.88);
+    --surface-solid: #FFFFFF;
+    --surface2: rgba(241, 245, 249, 0.92);
+    --input-bg: #FFFFFF;
+    --nav-bg: rgba(255, 255, 255, 0.90);
+    --topbar-bg: rgba(248, 250, 252, 0.88);
+    --border: rgba(15, 23, 42, 0.10);
+    --border-strong: rgba(15, 23, 42, 0.20);
+    --text: #0F172A;
+    --text-soft: #334155;
+    --muted: #64748B;
+    --primary: #2563EB;
+    --primary-2: #38BDF8;
+    --primary-glow: rgba(37,99,235,0.34);
+    --green: #10B981;
+    --amber: #F59E0B;
+    --red: #EF4444;
+    /* Distinct Category Gradients (Vibrant Google Photos+) */
+    --cat-photos-grad: linear-gradient(135deg, #2563EB, #38BDF8);
+    --cat-collections-grad: linear-gradient(135deg, #7C3AED, #EC4899);
+    --cat-scan-grad: linear-gradient(135deg, #F59E0B, #EF4444);
+    --cat-places-grad: linear-gradient(135deg, #10B981, #06B6D4);
+    --cat-people-grad: linear-gradient(135deg, #F43F5E, #FB7185);
+    --cat-trash-grad: linear-gradient(135deg, #FB923C, #475569);
+    --radius: 22px;
+    --shadow-card: 0 10px 28px rgba(15, 23, 42, 0.07);
+    --sidebar-w: clamp(248px, 16rem, 320px);
+    --safe-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  html.theme-dark, body.theme-dark {
     --bg: #0F172A;
     --bg-grad:
       radial-gradient(circle at 8% 0%, rgba(37,99,235,0.20), transparent 40%),
@@ -5720,23 +5783,7 @@ MOBILE_HTML = r"""<!doctype html>
     --text: #F8FAFC;
     --text-soft: #CBD5E1;
     --muted: #94A3B8;
-    --primary: #2563EB;
-    --primary-2: #38BDF8;
-    --primary-glow: rgba(37,99,235,0.34);
-    --green: #10B981;
-    --amber: #F59E0B;
-    --red: #EF4444;
-    /* Distinct Category Gradients (Vibrant Google Photos+) */
-    --cat-photos-grad: linear-gradient(135deg, #2563EB, #38BDF8);
-    --cat-collections-grad: linear-gradient(135deg, #7C3AED, #EC4899);
-    --cat-scan-grad: linear-gradient(135deg, #F59E0B, #EF4444);
-    --cat-places-grad: linear-gradient(135deg, #10B981, #06B6D4);
-    --cat-people-grad: linear-gradient(135deg, #F43F5E, #FB7185);
-    --cat-trash-grad: linear-gradient(135deg, #FB923C, #475569);
-    --radius: 22px;
     --shadow-card: 0 10px 30px rgba(2, 6, 23, 0.28);
-    --sidebar-w: clamp(248px, 16rem, 320px);
-    --safe-bottom: env(safe-area-inset-bottom, 0px);
   }
   body.theme-light {
     --bg: #F8FAFC;
@@ -6755,13 +6802,39 @@ MOBILE_HTML = r"""<!doctype html>
   }
   /* ===== AI Secretary Avatar, Storage Saved, Speed Review & Voice Ask (v1.8.0.78) ===== */
   .storage-saved-card {
-    margin-top: 10px; padding: 10px 12px; border-radius: 13px;
+    margin-top: 12px; padding: 13px 15px; border-radius: 15px;
     background: linear-gradient(135deg, rgba(16,185,129,0.16), rgba(59,130,246,0.12));
-    border: 1px solid rgba(52,211,153,0.42);
+    border: 1.5px solid rgba(16,185,129,0.48);
     display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
   }
-  .storage-saved-val { font-size: 1.05rem; font-weight: 800; color: #34d399; letter-spacing: -0.01em; }
-  .storage-saved-sub { font-size: 0.72rem; color: var(--muted); margin-top: 2px; }
+  .storage-saved-val {
+    font-size: clamp(1.7rem, 4.8vw, 2.25rem);
+    font-weight: 900;
+    color: #059669;
+    letter-spacing: -0.02em;
+    line-height: 1.05;
+  }
+  html.theme-dark .storage-saved-val, body.theme-dark .storage-saved-val { color: #34D399; }
+  .storage-saved-sub { font-size: 0.76rem; color: var(--text-soft); font-weight: 600; margin-top: 3px; }
+  .live-sorted-panel {
+    margin-top: 12px; padding: 10px 12px; border-radius: 14px;
+    background: var(--surface2); border: 1px solid var(--border-strong);
+  }
+  .live-sorted-hdr { font-size: 0.78rem; font-weight: 800; color: var(--text); margin-bottom: 8px; }
+  .live-sorted-grid {
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px;
+  }
+  .live-sorted-chip {
+    border-radius: 10px; overflow: hidden; background: var(--surface-solid);
+    border: 1px solid var(--border); cursor: pointer; text-align: center;
+  }
+  .live-sorted-chip img {
+    width: 100%; height: 54px; object-fit: cover; display: block;
+  }
+  .live-sorted-cat {
+    font-size: 0.64rem; font-weight: 800; padding: 3px 4px; color: var(--text);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
   .speed-review-hud {
     display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
     background: rgba(15,23,42,0.58); border: 1px solid var(--border); border-radius: 12px;
@@ -7212,11 +7285,21 @@ MOBILE_HTML = r"""<!doctype html>
   .collection-tile-title { font-size: 0.95rem; font-weight: 800; color: var(--text); }
   .collection-tile-sub { font-size: 0.75rem; color: var(--muted); margin-top: 3px; }
 
-  /* Category Color Accents on Stat Boxes & Gallery Chips */
-  .stat-box[data-cat-tone="best"] { border-color: rgba(56,189,248,0.40); background: linear-gradient(135deg, rgba(37,99,235,0.14), rgba(56,189,248,0.08)); }
-  .stat-box[data-cat-tone="sets"] { border-color: rgba(236,72,153,0.38); background: linear-gradient(135deg, rgba(124,58,237,0.14), rgba(236,72,153,0.08)); }
-  .stat-box[data-cat-tone="dup"]  { border-color: rgba(245,158,11,0.40); background: linear-gradient(135deg, rgba(245,158,11,0.14), rgba(239,68,68,0.08)); }
-  .stat-box[data-cat-tone="blur"] { border-color: rgba(251,113,133,0.38); background: linear-gradient(135deg, rgba(244,63,94,0.14), rgba(100,116,139,0.10)); }
+  /* Category Color Accents on Stat Boxes & Gallery Chips (High Contrast Light + Dark) */
+  .stat-num { font-size: 1.65rem !important; font-weight: 900 !important; line-height: 1.1; letter-spacing: -0.02em; }
+  .stat-lbl { color: var(--text) !important; font-weight: 700 !important; font-size: 0.78rem !important; opacity: 0.94; margin-top: 4px; }
+  .stat-box[data-cat-tone="best"] { border-color: rgba(2,132,199,0.45); background: linear-gradient(135deg, rgba(37,99,235,0.12), rgba(56,189,248,0.08)); }
+  .stat-box[data-cat-tone="best"] .stat-num { color: #0369A1; }
+  .stat-box[data-cat-tone="sets"] { border-color: rgba(219,39,119,0.45); background: linear-gradient(135deg, rgba(124,58,237,0.12), rgba(236,72,153,0.08)); }
+  .stat-box[data-cat-tone="sets"] .stat-num { color: #9D174D; }
+  .stat-box[data-cat-tone="dup"]  { border-color: rgba(217,119,6,0.48); background: linear-gradient(135deg, rgba(245,158,11,0.14), rgba(239,68,68,0.07)); }
+  .stat-box[data-cat-tone="dup"]  .stat-num { color: #B45309; }
+  .stat-box[data-cat-tone="blur"] { border-color: rgba(225,29,72,0.45); background: linear-gradient(135deg, rgba(244,63,94,0.12), rgba(100,116,139,0.08)); }
+  .stat-box[data-cat-tone="blur"] .stat-num { color: #BE123C; }
+  html.theme-dark .stat-box[data-cat-tone="best"] .stat-num, body.theme-dark .stat-box[data-cat-tone="best"] .stat-num { color: #38BDF8; }
+  html.theme-dark .stat-box[data-cat-tone="sets"] .stat-num, body.theme-dark .stat-box[data-cat-tone="sets"] .stat-num { color: #F472B6; }
+  html.theme-dark .stat-box[data-cat-tone="dup"]  .stat-num, body.theme-dark .stat-box[data-cat-tone="dup"]  .stat-num { color: #FBBF24; }
+  html.theme-dark .stat-box[data-cat-tone="blur"] .stat-num, body.theme-dark .stat-box[data-cat-tone="blur"] .stat-num { color: #FB7185; }
 
   /* Bottom Navigation removed permanently in Mobile/Tablet (< 960px); Quick Nav Drawer handles mobile navigation */
   @media (max-width: 959px) {
@@ -7406,9 +7489,73 @@ MOBILE_HTML = r"""<!doctype html>
     border: 1px solid rgba(148,163,184,0.28);
     font-size: 0.78rem;
   }
+  .top-search-lang-select {
+    width: auto !important;
+    max-width: 108px;
+    height: 36px;
+    padding: 0 8px !important;
+    border-radius: 999px !important;
+    border: 1px solid var(--border-strong) !important;
+    background: var(--surface2) !important;
+    color: var(--text) !important;
+    font-size: 0.74rem !important;
+    font-weight: 700;
+    flex: 0 0 auto;
+    outline: none;
+    cursor: pointer;
+  }
+  .top-settings-wrap { position: relative; display: inline-flex; align-items: center; }
+  .top-settings-dropdown {
+    display: none;
+    position: fixed;
+    top: 106px;
+    right: 12px;
+    z-index: 4200;
+    width: min(330px, calc(100vw - 24px));
+    background: var(--surface-solid);
+    border: 1px solid var(--border-strong);
+    border-radius: 18px;
+    box-shadow: 0 18px 44px rgba(15, 23, 42, 0.22);
+    padding: 12px;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .top-settings-dropdown.open { display: flex; }
+  .top-settings-item-btn {
+    width: 100%;
+    justify-content: flex-start;
+    text-align: left;
+    padding: 9px 12px !important;
+    font-size: 0.8rem !important;
+    border-radius: 12px !important;
+  }
+  .subfolder-select-wrap {
+    margin-top: 8px;
+    margin-bottom: 6px;
+  }
+  .subfolder-select-wrap select {
+    width: 100%;
+    padding: 8px 11px;
+    border-radius: 12px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface2);
+    color: var(--text);
+    font-size: 0.8rem;
+    font-weight: 600;
+  }
 </style>
 </head>
-<body>
+<body class="theme-light">
+<script>
+(function(){
+  try {
+    var t = localStorage.getItem('photoai_theme') || 'light';
+    var isLight = t !== 'dark';
+    document.body.classList.toggle('theme-light', isLight);
+    document.body.classList.toggle('theme-dark', !isLight);
+  } catch (e) {}
+})();
+</script>
 
 <!-- Vibrant Multi-Color Splash / Loading Overlay -->
 <div class="app-splash" id="appSplashScreen" aria-hidden="true">
@@ -7466,6 +7613,16 @@ MOBILE_HTML = r"""<!doctype html>
         <span class="top-sec-mini-avatar" id="topSecMiniAvatar">👩‍💼</span>
         <span class="top-sec-pill-lbl" id="topSecPillName" data-i18n="top_sec_chat">เลขา AI</span>
       </button>
+      <select id="langSelect" class="top-search-lang-select" onchange="setLanguage(this.value)" aria-label="Language">
+        <option value="en">🇺🇸 EN</option>
+        <option value="th">🇹🇭 ไทย</option>
+        <option value="zh">🇨🇳 中文</option>
+        <option value="ja">🇯🇵 日本語</option>
+        <option value="ko">🇰🇷 한국어</option>
+        <option value="es">🇪🇸 ES</option>
+        <option value="fr">🇫🇷 FR</option>
+        <option value="de">🇩🇪 DE</option>
+      </select>
     </div>
   </div>
 
@@ -7508,35 +7665,44 @@ MOBILE_HTML = r"""<!doctype html>
       <button type="button" class="top-gp-circle" id="btnTopBell" onclick="toggleTopNotifications()" title="การแจ้งเตือนและสถานะ AI" data-i18n-title="tip_top_bell">
         <span>🔔</span><span class="top-bell-dot" id="topBellDot" style="display:none;"></span>
       </button>
-      <button type="button" class="top-gp-circle gp-profile" id="btnTopProfile" onclick="openSecPersonalizeModal()" title="โปรไฟล์ &amp; ตั้งค่าตัวตนเลขา AI (ชื่อ + รูป Avatar)" data-i18n-title="tip_top_profile">
-        <span id="topProfileAvatarWrap">⚙️</span>
-      </button>
+      <div class="top-settings-wrap">
+        <button type="button" class="top-gp-circle gp-profile" id="btnTopProfile" onclick="toggleTopSettingsDropdown(event)" title="การตั้งค่า (Settings &amp; Tools)" data-i18n-title="tip_top_profile" aria-expanded="false" aria-controls="topSettingsDropdown">
+          <span id="topProfileAvatarWrap">⚙️</span>
+        </button>
+      </div>
     </div>
   </div>
   <div class="topbar-row2">
-    <button class="btn btn-soft" style="padding:0.42rem 0.65rem;font-size:0.78rem;border-radius:10px;white-space:nowrap;" onclick="toggleTheme()" id="btnThemeToggle" title="Toggle Dark/Light Theme">☀️ Light</button>
+    <button class="btn btn-soft" style="padding:0.42rem 0.65rem;font-size:0.78rem;border-radius:10px;white-space:nowrap;" onclick="toggleTheme()" id="btnThemeToggle" title="Toggle Dark/Light Theme">🌙 Dark</button>
     <div class="font-zoom-group" id="fontZoomGroup" role="group" aria-label="Font Size">
       <button type="button" class="font-zoom-btn" id="btnFontDec" onclick="stepFontScale(-1)" title="Decrease text size (A-)" aria-label="Decrease text size">A-</button>
       <button type="button" class="font-zoom-val" id="btnFontReset" onclick="resetFontScale()" title="Tap to reset text size to 100%" aria-label="Reset text size to 100%">100%</button>
       <button type="button" class="font-zoom-btn" id="btnFontInc" onclick="stepFontScale(1)" title="Increase text size (A+)" aria-label="Increase text size">A+</button>
     </div>
-    <button class="btn btn-soft" style="padding:0.42rem 0.7rem;font-size:0.76rem;border-radius:10px;flex:1 1 auto;" onclick="openInstallModal()" id="btnTopInstall">📲 Install / Update</button>
-    <button class="btn btn-soft" style="padding:0.42rem 0.65rem;font-size:0.76rem;border-radius:10px;flex:0 0 auto;border-color:rgba(96,165,250,0.42);" onclick="toggleUserGuide()" id="btnTopGuide" title="Interactive Visual User Guide">📖 คู่มือ / Guide</button>
-    <button class="btn btn-soft" style="padding:0.42rem 0.65rem;font-size:0.75rem;border-radius:10px;flex:0 0 auto;border-color:rgba(251,191,36,0.42);color:#fde68a;" onclick="openFeedbackModal()" id="btnTopFeedback" data-i18n="feedback_btn" title="Report Bug / Suggest Idea">🐛 แจ้งปัญหา / ไอเดีย</button>
-    <button type="button" class="btn btn-soft" style="padding:0.42rem 0.68rem;font-size:0.75rem;border-radius:10px;flex:0 0 auto;border-color:rgba(56,189,248,0.42);color:#7dd3fc;" onclick="toggleUiMode()" id="btnUiModeToggle" title="สลับโหมดง่าย 1-2-3 / โหมดขั้นสูง">✨ Simple 1-2-3</button>
-    <select id="langSelect" onchange="setLanguage(this.value)" style="width:auto;background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:0.42rem 0.6rem;font-size:0.76rem;font-weight:600;outline:none;flex:0 0 auto;">
-      <option value="en">🇺🇸 English</option>
-      <option value="th">🇹🇭 ภาษาไทย</option>
-      <option value="zh">🇨🇳 中文</option>
-      <option value="ja">🇯🇵 日本語</option>
-      <option value="ko">🇰🇷 한국어</option>
-      <option value="es">🇪🇸 Español</option>
-      <option value="fr">🇫🇷 Français</option>
-      <option value="de">🇩🇪 Deutsch</option>
-    </select>
     <button class="btn btn-soft" id="btnDesktopQuit" style="display:none;padding:7px 11px;font-size:0.76rem;border-radius:10px;border-color:rgba(239,68,68,0.4);color:#f87171;white-space:nowrap;" onclick="quitDesktopApp()" title="Quit"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg> <span data-i18n="quit_btn">Quit</span></button>
   </div>
 </header>
+
+<!-- Settings Dropdown Menu (Install, Guide, Feedback, Simple 1-2-3 Mode, 1-2-3 Helper, AI Secretary Settings) -->
+<div class="top-settings-dropdown" id="topSettingsDropdown" role="menu" aria-hidden="true">
+  <div style="display:flex;align-items:center;justify-content:space-between;padding-bottom:6px;border-bottom:1px solid var(--border);">
+    <strong style="font-size:0.84rem;color:var(--text);">⚙️ การตั้งค่าและตัวช่วย (Settings)</strong>
+    <button type="button" class="btn btn-soft" style="padding:3px 9px;font-size:0.72rem;" onclick="closeTopSettingsDropdown()">✕</button>
+  </div>
+  <button type="button" class="btn btn-soft top-settings-item-btn" onclick="closeTopSettingsDropdown();openSecPersonalizeModal()">👩‍💼 ตั้งค่าเลขา AI (เสียง/เพศ/Avatar/ชื่อ)</button>
+  <button type="button" class="btn btn-soft top-settings-item-btn" onclick="closeTopSettingsDropdown();openInstallModal()" id="btnTopInstall">📲 ติดตั้ง / อัปเดต (Install / Update)</button>
+  <button type="button" class="btn btn-soft top-settings-item-btn" onclick="closeTopSettingsDropdown();toggleUserGuide()" id="btnTopGuide" title="Interactive Visual User Guide">📖 คู่มือใช้งาน (Guide)</button>
+  <button type="button" class="btn btn-soft top-settings-item-btn" onclick="closeTopSettingsDropdown();openFeedbackModal()" id="btnTopFeedback" data-i18n="feedback_btn" title="Report Bug / Suggest Idea">🐛 แจ้งปัญหา / ไอเดีย</button>
+  <button type="button" class="btn btn-soft top-settings-item-btn" onclick="toggleUiMode()" id="btnUiModeToggle" title="สลับโหมดง่าย 1-2-3 / โหมดขั้นสูง">✨ โหมดง่าย 1-2-3</button>
+  <div class="simple-123-banner simple-only" id="simple123Banner" style="margin:2px 0 0;padding:8px 10px;border-radius:12px;background:var(--surface2);border:1px solid var(--border);flex-direction:column;align-items:flex-start;gap:6px;">
+    <div style="font-size:0.74rem;font-weight:700;color:var(--text-soft);">ตัวช่วยขั้นตอน 1-2-3:</div>
+    <div class="simple-123-steps" style="display:flex;flex-wrap:wrap;gap:5px;">
+      <span class="simple-123-pill" id="s123Step1">1️⃣ เลือกโฟลเดอร์รูป</span>
+      <span class="simple-123-pill" id="s123Step2">2️⃣ กดเริ่มสแกน</span>
+      <span class="simple-123-pill" id="s123Step3">3️⃣ ดูผลและจัดการ</span>
+    </div>
+  </div>
+</div>
 
 <!-- Slide-Down Quick Navigation Menu -->
 <div class="quick-nav-backdrop" id="quickNavBackdrop" onclick="closeQuickNavMenu()"></div>
@@ -7597,73 +7763,6 @@ MOBILE_HTML = r"""<!doctype html>
     <div id="topSearchResultsBody"></div>
   </div>
 
-  <!-- Google-Photos Vibrant Memories / Highlight Carousel -->
-  <div class="memories-section" id="memoriesCarouselSection">
-    <div class="memories-hdr">
-      <div class="memories-title">
-        <span data-i18n="memories_title">🌈 ความทรงจำ &amp; ไฮไลต์ AI (Memories)</span>
-      </div>
-      <button type="button" class="btn btn-soft" style="padding:4px 10px;font-size:0.73rem;border-radius:999px;" onclick="switchView('collections')" data-i18n="memories_view_all">ดูคอลเล็กชันทั้งหมด ➜</button>
-    </div>
-    <div class="memories-carousel" id="memoriesCarousel">
-      <div class="memory-card" style="background:linear-gradient(135deg,#2563EB,#38BDF8);" onclick="openMemoryHighlight('best_picks')">
-        <div class="memory-card-overlay" style="background:linear-gradient(135deg,#2563EB,#38BDF8);"></div>
-        <div class="memory-card-content">
-          <div class="memory-badge">✨ Best Picks</div>
-          <div class="memory-name" data-i18n="mem_best_title">ภาพสวยคัดพิเศษ</div>
-          <div class="memory-sub" data-i18n="mem_best_sub">ภาพคมชัดที่สุดที่ AI คัดให้</div>
-        </div>
-      </div>
-      <div class="memory-card" style="background:linear-gradient(135deg,#F59E0B,#EF4444);" onclick="openMemoryHighlight('golden_hour')">
-        <div class="memory-card-overlay" style="background:linear-gradient(135deg,#F59E0B,#EF4444);"></div>
-        <div class="memory-card-content">
-          <div class="memory-badge">🌅 Golden Hour</div>
-          <div class="memory-name" data-i18n="mem_golden_title">แสงสีทองอบอุ่น</div>
-          <div class="memory-sub" data-i18n="mem_golden_sub">ช่วงเช้าตรู่และยามเย็นแสนอบอุ่น</div>
-        </div>
-      </div>
-      <div class="memory-card" style="background:linear-gradient(135deg,#F43F5E,#FB7185);" onclick="openMemoryHighlight('selfies')">
-        <div class="memory-card-overlay" style="background:linear-gradient(135deg,#F43F5E,#FB7185);"></div>
-        <div class="memory-card-content">
-          <div class="memory-badge">🤳 Selfies</div>
-          <div class="memory-name" data-i18n="mem_selfie_title">เซลฟี่ &amp; รอยยิ้ม</div>
-          <div class="memory-sub" data-i18n="mem_selfie_sub">ภาพบุคคลตาเปิดคมชัด</div>
-        </div>
-      </div>
-      <div class="memory-card" style="background:linear-gradient(135deg,#7C3AED,#EC4899);" onclick="openMemoryHighlight('bokeh')">
-        <div class="memory-card-overlay" style="background:linear-gradient(135deg,#7C3AED,#EC4899);"></div>
-        <div class="memory-card-content">
-          <div class="memory-badge">🎯 Bokeh</div>
-          <div class="memory-name" data-i18n="mem_bokeh_title">หน้าชัดหลังเบลอ</div>
-          <div class="memory-sub" data-i18n="mem_bokeh_sub">โบเก้ละลายหลังสวยงาม</div>
-        </div>
-      </div>
-      <div class="memory-card" style="background:linear-gradient(135deg,#10B981,#06B6D4);" onclick="openMemoryHighlight('recent_places')">
-        <div class="memory-card-overlay" style="background:linear-gradient(135deg,#10B981,#06B6D4);"></div>
-        <div class="memory-card-content">
-          <div class="memory-badge">📍 Places</div>
-          <div class="memory-name" data-i18n="mem_places_title">สถานที่ล่าสุด</div>
-          <div class="memory-sub" data-i18n="mem_places_sub_default">พิกัดทริปและสถานที่</div>
-        </div>
-      </div>
-      <div class="memory-card" style="background:linear-gradient(135deg,#0EA5E9,#6366F1);" onclick="openMemoryHighlight('dates_trips')">
-        <div class="memory-card-overlay" style="background:linear-gradient(135deg,#0EA5E9,#6366F1);"></div>
-        <div class="memory-card-content">
-          <div class="memory-badge">📅 Dates</div>
-          <div class="memory-name" data-i18n="mem_dates_title">วันที่ &amp; ทริป</div>
-          <div class="memory-sub" data-i18n="mem_dates_sub_default">ความทรงจำตามวัน</div>
-        </div>
-      </div>
-      <div class="memory-card" style="background:linear-gradient(135deg,#8B5CF6,#3B82F6);" onclick="openMemoryHighlight('years')">
-        <div class="memory-card-overlay" style="background:linear-gradient(135deg,#8B5CF6,#3B82F6);"></div>
-        <div class="memory-card-content">
-          <div class="memory-badge">🗓️ Years</div>
-          <div class="memory-name" data-i18n="mem_years_title">ความทรงจำรายปี</div>
-          <div class="memory-sub" data-i18n="mem_years_sub_default">ย้อนดูภาพแต่ละปี</div>
-        </div>
-      </div>
-    </div>
-  </div>
   <div id="geoLangBanner" style="display:none;background:linear-gradient(135deg,rgba(59,130,246,0.16),rgba(99,102,241,0.16));border:1px solid rgba(96,165,250,0.45);border-radius:14px;padding:11px 14px;margin-bottom:12px;">
     <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
       <div style="font-size:0.84rem;font-weight:700;color:var(--text);" id="geoLangText">🌐 Detected your region — switch language?</div>
@@ -7691,16 +7790,6 @@ MOBILE_HTML = r"""<!doctype html>
   </div>
   <!-- VIEW 1: SCAN -->
   <section class="view active" id="view-scan">
-   <div class="simple-123-banner simple-only" id="simple123Banner">
-     <div class="simple-123-steps">
-       <span class="simple-123-pill" id="s123Step1">1️⃣ เลือกโฟลเดอร์รูป</span>
-       <span style="opacity:0.55;">→</span>
-       <span class="simple-123-pill" id="s123Step2">2️⃣ กดเริ่มสแกน</span>
-       <span style="opacity:0.55;">→</span>
-       <span class="simple-123-pill" id="s123Step3">3️⃣ ดูผลและจัดการ</span>
-     </div>
-     <button type="button" class="btn btn-soft" style="width:auto;padding:5px 11px;font-size:0.74rem;border-color:rgba(148,163,184,0.35);" onclick="setUiMode('advanced')" id="btnSimpleToAdvanced">⚙️ เมนูขั้นสูง</button>
-   </div>
    <div class="scan-grid">
     <div class="scan-col-left">
     <div class="card">
@@ -7714,6 +7803,14 @@ MOBILE_HTML = r"""<!doctype html>
       </div>
       <div class="chips" id="externalChips" style="display:none;margin-bottom:4px;"></div>
       <div class="chips" id="quickFolders" style="flex-wrap:wrap;"></div>
+      <div class="subfolder-select-wrap" id="subfolderSelectWrap" style="display:none;">
+        <select id="subfolderSelect" onchange="onSubfolderSelectChange(this.value)" aria-label="Subfolders">
+          <option value="">📁 โฟลเดอร์ย่อยทั้งหมด (Subfolders)...</option>
+        </select>
+      </div>
+      <div class="skip-exclusion-notice" id="folderSkipNotice" style="margin:8px 0 4px;padding:7px 10px;border-radius:10px;background:rgba(37,99,235,0.08);border:1px solid rgba(37,99,235,0.22);font-size:0.75rem;font-weight:600;color:var(--text-soft);line-height:1.4;">
+        ℹ️ ระบบไม่สแกนรูปแคปเจอร์หน้าจอ (Screenshot) และไม่สแกนวิดีโอ
+      </div>
       <div class="field">
         <label data-i18n="lbl_input_dir">Source Photo Folder (Input)</label>
         <div class="input-row">
@@ -7880,44 +7977,112 @@ MOBILE_HTML = r"""<!doctype html>
         <div class="tele-summary" id="teleSummaryTxt" style="display:none;"></div>
       </div>
       <div class="status-txt" id="statusTxt" data-i18n="status_ready_hint">Ready — select a photo folder on the left and click Start.</div>
+      <div class="skip-exclusion-notice" id="scanSkipNotice" style="margin:6px 0 4px;padding:6px 10px;border-radius:10px;background:rgba(37,99,235,0.08);border:1px solid rgba(37,99,235,0.22);font-size:0.74rem;font-weight:600;color:var(--text-soft);">
+        ℹ️ ระบบไม่สแกนรูปแคปเจอร์หน้าจอ (Screenshot) และไม่สแกนวิดีโอ
+      </div>
 
       <div class="stats-grid">
-        <div class="stat-box" data-cat-tone="blur" style="border-top:3px solid #FB7185;" onclick="jumpGallery('4_Blurry_or_ClosedEyes')">
-          <div class="stat-num" style="color:#FB7185;" id="cntBlurry">0</div>
+        <div class="stat-box" data-cat-tone="blur" style="border-top:3px solid #E11D48;" onclick="jumpGallery('4_Blurry_or_ClosedEyes')">
+          <div class="stat-num" id="cntBlurry">0</div>
           <div class="stat-lbl" data-i18n="stat_blurry">Blurry / Eyes</div>
         </div>
-        <div class="stat-box" data-cat-tone="dup" style="border-top:3px solid #F59E0B;" onclick="jumpGallery('3_Duplicates')">
-          <div class="stat-num" style="color:#F59E0B;" id="cntDup">0</div>
+        <div class="stat-box" data-cat-tone="dup" style="border-top:3px solid #D97706;" onclick="jumpGallery('3_Duplicates')">
+          <div class="stat-num" id="cntDup">0</div>
           <div class="stat-lbl" data-i18n="stat_dup">Duplicates</div>
         </div>
-        <div class="stat-box" data-cat-tone="sets" style="border-top:3px solid #EC4899;" onclick="jumpGallery('2_Review_Sets')">
-          <div class="stat-num" style="color:#EC4899;" id="cntSet">0</div>
+        <div class="stat-box" data-cat-tone="sets" style="border-top:3px solid #DB2777;" onclick="jumpGallery('2_Review_Sets')">
+          <div class="stat-num" id="cntSet">0</div>
           <div class="stat-lbl" data-i18n="stat_set">Review Sets</div>
         </div>
-        <div class="stat-box" data-cat-tone="best" style="border-top:3px solid #38BDF8;" onclick="jumpGallery('1_Best_Picks')">
-          <div class="stat-num" style="color:#38BDF8;" id="cntBest">0</div>
+        <div class="stat-box" data-cat-tone="best" style="border-top:3px solid #0284C7;" onclick="jumpGallery('1_Best_Picks')">
+          <div class="stat-num" id="cntBest">0</div>
           <div class="stat-lbl" data-i18n="stat_best">Best Picks</div>
         </div>
       </div>
 
       <div class="storage-saved-card" id="storageSavedCard">
         <div>
-          <div style="font-size:0.76rem;font-weight:700;color:var(--text);" id="lblStorageSavedTitle">💾 พื้นที่จัดเก็บที่ประหยัดได้ (Storage Saved)</div>
+          <div style="font-size:0.8rem;font-weight:800;color:var(--text);" id="lblStorageSavedTitle">💾 พื้นที่จัดเก็บที่ประหยัดได้ (Storage Saved)</div>
           <div class="storage-saved-sub" id="storageSavedBreakdown">เบลอ/หลับตา 0 B • ภาพซ้ำ 0 B</div>
         </div>
         <div class="storage-saved-val" id="storageSavedTotal">0 B</div>
       </div>
-    </div>
 
-    <div class="guide-card">
-      <div style="font-weight:700;font-size:0.84rem;color:var(--text);" data-i18n="guide_title">💡 Quick Guide in 3 Easy Steps</div>
-      <div class="guide-steps">
-        <div class="guide-step"><strong data-i18n="guide_s1_t">1. Pick Folder</strong><span data-i18n="guide_s1_d">Click "📂 Choose" or pick a quick folder above</span></div>
-        <div class="guide-step"><strong data-i18n="guide_s2_t">2. Start Scan</strong><span data-i18n="guide_s2_d">AI detects blurry shots, duplicates &amp; burst sets</span></div>
-        <div class="guide-step"><strong data-i18n="guide_s3_t">3. Review &amp; Clean</strong><span data-i18n="guide_s3_d">Click any card to open Gallery &amp; move unwanted photos to 30-day Trash</span></div>
+      <div class="live-sorted-panel" id="liveSortedPanel" style="display:none;">
+        <div class="live-sorted-hdr" id="liveSortedTitle">🖼️ รูปที่คัดแยกล่าสุดแบบเรียลไทม์ (Recently Sorted)</div>
+        <div class="live-sorted-grid" id="liveSortedGrid"></div>
       </div>
     </div>
+
     </div>
+   </div>
+
+   <!-- Google-Photos Vibrant Memories / Highlight Carousel (below Scan zone) -->
+   <div class="memories-section" id="memoriesCarouselSection" style="margin-top:16px;">
+     <div class="memories-hdr">
+       <div class="memories-title">
+         <span data-i18n="memories_title">🌈 ความทรงจำ &amp; ไฮไลต์ AI (Memories)</span>
+       </div>
+       <button type="button" class="btn btn-soft" style="padding:4px 10px;font-size:0.73rem;border-radius:999px;" onclick="switchView('collections')" data-i18n="memories_view_all">ดูคอลเล็กชันทั้งหมด ➜</button>
+     </div>
+     <div class="memories-carousel" id="memoriesCarousel">
+       <div class="memory-card" style="background:linear-gradient(135deg,#2563EB,#38BDF8);" onclick="openMemoryHighlight('best_picks')">
+         <div class="memory-card-overlay" style="background:linear-gradient(135deg,#2563EB,#38BDF8);"></div>
+         <div class="memory-card-content">
+           <div class="memory-badge">✨ Best Picks</div>
+           <div class="memory-name" data-i18n="mem_best_title">ภาพสวยคัดพิเศษ</div>
+           <div class="memory-sub" data-i18n="mem_best_sub">ภาพคมชัดที่สุดที่ AI คัดให้</div>
+         </div>
+       </div>
+       <div class="memory-card" style="background:linear-gradient(135deg,#F59E0B,#EF4444);" onclick="openMemoryHighlight('golden_hour')">
+         <div class="memory-card-overlay" style="background:linear-gradient(135deg,#F59E0B,#EF4444);"></div>
+         <div class="memory-card-content">
+           <div class="memory-badge">🌅 Golden Hour</div>
+           <div class="memory-name" data-i18n="mem_golden_title">แสงสีทองอบอุ่น</div>
+           <div class="memory-sub" data-i18n="mem_golden_sub">ช่วงเช้าตรู่และยามเย็นแสนอบอุ่น</div>
+         </div>
+       </div>
+       <div class="memory-card" style="background:linear-gradient(135deg,#F43F5E,#FB7185);" onclick="openMemoryHighlight('selfies')">
+         <div class="memory-card-overlay" style="background:linear-gradient(135deg,#F43F5E,#FB7185);"></div>
+         <div class="memory-card-content">
+           <div class="memory-badge">🤳 Selfies</div>
+           <div class="memory-name" data-i18n="mem_selfie_title">เซลฟี่ &amp; รอยยิ้ม</div>
+           <div class="memory-sub" data-i18n="mem_selfie_sub">ภาพบุคคลตาเปิดคมชัด</div>
+         </div>
+       </div>
+       <div class="memory-card" style="background:linear-gradient(135deg,#7C3AED,#EC4899);" onclick="openMemoryHighlight('bokeh')">
+         <div class="memory-card-overlay" style="background:linear-gradient(135deg,#7C3AED,#EC4899);"></div>
+         <div class="memory-card-content">
+           <div class="memory-badge">🎯 Bokeh</div>
+           <div class="memory-name" data-i18n="mem_bokeh_title">หน้าชัดหลังเบลอ</div>
+           <div class="memory-sub" data-i18n="mem_bokeh_sub">โบเก้ละลายหลังสวยงาม</div>
+         </div>
+       </div>
+       <div class="memory-card" style="background:linear-gradient(135deg,#10B981,#06B6D4);" onclick="openMemoryHighlight('recent_places')">
+         <div class="memory-card-overlay" style="background:linear-gradient(135deg,#10B981,#06B6D4);"></div>
+         <div class="memory-card-content">
+           <div class="memory-badge">📍 Places</div>
+           <div class="memory-name" data-i18n="mem_places_title">สถานที่ล่าสุด</div>
+           <div class="memory-sub" data-i18n="mem_places_sub_default">พิกัดทริปและสถานที่</div>
+         </div>
+       </div>
+       <div class="memory-card" style="background:linear-gradient(135deg,#0EA5E9,#6366F1);" onclick="openMemoryHighlight('dates_trips')">
+         <div class="memory-card-overlay" style="background:linear-gradient(135deg,#0EA5E9,#6366F1);"></div>
+         <div class="memory-card-content">
+           <div class="memory-badge">📅 Dates</div>
+           <div class="memory-name" data-i18n="mem_dates_title">วันที่ &amp; ทริป</div>
+           <div class="memory-sub" data-i18n="mem_dates_sub_default">ความทรงจำตามวัน</div>
+         </div>
+       </div>
+       <div class="memory-card" style="background:linear-gradient(135deg,#8B5CF6,#3B82F6);" onclick="openMemoryHighlight('years')">
+         <div class="memory-card-overlay" style="background:linear-gradient(135deg,#8B5CF6,#3B82F6);"></div>
+         <div class="memory-card-content">
+           <div class="memory-badge">🗓️ Years</div>
+           <div class="memory-name" data-i18n="mem_years_title">ความทรงจำรายปี</div>
+           <div class="memory-sub" data-i18n="mem_years_sub_default">ย้อนดูภาพแต่ละปี</div>
+         </div>
+       </div>
+     </div>
    </div>
   </section>
 
@@ -8935,13 +9100,29 @@ MOBILE_HTML = r"""<!doctype html>
         </div>
       </div>
 
-      <div style="margin-top:14px;padding:11px 12px;border-radius:14px;background:var(--surface2);border:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-        <span style="font-size:0.78rem;font-weight:600;">🔊 ทดสอบเสียงพูด + แอนิเมชันปากขยับ (Lip-Sync)</span>
-        <button type="button" class="btn btn-green" style="width:auto;padding:7px 13px;font-size:0.76rem;" onclick="testSecretaryLipSync()">▶ ทดสอบเสียงพูดตรงปาก</button>
+      <div style="margin-top:12px;padding:11px 12px;border-radius:14px;background:var(--surface2);border:1px solid var(--border);display:flex;flex-direction:column;gap:10px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <span style="font-size:0.78rem;font-weight:700;" id="lblSecGenderTitle">🎙️ เสียงเลขา AI (Voice Gender)</span>
+          <div id="secModalGenderBar" class="v1890-gender-bar" style="margin:0;">
+            <button type="button" class="v1890-gender-btn sec-gender-btn" data-g="female" onclick="setSecGenderFromModal('female')">👩 หญิง</button>
+            <button type="button" class="v1890-gender-btn sec-gender-btn" data-g="male" onclick="setSecGenderFromModal('male')">👨 ชาย</button>
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <span style="font-size:0.78rem;font-weight:700;" id="lblSecSoundStateTitle">🔊 เสียงพูดเลขา AI (ON / OFF)</span>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <button type="button" class="v1890-gender-btn" id="btnSecVoiceOn" onclick="setSecVoiceOnOff(true)">🔊 ON</button>
+            <button type="button" class="v1890-gender-btn" id="btnSecVoiceOff" onclick="setSecVoiceOnOff(false)">🔇 OFF</button>
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+          <span style="font-size:0.78rem;font-weight:600;">👄 ทดสอบเสียงพูด + แอนิเมชันปากขยับ (Lip-Sync)</span>
+          <button type="button" class="btn btn-green" style="width:auto;padding:7px 13px;font-size:0.76rem;" onclick="testSecretaryLipSync()">▶ ทดสอบเสียงพูดตรงปาก</button>
+        </div>
       </div>
       <div style="margin-top:10px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
         <label style="display:inline-flex;align-items:center;gap:7px;font-size:0.76rem;color:var(--text);cursor:pointer;margin:0;">
-          <input type="checkbox" id="chkSecVoiceMute" onchange="AiSecretary.setMuted(this.checked)" style="width:16px;height:16px;accent-color:#f87171;">
+          <input type="checkbox" id="chkSecVoiceMute" onchange="setSecVoiceOnOff(!this.checked)" style="width:16px;height:16px;accent-color:#f87171;">
           <span id="lblSecMuteSetting">🔇 ปิดเสียงพูดเลขา AI (ยังแสดงตัวละครและข้อความ)</span>
         </label>
         <button type="button" class="btn btn-soft" id="btnOpenSpeechSettings" style="width:auto;padding:5px 10px;font-size:0.72rem;" onclick="AiSecretary.openSpeechSettings()">⚙️ ตั้งค่าเสียงพูด (TTS)</button>
@@ -9726,8 +9907,32 @@ async function init() {
   if (typeof data.is_desktop === 'boolean') isDesktopHost = data.is_desktop;
   document.getElementById('outputDir').value = '';
   const wrap = document.getElementById('quickFolders');
+  const subWrap = document.getElementById('subfolderSelectWrap');
+  const subSel = document.getElementById('subfolderSelect');
   wrap.innerHTML = '';
-  data.folders.forEach((f, idx) => {
+  if (subSel) {
+    subSel.innerHTML = '<option value="">📁 โฟลเดอร์ย่อยทั้งหมด (Subfolders)...</option>';
+  }
+  const allFolders = Array.isArray(data.folders) ? data.folders : [];
+  const isSourceFolder = (f, idx) => {
+    const pNorm = String(f.path || '').replace(/\\/g, '/').toLowerCase();
+    const lblNorm = String(f.label || '').toLowerCase();
+    if (pNorm.includes('screenshot') || lblNorm.includes('screenshot') || lblNorm.includes('ภาพหน้าจอ')) return false;
+    if (idx === 0) return true;
+    if (f.is_drive) return true;
+    if (pNorm.endsWith('/dcim/camera') || pNorm.endsWith('/dcim') || pNorm.endsWith('/pictures') || pNorm.endsWith('/download')) return true;
+    return !String(f.label || '').includes('(') && wrap.children.length < 4;
+  };
+  const sourceFolders = [];
+  const subFolders = [];
+  allFolders.forEach((f, idx) => {
+    if (sourceFolders.length < 5 && isSourceFolder(f, idx)) {
+      sourceFolders.push(f);
+    } else {
+      subFolders.push(f);
+    }
+  });
+  sourceFolders.forEach((f, idx) => {
     const btn = document.createElement('button');
     btn.className = 'chip' + (idx === 0 ? ' active' : '');
     const cntTxt = f.photo_count_approx ? `~${Number(f.photo_count || 0).toLocaleString()}+` : Number(f.photo_count || 0).toLocaleString();
@@ -9735,12 +9940,27 @@ async function init() {
     btn.onclick = () => {
       clearActiveFolderChips();
       btn.classList.add('active');
+      if (subSel) subSel.value = '';
       document.getElementById('inputDir').value = f.path;
       checkFolderResume();
     };
     wrap.appendChild(btn);
     if (idx === 0) document.getElementById('inputDir').value = f.path;
   });
+  if (subSel && subWrap) {
+    if (subFolders.length > 0) {
+      subFolders.forEach((f) => {
+        const opt = document.createElement('option');
+        opt.value = f.path;
+        const cntTxt = f.photo_count_approx ? `~${Number(f.photo_count || 0).toLocaleString()}+` : Number(f.photo_count || 0).toLocaleString();
+        opt.textContent = `📁 ${f.label} (${cntTxt})`;
+        subSel.appendChild(opt);
+      });
+      subWrap.style.display = 'block';
+    } else {
+      subWrap.style.display = 'none';
+    }
+  }
   document.getElementById('inputDir').addEventListener('input', () => {
     clearActiveFolderChips();
     autoBindOutputToInput(document.getElementById('inputDir').value.trim());
@@ -9757,11 +9977,21 @@ initLanguage();
   loadExternalDrives();
   await checkFolderResume();
   pollStatus();
+  if (typeof loadCollectionsView === 'function') loadCollectionsView();
   loadUpdateStatus();
   scheduleNextPoll();
   connectSyncEvents();
   setTimeout(autoCheckUpdatesOnLaunch, 2200);
   setTimeout(detectAndPromptGeoLanguage, 900);
+}
+
+function onSubfolderSelectChange(pathVal) {
+  const v = String(pathVal || '').trim();
+  if (!v) return;
+  clearActiveFolderChips();
+  const inp = document.getElementById('inputDir');
+  if (inp) inp.value = v;
+  checkFolderResume();
 }
 
 function connectSyncEvents() {
@@ -9806,17 +10036,51 @@ function clearActiveFolderChips() {
 }
 
 function initTheme() {
-  const saved = localStorage.getItem('photoai_theme') || 'dark';
+  const saved = localStorage.getItem('photoai_theme') || 'light';
   applyTheme(saved);
 }
 
 function applyTheme(theme) {
-  const isLight = theme === 'light';
+  const isLight = theme !== 'dark';
+  document.documentElement.classList.toggle('theme-light', isLight);
+  document.documentElement.classList.toggle('theme-dark', !isLight);
   document.body.classList.toggle('theme-light', isLight);
-  localStorage.setItem('photoai_theme', isLight ? 'light' : 'dark');
+  document.body.classList.toggle('theme-dark', !isLight);
+  try { localStorage.setItem('photoai_theme', isLight ? 'light' : 'dark'); } catch (e) {}
+  const mt = document.getElementById('metaThemeColor');
+  if (mt) mt.setAttribute('content', isLight ? '#F8FAFC' : '#0F172A');
   const btn = document.getElementById('btnThemeToggle');
   if (btn) btn.textContent = isLight ? tr('theme_dark') : tr('theme_light');
 }
+
+function toggleTopSettingsDropdown(ev) {
+  if (ev) ev.stopPropagation();
+  const dd = document.getElementById('topSettingsDropdown');
+  const btn = document.getElementById('btnTopProfile');
+  if (!dd) return;
+  const open = !dd.classList.contains('open');
+  dd.classList.toggle('open', open);
+  dd.setAttribute('aria-hidden', open ? 'false' : 'true');
+  if (btn) btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+}
+
+function closeTopSettingsDropdown() {
+  const dd = document.getElementById('topSettingsDropdown');
+  const btn = document.getElementById('btnTopProfile');
+  if (dd) {
+    dd.classList.remove('open');
+    dd.setAttribute('aria-hidden', 'true');
+  }
+  if (btn) btn.setAttribute('aria-expanded', 'false');
+}
+
+document.addEventListener('click', (ev) => {
+  const dd = document.getElementById('topSettingsDropdown');
+  const btn = document.getElementById('btnTopProfile');
+  if (!dd || !dd.classList.contains('open')) return;
+  if (dd.contains(ev.target) || (btn && btn.contains(ev.target))) return;
+  closeTopSettingsDropdown();
+});
 
 function toggleTheme() {
   const isLight = document.body.classList.contains('theme-light');
@@ -13800,7 +14064,10 @@ function renderScanTelemetry(tele, runState) {
     if (valSpeed) valSpeed.textContent = spdStr;
     if (sumEl) {
       sumEl.style.display = 'block';
-      sumEl.textContent = `${tr('tele_done_summary') || '✅ Completed'} • ${totalPrefix} ${elapsedStr} • ${tr('tele_avg_speed') || '⚡ Avg Speed'} ${spdStr} • ${finishLbl} ${finClock}`;
+      const skipMsg = (typeof currentLang !== 'undefined' && String(currentLang).startsWith('en'))
+        ? 'Note: Screenshots and videos are excluded from scanning'
+        : 'ระบบไม่สแกนรูปแคปเจอร์หน้าจอ (Screenshot) และไม่สแกนวิดีโอ';
+      sumEl.textContent = `${tr('tele_done_summary') || '✅ Completed'} • ${totalPrefix} ${elapsedStr} • ${tr('tele_avg_speed') || '⚡ Avg Speed'} ${spdStr} • ${finishLbl} ${finClock} • ℹ️ ${skipMsg}`;
     }
   } else {
     if (lblSpeed) lblSpeed.textContent = tr('tele_speed') || '⚡ Speed';
@@ -13820,6 +14087,41 @@ function renderScanTelemetry(tele, runState) {
     }
     if (sumEl) sumEl.style.display = 'none';
   }
+}
+
+function renderLiveSortedPhotos(items) {
+  const panel = document.getElementById('liveSortedPanel');
+  const grid = document.getElementById('liveSortedGrid');
+  if (!panel || !grid) return;
+  if (!Array.isArray(items) || !items.length) {
+    panel.style.display = 'none';
+    grid.innerHTML = '';
+    return;
+  }
+  const catShort = {
+    '1_Best_Picks': '✨ Best',
+    '2_Review_Sets': '🗂️ Set',
+    '3_Duplicates': '♊ Dup',
+    '4_Blurry_or_ClosedEyes': '🌫️ Blur',
+  };
+  grid.innerHTML = '';
+  items.slice(-8).reverse().forEach((it) => {
+    const card = document.createElement('div');
+    card.className = 'live-sorted-chip';
+    card.title = it.filename || '';
+    card.onclick = () => jumpGallery(it.category || '1_Best_Picks');
+    const img = document.createElement('img');
+    img.loading = 'lazy';
+    img.src = withPin(it.thumb_url || ('/api/thumb?path=' + encodeURIComponent(it.path || '')));
+    img.alt = it.filename || 'photo';
+    const lbl = document.createElement('div');
+    lbl.className = 'live-sorted-cat';
+    lbl.textContent = catShort[it.category] || '📷';
+    card.appendChild(img);
+    card.appendChild(lbl);
+    grid.appendChild(card);
+  });
+  panel.style.display = 'block';
 }
 
 async function pollStatus() {
@@ -13904,6 +14206,7 @@ async function pollStatus() {
     document.getElementById('cntSet').textContent = Math.max(cObj.set || 0, gCounts['2_Review_Sets'] || 0);
     document.getElementById('cntBest').textContent = Math.max(cObj.best || 0, gCounts['1_Best_Picks'] || 0);
     renderScanTelemetry(s.telemetry || null, s.run_state);
+    renderLiveSortedPhotos(s.recent_sorted || []);
     updateStorageSavedUi(s.storage_saved || null);
     const btnUndo = document.getElementById('btnSpeedUndo');
     if (btnUndo) btnUndo.disabled = !s.can_undo_review;
@@ -17097,19 +17400,20 @@ window.AiSecretary = {
     }
     const maleRe = /(นิวัฒน์|niwat|pattara|\bmale\b|\bman\b|david|mark|guy|christopher|roger|steffan|yunxi|yunjian|keita|daichi|injoon|alvaro|jorge|henri|paul|conrad|stefan)/i;
     const femRe = /(เปรมวดี|premwadee|achara|female|woman|zira|aria|jenny|ava|emma|sonia|sara|kanya|narisa|xiaoxiao|nanami|sunhi|elvira|denise|katja)/i;
-    let best = pool[0];
+    let best = null;
     let bestScore = -999;
     pool.forEach(v => {
       const nl = (v.name || '').toLowerCase();
       let sc = 0;
       if ((v.lang || '').toLowerCase() === (SEC_LOCALE_MAP[shortLang] || '').toLowerCase()) sc += 5;
-      if (maleRe.test(nl)) sc += 24;
+      if (maleRe.test(nl) && !femRe.test(nl)) sc += 24;
       if (femRe.test(nl)) sc -= 30;
       if (nl.includes('natural') || nl.includes('neural') || nl.includes('online')) sc += 10;
       else if (nl.includes('google')) sc += 5;
       if (sc > bestScore) { bestScore = sc; best = v; }
     });
-    return best;
+    if (best && maleRe.test(best.name || '') && !femRe.test(best.name || '')) return best;
+    return null;
   },
 
   pickFemaleVoice(langCode) {
@@ -17211,13 +17515,14 @@ window.AiSecretary = {
     const vPitch = activeGender === 'male' ? 0.90 : ((voiceProf && voiceProf.pitch) ? voiceProf.pitch : 1.08);
     const vRate = (voiceProf && voiceProf.rate) ? voiceProf.rate : 1.04;
 
-    // Native Android TTS Bridge (only if ready and locale voice is installed; otherwise use /api/tts MP3)
+    // Native Android TTS Bridge (only if ready, locale voice is installed, and requested gender is supported; otherwise use /api/tts MP3)
     if (window.AndroidBridge && typeof window.AndroidBridge.speakText === 'function') {
       const bridgeReady = typeof window.AndroidBridge.isTtsReady !== 'function' || window.AndroidBridge.isTtsReady();
       const bridgeLangOk = typeof window.AndroidBridge.isTtsLanguageAvailable !== 'function' || window.AndroidBridge.isTtsLanguageAvailable(locale);
-      if (bridgeReady && bridgeLangOk) {
+      const bridgeMaleOk = activeGender !== 'male' || (typeof window.AndroidBridge.hasMaleVoice === 'function' && window.AndroidBridge.hasMaleVoice(locale));
+      if (bridgeReady && bridgeLangOk && bridgeMaleOk) {
         try {
-          window.AndroidBridge.speakText(item.text, locale, vPitch, vRate);
+          window.AndroidBridge.speakText(item.text, locale, vPitch, vRate, activeGender);
           const estMs = Math.max(2600, Math.min(12500, item.text.length * 75 + TTS_PRE_SPEECH_DELAY_MS));
           setTimeout(doneCb, estMs);
           return;
@@ -17225,7 +17530,7 @@ window.AiSecretary = {
           console.warn('[TTS] AndroidBridge.speakText failed, falling back to /api/tts:', e);
         }
       } else {
-        console.info('[TTS] AndroidBridge TTS not ready/missing locale; using /api/tts MP3 audio', { locale, bridgeReady, bridgeLangOk });
+        console.info('[TTS] AndroidBridge TTS skipped for /api/tts MP3 audio', { locale, activeGender, bridgeReady, bridgeLangOk, bridgeMaleOk });
       }
     }
 
@@ -18173,12 +18478,43 @@ openUserGuide = function() {
 })();
 
 // ---------- Personalize modal helpers ----------
+function syncSecModalSettingsUi() {
+  const g = String(localStorage.getItem('poai_tts_gender') || window._secVoiceGender || 'female').toLowerCase() === 'male' ? 'male' : 'female';
+  document.querySelectorAll('.v1890-gender-btn.sec-gender-btn, .v1890-gender-btn[data-g]').forEach((b) => {
+    if (b && b.dataset) b.classList.toggle('active', b.dataset.g === g);
+  });
+  const muted = !!(window.AiSecretary && window.AiSecretary.muted);
+  const btnOn = document.getElementById('btnSecVoiceOn');
+  const btnOff = document.getElementById('btnSecVoiceOff');
+  const chkMute = document.getElementById('chkSecVoiceMute');
+  if (btnOn) btnOn.classList.toggle('active', !muted);
+  if (btnOff) btnOff.classList.toggle('active', muted);
+  if (chkMute) chkMute.checked = muted;
+}
+function setSecGenderFromModal(gender) {
+  const g = String(gender || 'female').toLowerCase() === 'male' ? 'male' : 'female';
+  if (window.AiSecretary && typeof window.AiSecretary.setVoiceGender === 'function') {
+    window.AiSecretary.setVoiceGender(g);
+  } else {
+    try { localStorage.setItem('poai_tts_gender', g); } catch (e) {}
+    window._secVoiceGender = g;
+  }
+  syncSecModalSettingsUi();
+}
+function setSecVoiceOnOff(isOn) {
+  if (window.AiSecretary && typeof window.AiSecretary.setMuted === 'function') {
+    window.AiSecretary.setMuted(!isOn);
+  }
+  syncSecModalSettingsUi();
+}
 function openSecPersonalizeModal() {
   const m = document.getElementById('secPersonalizeModal');
   if (!m) return;
   const inp = document.getElementById('secModalNameInput');
   if (inp) inp.value = AiSecretary.isDefaultSecretaryName(AiSecretary.customName) ? AiSecretary.getName(currentLang) : AiSecretary.customName;
   AiSecretary.syncAvatarDom();
+  syncSecModalSettingsUi();
+  if (typeof window._syncGenderBarLabels === 'function') window._syncGenderBarLabels();
   m.classList.add('open');
 }
 function closeSecPersonalizeModal() {
@@ -18245,12 +18581,19 @@ function handleSecAvatarFileChange(inputEl) {
 }
 function testSecretaryLipSync() {
   const nm = AiSecretary.getName(currentLang);
+  const g = String(localStorage.getItem('poai_tts_gender') || window._secVoiceGender || 'female').toLowerCase() === 'male' ? 'male' : 'female';
   const txt = currentLang === 'th'
-    ? `สวัสดีค่ะ ${nm} กำลังทดสอบเสียงพูดและการขยับปากให้ตรงจังหวะค่ะ`
+    ? (g === 'male'
+        ? `สวัสดีครับ ${nm} กำลังทดสอบเสียงพูดและการขยับปากให้ตรงจังหวะครับ`
+        : `สวัสดีค่ะ ${nm} กำลังทดสอบเสียงพูดและการขยับปากให้ตรงจังหวะค่ะ`)
     : `Hello! ${nm} is testing synchronized speech and mouth movement.`;
   AiSecretary.noteUserSubmitted();
   const was = AiSecretary.enabled;
   if (!was) AiSecretary.enabled = true;
+  if (AiSecretary.muted) {
+    AiSecretary.setMuted(false, true);
+    syncSecModalSettingsUi();
+  }
   AiSecretary.speakNow(txt, 'speaking', { userTriggeredReply: true, keepOpen: true });
   if (!was) AiSecretary.enabled = false;
 }
@@ -18915,7 +19258,7 @@ bootV89Ui();
     const femRe = /(เปรมวดี|premwadee|achara|female|woman|zira|aria|jenny|ava|emma|sonia|sara|kanya|narisa|xiaoxiao|nanami|sunhi|elvira|denise|katja|กานต)/i;
     const maleRe = /(นิวัฒน์|niwat|pattara|\bmale\b|\bman\b|david|mark|guy|christopher|roger|steffan|yunxi|yunjian|keita|injoon|alvaro|henri|conrad)/i;
     if (gender === "male") {
-      return pool.find(v => maleRe.test(v.name) && !femRe.test(v.name)) || pool[0];
+      return pool.find(v => maleRe.test(v.name) && !femRe.test(v.name)) || null;
     }
     return pool.find(v => femRe.test(v.name) && !maleRe.test(v.name)) || pool[0];
   }
@@ -18926,12 +19269,17 @@ bootV89Ui();
       try {
         const g = (localStorage.getItem(GENDER_KEY) || "female").toLowerCase() === "male" ? "male" : "female";
         const uiLang = (typeof currentLang !== "undefined" && currentLang) ? String(currentLang).slice(0, 2).toLowerCase() : "th";
+        if (typeof window.__poaiPlayEdgeTts === "function") {
+          window.__poaiPlayEdgeTts(String(text), uiLang, g, {});
+          return;
+        }
         const u = new SpeechSynthesisUtterance(String(text));
         const v = pickVoiceByGender(g, uiLang);
+        if (g === "male" && !v) return;
         const fallbackLocale = (typeof SEC_LOCALE_MAP !== "undefined" && SEC_LOCALE_MAP[uiLang]) ? SEC_LOCALE_MAP[uiLang] : "en-US";
         if (v) { u.voice = v; u.lang = v.lang || fallbackLocale; } else { u.lang = fallbackLocale; }
         u.rate = 1.0;
-        u.pitch = g === "male" ? 0.92 : 1.08;
+        u.pitch = g === "male" ? 0.90 : 1.08;
         window.speechSynthesis.cancel();
         window.speechSynthesis.speak(u);
       } catch (e) {}
@@ -18941,47 +19289,20 @@ bootV89Ui();
   };
 
   function setupGenderButtons() {
-    const searchBar = document.querySelector("header, .top-search-bar, #topSearchBar") || document.body;
-    if (document.getElementById("v1890GenderBar")) return;
-    const bar = document.createElement("span");
-    bar.id = "v1890GenderBar";
-    bar.className = "v1890-gender-bar";
-    bar.innerHTML = '<button type="button" class="v1890-gender-btn" data-g="female"></button><button type="button" class="v1890-gender-btn" data-g="male"></button>';
-    searchBar.appendChild(bar);
+    // Gender & voice settings are unified inside #secPersonalizeModal (no cluttered header bar)
     const syncLabels = () => {
-      const fBtn = bar.querySelector('.v1890-gender-btn[data-g="female"]');
-      const mBtn = bar.querySelector('.v1890-gender-btn[data-g="male"]');
-      if (fBtn) fBtn.textContent = (typeof tr === "function") ? tr("gender_female") : "👩 หญิง";
-      if (mBtn) mBtn.textContent = (typeof tr === "function") ? tr("gender_male") : "👨 ชาย";
+      document.querySelectorAll('.v1890-gender-btn[data-g="female"]').forEach(fBtn => {
+        fBtn.textContent = (typeof tr === "function") ? tr("gender_female") : "👩 หญิง";
+      });
+      document.querySelectorAll('.v1890-gender-btn[data-g="male"]').forEach(mBtn => {
+        mBtn.textContent = (typeof tr === "function") ? tr("gender_male") : "👨 ชาย";
+      });
     };
     window._syncGenderBarLabels = syncLabels;
     const sync = () => {
       const cur = localStorage.getItem(GENDER_KEY) || "female";
-      bar.querySelectorAll(".v1890-gender-btn").forEach(b => b.classList.toggle("active", b.dataset.g === cur));
+      document.querySelectorAll(".v1890-gender-btn[data-g]").forEach(b => b.classList.toggle("active", b.dataset.g === cur));
     };
-    bar.querySelectorAll(".v1890-gender-btn").forEach(b => {
-      b.addEventListener("click", () => {
-        if (window.AiSecretary && typeof window.AiSecretary.warmUpTts === "function") {
-          window.AiSecretary.warmUpTts();
-        } else if (typeof window.__poaiUnlockAudio === "function") {
-          window.__poaiUnlockAudio();
-        }
-        const g = b.dataset.g === "male" ? "male" : "female";
-        if (window.AiSecretary && typeof window.AiSecretary.setVoiceGender === "function") {
-          window.AiSecretary.setVoiceGender(g);
-          sync();
-          return;
-        }
-        localStorage.setItem(GENDER_KEY, g);
-        window._secVoiceGender = g;
-        sync();
-        const lang = (typeof currentLang !== "undefined" && currentLang) ? String(currentLang).toLowerCase() : "th";
-        const msg = lang.startsWith("th")
-          ? (g === "male" ? "สลับเป็นเสียงเลขาชายเรียบร้อยครับ" : "สลับเป็นเสียงเลขาหญิงเรียบร้อยค่ะ")
-          : (g === "male" ? "Switched to male assistant voice." : "Switched to female assistant voice.");
-        window.__poaiSpeakLocked(msg);
-      });
-    });
     syncLabels();
     sync();
   }
@@ -19292,7 +19613,7 @@ bootV89Ui();
     const femRe = /(เปรมวดี|premwadee|achara|female|woman|zira|aria|jenny|ava|emma|sonia|sara|kanya|narisa|xiaoxiao|nanami|sunhi|elvira|denise|katja)/i;
     const maleRe = /(นิวัฒน์|niwat|pattara|\bmale\b|\bman\b|david|mark|guy|christopher|roger|steffan|yunxi|yunjian|keita|injoon|alvaro|henri|conrad)/i;
     if (gender === "male") {
-      return candidates.find(v => maleRe.test(v.name) && !femRe.test(v.name)) || candidates[0];
+      return candidates.find(v => maleRe.test(v.name) && !femRe.test(v.name)) || null;
     }
     return candidates.find(v => femRe.test(v.name) && !maleRe.test(v.name)) || candidates[0];
   }
@@ -19308,9 +19629,16 @@ bootV89Ui();
       }
       return;
     }
+    const v = pickFallbackVoice(langCode, gender);
+    if (gender === "male" && !v) {
+      console.error("[EDGE-TTS ERROR] No male Web Speech voice available; refusing female system fallback:", reason);
+      if (utterance && typeof utterance.onerror === "function") {
+        try { utterance.onerror({ error: "male-voice-unavailable", detail: String(reason || "") }); } catch (_) {}
+      }
+      return;
+    }
     console.warn("[EDGE-TTS FALLBACK] Using Web Speech API:", reason);
     try {
-      const v = pickFallbackVoice(langCode, gender);
       if (v) {
         utterance.voice = v;
         utterance.lang = v.lang || (langCode === "th" ? "th-TH" : "en-US");
@@ -19733,19 +20061,23 @@ def make_handler(state: MobileAppState):
                 try:
                     tts_text = (qs.get("text", [""])[0] or "").strip()
                     tts_lang = (qs.get("lang", ["th"])[0] or "th").strip()
-                    tts_gender = (qs.get("gender", ["female"])[0] or "female").strip()
+                    raw_gender = (qs.get("gender", ["female"])[0] or "female").strip().lower()
+                    tts_gender = "male" if raw_gender == "male" else "female"
                     if not tts_text:
                         self.send_response(400)
                         self.end_headers()
                         return
-                    mp3_bytes = _generate_edge_tts_mp3(tts_text, gender=tts_gender, lang=tts_lang)
+                    tts_lang_code, tts_voice = _resolve_tts_voice(lang=tts_lang, gender=tts_gender)
+                    mp3_bytes = _generate_edge_tts_mp3(tts_text, gender=tts_gender, lang=tts_lang_code)
                     if not mp3_bytes:
-                        print(f"[TTS API WARN] empty mp3 for lang={tts_lang!r} gender={tts_gender!r}")
+                        print(f"[TTS API WARN] empty mp3 for lang={tts_lang_code!r} gender={tts_gender!r}")
                         self._send_json({"ok": False, "fallback": "web_speech", "error": "empty_mp3"}, status=HTTPStatus.SERVICE_UNAVAILABLE)
                         return
                     self.send_response(200)
                     self.send_header("Content-Type", "audio/mpeg")
                     self.send_header("Content-Length", str(len(mp3_bytes)))
+                    self.send_header("X-TTS-Gender", tts_gender)
+                    self.send_header("X-TTS-Voice", tts_voice)
                     self.send_header("Cache-Control", "no-store")
                     self.end_headers()
                     self.wfile.write(mp3_bytes)

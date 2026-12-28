@@ -1004,9 +1004,9 @@ class TestMobileWebApp(unittest.TestCase):
         # 1. Verify Topbar Guide button next to langSelect, hidden modal by default, and @media print PDF styles
         html = self._get("/").decode("utf-8")
         self.assertIn('id="btnTopGuide"', html)
-        self.assertIn("📖 คู่มือ / Guide", html)
-        self.assertIn('onclick="toggleUserGuide()"', html)
-        self.assertLess(html.index('id="btnTopGuide"'), html.index('id="langSelect"'))
+        self.assertIn("📖 คู่มือ", html)
+        self.assertIn('onclick="closeTopSettingsDropdown();toggleUserGuide()"', html)
+        self.assertLess(html.index('id="langSelect"'), html.index('id="btnTopGuide"'))
         self.assertIn('<div class="modal" id="guideModal" aria-hidden="true">', html)
         self.assertNotIn('class="modal open" id="guideModal"', html)
         self.assertIn('id="btnGuideExportPdf"', html)

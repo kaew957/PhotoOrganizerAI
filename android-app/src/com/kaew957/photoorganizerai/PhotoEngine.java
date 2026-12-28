@@ -779,10 +779,24 @@ public class PhotoEngine {
         return String.format(Locale.US, "%.2f TB", v);
     }
 
+    public static boolean isExcludedScreenshot(File f) {
+        if (f == null) return false;
+        String name = f.getName().toLowerCase(Locale.US);
+        if (name.contains("screenshot") || name.contains("screen_shot") || name.contains("screen-shot")
+                || name.contains("screenrecord") || name.contains("screen_record")
+                || name.contains("ภาพหน้าจอ") || name.contains("สกรีนช็อต")) {
+            return true;
+        }
+        String pathLow = f.getAbsolutePath().replace('\\', '/').toLowerCase(Locale.US);
+        return pathLow.contains("/screenshots/") || pathLow.contains("/screenshot/")
+                || pathLow.contains("/screen_shot/") || pathLow.contains("/screen captures/");
+    }
+
     public static boolean isSupportedImage(File f) {
         if (f == null || !f.isFile()) return false;
         String name = f.getName();
         if (name.startsWith(".")) return false;
+        if (isExcludedScreenshot(f)) return false;
         int dot = name.lastIndexOf('.');
         if (dot < 0) return false;
         return SUPPORTED_EXT.contains(name.substring(dot).toLowerCase(Locale.US));
