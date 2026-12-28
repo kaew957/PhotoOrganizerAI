@@ -16737,6 +16737,9 @@ window.AiSecretary = {
   },
 
   setVoiceGender(gender, opts) {
+    if (!opts || !opts.silent) {
+      this.warmUpTts();
+    }
     const g = String(gender || 'female').toLowerCase() === 'male' ? 'male' : 'female';
     try { localStorage.setItem('poai_tts_gender', g); } catch (e) {}
     if (typeof window !== 'undefined') window._secVoiceGender = g;
@@ -16769,6 +16772,9 @@ window.AiSecretary = {
 
   warmUpTts() {
     try {
+      if (typeof window !== 'undefined' && typeof window.__poaiUnlockAudio === 'function') {
+        window.__poaiUnlockAudio();
+      }
       if (window.speechSynthesis && typeof window.speechSynthesis.getVoices === 'function') {
         window.speechSynthesis.getVoices();
       }
@@ -17205,17 +17211,34 @@ window.AiSecretary = {
     const vPitch = activeGender === 'male' ? 0.90 : ((voiceProf && voiceProf.pitch) ? voiceProf.pitch : 1.08);
     const vRate = (voiceProf && voiceProf.rate) ? voiceProf.rate : 1.04;
 
-    // Native Android TTS Bridge (guarantees locale-aware speech + 300ms pre-padding inside Android WebView)
+    // Native Android TTS Bridge (only if ready and locale voice is installed; otherwise use /api/tts MP3)
     if (window.AndroidBridge && typeof window.AndroidBridge.speakText === 'function') {
-      try {
-        window.AndroidBridge.speakText(item.text, locale, vPitch, vRate);
-        const estMs = Math.max(2600, Math.min(12500, item.text.length * 75 + TTS_PRE_SPEECH_DELAY_MS));
-        setTimeout(doneCb, estMs);
-        return;
-      } catch (e) {}
+      const bridgeReady = typeof window.AndroidBridge.isTtsReady !== 'function' || window.AndroidBridge.isTtsReady();
+      const bridgeLangOk = typeof window.AndroidBridge.isTtsLanguageAvailable !== 'function' || window.AndroidBridge.isTtsLanguageAvailable(locale);
+      if (bridgeReady && bridgeLangOk) {
+        try {
+          window.AndroidBridge.speakText(item.text, locale, vPitch, vRate);
+          const estMs = Math.max(2600, Math.min(12500, item.text.length * 75 + TTS_PRE_SPEECH_DELAY_MS));
+          setTimeout(doneCb, estMs);
+          return;
+        } catch (e) {
+          console.warn('[TTS] AndroidBridge.speakText failed, falling back to /api/tts:', e);
+        }
+      } else {
+        console.info('[TTS] AndroidBridge TTS not ready/missing locale; using /api/tts MP3 audio', { locale, bridgeReady, bridgeLangOk });
+      }
     }
 
     if (!window.speechSynthesis || typeof SpeechSynthesisUtterance === 'undefined') {
+      if (typeof window.__poaiPlayEdgeTts === 'function') {
+        window.__poaiPlayEdgeTts(item.text, String(currentLang || 'th').slice(0, 2).toLowerCase(), activeGender, {
+          onstart: () => { this._autoplayUnlocked = true; },
+          onend: doneCb,
+          onerror: () => doneCb(),
+        });
+        return;
+      }
+      console.error('[TTS] Neither speechSynthesis nor /api/tts audio player is available');
       setTimeout(doneCb, 3500);
       return;
     }
@@ -17269,8 +17292,12 @@ window.AiSecretary = {
       if (this._pendingAutoplayText === item.text) this._pendingAutoplayText = null;
     };
     utt.onend = safeDone;
-    utt.onerror = () => {
-      if (!started && item.opts.isWelcome && !this._autoplayUnlocked) {
+    utt.onerror = (ev) => {
+      const errCode = ev && ev.error ? ev.error : 'unknown';
+      if (errCode !== 'not-allowed') {
+        console.error('[AiSecretary TTS ERROR]', errCode, ev && ev.detail ? ev.detail : '');
+      }
+      if (!started && (item.opts.isWelcome || errCode === 'not-allowed') && !this._autoplayUnlocked) {
         markPendingAutoplay();
       }
       safeDone();
@@ -17299,6 +17326,7 @@ window.AiSecretary = {
 
   playPendingGreeting() {
     this._autoplayUnlocked = true;
+    this.warmUpTts();
     const txt = this._pendingAutoplayText || this.getWelcomeText(currentLang);
     const st = this._pendingAutoplayState || 'welcome';
     this._pendingAutoplayText = null;
@@ -17654,6 +17682,9 @@ window.__onAndroidVoiceResult = function(transcript) {
 };
 
 function startVoiceAsk(origin) {
+  if (window.AiSecretary && typeof AiSecretary.warmUpTts === 'function') {
+    AiSecretary.warmUpTts();
+  }
   _voiceOrigin = (origin === 'top' || origin === 'secretary') ? origin : 'guide';
   const p = getSecPack(currentLang);
   const locale = SEC_LOCALE_MAP[String(currentLang || 'th').slice(0, 2).toLowerCase()] || 'en-US';
@@ -18261,6 +18292,9 @@ let _topSearchAbort = null;
 let _topSearchSeq = 0;
 
 async function submitTopSearch(overrideQ) {
+  if (window.AiSecretary && typeof AiSecretary.warmUpTts === 'function') {
+    AiSecretary.warmUpTts();
+  }
   const inp = document.getElementById('topSearchInput');
   const q = (overrideQ != null ? String(overrideQ) : (inp ? inp.value : '')).trim();
   if (!q) { toast(tr('top_search_empty_q')); return; }
@@ -18927,6 +18961,11 @@ bootV89Ui();
     };
     bar.querySelectorAll(".v1890-gender-btn").forEach(b => {
       b.addEventListener("click", () => {
+        if (window.AiSecretary && typeof window.AiSecretary.warmUpTts === "function") {
+          window.AiSecretary.warmUpTts();
+        } else if (typeof window.__poaiUnlockAudio === "function") {
+          window.__poaiUnlockAudio();
+        }
         const g = b.dataset.g === "male" ? "male" : "female";
         if (window.AiSecretary && typeof window.AiSecretary.setVoiceGender === "function") {
           window.AiSecretary.setVoiceGender(g);
@@ -19091,9 +19130,10 @@ bootV89Ui();
 
 
 <script id="v1895-edge-tts-hook">
-/* --- Unified Neural TTS hook (edge-tts /api/tts primary, Web Speech API fallback, autoplay queue) --- */
+/* --- Unified Neural TTS hook (edge-tts /api/tts primary, Web Speech API fallback, mobile WebView audio unlock) --- */
 (function() {
   if (window.__poaiUnifiedEdgeHooked) return;
+  const _hadNativeSpeech = !!(window.speechSynthesis && typeof window.speechSynthesis.speak === "function");
   if (!window.speechSynthesis) {
     window.speechSynthesis = {
       getVoices: () => [],
@@ -19115,11 +19155,78 @@ bootV89Ui();
   window.__poaiOrigCancel = origCancel;
 
   const GENDER_KEY = "poai_tts_gender";
+  const SILENT_WAV_URI = "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
   let currentAudio = null;
   let currentAbort = null;
   let currentObjectUrl = null;
   let speakSeq = 0;
   let _bubbleTimer = null;
+
+  window.__poaiAudioUnlocked = false;
+  window.__poaiUnlockAudio = function() {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) {
+        if (!window.__poaiAudioCtx) window.__poaiAudioCtx = new AC();
+        if (window.__poaiAudioCtx.state === "suspended") {
+          window.__poaiAudioCtx.resume().catch(() => {});
+        }
+        const buf = window.__poaiAudioCtx.createBuffer(1, 1, 22050);
+        const src = window.__poaiAudioCtx.createBufferSource();
+        src.buffer = buf;
+        src.connect(window.__poaiAudioCtx.destination);
+        src.start(0);
+      }
+    } catch (e) {
+      console.warn("[EDGE-TTS] AudioContext unlock failed:", e);
+    }
+    try {
+      if (typeof Audio !== "undefined") {
+        if (!window.__poaiSharedAudio) {
+          const sa = new Audio();
+          sa.playsInline = true;
+          try { sa.setAttribute("playsinline", ""); } catch (_) {}
+          window.__poaiSharedAudio = sa;
+        }
+        const sa = window.__poaiSharedAudio;
+        if (!window.__poaiAudioUnlocked && (!currentAudio || currentAudio !== sa || sa.paused)) {
+          sa.muted = true;
+          sa.src = SILENT_WAV_URI;
+          const p = sa.play();
+          if (p && typeof p.then === "function") {
+            p.then(() => {
+              try { sa.pause(); sa.currentTime = 0; } catch (_) {}
+              sa.muted = false;
+              window.__poaiAudioUnlocked = true;
+            }).catch(() => {
+              sa.muted = false;
+            });
+          } else {
+            sa.muted = false;
+            window.__poaiAudioUnlocked = true;
+          }
+        }
+      }
+    } catch (e) {
+      console.warn("[EDGE-TTS] HTMLAudioElement unlock failed:", e);
+    }
+  };
+
+  if (typeof document !== "undefined" && document.addEventListener) {
+    const _onFirstGesture = () => {
+      window.__poaiUnlockAudio();
+      if (window.__poaiAudioUnlocked) {
+        document.removeEventListener("pointerdown", _onFirstGesture);
+        document.removeEventListener("touchstart", _onFirstGesture);
+        document.removeEventListener("click", _onFirstGesture);
+        document.removeEventListener("keydown", _onFirstGesture);
+      }
+    };
+    document.addEventListener("pointerdown", _onFirstGesture, { passive: true });
+    document.addEventListener("touchstart", _onFirstGesture, { passive: true });
+    document.addEventListener("click", _onFirstGesture, { passive: true });
+    document.addEventListener("keydown", _onFirstGesture, { passive: true });
+  }
 
   function _autoHideBubble(durationMs) {
     const b = document.getElementById("aiSecBubble");
@@ -19191,7 +19298,17 @@ bootV89Ui();
   }
 
   function fallbackWebSpeech(utterance, langCode, gender, reason) {
-    console.warn("[EDGE-TTS FALLBACK]", reason);
+    const voices = (window.speechSynthesis && typeof window.speechSynthesis.getVoices === "function")
+      ? (window.speechSynthesis.getVoices() || [])
+      : [];
+    if (!_hadNativeSpeech || !voices.length) {
+      console.error("[EDGE-TTS ERROR] Cannot fall back to Web Speech (no voices in WebView):", reason);
+      if (utterance && typeof utterance.onerror === "function") {
+        try { utterance.onerror({ error: "tts-unavailable", detail: String(reason || "") }); } catch (_) {}
+      }
+      return;
+    }
+    console.warn("[EDGE-TTS FALLBACK] Using Web Speech API:", reason);
     try {
       const v = pickFallbackVoice(langCode, gender);
       if (v) {
@@ -19205,118 +19322,165 @@ bootV89Ui();
       if (window.speechSynthesis.paused) window.speechSynthesis.resume();
       origSpeak(utterance);
     } catch (e) {
+      console.error("[EDGE-TTS ERROR] Web Speech fallback threw:", e);
       if (utterance && typeof utterance.onerror === "function") {
-        try { utterance.onerror({ error: "fallback-failed" }); } catch (_) {}
+        try { utterance.onerror({ error: "fallback-failed", detail: String(e) }); } catch (_) {}
       }
     }
   }
+
+  window.__poaiPlayEdgeTts = function(rawText, langOverride, genderOverride, callbacks) {
+    const cb = callbacks || {};
+    const cleanText = fixThaiPronunciation(rawText).trim();
+    if (!cleanText) return;
+    stopAllAudio();
+    const mySeq = speakSeq;
+    const lang = langOverride || resolveLang(cleanText);
+    const gender = genderOverride || resolveGender();
+    const uttProxy = {
+      text: cleanText,
+      lang: lang === "th" ? "th-TH" : "en-US",
+      onstart: cb.onstart,
+      onend: cb.onend,
+      onerror: cb.onerror,
+    };
+
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      return fallbackWebSpeech(uttProxy, lang, gender, "navigator.onLine=false");
+    }
+
+    const ttsHeaders = {};
+    try { if (typeof savedSessionToken !== "undefined" && savedSessionToken) ttsHeaders["X-Session-Token"] = savedSessionToken; } catch (e) {}
+    const url = "/api/tts?lang=" + encodeURIComponent(lang) + "&gender=" + encodeURIComponent(gender) + "&text=" + encodeURIComponent(cleanText);
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    currentAbort = controller;
+    const timer = controller ? setTimeout(() => controller.abort(), 4500) : null;
+
+    fetch(url, controller ? { signal: controller.signal, headers: ttsHeaders } : { headers: ttsHeaders })
+      .then(async resp => {
+        if (timer) clearTimeout(timer);
+        if (mySeq !== speakSeq) return null;
+        if (!resp.ok) {
+          let detail = "HTTP " + resp.status;
+          try {
+            const errText = await resp.text();
+            if (errText) detail += " " + errText.slice(0, 200);
+          } catch (_) {}
+          console.error("[EDGE-TTS ERROR] /api/tts failed:", detail);
+          throw new Error("TTS " + detail);
+        }
+        return resp.blob();
+      })
+      .then(blob => {
+        if (!blob || mySeq !== speakSeq) return;
+        if (blob.size === 0) {
+          console.error("[EDGE-TTS ERROR] /api/tts returned empty MP3 blob");
+          throw new Error("Empty TTS audio");
+        }
+        const objUrl = URL.createObjectURL(blob);
+        currentObjectUrl = objUrl;
+        const audio = window.__poaiSharedAudio || new Audio();
+        audio.muted = false;
+        audio.playsInline = true;
+        try { audio.setAttribute("playsinline", ""); } catch (_) {}
+        audio.src = objUrl;
+        currentAudio = audio;
+
+        const cleanup = () => {
+          if (currentObjectUrl === objUrl) {
+            try { URL.revokeObjectURL(objUrl); } catch (e) {}
+            currentObjectUrl = null;
+          }
+          if (currentAudio === audio) currentAudio = null;
+        };
+
+        audio.onended = () => {
+          cleanup();
+          _autoHideBubble(1200);
+          if (mySeq === speakSeq && typeof uttProxy.onend === "function") {
+            try { uttProxy.onend({}); } catch (e) {}
+          }
+        };
+        audio.onerror = (ev) => {
+          const mediaErr = audio.error ? ("code=" + audio.error.code) : "media-error";
+          console.error("[EDGE-TTS ERROR] HTMLAudioElement error:", mediaErr, ev);
+          cleanup();
+          if (mySeq === speakSeq) {
+            fallbackWebSpeech(uttProxy, lang, gender, "HTMLAudioElement " + mediaErr);
+          }
+        };
+
+        const playPromise = audio.play();
+        if (playPromise && typeof playPromise.then === "function") {
+          return playPromise.then(() => {
+            window.__poaiAudioUnlocked = true;
+            if (mySeq !== speakSeq) {
+              try { audio.pause(); } catch (e) {}
+              cleanup();
+              return;
+            }
+            console.info("[EDGE-TTS] Playing /api/tts MP3", { lang, gender, bytes: blob.size });
+            if (typeof uttProxy.onstart === "function") {
+              try { uttProxy.onstart({}); } catch (e) {}
+            }
+          });
+        }
+        window.__poaiAudioUnlocked = true;
+        console.info("[EDGE-TTS] Playing /api/tts MP3", { lang, gender, bytes: blob.size });
+        if (typeof uttProxy.onstart === "function") {
+          try { uttProxy.onstart({}); } catch (e) {}
+        }
+      })
+      .catch(err => {
+        if (timer) clearTimeout(timer);
+        if (mySeq !== speakSeq) return;
+        if (err && err.name === "AbortError" && currentAbort !== controller) return;
+        if (err && err.name === "NotAllowedError") {
+          console.info("[EDGE-TTS] Autoplay blocked until first user gesture; queuing greeting.");
+          const isDesktopApp = (window.location.search.includes("desktop=1") || ((location.hostname === "127.0.0.1" || location.hostname === "localhost") && !("ontouchstart" in window)));
+          if (typeof AiSecretary !== "undefined" && AiSecretary) {
+            AiSecretary._pendingAutoplayText = cleanText;
+            AiSecretary._pendingAutoplayState = AiSecretary._pendingAutoplayState || "welcome";
+            if (typeof AiSecretary.showBubble === "function") {
+              if (isDesktopApp) {
+                AiSecretary.showBubble(cleanText, "", 0);
+              } else {
+                const p = (typeof getSecPack === "function") ? getSecPack(lang) : null;
+                const btnLabel = (p && p.tapForSound) ? p.tapForSound : (lang === "th" ? "🔊 แตะเพื่อเปิดเสียง" : "🔊 Tap for voice");
+                const btnHtml = `<button type="button" class="btn btn-primary" style="padding:5px 10px;font-size:0.73rem;" onclick="AiSecretary.playPendingGreeting()">${btnLabel}</button>`;
+                AiSecretary.showBubble(cleanText, btnHtml, 0);
+              }
+            }
+          }
+          if (typeof uttProxy.onerror === "function") {
+            try { uttProxy.onerror({ error: "not-allowed" }); } catch (e) {}
+          }
+          return;
+        }
+        console.error("[EDGE-TTS ERROR] /api/tts fetch/play failed:", err && err.message ? err.message : err);
+        fallbackWebSpeech(uttProxy, lang, gender, err && err.message ? err.message : err);
+      });
+  };
 
   window.speechSynthesis.cancel = stopAllAudio;
 
   window.speechSynthesis.speak = function(utterance) {
     if (!utterance) return;
-    stopAllAudio();
-    const mySeq = speakSeq;
-
     try {
       if (utterance.text) {
         utterance.text = fixThaiPronunciation(utterance.text);
       }
       const text = (utterance.text ? String(utterance.text) : "").trim();
       if (!text) return;
-
       const gender = resolveGender();
       const lang = resolveLang(text);
-
-      if (typeof navigator !== "undefined" && navigator.onLine === false) {
-        return fallbackWebSpeech(utterance, lang, gender, "navigator.onLine=false");
-      }
-
-      const ttsHeaders = {};
-      try { if (typeof savedSessionToken !== 'undefined' && savedSessionToken) ttsHeaders['X-Session-Token'] = savedSessionToken; } catch (e) {}
-      const url = "/api/tts?lang=" + encodeURIComponent(lang) + "&gender=" + encodeURIComponent(gender) + "&text=" + encodeURIComponent(text);
-      const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
-      currentAbort = controller;
-      const timer = controller ? setTimeout(() => controller.abort(), 4500) : null;
-
-      fetch(url, controller ? { signal: controller.signal, headers: ttsHeaders } : { headers: ttsHeaders })
-        .then(resp => {
-          if (timer) clearTimeout(timer);
-          if (mySeq !== speakSeq) return null;
-          if (!resp.ok) throw new Error("TTS HTTP " + resp.status);
-          return resp.blob();
-        })
-        .then(blob => {
-          if (!blob || mySeq !== speakSeq) return;
-          if (blob.size === 0) throw new Error("Empty TTS audio");
-          const objUrl = URL.createObjectURL(blob);
-          currentObjectUrl = objUrl;
-          const audio = new Audio(objUrl);
-          currentAudio = audio;
-
-          const cleanup = () => {
-            if (currentObjectUrl === objUrl) {
-              try { URL.revokeObjectURL(objUrl); } catch (e) {}
-              currentObjectUrl = null;
-            }
-            if (currentAudio === audio) currentAudio = null;
-          };
-
-          audio.onended = () => {
-            cleanup();
-            _autoHideBubble(1200);
-            if (mySeq === speakSeq && typeof utterance.onend === "function") {
-              try { utterance.onend({}); } catch (e) {}
-            }
-          };
-          audio.onerror = () => {
-            cleanup();
-            if (mySeq === speakSeq) {
-              fallbackWebSpeech(utterance, lang, gender, "HTMLAudioElement error");
-            }
-          };
-
-          return audio.play().then(() => {
-            if (mySeq !== speakSeq) {
-              try { audio.pause(); } catch (e) {}
-              cleanup();
-              return;
-            }
-            if (typeof utterance.onstart === "function") {
-              try { utterance.onstart({}); } catch (e) {}
-            }
-          });
-        })
-        .catch(err => {
-          if (timer) clearTimeout(timer);
-          if (mySeq !== speakSeq) return;
-          if (err && err.name === "AbortError" && currentAbort !== controller) return;
-          if (err && err.name === "NotAllowedError") {
-            console.info("[EDGE-TTS] Autoplay blocked until first user gesture; queuing greeting.");
-            const isDesktopApp = (window.location.search.includes("desktop=1") || ((location.hostname === "127.0.0.1" || location.hostname === "localhost") && !("ontouchstart" in window)));
-            if (typeof AiSecretary !== "undefined" && AiSecretary) {
-              AiSecretary._pendingAutoplayText = text;
-              AiSecretary._pendingAutoplayState = AiSecretary._pendingAutoplayState || "welcome";
-              if (typeof AiSecretary.showBubble === "function") {
-                if (isDesktopApp) {
-                  AiSecretary.showBubble(text, "", 0);
-                } else {
-                  const p = (typeof getSecPack === "function") ? getSecPack(lang) : null;
-                  const btnLabel = (p && p.tapForSound) ? p.tapForSound : (lang === "th" ? "🔊 แตะเพื่อเปิดเสียง" : "🔊 Tap for voice");
-                  const btnHtml = `<button type="button" class="btn btn-primary" style="padding:5px 10px;font-size:0.73rem;" onclick="AiSecretary.playPendingGreeting()">${btnLabel}</button>`;
-                  AiSecretary.showBubble(text, btnHtml, 0);
-                }
-              }
-            }
-            if (typeof utterance.onerror === "function") {
-              try { utterance.onerror({ error: "not-allowed" }); } catch (e) {}
-            }
-            return;
-          }
-          fallbackWebSpeech(utterance, lang, gender, err && err.message ? err.message : err);
-        });
-      return;
+      window.__poaiPlayEdgeTts(text, lang, gender, {
+        onstart: utterance.onstart,
+        onend: utterance.onend,
+        onerror: utterance.onerror,
+      });
     } catch (e) {
+      console.error("[EDGE-TTS ERROR] speechSynthesis.speak wrapper error:", e);
       fallbackWebSpeech(utterance, resolveLang(utterance.text || ""), resolveGender(), e);
     }
   };

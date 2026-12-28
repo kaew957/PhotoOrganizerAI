@@ -5,14 +5,14 @@
 ---
 
 ## 1. เวอร์ชันล่าสุด (Current Release)
-- **Version:** `v1.8.0.96` (`versionCode: 96`)
+- **Version:** `v1.8.0.97` (`versionCode: 97`)
 - **Repository:** `https://github.com/kaew957/PhotoOrganizerAI` (branch `main`)
 - **Supported Platforms (ครบทั้ง 5 แพลตฟอร์ม + Auto Platform & CPU Detection):**
-  1. **Windows 64-bit (`win64`)** — `PhotoOrganizerAI-v1.8.0.96-win64.zip` (Full AI Mode: SigLIP/ONNX + MUSIQ + OpenCV)
-  2. **Windows 32-bit (`win32`)** — `PhotoOrganizerAI-v1.8.0.96-win32.zip` (Lite Mode: OpenCV Fast, Windows 7/8/10/11 x86)
-  3. **Linux (`linux-x64` / `linux-arm64`)** — `PhotoOrganizerAI-v1.8.0.96-linux-x64.tar.gz` (Desktop Mode + Headless Personal Web App + Tailscale + `start_linux.sh` + `.desktop`)
-  4. **macOS (`macos-arm64` / `macos-x64`)** — `PhotoOrganizerAI-v1.8.0.96-macos-arm64.zip` & `PhotoOrganizerAI-v1.8.0.96-macos.dmg` (`PhotoOrganizerAI.app` universal bundle + `.dmg` installer)
-  5. **Android (`android`)** — `PhotoOrganizerAI-v1.8.0.96.apk` (Native Java `PhotoEngine` + `ScanService` + WebView UI + `librclone.so`)
+  1. **Windows 64-bit (`win64`)** — `PhotoOrganizerAI-v1.8.0.97-win64.zip` (Full AI Mode: SigLIP/ONNX + MUSIQ + OpenCV)
+  2. **Windows 32-bit (`win32`)** — `PhotoOrganizerAI-v1.8.0.97-win32.zip` (Lite Mode: OpenCV Fast, Windows 7/8/10/11 x86)
+  3. **Linux (`linux-x64` / `linux-arm64`)** — `PhotoOrganizerAI-v1.8.0.97-linux-x64.tar.gz` (Desktop Mode + Headless Personal Web App + Tailscale + `start_linux.sh` + `.desktop`)
+  4. **macOS (`macos-arm64` / `macos-x64`)** — `PhotoOrganizerAI-v1.8.0.97-macos-arm64.zip` & `PhotoOrganizerAI-v1.8.0.97-macos.dmg` (`PhotoOrganizerAI.app` universal bundle + `.dmg` installer)
+  5. **Android (`android`)** — `PhotoOrganizerAI-v1.8.0.97.apk` (Native Java `PhotoEngine` + `ScanService` + WebView UI + `librclone.so`)
 - **Universal Auto-Detect Installers:**
   - **Linux & macOS:** `curl -fsSL https://raw.githubusercontent.com/kaew957/PhotoOrganizerAI/main/install.sh | bash`
   - **Windows (PowerShell):** `irm https://raw.githubusercontent.com/kaew957/PhotoOrganizerAI/main/install.ps1 | iex` (คง `_app_profile` และ `cache.db` เดิมไว้ครบถ้วน)
@@ -22,7 +22,14 @@
 
 ---
 
-## 2.0 ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.0.96`
+## 2.0 ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.0.97`
+1. **Android WebView & Mobile TTS Playback Fix (`web_app.py`, `MainActivity.java`):**
+   - เปิด `setMediaPlaybackRequiresUserGesture(false)` ใน `MainActivity.java` เพื่อให้ Android WebView เล่นเสียง MP3 จาก `/api/tts` ได้ทันทีหลังผู้ใช้แตะปุ่มแรก
+   - อัปเกรด `v1895-edge-tts-hook`, `AiSecretary`, และ `warmUpTts()` ให้ปลดล็อกทั้ง `AudioContext` และ shared `HTMLAudioElement` (`window.__poaiUnlockAudio` / `window.__poaiSharedAudio`) ทันทีเมื่อมี user gesture (ปุ่ม Female/Male, ปุ่มไมค์, ปุ่มค้นหา, หรือ tap-for-voice)
+   - เพิ่ม fallback `window.__poaiPlayEdgeTts()` สำหรับ WebView ที่ `window.speechSynthesis` ไม่มีเสียงหรือ `AndroidBridge` ยังไม่พร้อม ให้ดึง MP3 จาก `/api/tts` มาเล่นผ่าน `<audio>` เสมอ พร้อม log ข้อผิดพลาด `[EDGE-TTS ERROR]` ที่ชัดเจน
+2. **Mobile TTS Unit Tests (`tests/test_v1_8_0_97_mobile_webview_tts.py`):** เพิ่ม unit test ครอบคลุมการตั้งค่า WebView, การปลดล็อกเสียงจาก user gesture, fallback `/api/tts`, และการตอบสนองของ endpoint `/api/tts`
+
+## 2.0a ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.0.96`
 1. **Back-to-Basic Simple 1-2-3 Mode (`web_app.py`):** เพิ่มโหมด Back-to-Basic Simple 1-2-3 สำหรับผู้ใช้ที่ต้องการขั้นตอนสแกน-คัด-จัดระเบียบแบบกระชับเข้าใจง่าย
 2. **i18n Guard & Headless Action Router (`core/i18n.py`, `core/secretary_search.py`, `web_app.py`):** เสริมตัวตรวจจับข้อความแปลและเพิ่ม Headless Action Router ให้เลขา AI สั่งงานและตอบกลับตามเจตนาผู้ใช้ได้ตรงจุด
 3. **Background Cache Pre-Warmer (`core/cache_prewarmer.py`, `android-app/src/com/kaew957/photoorganizerai/CachePrewarmer.java`, `ScanService.java`):** เพิ่มตัวอุ่นแคชเบื้องหลังทั้งฝั่ง Python/Desktop และ Android เพื่อเตรียม thumbnail และดัชนีล่วงหน้า พร้อมเพิ่มเข้า `SYNC_FILE_MAP` ใน `sync_to_gdrive.py`
