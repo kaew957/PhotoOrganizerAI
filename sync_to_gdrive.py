@@ -359,7 +359,8 @@ def refresh_full_audit_parts(src_root: Path) -> List[Path]:
             raw_txt = fpath.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        safe_txt, _ = strip_sha256_hash_lines(redact_secrets(raw_txt))
+        redacted_txt, _ = redact_secrets(raw_txt)
+        safe_txt, _ = strip_sha256_hash_lines(redacted_txt)
         block = f"\n===== FILE: {rel} =====\n{safe_txt}\n"
         block_bytes = len(block.encode("utf-8"))
         if block_bytes > max_part:
