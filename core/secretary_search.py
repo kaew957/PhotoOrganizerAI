@@ -220,7 +220,7 @@ def _run_hybrid_query(cur, q: str, limit: int):
     q = str(q or '').replace('จิม ทอมป์สัน ฟาร์ม', 'jim thompson farm').replace('จิมทอมป์สันฟาร์ม', 'jim thompson farm').replace('จิม ทอมป์สัน', 'jim thompson').replace('จิมทอมป์สัน', 'jim thompson')
     q = q.replace('bang poo', 'bamgpoo').replace('bangpoo', 'bamgpoo').replace('bamg poo', 'bamgpoo').replace('ko rat', 'นครราชสีมา').replace('korat', 'นครราชสีมา')
     intent = _parse_hybrid_intent(q)
-    has_any = any([intent["gps"], intent["district_kw"], intent["years"], intent["month"], intent["bokeh"], intent["sharp"]])
+    has_any = any([intent["gps"], intent["district_kw"], intent["years"], intent["month"], intent["bokeh"], intent["sharp"], intent["person"]])
     if not has_any:
         return None  # Fall through to normal search
 
@@ -244,18 +244,33 @@ def _run_hybrid_query(cur, q: str, limit: int):
         where.append(f"({' OR '.join(d_sub)})")
 
     else:
-        _q_loc = re.sub(r'\b(19|20|25|26)\d{2}(\s*[-–]\s*(19|20|25|26)\d{2})?\b', '', str(q or ''))
+        _q_loc = re.sub(r'\b\d{1,2}[-/]\d{1,2}[-/](?:19|20|25|26)\d{2}\b', '', str(q or ''))
+        _q_loc = re.sub(r'\b(?:19|20|25|26)\d{2}[-/]\d{1,2}(?:[-/]\d{1,2})?\b', '', _q_loc)
+        _q_loc = re.sub(r'\b(19|20|25|26)\d{2}(\s*[-–]\s*(19|20|25|26)\d{2})?\b', '', _q_loc)
         for _trait_kw in (
             "หน้าชัดหลังเบลอ", "หน้าชัดหลังละลาย", "หลังชัดหน้าเบลอ", "ละลายหลัง",
             "โบเก้", "bokeh", "คมชัด", "รูปชัด", "คัดพิเศษ", "best", "sharp",
-            "เซลฟี่", "บุคคล", "portrait", "selfie", "รอยยิ้ม",
+            "เซลฟี่", "บุคคล", "portrait", "selfie", "รอยยิ้ม", "รูปคน", "ภาพคน", "คน",
+            "มกราคม", "กุมภาพันธ์", "มีนาคม", "เมษายน", "พฤษภาคม", "มิถุนายน",
+            "กรกฎาคม", "สิงหาคม", "กันยายน", "ตุลาคม", "พฤศจิกายน", "ธันวาคม",
+            "ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค.",
         ):
             _q_loc = re.sub(re.escape(_trait_kw), '', _q_loc, flags=re.IGNORECASE)
-        _q_loc = _q_loc.replace(' ', '').strip().lower()
+        _q_loc_raw = _q_loc.strip()
+        _q_loc = _q_loc_raw.replace(' ', '').lower()
         if _q_loc:
-            _lk = f"%{_q_loc}%"
-            where.append("(replace(lower(coalesce(location_name,'')),' ','') LIKE ? OR replace(lower(coalesce(file_path,'')),' ','') LIKE ? OR replace(lower(coalesce(destination_path,'')),' ','') LIKE ?)")
-            params.extend([_lk, _lk, _lk])
+            try:
+                from core.search_synonyms import expand_location_terms
+                _loc_syns = expand_location_terms(_q_loc_raw)
+            except Exception:
+                _loc_syns = [_q_loc_raw]
+            _loc_terms = list(dict.fromkeys([_q_loc] + [s.replace(' ', '').lower() for s in (_loc_syns or []) if s]))[:12]
+            _loc_sub = []
+            for _lt in _loc_terms:
+                _lk = f"%{_lt}%"
+                _loc_sub.append("(replace(lower(coalesce(location_name,'')),' ','') LIKE ? OR replace(lower(coalesce(file_path,'')),' ','') LIKE ? OR replace(lower(coalesce(destination_path,'')),' ','') LIKE ?)")
+                params.extend([_lk, _lk, _lk])
+            where.append(f"({' OR '.join(_loc_sub)})")
 
     # Year, Month & Day filter (Multilingual)
     _norm_years = intent.get('years') or []
@@ -285,6 +300,12 @@ def _run_hybrid_query(cur, q: str, limit: int):
             y_sub.append("(file_path LIKE ? OR coalesce(captured_at, '') LIKE ?)")
             params.extend([ly, ly])
         where.append(f"({' OR '.join(y_sub)})")
+    elif _m_str:
+        where.append("coalesce(captured_at, '') LIKE ?")
+        params.append(f"%-{_m_str}-%")
+
+    if intent.get("person") and ("faces_detected" in cols or "person_labels" in cols):
+        where.append("(COALESCE(faces_detected, 0) > 0 OR COALESCE(TRIM(person_labels), '') != '')")
 
     # Visual traits filter
     if intent["bokeh"]:
@@ -299,6 +320,9 @@ def _run_hybrid_query(cur, q: str, limit: int):
             where.append(f"({' OR '.join(bokeh_parts)})")
     if intent["sharp"] and "quality_score" in cols:
         where.append("quality_score >= 60")
+
+    if not where:
+        return None
 
     order_col = "quality_score DESC" if "quality_score" in cols else "rowid DESC"
     sql = f"SELECT * FROM photo_cache WHERE {' AND '.join(where)} ORDER BY {order_col} LIMIT ?"
@@ -372,6 +396,7 @@ def parse_secretary_query(query: str, now: Optional[datetime] = None) -> dict[st
         "folder_filter": "",
         "date_from": "",
         "date_to": "",
+        "month_filter": "",
         "location_filter": "",
         "person_filter": "",
         "people_only": False,
@@ -497,23 +522,48 @@ def parse_secretary_query(query: str, now: Optional[datetime] = None) -> dict[st
         parsed["date_from"] = f"{y:04d}-{m:02d}-01"
         parsed["date_to"] = f"{y:04d}-{m:02d}-31"
     else:
-        m_ymd = re.search(r"\b(20\d{2})-(\d{2})(?:-(\d{2}))?\b", q_raw)
+        m_ymd = re.search(r"\b(20\d{2}|25\d{2})[-/](\d{1,2})(?:[-/](\d{1,2}))?\b", q_raw)
+        m_dmy = re.search(r"\b(\d{1,2})[-/](\d{1,2})[-/](20\d{2}|25\d{2})\b", q_raw)
         if m_ymd:
+            yr_val = int(m_ymd.group(1))
+            if yr_val >= 2500:
+                yr_val -= 543
+            mm = int(m_ymd.group(2))
             if m_ymd.group(3):
-                d = f"{m_ymd.group(1)}-{m_ymd.group(2)}-{m_ymd.group(3)}"
+                dd = int(m_ymd.group(3))
+                d = f"{yr_val:04d}-{mm:02d}-{dd:02d}"
                 parsed["date_from"] = d
                 parsed["date_to"] = d
             else:
-                parsed["date_from"] = f"{m_ymd.group(1)}-{m_ymd.group(2)}-01"
-                parsed["date_to"] = f"{m_ymd.group(1)}-{m_ymd.group(2)}-31"
+                parsed["date_from"] = f"{yr_val:04d}-{mm:02d}-01"
+                parsed["date_to"] = f"{yr_val:04d}-{mm:02d}-31"
+        elif m_dmy:
+            dd, mm, yr_val = int(m_dmy.group(1)), int(m_dmy.group(2)), int(m_dmy.group(3))
+            if yr_val >= 2500:
+                yr_val -= 543
+            d = f"{yr_val:04d}-{mm:02d}-{dd:02d}"
+            parsed["date_from"] = d
+            parsed["date_to"] = d
         else:
             m_yr = re.search(r"\b(20\d{2}|25\d{2})\b", q_raw)
+            dp = parse_date_parts(q_raw)
             if m_yr:
                 yr_val = int(m_yr.group(1))
                 if yr_val >= 2500:
                     yr_val -= 543  # Thai Buddhist Era -> Gregorian
-                parsed["date_from"] = f"{yr_val}-01-01"
-                parsed["date_to"] = f"{yr_val}-12-31"
+                if dp.get("month") and dp.get("day"):
+                    d = f"{yr_val:04d}-{int(dp['month']):02d}-{int(dp['day']):02d}"
+                    parsed["date_from"] = d
+                    parsed["date_to"] = d
+                elif dp.get("month"):
+                    mm = int(dp["month"])
+                    parsed["date_from"] = f"{yr_val:04d}-{mm:02d}-01"
+                    parsed["date_to"] = f"{yr_val:04d}-{mm:02d}-31"
+                else:
+                    parsed["date_from"] = f"{yr_val}-01-01"
+                    parsed["date_to"] = f"{yr_val}-12-31"
+            elif dp.get("month"):
+                parsed["month_filter"] = f"{int(dp['month']):02d}"
 
     # 5. Folder filter (e.g. "ในโฟลเดอร์ Downloads", "in folder Pictures")
     m_folder = re.search(
@@ -603,11 +653,12 @@ def parse_secretary_query(query: str, now: Optional[datetime] = None) -> dict[st
     if "ยังไม่เคยย้าย" in q_raw or "ยังไม่ย้าย" in q_raw or "unmoved" in q_low or "not moved" in q_low:
         parsed["unmoved_only"] = True
 
-    # 11. Fallback text query if no structured filter matched
+    # 11. Fallback text query if no structured filter matched, OR preserve leftover text when only date was extracted
     has_structured = any(
         [
             parsed["folder_filter"],
             parsed["date_from"],
+            parsed["month_filter"],
             parsed["location_filter"],
             parsed["person_filter"],
             parsed["people_only"],
@@ -621,6 +672,20 @@ def parse_secretary_query(query: str, now: Optional[datetime] = None) -> dict[st
     if not has_structured and q_raw:
         cleaned = re.sub(r"^(?:หารูป|ค้นหารูป|หาภาพ|ค้นหา|แสดงรูป|find|search|show)\s*", "", q_raw, flags=re.IGNORECASE).strip()
         parsed["text_query"] = cleaned or q_raw
+    elif (parsed["date_from"] or parsed["month_filter"]) and not any([
+        parsed["folder_filter"], parsed["location_filter"], parsed["person_filter"],
+        parsed["people_only"], parsed["blur_types"], parsed["categories"], parsed["text_query"],
+    ]):
+        rem = re.sub(r"\b(20\d{2}|25\d{2})(?:[-/]\d{1,2}(?:[-/]\d{1,2})?)?\b", "", q_raw)
+        rem = re.sub(r"\b\d{1,2}[-/]\d{1,2}[-/](?:20\d{2}|25\d{2})\b", "", rem)
+        rem = re.sub(r"^(?:หารูป|ค้นหารูป|หาภาพ|ค้นหา|แสดงรูป|find|search|show)\s*", "", rem, flags=re.IGNORECASE)
+        for _dt_w in ("ปีที่แล้ว", "ปีนี้", "เดือนที่แล้ว", "last year", "this year", "last month", "เมื่อ", "ในปี", "ปี", "เดือน"):
+            rem = rem.replace(_dt_w, " ")
+        for _mn in _MONTH_MAP.keys():
+            rem = re.sub(re.escape(_mn), " ", rem, flags=re.IGNORECASE)
+        rem = re.sub(r"\s+", " ", rem).strip()
+        if len(rem) >= 2:
+            parsed["text_query"] = rem
 
     return parsed
 
@@ -1058,12 +1123,28 @@ def _query_photo_cache_keywords(cache_manager, query_text: str, limit: int = 500
         except Exception:
             pass
 
-    # 5. Fallback: metadata search
-    like_q = f"%{q}%"
-    sql = "SELECT * FROM photo_cache WHERE (lower(file_path) LIKE ? OR lower(category) LIKE ? OR lower(location_name) LIKE ? OR lower(person_labels) LIKE ?) ORDER BY quality_score DESC LIMIT ?"
-    params = (like_q, like_q, like_q, like_q, limit)
+    # 5. Fallback: metadata search across all indexed fields
     try:
-        rows = [dict(r) for r in cur.execute(sql, params).fetchall()]
+        from core.search_synonyms import expand_location_terms
+        syns = expand_location_terms(q)
+    except Exception:
+        syns = [q]
+    terms = list(dict.fromkeys([q] + [s for s in (syns or []) if s]))[:12]
+    like_clauses = []
+    like_params: list[object] = []
+    for term in terms:
+        like_q = f"%{term}%"
+        like_clauses.append(
+            "(lower(file_path) LIKE ? OR lower(coalesce(input_dir,'')) LIKE ? "
+            "OR lower(coalesce(destination_path,'')) LIKE ? OR lower(coalesce(category,'')) LIKE ? "
+            "OR lower(coalesce(location_name,'')) LIKE ? OR lower(coalesce(person_labels,'')) LIKE ? "
+            "OR lower(coalesce(captured_at,'')) LIKE ?)"
+        )
+        like_params.extend([like_q, like_q, like_q, like_q, like_q, like_q, like_q])
+    sql = f"SELECT * FROM photo_cache WHERE ({' OR '.join(like_clauses)}) ORDER BY COALESCE(quality_score, effective_sharpness, 0) DESC LIMIT ?"
+    like_params.append(limit)
+    try:
+        rows = [dict(r) for r in cur.execute(sql, tuple(like_params)).fetchall()]
     except Exception:
         rows = []
     con.close()
@@ -1552,6 +1633,7 @@ class SecretarySearchEngine:
             folder_filter=parsed["folder_filter"],
             date_from=parsed["date_from"],
             date_to=parsed["date_to"],
+            month_filter=parsed.get("month_filter", ""),
             location_filter=parsed["location_filter"],
             person_filter=parsed["person_filter"],
             people_only=parsed.get("people_only", False),
@@ -1562,12 +1644,9 @@ class SecretarySearchEngine:
         )
         # 00. Hybrid Multi-Faceted Offline Search (landmark / year / range / bokeh)
         try:
-            import sqlite3 as _sq
             _q_hybrid = query
-            _con = _sq.connect(self.cache_manager.db_path)
-            _con.row_factory = _sq.Row
-            _hrows = _run_hybrid_query(_con.cursor(), _q_hybrid, limit)
-            _con.close()
+            with self.cache_manager._lock:
+                _hrows = _run_hybrid_query(self.cache_manager._conn.cursor(), _q_hybrid, limit)
             logger.debug("HYBRID q=%r -> %s rows", _q_hybrid, len(_hrows) if _hrows is not None else None)
             if _hrows:
                 rows = _hrows

@@ -467,7 +467,7 @@ def test_v1_8_0_88_version_parity() -> None:
 
     ver_info = (root / "version_info.txt").read_text(encoding="utf-8")
     assert name in ver_info
-    assert "(" + ", ".join(parts) + ")" in ver_info
+    assert "(" + ", ".join(str(int(p)) for p in parts) + ")" in ver_info
 
     upd = json.loads((root / "update.json").read_text(encoding="utf-8"))
     assert upd["versionCode"] == code

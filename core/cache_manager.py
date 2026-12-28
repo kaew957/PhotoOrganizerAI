@@ -1643,6 +1643,7 @@ class CacheManager:
         folder_filter: str = "",
         date_from: str = "",
         date_to: str = "",
+        month_filter: str = "",
         location_filter: str = "",
         person_filter: str = "",
         people_only: bool = False,
@@ -1658,8 +1659,11 @@ class CacheManager:
 
         if query.strip():
             q_clean = query.strip()
+            q_low = q_clean.lower()
             m_gps = re.match(r"^\s*(-?\d+(?:\.\d+)?)\s*[,\s]\s*(-?\d+(?:\.\d+)?)\s*$", q_clean)
-            if m_gps:
+            if q_low in ("ทั้งหมด", "รูปทั้งหมด", "ภาพทั้งหมด", "all", "all photos"):
+                pass
+            elif m_gps:
                 q_lat = float(m_gps.group(1))
                 q_lon = float(m_gps.group(2))
                 if -90.0 <= q_lat <= 90.0 and -180.0 <= q_lon <= 180.0:
@@ -1687,27 +1691,61 @@ class CacheManager:
                     "pet": ["pets", "สัตว์เลี้ยง", "dog", "cat", "หมา", "แมว"],
                     "pets": ["pet", "สัตว์เลี้ยง", "dog", "cat", "หมา", "แมว"],
                 }
-                extra_pets = _pet_map.get(q_clean.lower(), [])
-                search_terms: list[str] = []
-                for cand in [q_clean, q_compact] + list(syn_terms or []) + extra_pets:
-                    c_str = str(cand or "").strip()
-                    if c_str and c_str.lower() not in {s.lower() for s in search_terms}:
-                        search_terms.append(c_str)
-                term_clauses: list[str] = []
-                for term in search_terms[:16]:
-                    pat = f"%{term}%"
-                    term_clauses.append(
-                        "(file_path LIKE ? COLLATE NOCASE "
-                        "OR input_dir LIKE ? COLLATE NOCASE "
-                        "OR COALESCE(destination_path, '') LIKE ? COLLATE NOCASE "
-                        "OR COALESCE(location_name, '') LIKE ? COLLATE NOCASE "
-                        "OR COALESCE(person_labels, '') LIKE ? COLLATE NOCASE "
-                        "OR COALESCE(category, '') LIKE ? COLLATE NOCASE "
-                        "OR COALESCE(blur_type, '') LIKE ? COLLATE NOCASE "
-                        "OR COALESCE(captured_at, '') LIKE ? COLLATE NOCASE)"
-                    )
-                    params.extend([pat, pat, pat, pat, pat, pat, pat, pat])
-                clauses.append(f"({' OR '.join(term_clauses)})")
+
+                def _build_token_clause(tok_str: str) -> tuple[str, list[object]]:
+                    t_compact = re.sub(r"(?<=[\u0E00-\u0E7F])\s+(?=[\u0E00-\u0E7F])", "", tok_str)
+                    try:
+                        from core.search_synonyms import expand_location_terms as _exp
+                        t_syns = _exp(tok_str)
+                    except Exception:
+                        t_syns = [tok_str]
+                    t_pets = _pet_map.get(tok_str.lower(), [])
+                    t_dates: list[str] = []
+                    m_d8 = re.search(r"(?<!\d)(20\d{2}|19\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?!\d)", tok_str)
+                    if m_d8:
+                        t_dates.append(f"{m_d8.group(1)}-{m_d8.group(2)}-{m_d8.group(3)}")
+                    m_d6 = re.search(r"(?<!\d)(20\d{2}|19\d{2})(0[1-9]|1[0-2])(?!\d)", tok_str)
+                    if m_d6:
+                        t_dates.append(f"{m_d6.group(1)}-{m_d6.group(2)}")
+                    terms: list[str] = []
+                    for cand in [tok_str, t_compact] + list(t_syns or []) + t_pets + t_dates:
+                        c_str = str(cand or "").strip()
+                        if c_str and c_str.lower() not in {s.lower() for s in terms}:
+                            terms.append(c_str)
+                    t_clauses: list[str] = []
+                    t_params: list[object] = []
+                    for term in terms[:16]:
+                        pat = f"%{term}%"
+                        t_clauses.append(
+                            "(file_path LIKE ? COLLATE NOCASE "
+                            "OR input_dir LIKE ? COLLATE NOCASE "
+                            "OR COALESCE(destination_path, '') LIKE ? COLLATE NOCASE "
+                            "OR COALESCE(location_name, '') LIKE ? COLLATE NOCASE "
+                            "OR COALESCE(person_labels, '') LIKE ? COLLATE NOCASE "
+                            "OR COALESCE(category, '') LIKE ? COLLATE NOCASE "
+                            "OR COALESCE(blur_type, '') LIKE ? COLLATE NOCASE "
+                            "OR COALESCE(captured_at, '') LIKE ? COLLATE NOCASE)"
+                        )
+                        t_params.extend([pat, pat, pat, pat, pat, pat, pat, pat])
+                    return f"({' OR '.join(t_clauses)})", t_params
+
+                tokens = [t for t in re.split(r"\s+", q_clean) if t.strip()]
+                if len(tokens) > 1 and len(syn_terms or []) <= 1:
+                    sub_clauses: list[str] = []
+                    for tok in tokens[:5]:
+                        sc, sp = _build_token_clause(tok)
+                        sub_clauses.append(sc)
+                        params.extend(sp)
+                    clauses.append(f"({' AND '.join(sub_clauses)})")
+                else:
+                    sc, sp = _build_token_clause(q_clean)
+                    clauses.append(sc)
+                    params.extend(sp)
+
+        if month_filter.strip():
+            mm = month_filter.strip().zfill(2)
+            clauses.append("COALESCE(captured_at, '') LIKE ?")
+            params.append(f"%-{mm}-%")
 
         if folder_filter.strip():
             fpat = f"%{folder_filter.strip()}%"

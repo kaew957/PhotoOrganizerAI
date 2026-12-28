@@ -211,7 +211,12 @@ from core.platform_utils import (
     resolve_platform_key,
 )
 from core.windows_updater import write_and_launch_windows_updater
-from core.scanner import is_excluded_video_file, is_supported_image_file, is_video_mime
+from core.scanner import (
+    is_excluded_video_file,
+    is_screenshot_by_metadata,
+    is_supported_image_file,
+    is_video_mime,
+)
 from core.security import (
     MAX_IMAGE_FILE_BYTES,
     SECURITY_HTTP_HEADERS,
@@ -3794,6 +3799,17 @@ class MobileAppState:
             else:
                 all_records = list(raw_records)
 
+            if category == config.FOLDER_BEST_PICKS or (blur_type and blur_type.lower() == "sharp"):
+                all_records = [
+                    r for r in all_records
+                    if not is_screenshot_by_metadata(
+                        r.path,
+                        width=int(getattr(r, "width", 0) or 0),
+                        height=int(getattr(r, "height", 0) or 0),
+                        timestamp_source=str(getattr(r, "timestamp_source", "") or ""),
+                    )
+                ]
+
             if active_m.lower() != "all":
                 all_records = [
                     r for r in all_records
@@ -4924,6 +4940,13 @@ class MobileAppState:
                     return True
             except Exception:
                 pass
+        if is_screenshot_by_metadata(
+            path or fname,
+            width=int(rd.get("width") or 0),
+            height=int(rd.get("height") or 0),
+            timestamp_source=str(rd.get("timestamp_source") or ""),
+        ):
+            return True
         return False
 
     @staticmethod
@@ -5010,6 +5033,7 @@ class MobileAppState:
             with self.cache_manager._lock:
                 cols_sql = """
                     SELECT file_path, destination_path, captured_at, timestamp_source, category,
+                           width, height,
                            faces_detected, eyes_closed, blur_type, bokeh_score,
                            border_flat_ratio, border_white_ratio, border_std,
                            location_name, person_labels, effective_sharpness,
@@ -5098,11 +5122,12 @@ class MobileAppState:
                     (*unknown_location_labels, config.FOLDER_BLURRY_OR_CLOSED_EYES, config.FOLDER_DUPLICATES),
                 ).fetchall()
                 person_rows = self.cache_manager._conn.execute(
-                    cols_sql + """
+                    cols_sql + f"""
                     WHERE (COALESCE(person_labels, '') != '' OR COALESCE(faces_detected, 0) > 0)
                       AND COALESCE(category, '') NOT IN (?, ?)
                       AND COALESCE(border_flat_ratio, 0) < 0.36
                       AND COALESCE(border_white_ratio, 0) < 0.26
+                      {not_screenshot_sql}
                     ORDER BY COALESCE(effective_sharpness, 0) DESC, updated_at DESC
                     LIMIT 2500
                     """,
@@ -5415,7 +5440,7 @@ class MobileAppState:
                 "photo_count": sum(len(v) for v in place_groups.values()),
                 "groups": [
                     {"name": k, "count": len(v), "cover_path": v[0]["path"], "items": v[:12]}
-                    for k, v in list(place_groups.items())[:16]
+                    for k, v in sorted(place_groups.items(), key=lambda kv: (-len(kv[1]), kv[0]))[:16]
                 ],
             },
             "dates": {
@@ -5453,7 +5478,7 @@ class MobileAppState:
                 "photo_count": sum(len(v) for v in person_groups.values()),
                 "groups": [
                     {"name": k, "count": len(v), "cover_path": v[0]["path"], "items": v[:12]}
-                    for k, v in list(person_groups.items())[:16]
+                    for k, v in sorted(person_groups.items(), key=lambda kv: (-len(kv[1]), kv[0]))[:16]
                 ],
             },
             "documents": {
@@ -5482,7 +5507,10 @@ class MobileAppState:
             reverse_geocode_location,
             DEFAULT_UNKNOWN_LOCATION,
         )
-        deadline = time.monotonic() + max(1.0, float(time_budget_sec or 8.0))
+        budget = max(1.0, float(time_budget_sec or 8.0))
+        start_t = time.monotonic()
+        deadline = start_t + budget
+        gps_deadline = start_t + max(0.6, budget * 0.55)
         gps_updated = 0
         people_updated = 0
         lang_code = str(lang or "th").strip().lower().split("-")[0].split("_")[0] or "th"
@@ -5494,19 +5522,22 @@ class MobileAppState:
                     """
                     SELECT input_dir, file_path, destination_path, gps_lat, gps_lon, location_name
                     FROM photo_cache
-                    WHERE (gps_lat IS NULL OR gps_lon IS NULL OR COALESCE(TRIM(location_name), '') = '')
+                    WHERE (
+                        gps_lat IS NULL OR gps_lon IS NULL
+                        OR COALESCE(TRIM(location_name), '') IN ('', ?, 'Unknown Location', 'unknown')
+                    )
                       AND COALESCE(category, '') NOT IN (?, ?)
                     ORDER BY updated_at DESC
                     LIMIT ?
                     """,
-                    (config.FOLDER_BLURRY_OR_CLOSED_EYES, config.FOLDER_DUPLICATES, int(max_gps) * 2),
+                    (DEFAULT_UNKNOWN_LOCATION, config.FOLDER_BLURRY_OR_CLOSED_EYES, config.FOLDER_DUPLICATES, int(max_gps) * 2),
                 ).fetchall()
         except Exception:
             gps_rows = []
 
         checked_gps = 0
         for r in gps_rows:
-            if checked_gps >= max_gps or time.monotonic() > deadline:
+            if checked_gps >= max_gps or time.monotonic() > gps_deadline:
                 break
             rd = dict(r)
             in_dir = str(rd.get("input_dir") or "").strip()

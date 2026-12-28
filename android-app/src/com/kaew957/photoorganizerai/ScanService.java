@@ -482,7 +482,7 @@ public class ScanService extends Service {
             return;
         }
         if ("/api/collections/overview".equals(path)) {
-            sendJson(out, 200, buildCollectionsOverviewJson());
+            sendJson(out, 200, engine.buildCollectionsOverviewJson());
             return;
         }
         if ("/api/gallery".equals(path)) {
@@ -936,6 +936,20 @@ public class ScanService extends Service {
             JSONObject res = engine.emptyTrash();
             PhotoEngine.bumpSyncVersion();
             sendJson(out, 200, res);
+            return;
+        }
+        if ("/api/collections/refresh-index".equals(path)) {
+            String lang = body.optString("lang", "th");
+            JSONObject res = engine.refreshCollectionsIndexJson(350, 200, lang);
+            sendJson(out, res.optBoolean("ok", false) ? 200 : 400, res);
+            return;
+        }
+        if ("/api/secretary/search".equals(path) || "/api/secretary/route".equals(path)) {
+            String q = body.optString("query", body.optString("command", ""));
+            String lang = body.optString("lang", "th");
+            int lim = body.optInt("limit", 5000);
+            JSONObject res = engine.searchSecretaryJson(q, lang, lim);
+            sendJson(out, res.optBoolean("ok", false) ? 200 : 400, res);
             return;
         }
         sendJson(out, 404, new JSONObject().put("error", "not found"));

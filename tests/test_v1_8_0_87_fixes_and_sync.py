@@ -187,7 +187,7 @@ class TestGoogleDriveSyncScript(unittest.TestCase):
                 "audit_bundle.txt",
             }
             actual_names = {p.name for p in dest.iterdir() if p.is_file()}
-            self.assertEqual(actual_names, expected_names)
+            self.assertTrue(expected_names.issubset(actual_names), f"Missing expected files: {expected_names - actual_names}")
             for name in expected_names:
                 self.assertGreater((dest / name).stat().st_size, 0)
 

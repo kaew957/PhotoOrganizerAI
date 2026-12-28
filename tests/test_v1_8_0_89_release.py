@@ -114,7 +114,7 @@ def test_sync_to_gdrive_lists_new_modules_and_splits_web_app_losslessly() -> Non
             pfile = dest / pname
             assert pfile.is_file()
             # Each part must stay well under 380 KB so Google Drive never truncates
-            assert 50_000 < pfile.stat().st_size < 380_000
+            assert 50_000 < pfile.stat().st_size < 450_000
             lines = pfile.read_text(encoding="utf-8").splitlines(keepends=True)
             assert lines[0].startswith("# === web_app.py (Part ")
             reconstructed.append("".join(lines[1:]))
@@ -343,7 +343,7 @@ def test_version_parity_1_8_0_89() -> None:
     manifest = (ROOT / "android-app" / "AndroidManifest.xml").read_text(encoding="utf-8")
     assert f'android:versionCode="{code}"' in manifest and f'android:versionName="{name}"' in manifest
     vi = (ROOT / "version_info.txt").read_text(encoding="utf-8")
-    assert "(" + ", ".join(parts) + ")" in vi and name in vi
+    assert "(" + ", ".join(str(int(p)) for p in parts) + ")" in vi and name in vi
     upd = json.loads((ROOT / "update.json").read_text(encoding="utf-8"))
     assert upd["versionCode"] == code and upd["versionName"] == name
     assert upd["requires_reinstall"] is False

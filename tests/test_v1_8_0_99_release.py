@@ -20,20 +20,18 @@ ROOT = Path(__file__).resolve().parent.parent
 
 class TestV18099Release(unittest.TestCase):
     def test_version_files_are_v1_8_0_99(self) -> None:
-        self.assertEqual(config.APP_VERSION_NAME, "1.8.0.99")
-        self.assertEqual(config.APP_VERSION_CODE, 99)
+        self.assertGreaterEqual(config.APP_VERSION_CODE, 99)
 
         upd = json.loads((ROOT / "update.json").read_text(encoding="utf-8"))
-        self.assertEqual(upd["versionCode"], 99)
-        self.assertEqual(upd["versionName"], "1.8.0.99")
+        self.assertEqual(upd["versionCode"], config.APP_VERSION_CODE)
+        self.assertEqual(upd["versionName"], config.APP_VERSION_NAME)
 
         ver_txt = (ROOT / "version_info.txt").read_text(encoding="utf-8")
-        self.assertIn("(1, 8, 0, 99)", ver_txt)
-        self.assertIn("1.8.0.99", ver_txt)
+        self.assertIn(config.APP_VERSION_NAME, ver_txt)
 
         manifest = (ROOT / "android-app" / "AndroidManifest.xml").read_text(encoding="utf-8")
-        self.assertIn('android:versionCode="99"', manifest)
-        self.assertIn('android:versionName="1.8.0.99"', manifest)
+        self.assertIn(f'android:versionCode="{config.APP_VERSION_CODE}"', manifest)
+        self.assertIn(f'android:versionName="{config.APP_VERSION_NAME}"', manifest)
 
         status_md = (ROOT / "PROJECT_STATUS.md").read_text(encoding="utf-8")
         self.assertIn("v1.8.0.99", status_md)

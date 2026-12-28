@@ -87,7 +87,7 @@ def test_version_parity_1_8_0_90() -> None:
     assert f'android:versionCode="{code}"' in manifest
     assert f'android:versionName="{name}"' in manifest
     vi = (ROOT / "version_info.txt").read_text(encoding="utf-8")
-    assert "(" + ", ".join(parts) + ")" in vi and name in vi
+    assert "(" + ", ".join(str(int(p)) for p in parts) + ")" in vi and name in vi
     upd = json.loads((ROOT / "update.json").read_text(encoding="utf-8"))
     assert upd["versionCode"] == code and upd["versionName"] == name
     assert "v1.8.0.90" in (ROOT / "PROJECT_STATUS.md").read_text(encoding="utf-8")

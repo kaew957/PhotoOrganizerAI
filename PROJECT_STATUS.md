@@ -5,24 +5,34 @@
 ---
 
 ## 1. เวอร์ชันล่าสุด (Current Release)
-- **Version:** `v1.8.0.99` (`versionCode: 99`)
+- **Version:** `v1.8.1.00` (`versionCode: 100`)
 - **Repository:** `https://github.com/kaew957/PhotoOrganizerAI` (branch `main`)
 - **Supported Platforms (ครบทั้ง 5 แพลตฟอร์ม + Auto Platform & CPU Detection):**
-  1. **Windows 64-bit (`win64`)** — `PhotoOrganizerAI-v1.8.0.99-win64.zip` (Full AI Mode: SigLIP/ONNX + MUSIQ + OpenCV)
-  2. **Windows 32-bit (`win32`)** — `PhotoOrganizerAI-v1.8.0.99-win32.zip` (Lite Mode: OpenCV Fast, Windows 7/8/10/11 x86)
-  3. **Linux (`linux-x64` / `linux-arm64`)** — `PhotoOrganizerAI-v1.8.0.99-linux-x64.tar.gz` (Desktop Mode + Headless Personal Web App + Tailscale + `start_linux.sh` + `.desktop`)
-  4. **macOS (`macos-arm64` / `macos-x64`)** — `PhotoOrganizerAI-v1.8.0.99-macos-arm64.zip` & `PhotoOrganizerAI-v1.8.0.99-macos.dmg` (`PhotoOrganizerAI.app` universal bundle + `.dmg` installer)
-  5. **Android (`android`)** — `PhotoOrganizerAI-v1.8.0.99.apk` (Native Java `PhotoEngine` + `ScanService` + WebView UI + `librclone.so`)
+  1. **Windows 64-bit (`win64`)** — `PhotoOrganizerAI-v1.8.1.00-win64.zip` (Full AI Mode: SigLIP/ONNX + MUSIQ + OpenCV)
+  2. **Windows 32-bit (`win32`)** — `PhotoOrganizerAI-v1.8.1.00-win32.zip` (Lite Mode: OpenCV Fast, Windows 7/8/10/11 x86)
+  3. **Linux (`linux-x64` / `linux-arm64`)** — `PhotoOrganizerAI-v1.8.1.00-linux-x64.tar.gz` (Desktop Mode + Headless Personal Web App + Tailscale + `start_linux.sh` + `.desktop`)
+  4. **macOS (`macos-arm64` / `macos-x64`)** — `PhotoOrganizerAI-v1.8.1.00-macos-arm64.zip` & `PhotoOrganizerAI-v1.8.1.00-macos.dmg` (`PhotoOrganizerAI.app` universal bundle + `.dmg` installer)
+  5. **Android (`android`)** — `PhotoOrganizerAI-v1.8.1.00.apk` (Native Java `PhotoEngine` + `ScanService` + `CacheDb` v5 + WebView UI + `librclone.so`)
 - **Universal Auto-Detect Installers:**
   - **Linux & macOS:** `curl -fsSL https://raw.githubusercontent.com/kaew957/PhotoOrganizerAI/main/install.sh | bash`
   - **Windows (PowerShell):** `irm https://raw.githubusercontent.com/kaew957/PhotoOrganizerAI/main/install.ps1 | iex` (คง `_app_profile` และ `cache.db` เดิมไว้ครบถ้วน)
 - **Automated Google Drive AI Sync:**
-  - สคริปต์ `sync_to_gdrive.py` คัดลอก `PROJECT_STATUS.md` และไฟล์โค้ดหลัก 9 ไฟล์เป็น `.txt` ไปยัง `G:\ไดรฟ์ของฉัน\PhotoOrganizerAI_Code` (รองรับ fallback `G:\My Drive\PhotoOrganizerAI_Code`) เพื่อให้อ่านได้โดยตรงจาก Gemini / Gemini Notebook
+  - สคริปต์ `sync_to_gdrive.py` คัดลอก `PROJECT_STATUS.md` และไฟล์โค้ดหลัก (รวมถึง `MainActivity.java`, `PhotoEngine.java`, `ScanService.java`, `CacheDb.java`, `styles.xml`, `AndroidManifest.xml`) เป็น `.txt` ไปยัง `G:\ไดรฟ์ของฉัน\PhotoOrganizerAI_Code` และอัปเดต `PhotoOrganizerAI_Audit_Share`
   - **ขั้นตอนมาตรฐานหลัง push ขึ้น GitHub ทุกครั้ง:** รัน `.\venv\Scripts\python.exe sync_to_gdrive.py` เพื่ออัปเดตทับไฟล์เดิมบน Google Drive ทันที
 
 ---
 
-## 2.0 ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.0.99`
+## 2.0 ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.1.00`
+1. **Edge TTS Cache Key Spec Alignment (`web_app.py`):**
+   - ยืนยัน `cache_key` ใน `_generate_edge_tts_mp3` ใช้ `(lang_code, norm_gender, voice, clean_text)` ครบถ้วนตรงตามสเปก
+2. **Renamed `IMG_YYYYMMDD_*` Screenshot Detection (`core/scanner.py`, `web_app.py`, `PhotoEngine.java`):**
+   - เพิ่ม `is_screenshot_by_metadata()` / `isLikelyScreenshotByMetadata()` ตรวจจับ Screenshot ที่ถูกเปลี่ยนชื่อเป็น `IMG_YYYYMMDD_*` จากสัดส่วนหน้าจอมือถือ (16:9–22:9) + ขาด Camera EXIF / มี tag ซอฟต์แวร์ Screenshot เพื่อแยกออกจาก `Best` และ `All Sharp` ทั้งฝั่ง Python และ Android
+3. **Cross-Folder AI Secretary Search (`core/cache_manager.py`, `core/secretary_search.py`, `CacheDb.java`, `PhotoEngine.java`, `ScanService.java`):**
+   - อัปเกรด `search_indexed_photos()`, `parse_secretary_query()`, `_run_hybrid_query()` และเพิ่ม `POST /api/secretary/search` + `/api/secretary/route` ใน `ScanService.java` ให้ค้นหาข้ามทุกโฟลเดอร์ใน `cache.db` ทั้งชื่อไฟล์, วันที่ (`YYYY-MM-DD`, `YYYYMMDD`, `DD/MM/YYYY`, ชื่อเดือนไทย/อังกฤษ), สถานที่ (ไทย/อังกฤษ) และคำค้นหาที่สแกนสะสมแล้ว
+4. **Memories & Refresh Index Grouping (`web_app.py`, `CacheDb.java`, `PhotoEngine.java`, `ScanService.java`):**
+   - แก้ `refresh_collections_index()` ให้แบ่งเวลาแยกสำหรับ GPS และ Face Clustering (ไม่ให้ GPS หมดเวลาก่อนจนข้ามการจัดกลุ่มคน) พร้อมจัดกลุ่ม `Places`, `Dates & Trips`, `Years` และ `People & Pets` ทั้งใน `get_collections_overview_payload()` และ Android `ScanService.java` (`/api/collections/overview`, `/api/collections/refresh-index`)
+
+## 2.0a ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.0.99`
 1. **Topbar Cleanup, Frame-1 Light Mode & Language Position (`web_app.py`, `styles.xml`):**
    - นำปุ่ม `Ready`/`Scanning...`, ปุ่ม `+`, และปุ่มกระดิ่งออกจากแถบหลัก เหลือเฉพาะปุ่มตั้งค่า, ธีม (เริ่ม Light mode ตั้งแต่เฟรมแรกไม่แวบ Dark ทั้ง `theme-light` และ `styles.xml` `#F8FAFC`), ขนาดอักษร (`A-`/`100%`/`A+`) และย้ายตัวเลือกภาษา `#langSelect` ลงมาอยู่ข้างขนาดอักษร
 2. **Mobile Card Wrapping & High-Contrast Set Compare (`web_app.py`):**

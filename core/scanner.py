@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import mimetypes
 import os
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Optional
@@ -27,6 +28,13 @@ _SCREENSHOT_NAME_KEYWORDS = (
     "screenshot", "screen_shot", "screen-shot",
     "screenrecord", "screen_record", "ภาพหน้าจอ", "สกรีนช็อต",
 )
+_RENAMED_IMG_PREFIX_RE = re.compile(r"^(?:img|pxl|photo)[_-]?\d{8}", re.IGNORECASE)
+_COMMON_SCREEN_SHORT_SIDES = frozenset({
+    480, 540, 640, 720, 750, 828, 900, 1080, 1125, 1170, 1179,
+    1200, 1220, 1242, 1280, 1284, 1290, 1320, 1440, 1600, 2160,
+})
+_EXIF_CAMERA_TAGS = (271, 272, 33434, 33437, 34855, 37386)  # Make, Model, ExposureTime, FNumber, ISO, FocalLength
+_EXIF_SOFTWARE_TAGS = (305, 270, 37510)  # Software, ImageDescription, UserComment
 
 
 def is_excluded_screenshot_file(name_or_path: Path | str) -> bool:
@@ -44,6 +52,76 @@ def is_excluded_screenshot_file(name_or_path: Path | str) -> bool:
             return True
     except Exception:
         pass
+    return False
+
+
+def is_screenshot_by_metadata(
+    name_or_path: Path | str,
+    width: int = 0,
+    height: int = 0,
+    exif: Optional[dict] = None,
+    timestamp_source: str = "",
+) -> bool:
+    """Detect screenshots even when renamed to IMG_YYYYMMDD_* using screen aspect ratio & EXIF metadata."""
+    if is_excluded_screenshot_file(name_or_path):
+        return True
+    name_str = str(name_or_path or "").strip()
+    if not name_str:
+        return False
+    p = Path(name_str)
+    fn = p.name
+    suffix = p.suffix.lower()
+
+    has_camera_exif = False
+    exif_map = exif
+    if exif_map is None and p.is_file():
+        try:
+            with open_pil_image(p) as im:
+                if width <= 0 or height <= 0:
+                    width, height = im.size
+                raw_exif = im.getexif()
+                if raw_exif:
+                    exif_map = dict(raw_exif)
+                    try:
+                        sub = raw_exif.get_ifd(_EXIF_IFD_POINTER)
+                        if sub:
+                            exif_map.update(sub)
+                    except Exception:
+                        pass
+        except Exception:
+            exif_map = None
+
+    if exif_map:
+        for tag in _EXIF_SOFTWARE_TAGS:
+            val = exif_map.get(tag)
+            if val:
+                v_low = str(val).lower()
+                if any(k in v_low for k in ("screenshot", "screencap", "screen_shot", "systemui", "snip", "ภาพหน้าจอ")):
+                    return True
+        for tag in _EXIF_CAMERA_TAGS:
+            val = exif_map.get(tag)
+            if val is not None and str(val).strip() not in ("", "0", "0.0"):
+                has_camera_exif = True
+                break
+        if has_camera_exif:
+            return False
+
+    if exif_map is None and str(timestamp_source or "").lower() == "exif":
+        # Cached row had EXIF timestamp; only flag if dimensions are unmistakable tall phone screen & renamed
+        pass
+
+    if width > 0 and height > 0:
+        long_side = max(int(width), int(height))
+        short_side = min(int(width), int(height))
+        if short_side > 0:
+            aspect = long_side / float(short_side)
+            is_renamed_img = bool(_RENAMED_IMG_PREFIX_RE.match(fn))
+            is_screen_width = short_side in _COMMON_SCREEN_SHORT_SIDES
+            # Modern phone screenshots: 16:9 (1.778) to 22:9 (2.444) without camera EXIF
+            if aspect >= 1.72 and (is_renamed_img or is_screen_width or suffix == ".png"):
+                return True
+            if suffix == ".png" and is_screen_width and aspect >= 1.55:
+                return True
     return False
 
 
@@ -391,6 +469,8 @@ def scan_photos(
             if cache_manager is not None:
                 cache_manager.upsert_scan_metadata(input_root, rec)
 
+        if is_screenshot_by_metadata(img_path, width=rec.width, height=rec.height, timestamp_source=rec.timestamp_source):
+            continue
         records.append(rec)
         if progress_callback:
             progress_callback(idx, total, f"Scanning EXIF ({idx}/{total}): {img_path.name}")

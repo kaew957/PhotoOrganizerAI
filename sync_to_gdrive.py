@@ -47,6 +47,12 @@ SYNC_FILE_MAP: List[Tuple[str, str]] = [
     ("install.sh", "install.sh.txt"),
     ("install.ps1", "install.ps1.txt"),
     ("android-app/src/com/kaew957/photoorganizerai/CachePrewarmer.java", "CachePrewarmer.java.txt"),
+    ("android-app/src/com/kaew957/photoorganizerai/MainActivity.java", "MainActivity.java.txt"),
+    ("android-app/src/com/kaew957/photoorganizerai/PhotoEngine.java", "PhotoEngine.java.txt"),
+    ("android-app/src/com/kaew957/photoorganizerai/ScanService.java", "ScanService.java.txt"),
+    ("android-app/src/com/kaew957/photoorganizerai/CacheDb.java", "CacheDb.java.txt"),
+    ("android-app/res/values/styles.xml", "styles.xml.txt"),
+    ("android-app/AndroidManifest.xml", "AndroidManifest.xml.txt"),
 ]
 
 # Large multi-part source files: (source relative path, destination part filenames)
@@ -294,6 +300,115 @@ def resolve_audit_share_dest(explicit_dest: Optional[str] = None) -> Path:
     return DEFAULT_AUDIT_SHARE_CANDIDATES[0]
 
 
+def _collect_auditable_files(src_root: Path) -> List[Path]:
+    """Collect sorted auditable text/source/config files in src_root (excluding binaries, caches, and Audit_Share)."""
+    skip_dirs = {
+        ".git", ".pytest_cache", "__pycache__", "venv", ".venv", "build", "dist",
+        "_app_profile", "_Trash_30Days", "Audit_Share", "models", "external_imports",
+    }
+    text_exts = {
+        ".py", ".java", ".xml", ".json", ".md", ".txt", ".sh", ".ps1", ".bat",
+        ".yml", ".yaml", ".spec", ".html", ".css", ".js", ".command", ".manifest",
+    }
+    out: List[Path] = []
+    for dirpath, dnames, fnames in os.walk(src_root):
+        dnames[:] = sorted(d for d in dnames if d not in skip_dirs and not d.startswith("dist_"))
+        for fn in sorted(fnames):
+            if fn.endswith(".pyc") or fn in ("cache.db", "GEMINI.md"):
+                continue
+            p = Path(dirpath) / fn
+            if p.suffix.lower() in text_exts or fn in (".gitignore", ".gitattributes"):
+                out.append(p)
+    return out
+
+
+def refresh_full_audit_parts(src_root: Path) -> List[Path]:
+    """Regenerate Audit_Share/audit_full_part*.txt (<= 600 KB) and Audit_Share/audit_index.txt."""
+    audit_local = src_root / "Audit_Share"
+    audit_local.mkdir(parents=True, exist_ok=True)
+    for old in list(audit_local.iterdir()):
+        if old.is_file() and (old.name.startswith("audit_full_part") or old.name == "audit_index.txt"):
+            try:
+                old.unlink()
+            except OSError:
+                pass
+
+    files = _collect_auditable_files(src_root)
+    max_part = AUDIT_SHARE_MAX_BYTES - 2048
+    parts_meta: List[Tuple[str, List[str]]] = []
+    cur_buf: List[str] = []
+    cur_bytes = 0
+    cur_files: List[str] = []
+    part_idx = 1
+
+    def _flush_part() -> None:
+        nonlocal cur_buf, cur_bytes, cur_files, part_idx
+        if not cur_buf:
+            return
+        pname = f"audit_full_part{part_idx:02d}.txt"
+        (audit_local / pname).write_text("".join(cur_buf), encoding="utf-8", newline="\n")
+        parts_meta.append((pname, list(cur_files)))
+        part_idx += 1
+        cur_buf = []
+        cur_bytes = 0
+        cur_files = []
+
+    for fpath in files:
+        rel = fpath.relative_to(src_root).as_posix()
+        try:
+            raw_txt = fpath.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        safe_txt, _ = strip_sha256_hash_lines(redact_secrets(raw_txt))
+        block = f"\n===== FILE: {rel} =====\n{safe_txt}\n"
+        block_bytes = len(block.encode("utf-8"))
+        if block_bytes > max_part:
+            _flush_part()
+            for sub_name, sub_txt in split_text_to_max_bytes(block, f"audit_full_part{part_idx:02d}.txt", max_bytes=max_part):
+                pname = f"audit_full_part{part_idx:02d}.txt"
+                (audit_local / pname).write_text(sub_txt, encoding="utf-8", newline="\n")
+                parts_meta.append((pname, [f"{rel} ({sub_name})"]))
+                part_idx += 1
+            continue
+        if cur_bytes + block_bytes > max_part and cur_buf:
+            _flush_part()
+        cur_buf.append(block)
+        cur_bytes += block_bytes
+        cur_files.append(rel)
+
+    _flush_part()
+
+    ver_str = ""
+    try:
+        import config as _cfg
+        ver_str = f"v{_cfg.APP_VERSION_NAME} (versionCode {_cfg.APP_VERSION_CODE})"
+    except Exception:
+        pass
+
+    idx_lines = [
+        f"=== PhotoOrganizerAI Full Code Audit Index ({ver_str}) ===",
+        f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
+        f"Total auditable source/config files in repo: {len(files)}",
+        f"Total bundle part files: {len(parts_meta)}",
+        f"Max size per part: 600 KB ({AUDIT_SHARE_MAX_BYTES:,} bytes)",
+        "",
+    ]
+    created: List[Path] = []
+    for pname, flist in parts_meta:
+        pfile = audit_local / pname
+        created.append(pfile)
+        sz = pfile.stat().st_size
+        idx_lines.append(f"--- {pname} ({sz / 1024:.1f} KB / {sz:,} bytes) ---")
+        for rel in flist:
+            idx_lines.append(f"  - {rel}")
+        idx_lines.append("")
+
+    idx_path = audit_local / "audit_index.txt"
+    idx_path.write_text("\n".join(idx_lines), encoding="utf-8", newline="\n")
+    created.append(idx_path)
+    return created
+
+
 def sync_audit_share(
     src_root: Path,
     audit_dir: Path,
@@ -303,12 +418,9 @@ def sync_audit_share(
     if not audit_dir.exists():
         audit_dir.mkdir(parents=True, exist_ok=True)
 
-    # Remove stale .txt / .md files (including old parts or PROJECT_STATUS.md) before writing,
-    # while preserving full audit archive files (audit_full_part* and audit_index.txt).
+    # Remove stale .txt / .md files before writing fresh snapshot
     for existing in list(audit_dir.iterdir()):
         if existing.is_file() and existing.suffix.lower() in (".txt", ".md"):
-            if existing.name.startswith("audit_full_part") or existing.name == "audit_index.txt":
-                continue
             try:
                 existing.unlink()
             except OSError:
@@ -351,6 +463,19 @@ def sync_audit_share(
                     "dst": str(part_path),
                     "dst_name": part_name,
                     "size": part_path.stat().st_size,
+                }
+            )
+
+    if (src_root / "config.py").is_file():
+        for local_part in refresh_full_audit_parts(src_root):
+            dst_part = audit_dir / local_part.name
+            shutil.copy2(local_part, dst_part)
+            synced.append(
+                {
+                    "src": f"Audit_Share/{local_part.name}",
+                    "dst": str(dst_part),
+                    "dst_name": local_part.name,
+                    "size": dst_part.stat().st_size,
                 }
             )
 
