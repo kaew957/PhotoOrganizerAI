@@ -5,14 +5,14 @@
 ---
 
 ## 1. เวอร์ชันล่าสุด (Current Release)
-- **Version:** `v1.8.0.98` (`versionCode: 98`)
+- **Version:** `v1.8.0.99` (`versionCode: 99`)
 - **Repository:** `https://github.com/kaew957/PhotoOrganizerAI` (branch `main`)
 - **Supported Platforms (ครบทั้ง 5 แพลตฟอร์ม + Auto Platform & CPU Detection):**
-  1. **Windows 64-bit (`win64`)** — `PhotoOrganizerAI-v1.8.0.98-win64.zip` (Full AI Mode: SigLIP/ONNX + MUSIQ + OpenCV)
-  2. **Windows 32-bit (`win32`)** — `PhotoOrganizerAI-v1.8.0.98-win32.zip` (Lite Mode: OpenCV Fast, Windows 7/8/10/11 x86)
-  3. **Linux (`linux-x64` / `linux-arm64`)** — `PhotoOrganizerAI-v1.8.0.98-linux-x64.tar.gz` (Desktop Mode + Headless Personal Web App + Tailscale + `start_linux.sh` + `.desktop`)
-  4. **macOS (`macos-arm64` / `macos-x64`)** — `PhotoOrganizerAI-v1.8.0.98-macos-arm64.zip` & `PhotoOrganizerAI-v1.8.0.98-macos.dmg` (`PhotoOrganizerAI.app` universal bundle + `.dmg` installer)
-  5. **Android (`android`)** — `PhotoOrganizerAI-v1.8.0.98.apk` (Native Java `PhotoEngine` + `ScanService` + WebView UI + `librclone.so`)
+  1. **Windows 64-bit (`win64`)** — `PhotoOrganizerAI-v1.8.0.99-win64.zip` (Full AI Mode: SigLIP/ONNX + MUSIQ + OpenCV)
+  2. **Windows 32-bit (`win32`)** — `PhotoOrganizerAI-v1.8.0.99-win32.zip` (Lite Mode: OpenCV Fast, Windows 7/8/10/11 x86)
+  3. **Linux (`linux-x64` / `linux-arm64`)** — `PhotoOrganizerAI-v1.8.0.99-linux-x64.tar.gz` (Desktop Mode + Headless Personal Web App + Tailscale + `start_linux.sh` + `.desktop`)
+  4. **macOS (`macos-arm64` / `macos-x64`)** — `PhotoOrganizerAI-v1.8.0.99-macos-arm64.zip` & `PhotoOrganizerAI-v1.8.0.99-macos.dmg` (`PhotoOrganizerAI.app` universal bundle + `.dmg` installer)
+  5. **Android (`android`)** — `PhotoOrganizerAI-v1.8.0.99.apk` (Native Java `PhotoEngine` + `ScanService` + WebView UI + `librclone.so`)
 - **Universal Auto-Detect Installers:**
   - **Linux & macOS:** `curl -fsSL https://raw.githubusercontent.com/kaew957/PhotoOrganizerAI/main/install.sh | bash`
   - **Windows (PowerShell):** `irm https://raw.githubusercontent.com/kaew957/PhotoOrganizerAI/main/install.ps1 | iex` (คง `_app_profile` และ `cache.db` เดิมไว้ครบถ้วน)
@@ -22,7 +22,20 @@
 
 ---
 
-## 2.0 ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.0.98`
+## 2.0 ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.0.99`
+1. **Topbar Cleanup, Frame-1 Light Mode & Language Position (`web_app.py`, `styles.xml`):**
+   - นำปุ่ม `Ready`/`Scanning...`, ปุ่ม `+`, และปุ่มกระดิ่งออกจากแถบหลัก เหลือเฉพาะปุ่มตั้งค่า, ธีม (เริ่ม Light mode ตั้งแต่เฟรมแรกไม่แวบ Dark ทั้ง `theme-light` และ `styles.xml` `#F8FAFC`), ขนาดอักษร (`A-`/`100%`/`A+`) และย้ายตัวเลือกภาษา `#langSelect` ลงมาอยู่ข้างขนาดอักษร
+2. **Mobile Card Wrapping & High-Contrast Set Compare (`web_app.py`):**
+   - จัด `.stats-grid` เป็น 2x2 บนมือถือ พร้อม `white-space: nowrap` / `clamp()` ไม่ให้ตัวเลข (เช่น `7777`, `1936`, `2721`) หรือคำว่า `Duplicates` ตัดข้ามบรรทัด
+   - จำกัดความกว้างและการตัดบรรทัดใน `.memory-card-content` (`Bokeh & Portrait DOF`, `Recent Places`) ไม่ให้ข้อความล้นขอบ และเพิ่ม `.set-compare-pill` ให้อ่านชัดทั้ง Light และ Dark mode
+3. **Select Photo Folder & Safe WebView Cache Clear (`web_app.py`, `MainActivity.java`):**
+   - เหลือเฉพาะโฟลเดอร์ต้นทางที่เลือกและเมนู dropdown `#subfolderSelect` พร้อมข้อความแจ้งเตือนไม่สแกน Screenshot และวิดีโอ
+   - เพิ่มปุ่ม "ล้างแคชหน้าเว็บ / รีเฟรชแคช" (`clearWebUiCache()` + `POST /api/clear-web-cache` + `AndroidBridge.clearWebCache()`) ที่ล้างเฉพาะ WebView/UI cache โดยไม่แตะ `cache.db` และ `_app_profile`
+4. **Real-Time Scan Preview & Memories Cross-Folder Cache (`web_app.py`):**
+   - แสดง thumbnail + หมวดล่าสุดแบบเรียลไทม์ผ่าน `_recent_sorted_log` และป้องกันไม่ให้ Gallery แสดง `No photos in this category yet` ขณะมีตัวเลขนับ
+   - อัปเกรด `get_collections_overview_payload()` ให้รวมผลข้ามโฟลเดอร์/ข้ามวันที่ และมี fallback แยกปี/วันที่จากชื่อไฟล์/EXIF/mtime และ GPS coordinates สำหรับ `Places`, `Dates & Trips`, `Years`, `People & Pets`, และ `Bokeh`
+
+## 2.0a ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.0.98`
 1. **Mobile Male TTS Voice Fix (`web_app.py`, `MainActivity.java`):** แยก cache key ของ `/api/tts` ตาม `(lang, gender, voice, text)`, ส่ง `gender`/`voice` ตรงกับปุ่มที่กดเสมอ และไม่ fallback ไปใช้เสียงผู้หญิงของระบบทั้งใน Web Speech API และ Android native `TextToSpeech`
 2. **Unified AI Secretary Settings (`web_app.py`):** รวมการตั้งค่าเลขา AI (ผู้หญิง/ผู้ชาย, เสียง ON/OFF, Avatar, ชื่อ และทดสอบเสียงพูดตรงปาก) ไว้ใน `#secPersonalizeModal` อย่างเป็นระเบียบ
 3. **Mobile UI Layout, Light Theme & Memories (`web_app.py`, `MainActivity.java`):**

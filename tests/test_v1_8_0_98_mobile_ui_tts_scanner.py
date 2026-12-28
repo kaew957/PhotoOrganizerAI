@@ -74,12 +74,17 @@ def test_mobile_html_ui_v18098_requirements():
     assert 'id="secModalNameInput"' in sec_modal
     assert "testSecretaryLipSync()" in sec_modal
 
-    # 3. Language selector inside top-search-bar next to secretary pill
+    # 3. Secretary pill inside top-search-bar; language selector moved next to fontZoomGroup in topbar-row2
     search_bar_start = html.index('class="top-search-bar"')
     search_bar_end = html.index('<div class="topbar-row1">')
     search_bar = html[search_bar_start:search_bar_end]
     assert 'id="btnTopOpenSecChat"' in search_bar
-    assert 'id="langSelect"' in search_bar
+    assert 'id="langSelect"' not in search_bar
+    row2_start = html.index('class="topbar-row2"')
+    row2_end = html.index('id="topSettingsDropdown"')
+    row2 = html[row2_start:row2_end]
+    assert 'id="fontZoomGroup"' in row2
+    assert 'id="langSelect"' in row2
 
     # 4. Settings dropdown holds Install, Guide, Feedback, Simple 1-2-3, 1-2-3 steps; bottom guide-card removed
     dd_start = html.index('id="topSettingsDropdown"')

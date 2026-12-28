@@ -1709,6 +1709,7 @@ class MobileAppState:
         # Small LRU JPEG thumbnail cache
         self._thumb_cache: OrderedDict[tuple[str, int, int], bytes] = OrderedDict()
         self._thumb_cache_max = 180
+        self._recent_sorted_log: list[dict[str, str]] = []
         self._browsed_dirs: set[str] = set()
         self.sync_ver: int = 0
         self.gallery_ver: int = 0
@@ -3386,20 +3387,21 @@ class MobileAppState:
             )
             storage_saved = self._compute_live_storage_saved()
             from urllib.parse import quote as _url_quote
-            recent_sorted: list[dict[str, str]] = []
-            for cat_key in ("1_Best_Picks", "2_Review_Sets", "3_Duplicates", "4_Blurry_or_ClosedEyes"):
-                cat_raw = self.gallery_items.get(cat_key) or {}
-                cat_seq = list(cat_raw.values()) if isinstance(cat_raw, dict) else list(cat_raw)
-                for it in cat_seq[-2:]:
-                    p_str = str((it.get("path") if isinstance(it, dict) else getattr(it, "path", "")) or "")
-                    if not p_str:
-                        continue
-                    recent_sorted.append({
-                        "path": p_str,
-                        "filename": Path(p_str).name,
-                        "category": cat_key,
-                        "thumb_url": f"/api/thumb?path={_url_quote(p_str)}",
-                    })
+            recent_sorted: list[dict[str, str]] = list(self._recent_sorted_log[-8:])
+            if not recent_sorted:
+                for cat_key in ("1_Best_Picks", "2_Review_Sets", "3_Duplicates", "4_Blurry_or_ClosedEyes"):
+                    cat_raw = self.gallery_items.get(cat_key) or {}
+                    cat_seq = list(cat_raw.values()) if isinstance(cat_raw, dict) else list(cat_raw)
+                    for it in cat_seq[-2:]:
+                        p_str = str((it.get("path") if isinstance(it, dict) else getattr(it, "path", "")) or "")
+                        if not p_str:
+                            continue
+                        recent_sorted.append({
+                            "path": p_str,
+                            "filename": Path(p_str).name,
+                            "category": cat_key,
+                            "thumb_url": f"/api/thumb?path={_url_quote(p_str)}",
+                        })
             return {
                 "run_state": self.run_state,
                 "progress": round(self.progress, 4),
@@ -3509,6 +3511,7 @@ class MobileAppState:
             for cat in self.gallery_items:
                 self.gallery_items[cat].clear()
                 self.checked_keys[cat].clear()
+            self._recent_sorted_log.clear()
 
             def on_progress(frac: float, msg: str) -> None:
                 with self.lock:
@@ -3530,11 +3533,22 @@ class MobileAppState:
                 if cat not in self.gallery_items:
                     return
                 key = normalize_path_key(rec.path)
+                from urllib.parse import quote as _url_quote
                 with self.lock:
                     is_new = key not in self.gallery_items[cat]
                     self.gallery_items[cat][key] = rec
                     if is_new and cat in AUTO_CHECK_CATEGORIES:
                         self.checked_keys[cat].add(key)
+                    p_str = str(rec.path or "")
+                    if p_str:
+                        self._recent_sorted_log.append({
+                            "path": p_str,
+                            "filename": Path(p_str).name,
+                            "category": cat,
+                            "thumb_url": f"/api/thumb?path={_url_quote(p_str)}",
+                        })
+                        if len(self._recent_sorted_log) > 16:
+                            self._recent_sorted_log = self._recent_sorted_log[-16:]
                     # Keep live summary counters & gallery version immediately in sync during scan
                     self.counts = {
                         "best": len(self.gallery_items[config.FOLDER_BEST_PICKS]),
@@ -3648,6 +3662,7 @@ class MobileAppState:
             for cat in self.gallery_items:
                 self.gallery_items[cat].clear()
                 self.checked_keys[cat].clear()
+            self._recent_sorted_log.clear()
             self.counts = {"best": 0, "set": 0, "dup": 0, "blurry": 0}
             self.progress = 0.0
             self.last_error = ""
@@ -3738,7 +3753,8 @@ class MobileAppState:
                             m.dup_group_id = gid_val
                         m.dup_group_size = len(members)
                         grouped_dups.append(m)
-                raw_records = grouped_dups
+                if grouped_dups:
+                    raw_records = grouped_dups
 
             blur_counts: dict[str, int] = {}
             month_counts_raw: dict[str, int] = {}
@@ -4715,6 +4731,7 @@ class MobileAppState:
             for cat in self.gallery_items:
                 self.gallery_items[cat].clear()
                 self.checked_keys[cat].clear()
+            self._recent_sorted_log.clear()
 
             loaded = 0
             for f in files:
@@ -4995,7 +5012,8 @@ class MobileAppState:
                     SELECT file_path, destination_path, captured_at, timestamp_source, category,
                            faces_detected, eyes_closed, blur_type, bokeh_score,
                            border_flat_ratio, border_white_ratio, border_std,
-                           location_name, person_labels, effective_sharpness
+                           location_name, person_labels, effective_sharpness,
+                           gps_lat, gps_lon, has_bokeh_subject, night_bokeh_orbs
                     FROM photo_cache
                 """
                 not_screenshot_sql = """
@@ -5048,7 +5066,10 @@ class MobileAppState:
                 ).fetchall()
                 bokeh_rows = self.cache_manager._conn.execute(
                     cols_sql + f"""
-                    WHERE (blur_type IN ('bokeh', 'portrait_dof') OR COALESCE(bokeh_score, 0) >= 0.015)
+                    WHERE (blur_type IN ('bokeh', 'portrait_dof')
+                           OR COALESCE(bokeh_score, 0) >= 0.015
+                           OR COALESCE(has_bokeh_subject, 0) = 1
+                           OR COALESCE(night_bokeh_orbs, 0) = 1)
                       AND COALESCE(category, '') NOT IN (?, ?)
                       AND COALESCE(border_flat_ratio, 0) < 0.36
                       AND COALESCE(border_white_ratio, 0) < 0.26
@@ -5061,9 +5082,12 @@ class MobileAppState:
                 ).fetchall()
                 place_rows = self.cache_manager._conn.execute(
                     cols_sql + f"""
-                    WHERE location_name IS NOT NULL
-                      AND TRIM(location_name) != ''
-                      AND LOWER(TRIM(location_name)) NOT IN ({unknown_loc_placeholders})
+                    WHERE (
+                        (location_name IS NOT NULL
+                         AND TRIM(location_name) != ''
+                         AND LOWER(TRIM(location_name)) NOT IN ({unknown_loc_placeholders}))
+                        OR (gps_lat IS NOT NULL AND gps_lon IS NOT NULL AND (gps_lat != 0 OR gps_lon != 0))
+                      )
                       AND COALESCE(category, '') NOT IN (?, ?)
                       AND COALESCE(border_flat_ratio, 0) < 0.36
                       AND COALESCE(border_white_ratio, 0) < 0.26
@@ -5089,8 +5113,7 @@ class MobileAppState:
                 ).fetchall()
                 timeline_rows = self.cache_manager._conn.execute(
                     cols_sql + f"""
-                    WHERE COALESCE(captured_at, '') != ''
-                      AND COALESCE(category, '') NOT IN (?, ?)
+                    WHERE COALESCE(category, '') NOT IN (?, ?)
                       AND COALESCE(border_flat_ratio, 0) < 0.36
                       AND COALESCE(border_white_ratio, 0) < 0.26
                       {not_screenshot_sql}
@@ -5111,16 +5134,50 @@ class MobileAppState:
             if not active_p:
                 return None
             fname = Path(active_p).name
+            loc_str = str(rd.get("location_name") or "").strip()
+            if (not loc_str or loc_str.lower() in unknown_location_labels) and rd.get("gps_lat") is not None and rd.get("gps_lon") is not None:
+                try:
+                    glat = float(rd["gps_lat"])
+                    glon = float(rd["gps_lon"])
+                    if glat != 0.0 or glon != 0.0:
+                        loc_str = f"GPS {glat:.2f}, {glon:.2f}"
+                except Exception:
+                    pass
             entry = {
                 "filename": fname,
                 "path": active_p,
                 "category": str(rd.get("category") or ""),
                 "blur_type": str(rd.get("blur_type") or "sharp"),
                 "faces_detected": int(rd.get("faces_detected") or 0),
-                "location_name": str(rd.get("location_name") or "").strip(),
+                "location_name": loc_str,
                 "captured_at": str(rd.get("captured_at") or ""),
             }
             return rd, entry, fname, active_p
+
+        def _extract_date_str_for_row(rd: dict[str, Any], fname: str, active_p: str) -> str:
+            cap = str(rd.get("captured_at") or "").strip()
+            if len(cap) >= 10 and cap[:4].isdigit():
+                return cap[:10].replace(":", "-")
+            m = re.search(r"(?<!\d)(20\d{2}|19\d{2})[-_.]?(0[1-9]|1[0-2])[-_.]?(0[1-9]|[12]\d|3[01])(?!\d)", fname)
+            if m:
+                return f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
+            try:
+                from PIL import Image
+                with Image.open(active_p) as im:
+                    exif = im.getexif()
+                    if exif:
+                        dt_raw = str(exif.get(36867) or exif.get(36868) or exif.get(306) or "").strip()
+                        if len(dt_raw) >= 10 and dt_raw[:4].isdigit():
+                            return dt_raw[:10].replace(":", "-")
+            except Exception:
+                pass
+            try:
+                mt = Path(active_p).stat().st_mtime
+                if mt > 0:
+                    return datetime.fromtimestamp(mt).strftime("%Y-%m-%d")
+            except Exception:
+                pass
+            return ""
 
         def _collect_exif_first_and_shuffle(rows_in: list[Any], limit: int = 24) -> list[dict[str, Any]]:
             exif_pool: list[dict[str, Any]] = []
@@ -5196,7 +5253,7 @@ class MobileAppState:
                 exif_place_rows.append((rd, entry))
             else:
                 fallback_place_rows.append((rd, entry))
-        for _rd, entry in (exif_place_rows if exif_place_rows else fallback_place_rows):
+        for _rd, entry in (exif_place_rows + fallback_place_rows):
             place_groups.setdefault(entry["location_name"], []).append(entry)
 
         for r in person_rows:
@@ -5238,11 +5295,12 @@ class MobileAppState:
             rd, entry, fname, active_p = parsed
             if active_p in seen_timeline or self._is_document_or_screenshot_row(rd, fname, active_p):
                 continue
-            cap_str = str(entry.get("captured_at") or "").strip()
-            if len(cap_str) >= 10 and cap_str[:4].isdigit():
+            date_key = _extract_date_str_for_row(rd, fname, active_p)
+            if len(date_key) >= 10 and date_key[:4].isdigit():
                 seen_timeline.add(active_p)
-                date_key = cap_str[:10]
-                year_key = cap_str[:4]
+                year_key = date_key[:4]
+                if not entry.get("captured_at"):
+                    entry["captured_at"] = date_key
                 date_groups.setdefault(date_key, []).append(entry)
                 year_groups.setdefault(year_key, []).append(entry)
 
@@ -5690,7 +5748,7 @@ ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
 
 
 MOBILE_HTML = r"""<!doctype html>
-<html lang="en" translate="no" class="notranslate">
+<html lang="en" translate="no" class="notranslate theme-light">
 <head>
 <meta charset="utf-8">
 <meta name="google" content="notranslate">
@@ -6101,14 +6159,17 @@ MOBILE_HTML = r"""<!doctype html>
   .status-txt { font-size: 0.83rem; color: var(--text-soft); line-height: 1.45; word-break: break-word; overflow-wrap: break-word; }
 
   .stats-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 14px; }
+  @media (max-width: 640px) {
+    .stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  }
   .stat-box {
     background: var(--input-bg); border: 1px solid var(--border); border-radius: 14px;
-    padding: 12px 6px; text-align: center; cursor: pointer; min-width: 0; word-break: break-word;
+    padding: 12px 8px; text-align: center; cursor: pointer; min-width: 0; overflow: hidden;
     transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
   }
   .stat-box:hover { transform: translateY(-2px); border-color: var(--primary); box-shadow: 0 6px 16px rgba(0,0,0,0.2); }
-  .stat-num { font-size: 1.35rem; font-weight: 800; line-height: 1.15; }
-  .stat-lbl { font-size: 0.71rem; color: var(--muted); margin-top: 4px; font-weight: 600; word-break: break-word; }
+  .stat-num { font-size: clamp(1.05rem, 4.2vw, 1.35rem); font-weight: 800; line-height: 1.15; white-space: nowrap; word-break: keep-all; overflow-wrap: normal; }
+  .stat-lbl { font-size: clamp(0.68rem, 2.8vw, 0.74rem); color: var(--muted); margin-top: 4px; font-weight: 600; white-space: nowrap; word-break: keep-all; overflow-wrap: normal; overflow: hidden; text-overflow: ellipsis; }
 
   .guide-card {
     background: linear-gradient(135deg, rgba(59,130,246,0.10), rgba(99,102,241,0.08));
@@ -6166,6 +6227,17 @@ MOBILE_HTML = r"""<!doctype html>
     border-radius: 12px; padding: 10px 14px; margin-top: 6px;
     font-size: 0.8rem; color: var(--text); font-weight: 700;
     display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  }
+  .set-compare-pill {
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 4px 10px; border-radius: 999px;
+    font-size: 0.74rem; font-weight: 700; line-height: 1.25;
+    background: rgba(37, 99, 235, 0.14); color: #1E40AF;
+    border: 1px solid rgba(37, 99, 235, 0.35);
+  }
+  html.theme-dark .set-compare-pill, body.theme-dark .set-compare-pill {
+    background: rgba(251, 191, 36, 0.18); color: #FDE68A;
+    border: 1px solid rgba(251, 191, 36, 0.45);
   }
   .pcard-meta {
     position: absolute; left: 0; right: 0; bottom: 0;
@@ -7249,15 +7321,24 @@ MOBILE_HTML = r"""<!doctype html>
     background: linear-gradient(180deg, rgba(15,23,42,0.12) 0%, rgba(15,23,42,0.82) 100%) !important;
     opacity: 1;
   }
-  .memory-card-content { position: relative; z-index: 2; }
+  .memory-card-content { position: relative; z-index: 2; min-width: 0; max-width: 100%; overflow: hidden; }
   .memory-badge {
-    display: inline-flex; align-items: center; gap: 4px;
+    display: inline-flex; align-items: center; gap: 4px; max-width: 100%;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     font-size: 0.68rem; font-weight: 800; padding: 3px 9px; border-radius: 999px;
     background: rgba(255,255,255,0.22); backdrop-filter: blur(8px);
     margin-bottom: 6px;
   }
-  .memory-name { font-size: 0.94rem; font-weight: 800; line-height: 1.25; text-shadow: 0 2px 8px rgba(0,0,0,0.35); }
-  .memory-sub { font-size: 0.72rem; opacity: 0.92; margin-top: 3px; line-height: 1.3; }
+  .memory-name {
+    font-size: 0.9rem; font-weight: 800; line-height: 1.25; text-shadow: 0 2px 8px rgba(0,0,0,0.35);
+    overflow-wrap: break-word; word-break: break-word;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  }
+  .memory-sub {
+    font-size: 0.71rem; opacity: 0.94; margin-top: 3px; line-height: 1.3;
+    overflow-wrap: break-word; word-break: break-word;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  }
 
   /* Collections Grid (Google Photos Vibrant Collections View) */
   .collections-grid {
@@ -7286,8 +7367,8 @@ MOBILE_HTML = r"""<!doctype html>
   .collection-tile-sub { font-size: 0.75rem; color: var(--muted); margin-top: 3px; }
 
   /* Category Color Accents on Stat Boxes & Gallery Chips (High Contrast Light + Dark) */
-  .stat-num { font-size: 1.65rem !important; font-weight: 900 !important; line-height: 1.1; letter-spacing: -0.02em; }
-  .stat-lbl { color: var(--text) !important; font-weight: 700 !important; font-size: 0.78rem !important; opacity: 0.94; margin-top: 4px; }
+  .stat-num { font-size: clamp(1.08rem, 4.3vw, 1.65rem) !important; font-weight: 900 !important; line-height: 1.1; letter-spacing: -0.02em; white-space: nowrap !important; word-break: keep-all !important; overflow-wrap: normal !important; }
+  .stat-lbl { color: var(--text) !important; font-weight: 700 !important; font-size: clamp(0.68rem, 2.8vw, 0.78rem) !important; opacity: 0.94; margin-top: 4px; white-space: nowrap !important; word-break: keep-all !important; overflow-wrap: normal !important; overflow: hidden; text-overflow: ellipsis; }
   .stat-box[data-cat-tone="best"] { border-color: rgba(2,132,199,0.45); background: linear-gradient(135deg, rgba(37,99,235,0.12), rgba(56,189,248,0.08)); }
   .stat-box[data-cat-tone="best"] .stat-num { color: #0369A1; }
   .stat-box[data-cat-tone="sets"] { border-color: rgba(219,39,119,0.45); background: linear-gradient(135deg, rgba(124,58,237,0.12), rgba(236,72,153,0.08)); }
@@ -7613,16 +7694,6 @@ MOBILE_HTML = r"""<!doctype html>
         <span class="top-sec-mini-avatar" id="topSecMiniAvatar">👩‍💼</span>
         <span class="top-sec-pill-lbl" id="topSecPillName" data-i18n="top_sec_chat">เลขา AI</span>
       </button>
-      <select id="langSelect" class="top-search-lang-select" onchange="setLanguage(this.value)" aria-label="Language">
-        <option value="en">🇺🇸 EN</option>
-        <option value="th">🇹🇭 ไทย</option>
-        <option value="zh">🇨🇳 中文</option>
-        <option value="ja">🇯🇵 日本語</option>
-        <option value="ko">🇰🇷 한국어</option>
-        <option value="es">🇪🇸 ES</option>
-        <option value="fr">🇫🇷 FR</option>
-        <option value="de">🇩🇪 DE</option>
-      </select>
     </div>
   </div>
 
@@ -7660,11 +7731,6 @@ MOBILE_HTML = r"""<!doctype html>
     </div>
     </div>
     <div class="top-gp-actions">
-      <span class="pill-badge" id="runStatePill">Ready</span>
-      <button type="button" class="top-gp-circle gp-add" id="btnTopAddFolder" onclick="onTopQuickAddClick()" title="เพิ่มโฟลเดอร์ / เริ่มสแกนรูปภาพ (+)" data-i18n-title="tip_top_add">＋</button>
-      <button type="button" class="top-gp-circle" id="btnTopBell" onclick="toggleTopNotifications()" title="การแจ้งเตือนและสถานะ AI" data-i18n-title="tip_top_bell">
-        <span>🔔</span><span class="top-bell-dot" id="topBellDot" style="display:none;"></span>
-      </button>
       <div class="top-settings-wrap">
         <button type="button" class="top-gp-circle gp-profile" id="btnTopProfile" onclick="toggleTopSettingsDropdown(event)" title="การตั้งค่า (Settings &amp; Tools)" data-i18n-title="tip_top_profile" aria-expanded="false" aria-controls="topSettingsDropdown">
           <span id="topProfileAvatarWrap">⚙️</span>
@@ -7679,6 +7745,16 @@ MOBILE_HTML = r"""<!doctype html>
       <button type="button" class="font-zoom-val" id="btnFontReset" onclick="resetFontScale()" title="Tap to reset text size to 100%" aria-label="Reset text size to 100%">100%</button>
       <button type="button" class="font-zoom-btn" id="btnFontInc" onclick="stepFontScale(1)" title="Increase text size (A+)" aria-label="Increase text size">A+</button>
     </div>
+    <select id="langSelect" class="top-search-lang-select" onchange="setLanguage(this.value)" aria-label="Language">
+      <option value="en">🇺🇸 EN</option>
+      <option value="th">🇹🇭 ไทย</option>
+      <option value="zh">🇨🇳 中文</option>
+      <option value="ja">🇯🇵 日本語</option>
+      <option value="ko">🇰🇷 한국어</option>
+      <option value="es">🇪🇸 ES</option>
+      <option value="fr">🇫🇷 FR</option>
+      <option value="de">🇩🇪 DE</option>
+    </select>
     <button class="btn btn-soft" id="btnDesktopQuit" style="display:none;padding:7px 11px;font-size:0.76rem;border-radius:10px;border-color:rgba(239,68,68,0.4);color:#f87171;white-space:nowrap;" onclick="quitDesktopApp()" title="Quit"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg> <span data-i18n="quit_btn">Quit</span></button>
   </div>
 </header>
@@ -7694,6 +7770,7 @@ MOBILE_HTML = r"""<!doctype html>
   <button type="button" class="btn btn-soft top-settings-item-btn" onclick="closeTopSettingsDropdown();toggleUserGuide()" id="btnTopGuide" title="Interactive Visual User Guide">📖 คู่มือใช้งาน (Guide)</button>
   <button type="button" class="btn btn-soft top-settings-item-btn" onclick="closeTopSettingsDropdown();openFeedbackModal()" id="btnTopFeedback" data-i18n="feedback_btn" title="Report Bug / Suggest Idea">🐛 แจ้งปัญหา / ไอเดีย</button>
   <button type="button" class="btn btn-soft top-settings-item-btn" onclick="toggleUiMode()" id="btnUiModeToggle" title="สลับโหมดง่าย 1-2-3 / โหมดขั้นสูง">✨ โหมดง่าย 1-2-3</button>
+  <button type="button" class="btn btn-soft top-settings-item-btn" onclick="closeTopSettingsDropdown();clearWebUiCache()" id="btnClearWebCache" data-i18n="btn_clear_web_cache" title="ล้างเฉพาะแคชหน้าเว็บ/WebView โดยไม่ลบ cache.db">🧹 ล้างแคชหน้าเว็บ / รีเฟรชแคช</button>
   <div class="simple-123-banner simple-only" id="simple123Banner" style="margin:2px 0 0;padding:8px 10px;border-radius:12px;background:var(--surface2);border:1px solid var(--border);flex-direction:column;align-items:flex-start;gap:6px;">
     <div style="font-size:0.74rem;font-weight:700;color:var(--text-soft);">ตัวช่วยขั้นตอน 1-2-3:</div>
     <div class="simple-123-steps" style="display:flex;flex-wrap:wrap;gap:5px;">
@@ -9909,47 +9986,24 @@ async function init() {
   const wrap = document.getElementById('quickFolders');
   const subWrap = document.getElementById('subfolderSelectWrap');
   const subSel = document.getElementById('subfolderSelect');
-  wrap.innerHTML = '';
+  if (wrap) {
+    wrap.innerHTML = '';
+    wrap.style.display = 'none';
+  }
   if (subSel) {
     subSel.innerHTML = '<option value="">📁 โฟลเดอร์ย่อยทั้งหมด (Subfolders)...</option>';
   }
-  const allFolders = Array.isArray(data.folders) ? data.folders : [];
-  const isSourceFolder = (f, idx) => {
+  const allFolders = (Array.isArray(data.folders) ? data.folders : []).filter((f) => {
     const pNorm = String(f.path || '').replace(/\\/g, '/').toLowerCase();
     const lblNorm = String(f.label || '').toLowerCase();
-    if (pNorm.includes('screenshot') || lblNorm.includes('screenshot') || lblNorm.includes('ภาพหน้าจอ')) return false;
-    if (idx === 0) return true;
-    if (f.is_drive) return true;
-    if (pNorm.endsWith('/dcim/camera') || pNorm.endsWith('/dcim') || pNorm.endsWith('/pictures') || pNorm.endsWith('/download')) return true;
-    return !String(f.label || '').includes('(') && wrap.children.length < 4;
-  };
-  const sourceFolders = [];
-  const subFolders = [];
-  allFolders.forEach((f, idx) => {
-    if (sourceFolders.length < 5 && isSourceFolder(f, idx)) {
-      sourceFolders.push(f);
-    } else {
-      subFolders.push(f);
-    }
+    return !(pNorm.includes('screenshot') || lblNorm.includes('screenshot') || lblNorm.includes('ภาพหน้าจอ'));
   });
-  sourceFolders.forEach((f, idx) => {
-    const btn = document.createElement('button');
-    btn.className = 'chip' + (idx === 0 ? ' active' : '');
-    const cntTxt = f.photo_count_approx ? `~${Number(f.photo_count || 0).toLocaleString()}+` : Number(f.photo_count || 0).toLocaleString();
-    btn.innerHTML = `<span>${f.label}</span><span class="cnt" title="${f.photo_count_approx ? 'จำนวนโดยประมาณ (หยุดนับตาม time budget เพื่อไม่ให้แอปค้าง)' : 'จำนวนรูปจริงทั้งหมด'}">${cntTxt}</span>`;
-    btn.onclick = () => {
-      clearActiveFolderChips();
-      btn.classList.add('active');
-      if (subSel) subSel.value = '';
-      document.getElementById('inputDir').value = f.path;
-      checkFolderResume();
-    };
-    wrap.appendChild(btn);
-    if (idx === 0) document.getElementById('inputDir').value = f.path;
-  });
+  if (allFolders.length > 0) {
+    document.getElementById('inputDir').value = allFolders[0].path;
+  }
   if (subSel && subWrap) {
-    if (subFolders.length > 0) {
-      subFolders.forEach((f) => {
+    if (allFolders.length > 0) {
+      allFolders.forEach((f) => {
         const opt = document.createElement('option');
         opt.value = f.path;
         const cntTxt = f.photo_count_approx ? `~${Number(f.photo_count || 0).toLocaleString()}+` : Number(f.photo_count || 0).toLocaleString();
@@ -10704,6 +10758,7 @@ const UI_I18N = {
     swipe_kept_toast: '✓ Kept',
     zoom_selected_btn: '✓ Selected (Tap to unselect)',
     zoom_select_btn: 'Select this photo',
+    btn_clear_web_cache: '🧹 Clear WebView Cache / Refresh UI',
     top_search_prompt_folder: 'Enter new folder name:',
     top_search_action_done: 'Done'
   },
@@ -10904,6 +10959,7 @@ const UI_I18N = {
     swipe_kept_toast: '✓ เก็บไว้',
     zoom_selected_btn: '✓ เลือกอยู่ (แตะเพื่อยกเลิก)',
     zoom_select_btn: 'ติ๊กเลือกรูปนี้',
+    btn_clear_web_cache: '🧹 ล้างแคชหน้าเว็บ / รีเฟรชแคช',
     top_search_prompt_folder: 'ระบุชื่อโฟลเดอร์ใหม่:',
     top_search_action_done: 'ดำเนินการเสร็จแล้ว'
   },
@@ -14142,7 +14198,7 @@ async function pollStatus() {
       paused: tr('state_paused'),
       stopping: tr('state_stopping'),
     }[s.run_state] || s.run_state;
-    pill.textContent = stateLabel;
+    if (pill) pill.textContent = stateLabel;
 
     // Live non-blocking background bulk delete / empty trash progress
     const bo = s.bulk_op || null;
@@ -14287,7 +14343,8 @@ async function pollStatus() {
   } catch (e) {
     pollFailCount += 1;
     if (pollFailCount >= 2) {
-      document.getElementById('runStatePill').textContent = 'ขาดการเชื่อมต่อ...';
+      const rp = document.getElementById('runStatePill');
+      if (rp) rp.textContent = 'ขาดการเชื่อมต่อ...';
       document.getElementById('statusTxt').textContent = 'กำลังเชื่อมต่อเซิร์ฟเวอร์ใหม่... (ข้อมูลที่สแกนไปแล้วถูกบันทึกไว้ใน cache.db แล้ว)';
     }
   } finally {
@@ -14389,6 +14446,25 @@ async function rescanFolder() {
   toast(r.message || 'เริ่มสแกนใหม่แล้ว');
   checkFolderResume();
   pollStatus();
+}
+
+async function clearWebUiCache() {
+  try {
+    if ('caches' in window) {
+      const ks = await caches.keys();
+      await Promise.all(ks.map((k) => caches.delete(k)));
+    }
+  } catch (e) {}
+  try {
+    if (window.AndroidBridge && typeof window.AndroidBridge.clearWebCache === 'function') {
+      window.AndroidBridge.clearWebCache();
+    }
+  } catch (e) {}
+  try {
+    await api('/api/clear-web-cache', { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' });
+  } catch (e) {}
+  toast(currentLang === 'th' ? '🧹 ล้างแคชหน้าเว็บแล้ว (cache.db ปลอดภัย)' : '🧹 WebView/UI cache cleared (cache.db preserved)');
+  setTimeout(() => { window.location.reload(); }, 450);
 }
 
 async function clearCache() {
@@ -14494,6 +14570,11 @@ async function loadGallery() {
     + '&page=' + galPage + '&page_size=60&blur_type=' + encodeURIComponent(activeBlurFilter)
     + '&month=' + encodeURIComponent(activeMonthFilter));
   if (reqSeq !== _galReqSeq) return;
+  if ((data.total || 0) === 0 && (activeBlurFilter !== 'all' || activeMonthFilter !== 'all') && (data.total_unfiltered || 0) > 0) {
+    activeBlurFilter = 'all';
+    activeMonthFilter = 'all';
+    return loadGallery();
+  }
   renderBlurFilterChips(data.blur_counts || {}, data.total_unfiltered != null ? data.total_unfiltered : data.total);
   renderMonthFilterChips(data.month_counts || {}, data.month_progress || null);
   galTotalPages = Math.max(1, Math.ceil((data.total || 0) / (data.page_size || 60)));
@@ -14508,7 +14589,16 @@ async function loadGallery() {
   const grid = document.getElementById('photoGrid');
   const empty = document.getElementById('galEmpty');
   const pager = document.getElementById('galPager');
-  empty.style.display = galItems.length ? 'none' : 'block';
+  const lastCatCnt = (window._lastGalleryCounts && window._lastGalleryCounts[activeCat]) || 0;
+  if (!galItems.length && (lastRunState === 'running' || lastCatCnt > 0)) {
+    empty.textContent = currentLang === 'th'
+      ? '⏳ กำลังจัดเตรียมรูปภาพในหมวดนี้แบบเรียลไทม์...'
+      : '⏳ Preparing real-time photos in this category...';
+    empty.style.display = 'block';
+  } else {
+    empty.textContent = tr('gal_empty');
+    empty.style.display = galItems.length ? 'none' : 'block';
+  }
 
   if (galTotalPages > 1) {
     pager.style.display = 'flex';
@@ -14548,7 +14638,7 @@ async function loadGallery() {
         hdr.className = 'set-group-hdr';
         const bestTxt = it.best_in_set_name ? tr('gal_set_best_tpl').replace('{name}', it.best_in_set_name) : tr('gal_set_compare');
         const setSzTxt = it.set_size ? tr('gal_set_photos_tpl').replace('{n}', it.set_size) : '';
-        hdr.innerHTML = `<span>${tr('gal_set_hdr_tpl').replace('{id}', it.set_id)}${setSzTxt}</span><span style="color:#fde68a;">${bestTxt}</span>`;
+        hdr.innerHTML = `<span>${tr('gal_set_hdr_tpl').replace('{id}', it.set_id)}${setSzTxt}</span><span class="set-compare-pill">${bestTxt}</span>`;
         frag.appendChild(hdr);
       }
       // In Duplicates, insert a clear Duplicate Group Header before each duplicate group (>= 2 photos)
@@ -14557,7 +14647,7 @@ async function loadGallery() {
         const hdr = document.createElement('div');
         hdr.className = 'set-group-hdr';
         const szTxt = it.dup_group_size ? tr('gal_set_photos_tpl').replace('{n}', it.dup_group_size) : '';
-        hdr.innerHTML = `<span>${tr('gal_dup_hdr_tpl').replace('{id}', it.dup_group_id)}${szTxt}</span><span style="color:#fde68a;">${tr('gal_dup_compare')}</span>`;
+        hdr.innerHTML = `<span>${tr('gal_dup_hdr_tpl').replace('{id}', it.dup_group_id)}${szTxt}</span><span class="set-compare-pill">${tr('gal_dup_compare')}</span>`;
         frag.appendChild(hdr);
       }
 
@@ -20593,6 +20683,12 @@ def make_handler(state: MobileAppState):
             if path == "/api/cache/clear":
                 ok, msg, deleted = state.clear_cache(body.get("input_dir"))
                 self._send_json({"ok": ok, "message": msg, "deleted": deleted}, status=200 if ok else 400)
+                return
+            if path == "/api/clear-web-cache":
+                # Safe UI/WebView cache refresh only — NEVER touches cache.db or _app_profile
+                with state.lock:
+                    state._thumb_cache.clear()
+                self._send_json({"ok": True, "message": "Web/UI cache cleared safely (cache.db preserved)"})
                 return
             if path == "/api/history/load":
                 sid = int(body.get("session_id", 0))

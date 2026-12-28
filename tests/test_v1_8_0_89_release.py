@@ -316,7 +316,7 @@ def test_vibrant_theme_and_google_photos_structure() -> None:
     assert 'id="view-collections"' in HTML
     for cat in ("pinned", "on_device", "places", "albums", "people_pets", "documents"):
         assert f"openCollectionCategory('{cat}')" in HTML
-    assert 'id="btnTopAddFolder"' in HTML and 'id="btnTopBell"' in HTML and 'id="btnTopProfile"' in HTML
+    assert 'id="btnTopProfile"' in HTML
 
 
 def test_floating_pill_nav_icons_and_logo() -> None:

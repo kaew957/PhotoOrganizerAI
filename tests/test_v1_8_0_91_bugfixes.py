@@ -61,7 +61,6 @@ class TestV18091Bugfixes(unittest.TestCase):
         html = web_app._render_mobile_html("tok123")
         self.assertIn('data-i18n-title="tip_search_input"', html)
         self.assertIn('data-i18n-title="tip_search_mic"', html)
-        self.assertIn('data-i18n-title="tip_top_bell"', html)
         self.assertIn('data-i18n-title="tip_top_profile"', html)
         self.assertIn('data-i18n="btn_swipe_mode"', html)
         self.assertIn('id="btnRefreshColIndex"', html)

@@ -167,6 +167,21 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void clearWebCache() {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        if (webView != null) {
+                            // Clear transient HTTP/UI WebView cache only (never touches cache.db or _app_profile)
+                            webView.clearCache(false);
+                        }
+                    } catch (Exception ignored) {}
+                }
+            });
+        }
+
+        @JavascriptInterface
         public boolean isTtsReady() {
             return ttsReady;
         }
