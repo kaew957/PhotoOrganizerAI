@@ -847,11 +847,14 @@ jobs:
           merge-multiple: true
 
       - name: Compute release checksums and update update.json
+        env:
+          TAG_NAME: ${{ github.ref_name }}
         run: |
           python3 - << 'PY'
-          import hashlib, json, shutil
+          import hashlib, json, os, shutil
           from pathlib import Path
 
+          tag_name = os.environ.get("TAG_NAME", "").strip()
           artifacts_dir = Path("release-artifacts")
           files = [p for p in artifacts_dir.rglob("*") if p.is_file() and p.suffix in (".apk", ".zip", ".gz", ".dmg")]
 
@@ -883,9 +886,14 @@ jobs:
           data = json.loads(manifest_path.read_text(encoding="utf-8"))
 
           if "apk" in by_role:
-              _, d, s = by_role["apk"]
+              apk_name, d, s = by_role["apk"]
               data["sha256"] = d
               data["sizeBytes"] = s
+              data["apkFileName"] = apk_name
+              if tag_name:
+                  apk_url = f"https://github.com/kaew957/PhotoOrganizerAI/releases/download/{tag_name}/{apk_name}"
+                  data["downloadUrl"] = apk_url
+                  data["apkDownloadUrl"] = apk_url
           if "win64" in by_role:
               _, d, s = by_role["win64"]
               data["windowsSha256"] = d
@@ -906,14 +914,17 @@ jobs:
               _, d, s = by_role["linux"]
               data["linuxSha256"] = d
               data["linuxSizeBytes"] = s
-              for k in ("linux", "linux-x64"):
+              for k in ("linux", "linux-x64", "linux-arm64"):
                   if isinstance(data.get("platforms", {}).get(k), dict):
                       data["platforms"][k]["sha256"] = d
                       data["platforms"][k]["sizeBytes"] = s
 
           for k in ("android",):
               if "apk" in by_role and isinstance(data.get("platforms", {}).get(k), dict):
-                  _, d, s = by_role["apk"]
+                  apk_name, d, s = by_role["apk"]
+                  data["platforms"][k]["fileName"] = apk_name
+                  if tag_name:
+                      data["platforms"][k]["downloadUrl"] = f"https://github.com/kaew957/PhotoOrganizerAI/releases/download/{tag_name}/{apk_name}"
                   data["platforms"][k]["sha256"] = d
                   data["platforms"][k]["sizeBytes"] = s
 
