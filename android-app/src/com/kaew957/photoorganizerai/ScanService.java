@@ -470,7 +470,7 @@ public class ScanService extends Service {
             return;
         }
         if ("/api/resume/latest".equals(path)) {
-            sendJson(out, 200, new JSONObject().put("ok", true).put("checkpoint", JSONObject.NULL));
+            sendJson(out, 200, engine.getLatestUnfinishedCheckpointJson());
             return;
         }
         if ("/api/wishlist".equals(path)) {
@@ -482,7 +482,8 @@ public class ScanService extends Service {
             return;
         }
         if ("/api/collections/overview".equals(path)) {
-            sendJson(out, 200, engine.buildCollectionsOverviewJson());
+            String colLang = qs.containsKey("lang") ? qs.get("lang") : "en";
+            sendJson(out, 200, engine.buildCollectionsOverviewJson(colLang));
             return;
         }
         if ("/api/gallery".equals(path)) {
@@ -826,6 +827,7 @@ public class ScanService extends Service {
             return;
         }
         if ("/api/resume/dismiss".equals(path)) {
+            engine.dismissCheckpoint(body.optString("input_dir", ""));
             sendJson(out, 200, new JSONObject().put("ok", true));
             return;
         }
@@ -939,14 +941,14 @@ public class ScanService extends Service {
             return;
         }
         if ("/api/collections/refresh-index".equals(path)) {
-            String lang = body.optString("lang", "th");
+            String lang = body.optString("lang", "en");
             JSONObject res = engine.refreshCollectionsIndexJson(350, 200, lang);
             sendJson(out, res.optBoolean("ok", false) ? 200 : 400, res);
             return;
         }
         if ("/api/secretary/search".equals(path) || "/api/secretary/route".equals(path)) {
             String q = body.optString("query", body.optString("command", ""));
-            String lang = body.optString("lang", "th");
+            String lang = body.optString("lang", "en");
             int lim = body.optInt("limit", 5000);
             JSONObject res = engine.searchSecretaryJson(q, lang, lim);
             sendJson(out, res.optBoolean("ok", false) ? 200 : 400, res);

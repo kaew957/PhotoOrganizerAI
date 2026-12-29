@@ -276,7 +276,7 @@ class TestUiUxAndAndroidParity(unittest.TestCase):
         html = web_app.MOBILE_HTML
         # Req 6: Guide shows main bottom nav + Back to Home button
         self.assertIn('id="btnGuideBackHome"', html)
-        self.assertIn("← กลับหน้าแรก (Scan)", html)
+        self.assertIn("← Back to Scan", html)
         self.assertIn("z-index: 65;", html)
         self.assertIn("bottom: 0;", html)
 

@@ -17,7 +17,7 @@ import java.util.Locale;
 public class CacheDb extends SQLiteOpenHelper {
 
     public static final String DB_NAME = "photo_organizer_cache.db";
-    public static final int DB_VERSION = 5;
+    public static final int DB_VERSION = 6;
 
     private final Object lock = new Object();
 
@@ -73,6 +73,10 @@ public class CacheDb extends SQLiteOpenHelper {
             "  faces_detected INTEGER DEFAULT 0," +
             "  person_labels TEXT DEFAULT ''," +
             "  timestamp_source TEXT DEFAULT ''," +
+            "  dup_group_id INTEGER," +
+            "  duplicate_of TEXT DEFAULT ''," +
+            "  set_id INTEGER," +
+            "  set_rank INTEGER DEFAULT 0," +
             "  updated_at TEXT NOT NULL," +
             "  PRIMARY KEY (input_dir, file_path)" +
             ");"
@@ -194,6 +198,17 @@ public class CacheDb extends SQLiteOpenHelper {
                 try { db.execSQL(sql); } catch (Exception ignored) {}
             }
         }
+        if (oldVersion < 6) {
+            String[] alters6 = new String[]{
+                "ALTER TABLE photo_cache ADD COLUMN dup_group_id INTEGER",
+                "ALTER TABLE photo_cache ADD COLUMN duplicate_of TEXT DEFAULT ''",
+                "ALTER TABLE photo_cache ADD COLUMN set_id INTEGER",
+                "ALTER TABLE photo_cache ADD COLUMN set_rank INTEGER DEFAULT 0"
+            };
+            for (String sql : alters6) {
+                try { db.execSQL(sql); } catch (Exception ignored) {}
+            }
+        }
     }
 
     public static byte[] floatsToBytes(float[] arr) {
@@ -246,6 +261,10 @@ public class CacheDb extends SQLiteOpenHelper {
         public int facesDetected = 0;
         public String personLabels = "";
         public String timestampSource = "";
+        public Integer dupGroupId;
+        public String duplicateOf = "";
+        public Integer setId;
+        public int setRank = 0;
     }
 
     public static class ResumeInfo {
@@ -253,9 +272,14 @@ public class CacheDb extends SQLiteOpenHelper {
         public boolean isUnfinished;
         public int cachedCount;
         public int totalFiles;
+        public int processedFiles;
         public String status = "none";
         public String lastStage = "";
+        public String inputDir = "";
         public String outputDir = "";
+        public double blurThreshold = 100.0;
+        public String mode = "inplace";
+        public String updatedAt = "";
     }
 
     public static class SessionInfo {
@@ -297,58 +321,68 @@ public class CacheDb extends SQLiteOpenHelper {
         public String status;
     }
 
+    private static final String PHOTO_CACHE_COLS =
+        "input_dir, file_path, file_size, mtime_ms, captured_ms, width, height, blur_done, sharpness, " +
+        "exposure_score, contrast_score, phash, embedding, category, destination_path, " +
+        "center_sharpness, border_sharpness, motion_ratio, bokeh_score, blur_type, " +
+        "border_flat_ratio, border_white_ratio, border_std, " +
+        "edge_sharpness, has_bokeh_subject, night_bokeh_orbs, is_landscape_scene, " +
+        "gps_lat, gps_lon, location_name, faces_detected, person_labels, timestamp_source, " +
+        "dup_group_id, duplicate_of, set_id, set_rank";
+
+    private static CachedPhoto readCachedPhotoRow(Cursor c) {
+        CachedPhoto cp = new CachedPhoto();
+        cp.inputDir = c.isNull(0) ? "" : c.getString(0);
+        cp.filePath = c.isNull(1) ? "" : c.getString(1);
+        cp.fileSize = c.getLong(2);
+        cp.mtimeMs = c.getLong(3);
+        cp.capturedMs = c.getLong(4);
+        cp.width = c.getInt(5);
+        cp.height = c.getInt(6);
+        cp.blurDone = c.getInt(7) != 0;
+        cp.sharpness = c.getDouble(8);
+        cp.exposureScore = c.getDouble(9);
+        cp.contrastScore = c.getDouble(10);
+        cp.phash = c.isNull(11) ? null : c.getString(11);
+        cp.embedding = c.isNull(12) ? null : bytesToFloats(c.getBlob(12));
+        cp.category = c.isNull(13) ? "" : c.getString(13);
+        cp.destinationPath = c.isNull(14) ? "" : c.getString(14);
+        cp.centerSharpness = c.isNull(15) ? 0.0 : c.getDouble(15);
+        cp.borderSharpness = c.isNull(16) ? 0.0 : c.getDouble(16);
+        cp.motionRatio = c.isNull(17) ? 1.0 : c.getDouble(17);
+        cp.bokehScore = c.isNull(18) ? 0.0 : c.getDouble(18);
+        cp.blurType = c.isNull(19) ? "" : c.getString(19);
+        cp.borderFlatRatio = c.isNull(20) ? 0.0 : c.getDouble(20);
+        cp.borderWhiteRatio = c.isNull(21) ? 0.0 : c.getDouble(21);
+        cp.borderStd = c.isNull(22) ? 25.0 : c.getDouble(22);
+        cp.edgeSharpness = c.isNull(23) ? 0.0 : c.getDouble(23);
+        cp.hasBokehSubject = !c.isNull(24) && c.getInt(24) != 0;
+        cp.nightBokehOrbs = !c.isNull(25) && c.getInt(25) != 0;
+        cp.isLandscapeScene = !c.isNull(26) && c.getInt(26) != 0;
+        cp.gpsLat = c.isNull(27) ? null : c.getDouble(27);
+        cp.gpsLon = c.isNull(28) ? null : c.getDouble(28);
+        cp.locationName = c.isNull(29) ? "" : c.getString(29);
+        cp.facesDetected = c.isNull(30) ? 0 : c.getInt(30);
+        cp.personLabels = c.isNull(31) ? "" : c.getString(31);
+        cp.timestampSource = c.isNull(32) ? "" : c.getString(32);
+        cp.dupGroupId = c.isNull(33) ? null : c.getInt(33);
+        cp.duplicateOf = c.isNull(34) ? "" : c.getString(34);
+        cp.setId = c.isNull(35) ? null : c.getInt(35);
+        cp.setRank = c.isNull(36) ? 0 : c.getInt(36);
+        return cp;
+    }
+
     public CachedPhoto getCachedPhoto(String inputDir, String filePath, long fileSize, long mtimeMs) {
         synchronized (lock) {
             SQLiteDatabase db = getReadableDatabase();
             Cursor c = db.rawQuery(
-                "SELECT file_size, mtime_ms, captured_ms, width, height, blur_done, sharpness, " +
-                "exposure_score, contrast_score, phash, embedding, category, destination_path, " +
-                "center_sharpness, border_sharpness, motion_ratio, bokeh_score, blur_type, " +
-                "border_flat_ratio, border_white_ratio, border_std, " +
-                "edge_sharpness, has_bokeh_subject, night_bokeh_orbs, is_landscape_scene, " +
-                "gps_lat, gps_lon, location_name, faces_detected, person_labels, timestamp_source " +
-                "FROM photo_cache WHERE input_dir=? AND file_path=?",
+                "SELECT " + PHOTO_CACHE_COLS + " FROM photo_cache WHERE input_dir=? AND file_path=?",
                 new String[]{inputDir, filePath}
             );
             try {
                 if (!c.moveToFirst()) return null;
-                long sz = c.getLong(0);
-                long mt = c.getLong(1);
-                if (sz != fileSize || mt != mtimeMs) return null;
-                CachedPhoto cp = new CachedPhoto();
-                cp.fileSize = sz;
-                cp.mtimeMs = mt;
-                cp.capturedMs = c.getLong(2);
-                cp.width = c.getInt(3);
-                cp.height = c.getInt(4);
-                cp.blurDone = c.getInt(5) != 0;
-                cp.sharpness = c.getDouble(6);
-                cp.exposureScore = c.getDouble(7);
-                cp.contrastScore = c.getDouble(8);
-                cp.phash = c.isNull(9) ? null : c.getString(9);
-                cp.embedding = c.isNull(10) ? null : bytesToFloats(c.getBlob(10));
-                cp.category = c.isNull(11) ? "" : c.getString(11);
-                cp.destinationPath = c.isNull(12) ? "" : c.getString(12);
-                cp.centerSharpness = c.isNull(13) ? 0.0 : c.getDouble(13);
-                cp.borderSharpness = c.isNull(14) ? 0.0 : c.getDouble(14);
-                cp.motionRatio = c.isNull(15) ? 1.0 : c.getDouble(15);
-                cp.bokehScore = c.isNull(16) ? 0.0 : c.getDouble(16);
-                cp.blurType = c.isNull(17) ? "" : c.getString(17);
-                cp.borderFlatRatio = c.isNull(18) ? 0.0 : c.getDouble(18);
-                cp.borderWhiteRatio = c.isNull(19) ? 0.0 : c.getDouble(19);
-                cp.borderStd = c.isNull(20) ? 25.0 : c.getDouble(20);
-                cp.edgeSharpness = c.isNull(21) ? 0.0 : c.getDouble(21);
-                cp.hasBokehSubject = !c.isNull(22) && c.getInt(22) != 0;
-                cp.nightBokehOrbs = !c.isNull(23) && c.getInt(23) != 0;
-                cp.isLandscapeScene = !c.isNull(24) && c.getInt(24) != 0;
-                cp.gpsLat = c.isNull(25) ? null : c.getDouble(25);
-                cp.gpsLon = c.isNull(26) ? null : c.getDouble(26);
-                cp.locationName = c.isNull(27) ? "" : c.getString(27);
-                cp.facesDetected = c.isNull(28) ? 0 : c.getInt(28);
-                cp.personLabels = c.isNull(29) ? "" : c.getString(29);
-                cp.timestampSource = c.isNull(30) ? "" : c.getString(30);
-                cp.inputDir = inputDir;
-                cp.filePath = filePath;
+                CachedPhoto cp = readCachedPhotoRow(c);
+                if (cp.fileSize != fileSize || cp.mtimeMs != mtimeMs) return null;
                 return cp;
             } finally {
                 c.close();
@@ -376,45 +410,75 @@ public class CacheDb extends SQLiteOpenHelper {
         }
     }
 
+    private static ContentValues buildPhotoCacheContentValues(String inputDir, PhotoEngine.PhotoItem item, String now) {
+        ContentValues cv = new ContentValues();
+        cv.put("input_dir", inputDir);
+        cv.put("file_path", item.path);
+        cv.put("file_size", item.fileSize);
+        cv.put("mtime_ms", item.mtimeMs);
+        cv.put("captured_ms", item.capturedMs);
+        cv.put("width", item.width);
+        cv.put("height", item.height);
+        cv.put("blur_done", item.blurDone ? 1 : 0);
+        cv.put("sharpness", item.sharpness);
+        cv.put("center_sharpness", item.centerSharpness);
+        cv.put("border_sharpness", item.borderSharpness);
+        cv.put("motion_ratio", item.motionRatio);
+        cv.put("bokeh_score", item.bokehScore);
+        cv.put("border_flat_ratio", item.borderFlatRatio);
+        cv.put("border_white_ratio", item.borderWhiteRatio);
+        cv.put("border_std", item.borderStd);
+        cv.put("edge_sharpness", item.edgeSharpness);
+        cv.put("has_bokeh_subject", item.hasBokehSubject ? 1 : 0);
+        cv.put("night_bokeh_orbs", item.nightBokehOrbs ? 1 : 0);
+        cv.put("is_landscape_scene", item.isLandscapeScene ? 1 : 0);
+        cv.put("blur_type", item.blurType == null ? "" : item.blurType);
+        cv.put("exposure_score", item.exposureScore);
+        cv.put("contrast_score", item.contrastScore);
+        if (item.phash != null) cv.put("phash", item.phash);
+        if (item.embedding != null) cv.put("embedding", floatsToBytes(item.embedding));
+        cv.put("category", item.category == null ? "" : item.category);
+        cv.put("destination_path", item.destinationPath == null ? "" : item.destinationPath);
+        if (item.gpsLat != null) cv.put("gps_lat", item.gpsLat);
+        if (item.gpsLon != null) cv.put("gps_lon", item.gpsLon);
+        cv.put("location_name", item.locationName == null ? "" : item.locationName);
+        cv.put("faces_detected", item.facesDetected);
+        cv.put("person_labels", item.personLabels == null ? "" : item.personLabels);
+        cv.put("timestamp_source", item.timestampSource == null ? "" : item.timestampSource);
+        if (item.dupGroupId != null) cv.put("dup_group_id", item.dupGroupId);
+        else cv.putNull("dup_group_id");
+        cv.put("duplicate_of", item.duplicateOf == null ? "" : item.duplicateOf);
+        if (item.setId != null) cv.put("set_id", item.setId);
+        else cv.putNull("set_id");
+        cv.put("set_rank", item.setRank);
+        cv.put("updated_at", now);
+        return cv;
+    }
+
     public void upsertPhotoCache(String inputDir, PhotoEngine.PhotoItem item) {
         synchronized (lock) {
             SQLiteDatabase db = getWritableDatabase();
-            ContentValues cv = new ContentValues();
-            cv.put("input_dir", inputDir);
-            cv.put("file_path", item.path);
-            cv.put("file_size", item.fileSize);
-            cv.put("mtime_ms", item.mtimeMs);
-            cv.put("captured_ms", item.capturedMs);
-            cv.put("width", item.width);
-            cv.put("height", item.height);
-            cv.put("blur_done", item.blurDone ? 1 : 0);
-            cv.put("sharpness", item.sharpness);
-            cv.put("center_sharpness", item.centerSharpness);
-            cv.put("border_sharpness", item.borderSharpness);
-            cv.put("motion_ratio", item.motionRatio);
-            cv.put("bokeh_score", item.bokehScore);
-            cv.put("border_flat_ratio", item.borderFlatRatio);
-            cv.put("border_white_ratio", item.borderWhiteRatio);
-            cv.put("border_std", item.borderStd);
-            cv.put("edge_sharpness", item.edgeSharpness);
-            cv.put("has_bokeh_subject", item.hasBokehSubject ? 1 : 0);
-            cv.put("night_bokeh_orbs", item.nightBokehOrbs ? 1 : 0);
-            cv.put("is_landscape_scene", item.isLandscapeScene ? 1 : 0);
-            cv.put("blur_type", item.blurType == null ? "" : item.blurType);
-            cv.put("exposure_score", item.exposureScore);
-            cv.put("contrast_score", item.contrastScore);
-            if (item.phash != null) cv.put("phash", item.phash);
-            if (item.embedding != null) cv.put("embedding", floatsToBytes(item.embedding));
-            cv.put("category", item.category == null ? "" : item.category);
-            cv.put("destination_path", item.destinationPath == null ? "" : item.destinationPath);
-            if (item.gpsLat != null) cv.put("gps_lat", item.gpsLat);
-            if (item.gpsLon != null) cv.put("gps_lon", item.gpsLon);
-            cv.put("location_name", item.locationName == null ? "" : item.locationName);
-            cv.put("faces_detected", item.facesDetected);
-            cv.put("person_labels", item.personLabels == null ? "" : item.personLabels);
-            cv.put("timestamp_source", item.timestampSource == null ? "" : item.timestampSource);
-            cv.put("updated_at", nowIso());
+            ContentValues cv = buildPhotoCacheContentValues(inputDir, item, nowIso());
             db.insertWithOnConflict("photo_cache", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
+        }
+    }
+
+    public void upsertPhotoCacheBatch(String inputDir, List<PhotoEngine.PhotoItem> items) {
+        if (items == null || items.isEmpty()) return;
+        synchronized (lock) {
+            SQLiteDatabase db = getWritableDatabase();
+            String now = nowIso();
+            db.beginTransaction();
+            try {
+                for (PhotoEngine.PhotoItem item : items) {
+                    if (item == null || item.path == null || item.path.isEmpty()) continue;
+                    ContentValues cv = buildPhotoCacheContentValues(inputDir, item, now);
+                    db.insertWithOnConflict("photo_cache", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
+                }
+                db.setTransactionSuccessful();
+            } finally {
+                db.endTransaction();
+            }
         }
     }
 
@@ -440,6 +504,7 @@ public class CacheDb extends SQLiteOpenHelper {
     public ResumeInfo getResumeInfo(String inputDir) {
         synchronized (lock) {
             ResumeInfo info = new ResumeInfo();
+            info.inputDir = inputDir;
             SQLiteDatabase db = getReadableDatabase();
             Cursor c1 = db.rawQuery("SELECT COUNT(*) FROM photo_cache WHERE input_dir=?", new String[]{inputDir});
             try {
@@ -450,7 +515,8 @@ public class CacheDb extends SQLiteOpenHelper {
             info.hasCache = info.cachedCount > 0;
 
             Cursor c2 = db.rawQuery(
-                "SELECT output_dir, status, last_stage, total_files FROM job_checkpoints WHERE input_dir=?",
+                "SELECT output_dir, status, last_stage, total_files, processed_files, blur_threshold, mode, updated_at " +
+                "FROM job_checkpoints WHERE input_dir=?",
                 new String[]{inputDir}
             );
             try {
@@ -459,6 +525,10 @@ public class CacheDb extends SQLiteOpenHelper {
                     info.status = c2.isNull(1) ? "none" : c2.getString(1);
                     info.lastStage = c2.isNull(2) ? "" : c2.getString(2);
                     info.totalFiles = c2.getInt(3);
+                    info.processedFiles = c2.getInt(4);
+                    info.blurThreshold = c2.isNull(5) ? 100.0 : c2.getDouble(5);
+                    info.mode = c2.isNull(6) ? "inplace" : c2.getString(6);
+                    info.updatedAt = c2.isNull(7) ? "" : c2.getString(7);
                     info.isUnfinished = "paused".equals(info.status)
                         || "stopped".equals(info.status)
                         || "running".equals(info.status);
@@ -467,6 +537,56 @@ public class CacheDb extends SQLiteOpenHelper {
                 c2.close();
             }
             return info;
+        }
+    }
+
+    public ResumeInfo getLatestUnfinishedCheckpoint() {
+        synchronized (lock) {
+            SQLiteDatabase db = getReadableDatabase();
+            Cursor c = db.rawQuery(
+                "SELECT input_dir, output_dir, status, last_stage, total_files, processed_files, blur_threshold, mode, updated_at " +
+                "FROM job_checkpoints WHERE status IN ('paused','stopped','running') " +
+                "ORDER BY updated_at DESC LIMIT 1",
+                null
+            );
+            try {
+                if (!c.moveToFirst()) return null;
+                ResumeInfo info = new ResumeInfo();
+                info.inputDir = c.isNull(0) ? "" : c.getString(0);
+                info.outputDir = c.isNull(1) ? "" : c.getString(1);
+                info.status = c.isNull(2) ? "none" : c.getString(2);
+                info.lastStage = c.isNull(3) ? "" : c.getString(3);
+                info.totalFiles = c.getInt(4);
+                info.processedFiles = c.getInt(5);
+                info.blurThreshold = c.isNull(6) ? 100.0 : c.getDouble(6);
+                info.mode = c.isNull(7) ? "inplace" : c.getString(7);
+                info.updatedAt = c.isNull(8) ? "" : c.getString(8);
+                info.isUnfinished = true;
+                Cursor c1 = db.rawQuery("SELECT COUNT(*) FROM photo_cache WHERE input_dir=?", new String[]{info.inputDir});
+                try {
+                    if (c1.moveToFirst()) info.cachedCount = c1.getInt(0);
+                } finally {
+                    c1.close();
+                }
+                info.hasCache = info.cachedCount > 0;
+                return info;
+            } finally {
+                c.close();
+            }
+        }
+    }
+
+    public void dismissCheckpoint(String inputDir) {
+        synchronized (lock) {
+            SQLiteDatabase db = getWritableDatabase();
+            ContentValues cv = new ContentValues();
+            cv.put("status", "dismissed");
+            cv.put("updated_at", nowIso());
+            if (inputDir != null && !inputDir.isEmpty()) {
+                db.update("job_checkpoints", cv, "input_dir=?", new String[]{inputDir});
+            } else {
+                db.update("job_checkpoints", cv, "status IN ('paused','stopped','running')", null);
+            }
         }
     }
 
@@ -836,47 +956,33 @@ public class CacheDb extends SQLiteOpenHelper {
             List<CachedPhoto> out = new ArrayList<>();
             SQLiteDatabase db = getReadableDatabase();
             Cursor c = db.rawQuery(
-                "SELECT input_dir, file_path, file_size, mtime_ms, captured_ms, width, height, " +
-                "blur_done, sharpness, center_sharpness, border_sharpness, motion_ratio, bokeh_score, " +
-                "border_flat_ratio, border_white_ratio, border_std, edge_sharpness, " +
-                "has_bokeh_subject, night_bokeh_orbs, is_landscape_scene, blur_type, " +
-                "category, destination_path, gps_lat, gps_lon, location_name, faces_detected, person_labels, timestamp_source " +
+                "SELECT " + PHOTO_CACHE_COLS + " " +
                 "FROM photo_cache ORDER BY captured_ms DESC, updated_at DESC LIMIT ?",
                 new String[]{String.valueOf(Math.max(1, limit))}
             );
             try {
                 while (c.moveToNext()) {
-                    CachedPhoto cp = new CachedPhoto();
-                    cp.inputDir = c.isNull(0) ? "" : c.getString(0);
-                    cp.filePath = c.isNull(1) ? "" : c.getString(1);
-                    cp.fileSize = c.getLong(2);
-                    cp.mtimeMs = c.getLong(3);
-                    cp.capturedMs = c.getLong(4);
-                    cp.width = c.getInt(5);
-                    cp.height = c.getInt(6);
-                    cp.blurDone = c.getInt(7) != 0;
-                    cp.sharpness = c.getDouble(8);
-                    cp.centerSharpness = c.getDouble(9);
-                    cp.borderSharpness = c.getDouble(10);
-                    cp.motionRatio = c.isNull(11) ? 1.0 : c.getDouble(11);
-                    cp.bokehScore = c.getDouble(12);
-                    cp.borderFlatRatio = c.getDouble(13);
-                    cp.borderWhiteRatio = c.getDouble(14);
-                    cp.borderStd = c.isNull(15) ? 25.0 : c.getDouble(15);
-                    cp.edgeSharpness = c.getDouble(16);
-                    cp.hasBokehSubject = !c.isNull(17) && c.getInt(17) != 0;
-                    cp.nightBokehOrbs = !c.isNull(18) && c.getInt(18) != 0;
-                    cp.isLandscapeScene = !c.isNull(19) && c.getInt(19) != 0;
-                    cp.blurType = c.isNull(20) ? "" : c.getString(20);
-                    cp.category = c.isNull(21) ? "" : c.getString(21);
-                    cp.destinationPath = c.isNull(22) ? "" : c.getString(22);
-                    cp.gpsLat = c.isNull(23) ? null : c.getDouble(23);
-                    cp.gpsLon = c.isNull(24) ? null : c.getDouble(24);
-                    cp.locationName = c.isNull(25) ? "" : c.getString(25);
-                    cp.facesDetected = c.isNull(26) ? 0 : c.getInt(26);
-                    cp.personLabels = c.isNull(27) ? "" : c.getString(27);
-                    cp.timestampSource = c.isNull(28) ? "" : c.getString(28);
-                    out.add(cp);
+                    out.add(readCachedPhotoRow(c));
+                }
+            } finally {
+                c.close();
+            }
+            return out;
+        }
+    }
+
+    public List<CachedPhoto> queryCachedPhotosForDir(String inputDir) {
+        synchronized (lock) {
+            List<CachedPhoto> out = new ArrayList<>();
+            if (inputDir == null || inputDir.isEmpty()) return out;
+            SQLiteDatabase db = getReadableDatabase();
+            Cursor c = db.rawQuery(
+                "SELECT " + PHOTO_CACHE_COLS + " FROM photo_cache WHERE input_dir=? ORDER BY captured_ms ASC, file_path ASC",
+                new String[]{inputDir}
+            );
+            try {
+                while (c.moveToNext()) {
+                    out.add(readCachedPhotoRow(c));
                 }
             } finally {
                 c.close();

@@ -112,6 +112,8 @@ def _parse_hybrid_intent(q: str):
     """Offline Multi-Faceted Intent Parser: extracts landmark, year/range, month, and visual traits."""
     intent = {
         "gps": None,          # (lat, lon, radius, kw_fallback_list)
+        "gps_boxes": [],      # [(min_lat, max_lat, min_lon, max_lon), ...]
+        "gps_boxes_kw": [],   # keyword fallback for region_bboxes
         "district_kw": None,  # list of district/keyword aliases
         "years": [],          # list of A.D. year ints
         "month": None,        # '01'..'12'
@@ -124,10 +126,10 @@ def _parse_hybrid_intent(q: str):
 
     # 1. Exact GPS-radius Landmarks (with Thai normalization + keyword fallback)
     try:
-        from core.search_synonyms import load_places_data
+        from core.search_synonyms import expand_location_terms, load_places_data, match_location_gps_boxes
         _places = load_places_data()
     except ImportError:
-        from search_synonyms import load_places_data
+        from search_synonyms import expand_location_terms, load_places_data, match_location_gps_boxes
         _places = load_places_data()
 
     gps_landmarks = {
@@ -150,8 +152,14 @@ def _parse_hybrid_intent(q: str):
                 intent["gps"] = spec
                 break
 
-    # 2. Broad District / Province Aliases (if no exact GPS landmark matched)
     if not intent["gps"]:
+        matched_boxes = match_location_gps_boxes(q)
+        if matched_boxes:
+            intent["gps_boxes"] = matched_boxes
+            intent["gps_boxes_kw"] = expand_location_terms(q)
+
+    # 2. Broad District / Province Aliases (if no exact GPS landmark/region matched)
+    if not intent["gps"] and not intent["gps_boxes"]:
         district_aliases = {
             k: list(v) for k, v in _places.get("district_aliases", {}).items()
         }
@@ -220,7 +228,7 @@ def _run_hybrid_query(cur, q: str, limit: int):
     q = str(q or '').replace('จิม ทอมป์สัน ฟาร์ม', 'jim thompson farm').replace('จิมทอมป์สันฟาร์ม', 'jim thompson farm').replace('จิม ทอมป์สัน', 'jim thompson').replace('จิมทอมป์สัน', 'jim thompson')
     q = q.replace('bang poo', 'bamgpoo').replace('bangpoo', 'bamgpoo').replace('bamg poo', 'bamgpoo').replace('ko rat', 'นครราชสีมา').replace('korat', 'นครราชสีมา')
     intent = _parse_hybrid_intent(q)
-    has_any = any([intent["gps"], intent["district_kw"], intent["years"], intent["month"], intent["bokeh"], intent["sharp"], intent["person"]])
+    has_any = any([intent["gps"], intent["gps_boxes"], intent["district_kw"], intent["years"], intent["month"], intent["bokeh"], intent["sharp"], intent["person"]])
     if not has_any:
         return None  # Fall through to normal search
 
@@ -228,13 +236,23 @@ def _run_hybrid_query(cur, q: str, limit: int):
     where = []
     params = []
 
-    # Location filter (GPS radius OR district keyword)
+    # Location filter (GPS radius / region bbox OR district keyword)
     gps_clause_idx = None
     if intent["gps"]:
         t_lat, t_lon, radius, kw_fb = intent["gps"]
         gps_clause_idx = len(where)
         where.append("(gps_lat IS NOT NULL AND gps_lon IS NOT NULL AND abs(gps_lat - ?) <= ? AND abs(gps_lon - ?) <= ?)")
         params.extend([t_lat, radius, t_lon, radius])
+    elif intent["gps_boxes"]:
+        box_sub = []
+        for min_lat, max_lat, min_lon, max_lon in intent["gps_boxes"][:6]:
+            box_sub.append("(gps_lat IS NOT NULL AND gps_lon IS NOT NULL AND gps_lat BETWEEN ? AND ? AND gps_lon BETWEEN ? AND ?)")
+            params.extend([min_lat, max_lat, min_lon, max_lon])
+        for kw in (intent.get("gps_boxes_kw") or [])[:12]:
+            lk = f"%{str(kw).lower()}%"
+            box_sub.append("(lower(coalesce(location_name,'')) LIKE ? OR lower(file_path) LIKE ?)")
+            params.extend([lk, lk])
+        where.append(f"({' OR '.join(box_sub)})")
     elif intent["district_kw"]:
         d_sub = []
         for a in intent["district_kw"]:

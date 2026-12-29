@@ -177,7 +177,30 @@ def offline_reverse_geocode_from_places(
                     lang_pref = 0 if is_thai else (1 if is_ascii else 2)
                 else:
                     lang_pref = 0 if is_ascii else (1 if is_thai else 2)
-                candidates.append((radius, dist, lang_pref, str(name).strip()))
+                candidates.append(((2.0 * radius) ** 2, dist, lang_pref, str(name).strip()))
+    reg_map = data.get("region_bboxes")
+    if isinstance(reg_map, dict):
+        for name, spec in reg_map.items():
+            if not isinstance(spec, dict):
+                continue
+            raw_boxes = spec.get("boxes") or []
+            matched_box = None
+            for b in raw_boxes:
+                if not isinstance(b, (list, tuple)) or len(b) < 4:
+                    continue
+                b0, b1, b2, b3 = float(b[0]), float(b[1]), float(b[2]), float(b[3])
+                if b0 <= lat <= b1 and b2 <= lon <= b3:
+                    matched_box = (b0, b1, b2, b3)
+                    break
+            if not matched_box:
+                continue
+            area = abs(matched_box[1] - matched_box[0]) * abs(matched_box[3] - matched_box[2])
+            mid_lat = 0.5 * (matched_box[0] + matched_box[1])
+            mid_lon = 0.5 * (matched_box[2] + matched_box[3])
+            dist = ((lat - mid_lat) ** 2 + (lon - mid_lon) ** 2) ** 0.5
+            label = str((spec.get("th") or spec.get("en") or name) if lang_code == "th" else (spec.get("en") or spec.get("th") or name)).strip()
+            if label:
+                candidates.append((area, dist, 0, label))
 
     if not candidates:
         return DEFAULT_UNKNOWN_LOCATION
@@ -258,29 +281,50 @@ def reverse_geocode_location(
         return DEFAULT_UNKNOWN_LOCATION
 
     addr = data.get("address") if isinstance(data.get("address"), dict) else {}
-    province = (
+    state_val = (
         addr.get("province")
         or addr.get("state")
-        or addr.get("city")
         or addr.get("region")
         or ""
     )
-    district = (
+    city_val = (
+        addr.get("city")
+        or addr.get("town")
+        or addr.get("village")
+        or ""
+    )
+    local_val = (
         addr.get("tourism")
         or addr.get("attraction")
         or addr.get("national_park")
         or addr.get("suburb")
-        or addr.get("county")
-        or addr.get("town")
         or addr.get("district")
-        or addr.get("village")
+        or addr.get("county")
         or ""
     )
+    country_val = addr.get("country") or ""
+
     parts: list[str] = []
-    if province:
-        parts.append(str(province).strip())
-    if district and str(district).strip() != str(province).strip():
-        parts.append(str(district).strip())
+    seen_parts: set[str] = set()
+
+    def _add_part(val: Any) -> None:
+        s = str(val or "").strip()
+        if s and s.casefold() not in seen_parts:
+            seen_parts.add(s.casefold())
+            parts.append(s)
+
+    if state_val:
+        if city_val and city_val.strip().casefold() != str(state_val).strip().casefold():
+            _add_part(addr.get("tourism") or addr.get("attraction") or addr.get("national_park") or "")
+            _add_part(city_val)
+            _add_part(state_val)
+        else:
+            _add_part(state_val)
+            _add_part(local_val)
+    else:
+        _add_part(city_val)
+        _add_part(local_val)
+    _add_part(country_val)
     if not parts and data.get("name"):
         parts.append(str(data["name"]).strip())
 

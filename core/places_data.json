@@ -29,7 +29,57 @@
     "ไซ่ง่อน": ["ho chi minh", "saigon", "โฮจิมินห์"],
     "ปีนัง": ["penang", "george town", "จอร์จทาวน์", "ปีนัง"],
     "จอร์จทาวน์": ["george town", "penang", "จอร์จทาวน์"],
-    "สิงคโปร์": ["singapore", "สิงคโปร์"]
+    "สิงคโปร์": ["singapore", "สิงคโปร์"],
+    "united states": ["united states", "united states of america", "usa", "u.s.a.", "u.s.", "america", "สหรัฐอเมริกา", "สหรัฐ", "อเมริกา"],
+    "united states of america": ["united states", "usa", "america", "สหรัฐอเมริกา", "สหรัฐ", "อเมริกา"],
+    "usa": ["united states", "united states of america", "usa", "u.s.a.", "u.s.", "america", "สหรัฐอเมริกา", "สหรัฐ", "อเมริกา"],
+    "u.s.a.": ["united states", "usa", "america", "สหรัฐอเมริกา", "อเมริกา"],
+    "u.s.": ["united states", "usa", "america", "สหรัฐอเมริกา", "อเมริกา"],
+    "america": ["united states", "usa", "america", "สหรัฐอเมริกา", "อเมริกา"],
+    "สหรัฐอเมริกา": ["united states", "usa", "america", "สหรัฐอเมริกา", "สหรัฐ", "อเมริกา"],
+    "สหรัฐ": ["united states", "usa", "america", "สหรัฐอเมริกา", "สหรัฐ", "อเมริกา"],
+    "อเมริกา": ["united states", "usa", "america", "สหรัฐอเมริกา", "สหรัฐ", "อเมริกา"],
+    "california": ["california", "แคลิฟอร์เนีย", "los angeles", "san francisco", "san diego", "yosemite", "hollywood", "malibu", "santa monica", "united states"],
+    "แคลิฟอร์เนีย": ["california", "แคลิฟอร์เนีย", "los angeles", "san francisco", "san diego", "united states"],
+    "nevada": ["nevada", "เนวาดา", "las vegas", "ลาสเวกัส", "reno", "tahoe", "united states"],
+    "เนวาดา": ["nevada", "เนวาดา", "las vegas", "ลาสเวกัส", "united states"],
+    "utah": ["utah", "ยูทาห์", "salt lake city", "zion", "bryce canyon", "moab", "arches", "united states"],
+    "ยูทาห์": ["utah", "ยูทาห์", "salt lake city", "zion", "bryce canyon", "united states"],
+    "texas": ["texas", "เท็กซัส", "houston", "dallas", "austin", "san antonio", "united states"],
+    "เท็กซัส": ["texas", "เท็กซัส", "houston", "dallas", "austin", "san antonio", "united states"],
+    "arizona": ["arizona", "แอริโซนา", "phoenix", "grand canyon", "sedona", "page", "united states"],
+    "แอริโซนา": ["arizona", "แอริโซนา", "phoenix", "grand canyon", "united states"],
+    "new york": ["new york", "nyc", "manhattan", "brooklyn", "นิวยอร์ก", "united states"],
+    "นิวยอร์ก": ["new york", "nyc", "manhattan", "นิวยอร์ก", "united states"],
+    "florida": ["florida", "ฟลอริดา", "miami", "orlando", "tampa", "united states"],
+    "ฟลอริดา": ["florida", "ฟลอริดา", "miami", "orlando", "united states"],
+    "oregon": ["oregon", "โอเรกอน", "portland", "united states"],
+    "โอเรกอน": ["oregon", "โอเรกอน", "portland", "united states"],
+    "washington": ["washington", "วอชิงตัน", "seattle", "united states"],
+    "วอชิงตัน": ["washington", "วอชิงตัน", "seattle", "united states"],
+    "colorado": ["colorado", "โคโลราโด", "denver", "aspen", "united states"],
+    "โคโลราโด": ["colorado", "โคโลราโด", "denver", "united states"],
+    "los angeles": ["los angeles", "ลอสแอนเจลิส", "hollywood", "santa monica", "california", "united states"],
+    "ลอสแอนเจลิส": ["los angeles", "ลอสแอนเจลิส", "california", "united states"],
+    "san francisco": ["san francisco", "ซานฟรานซิสโก", "california", "united states"],
+    "ซานฟรานซิสโก": ["san francisco", "ซานฟรานซิสโก", "california", "united states"],
+    "san diego": ["san diego", "ซานดิเอโก", "california", "united states"],
+    "ซานดิเอโก": ["san diego", "ซานดิเอโก", "california", "united states"],
+    "las vegas": ["las vegas", "ลาสเวกัส", "nevada", "united states"],
+    "ลาสเวกัส": ["las vegas", "ลาสเวกัส", "nevada", "united states"],
+    "salt lake city": ["salt lake city", "ซอลต์เลกซิตี", "utah", "united states"],
+    "zion": ["zion", "zion national park", "ไซออน", "utah", "united states"],
+    "bryce canyon": ["bryce canyon", "ไบรซ์แคนยอน", "utah", "united states"],
+    "grand canyon": ["grand canyon", "แกรนด์แคนยอน", "arizona", "united states"],
+    "houston": ["houston", "ฮิวสตัน", "texas", "united states"],
+    "dallas": ["dallas", "ดัลลาส", "texas", "united states"],
+    "austin": ["austin", "ออสติน", "texas", "united states"],
+    "san antonio": ["san antonio", "ซานอันโตนิโอ", "texas", "united states"],
+    "seattle": ["seattle", "ซีแอตเทิล", "washington", "united states"],
+    "miami": ["miami", "ไมอามี", "florida", "united states"],
+    "chicago": ["chicago", "ชิคาโก", "illinois", "united states"],
+    "hawaii": ["hawaii", "ฮาวาย", "honolulu", "maui", "united states"],
+    "alaska": ["alaska", "อลาสก้า", "anchorage", "united states"]
   },
   "base_aliases": {
     "จิมทอมป์สัน": "jim thompson",
@@ -246,6 +296,200 @@
     "ญี่ปุ่น": ["ญี่ปุ่น", "japan", "tokyo", "osaka", "kyoto", "hokkaido", "sapporo", "โตเกียว", "โอซาก้า", "เกียวโต", "ฮอกไกโด", "日本"],
     "japan": ["ญี่ปุ่น", "japan", "tokyo", "osaka", "kyoto", "hokkaido", "sapporo", "日本"],
     "ฮอกไกโด": ["ฮอกไกโด", "hokkaido", "ซัปโปโร", "sapporo", "otaru", "furano", "biei", "hakodate", "北海道"],
-    "hokkaido": ["ฮอกไกโด", "hokkaido", "sapporo", "otaru", "furano", "biei", "hakodate", "北海道"]
+    "hokkaido": ["ฮอกไกโด", "hokkaido", "sapporo", "otaru", "furano", "biei", "hakodate", "北海道"],
+    "united states": ["united states", "united states of america", "usa", "america", "สหรัฐอเมริกา", "สหรัฐ", "อเมริกา"],
+    "usa": ["united states", "usa", "america", "สหรัฐอเมริกา", "สหรัฐ", "อเมริกา"],
+    "california": ["california", "แคลิฟอร์เนีย", "los angeles", "san francisco", "san diego", "yosemite", "united states"],
+    "แคลิฟอร์เนีย": ["california", "แคลิฟอร์เนีย", "los angeles", "san francisco", "san diego", "united states"],
+    "nevada": ["nevada", "เนวาดา", "las vegas", "ลาสเวกัส", "united states"],
+    "เนวาดา": ["nevada", "เนวาดา", "las vegas", "ลาสเวกัส", "united states"],
+    "utah": ["utah", "ยูทาห์", "salt lake city", "zion", "bryce canyon", "united states"],
+    "ยูทาห์": ["utah", "ยูทาห์", "salt lake city", "zion", "bryce canyon", "united states"],
+    "texas": ["texas", "เท็กซัส", "houston", "dallas", "austin", "san antonio", "united states"],
+    "เท็กซัส": ["texas", "เท็กซัส", "houston", "dallas", "austin", "san antonio", "united states"],
+    "arizona": ["arizona", "แอริโซนา", "phoenix", "grand canyon", "united states"],
+    "new york": ["new york", "nyc", "manhattan", "นิวยอร์ก", "united states"]
+  },
+  "region_bboxes": {
+    "los angeles": {
+      "boxes": [[33.70, 34.35, -118.67, -118.15]],
+      "en": "Los Angeles, California, United States",
+      "th": "ลอสแอนเจลิส, แคลิฟอร์เนีย, สหรัฐอเมริกา",
+      "aliases": ["ลอสแอนเจลิส", "la city"]
+    },
+    "san francisco": {
+      "boxes": [[37.65, 37.85, -122.52, -122.34]],
+      "en": "San Francisco, California, United States",
+      "th": "ซานฟรานซิสโก, แคลิฟอร์เนีย, สหรัฐอเมริกา",
+      "aliases": ["ซานฟรานซิสโก"]
+    },
+    "san diego": {
+      "boxes": [[32.53, 33.12, -117.31, -116.90]],
+      "en": "San Diego, California, United States",
+      "th": "ซานดิเอโก, แคลิฟอร์เนีย, สหรัฐอเมริกา",
+      "aliases": ["ซานดิเอโก"]
+    },
+    "yosemite": {
+      "boxes": [[37.49, 38.19, -119.89, -119.19]],
+      "en": "Yosemite, California, United States",
+      "th": "โยเซมิตี, แคลิฟอร์เนีย, สหรัฐอเมริกา",
+      "aliases": ["โยเซมิตี", "yosemite national park"]
+    },
+    "las vegas": {
+      "boxes": [[35.95, 36.38, -115.38, -114.95]],
+      "en": "Las Vegas, Nevada, United States",
+      "th": "ลาสเวกัส, เนวาดา, สหรัฐอเมริกา",
+      "aliases": ["ลาสเวกัส", "vegas"]
+    },
+    "salt lake city": {
+      "boxes": [[40.50, 40.90, -112.15, -111.70]],
+      "en": "Salt Lake City, Utah, United States",
+      "th": "ซอลต์เลกซิตี, ยูทาห์, สหรัฐอเมริกา",
+      "aliases": ["ซอลต์เลกซิตี"]
+    },
+    "zion": {
+      "boxes": [[37.14, 37.51, -113.22, -112.82]],
+      "en": "Zion National Park, Utah, United States",
+      "th": "ไซออน, ยูทาห์, สหรัฐอเมริกา",
+      "aliases": ["ไซออน", "zion national park"]
+    },
+    "bryce canyon": {
+      "boxes": [[37.43, 37.72, -112.32, -112.06]],
+      "en": "Bryce Canyon, Utah, United States",
+      "th": "ไบรซ์แคนยอน, ยูทาห์, สหรัฐอเมริกา",
+      "aliases": ["ไบรซ์แคนยอน"]
+    },
+    "grand canyon": {
+      "boxes": [[35.95, 36.45, -112.50, -111.75]],
+      "en": "Grand Canyon, Arizona, United States",
+      "th": "แกรนด์แคนยอน, แอริโซนา, สหรัฐอเมริกา",
+      "aliases": ["แกรนด์แคนยอน"]
+    },
+    "phoenix": {
+      "boxes": [[33.25, 33.80, -112.35, -111.75]],
+      "en": "Phoenix, Arizona, United States",
+      "th": "ฟีนิกซ์, แอริโซนา, สหรัฐอเมริกา",
+      "aliases": ["ฟีนิกซ์"]
+    },
+    "houston": {
+      "boxes": [[29.52, 30.11, -95.79, -95.01]],
+      "en": "Houston, Texas, United States",
+      "th": "ฮิวสตัน, เท็กซัส, สหรัฐอเมริกา",
+      "aliases": ["ฮิวสตัน"]
+    },
+    "dallas": {
+      "boxes": [[32.61, 33.02, -97.00, -96.46]],
+      "en": "Dallas, Texas, United States",
+      "th": "ดัลลาส, เท็กซัส, สหรัฐอเมริกา",
+      "aliases": ["ดัลลาส"]
+    },
+    "austin": {
+      "boxes": [[30.09, 30.52, -97.94, -97.56]],
+      "en": "Austin, Texas, United States",
+      "th": "ออสติน, เท็กซัส, สหรัฐอเมริกา",
+      "aliases": ["ออสติน"]
+    },
+    "san antonio": {
+      "boxes": [[29.22, 29.70, -98.76, -98.29]],
+      "en": "San Antonio, Texas, United States",
+      "th": "ซานอันโตนิโอ, เท็กซัส, สหรัฐอเมริกา",
+      "aliases": ["ซานอันโตนิโอ"]
+    },
+    "new york city": {
+      "boxes": [[40.48, 40.92, -74.26, -73.70]],
+      "en": "New York, United States",
+      "th": "นิวยอร์ก, สหรัฐอเมริกา",
+      "aliases": ["nyc", "manhattan"]
+    },
+    "seattle": {
+      "boxes": [[47.48, 47.74, -122.44, -122.22]],
+      "en": "Seattle, Washington, United States",
+      "th": "ซีแอตเทิล, วอชิงตัน, สหรัฐอเมริกา",
+      "aliases": ["ซีแอตเทิล"]
+    },
+    "miami": {
+      "boxes": [[25.60, 25.95, -80.42, -80.11]],
+      "en": "Miami, Florida, United States",
+      "th": "ไมอามี, ฟลอริดา, สหรัฐอเมริกา",
+      "aliases": ["ไมอามี"]
+    },
+    "california": {
+      "boxes": [[35.20, 42.05, -124.50, -115.50], [32.50, 35.50, -121.00, -114.10]],
+      "en": "California, United States",
+      "th": "แคลิฟอร์เนีย, สหรัฐอเมริกา",
+      "aliases": ["แคลิฟอร์เนีย"]
+    },
+    "nevada": {
+      "boxes": [[35.00, 42.00, -120.00, -114.00]],
+      "en": "Nevada, United States",
+      "th": "เนวาดา, สหรัฐอเมริกา",
+      "aliases": ["เนวาดา"]
+    },
+    "utah": {
+      "boxes": [[37.00, 42.00, -114.05, -109.04]],
+      "en": "Utah, United States",
+      "th": "ยูทาห์, สหรัฐอเมริกา",
+      "aliases": ["ยูทาห์"]
+    },
+    "texas": {
+      "boxes": [[25.80, 36.50, -106.65, -93.50]],
+      "en": "Texas, United States",
+      "th": "เท็กซัส, สหรัฐอเมริกา",
+      "aliases": ["เท็กซัส"]
+    },
+    "arizona": {
+      "boxes": [[31.33, 37.00, -114.82, -109.04]],
+      "en": "Arizona, United States",
+      "th": "แอริโซนา, สหรัฐอเมริกา",
+      "aliases": ["แอริโซนา"]
+    },
+    "new york": {
+      "boxes": [[40.47, 45.02, -79.77, -71.85]],
+      "en": "New York, United States",
+      "th": "นิวยอร์ก, สหรัฐอเมริกา",
+      "aliases": ["นิวยอร์ก"]
+    },
+    "florida": {
+      "boxes": [[24.40, 31.00, -87.64, -80.00]],
+      "en": "Florida, United States",
+      "th": "ฟลอริดา, สหรัฐอเมริกา",
+      "aliases": ["ฟลอริดา"]
+    },
+    "oregon": {
+      "boxes": [[41.99, 46.30, -124.60, -116.46]],
+      "en": "Oregon, United States",
+      "th": "โอเรกอน, สหรัฐอเมริกา",
+      "aliases": ["โอเรกอน"]
+    },
+    "washington": {
+      "boxes": [[45.54, 49.01, -124.85, -116.91]],
+      "en": "Washington, United States",
+      "th": "วอชิงตัน, สหรัฐอเมริกา",
+      "aliases": ["วอชิงตัน"]
+    },
+    "colorado": {
+      "boxes": [[36.99, 41.00, -109.06, -102.04]],
+      "en": "Colorado, United States",
+      "th": "โคโลราโด, สหรัฐอเมริกา",
+      "aliases": ["โคโลราโด"]
+    },
+    "alaska": {
+      "boxes": [[51.00, 71.50, -179.50, -129.90]],
+      "en": "Alaska, United States",
+      "th": "อลาสก้า, สหรัฐอเมริกา",
+      "aliases": ["อลาสก้า"]
+    },
+    "hawaii": {
+      "boxes": [[18.80, 22.40, -160.50, -154.70]],
+      "en": "Hawaii, United States",
+      "th": "ฮาวาย, สหรัฐอเมริกา",
+      "aliases": ["ฮาวาย"]
+    },
+    "united states": {
+      "boxes": [[24.30, 49.50, -125.00, -66.50], [51.00, 71.50, -179.50, -129.90], [18.80, 22.40, -160.50, -154.70]],
+      "en": "United States",
+      "th": "สหรัฐอเมริกา",
+      "aliases": ["united states of america", "usa", "u.s.a.", "u.s.", "america", "สหรัฐอเมริกา", "สหรัฐ", "อเมริกา"]
+    }
   }
 }

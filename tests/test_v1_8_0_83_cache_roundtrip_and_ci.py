@@ -6,6 +6,7 @@ import sqlite3
 import tempfile
 import unittest
 from datetime import datetime
+import re
 from pathlib import Path
 
 import cv2
@@ -291,7 +292,9 @@ class TestV18083AndroidCacheParityAndCiWorkflow(unittest.TestCase):
         cache_java = (java_dir / "CacheDb.java").read_text(encoding="utf-8")
         engine_java = (java_dir / "PhotoEngine.java").read_text(encoding="utf-8")
 
-        self.assertIn("DB_VERSION = 5", cache_java)
+        m_ver = re.search(r"DB_VERSION\s*=\s*(\d+)", cache_java)
+        self.assertIsNotNone(m_ver)
+        self.assertGreaterEqual(int(m_ver.group(1)), 5)
         for col in ("edge_sharpness", "has_bokeh_subject", "night_bokeh_orbs", "is_landscape_scene"):
             self.assertIn(col, cache_java)
         for fld in ("cp.edgeSharpness", "cp.hasBokehSubject", "cp.nightBokehOrbs", "cp.isLandscapeScene"):

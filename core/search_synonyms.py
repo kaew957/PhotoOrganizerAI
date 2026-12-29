@@ -47,9 +47,11 @@ def _is_pure_location_query(q_norm: str) -> bool:
     """Return True when the query matches a known place/landmark in places_data.json."""
     if not q_norm:
         return False
+    if re.fullmatch(r"(?:u\.?s\.?a?\.?)", q_norm):
+        return True
     data = load_places_data()
     q_compact = q_norm.replace(" ", "")
-    for section in ("location_synonyms", "gps_landmarks", "gps_landmarks_exact", "district_aliases", "location_aliases"):
+    for section in ("location_synonyms", "gps_landmarks", "gps_landmarks_exact", "district_aliases", "location_aliases", "region_bboxes"):
         mapping = data.get(section, {})
         if not isinstance(mapping, dict):
             continue
@@ -58,6 +60,82 @@ def _is_pure_location_query(q_norm: str) -> bool:
             if kn and (kn == q_norm or kn.replace(" ", "") == q_compact):
                 return True
     return False
+
+
+def _term_in_query(q_norm: str, key_norm: str) -> bool:
+    """Safe phrase/word matching: whole-word for ASCII/short keys, substring for Thai/CJK."""
+    if not key_norm or not q_norm:
+        return False
+    if _LATIN_RE.search(key_norm) and re.fullmatch(r"[a-z0-9\s\.\-]+", key_norm):
+        if len(key_norm) <= 4:
+            return bool(re.search(rf"(?<!\w){re.escape(key_norm)}(?!\w)", q_norm))
+        return bool(re.search(rf"(?<!\w){re.escape(key_norm)}(?!\w)", q_norm))
+    return key_norm in q_norm or key_norm.replace(" ", "") == q_norm.replace(" ", "")
+
+
+def match_location_gps_boxes(query: str) -> list[tuple[float, float, float, float]]:
+    """Return matching GPS bounding boxes [(min_lat, max_lat, min_lon, max_lon), ...] for location terms."""
+    q_norm = normalize_multilingual_text(query)
+    if not q_norm:
+        return []
+    q_compact = q_norm.replace(" ", "")
+    data = load_places_data() or {}
+
+    region_matches: list[tuple[float, int, list[tuple[float, float, float, float]]]] = []
+    reg_map = data.get("region_bboxes", {})
+    if isinstance(reg_map, dict):
+        # Support explicit standalone "us" / "u.s." token mapping to "united states"
+        has_us_token = bool(re.search(r"(?<!\w)u\.?s\.?(?!\w)", q_norm))
+        for k, spec in reg_map.items():
+            kn = normalize_multilingual_text(k)
+            matched = _term_in_query(q_norm, kn) or (has_us_token and kn == "united states")
+            if not matched:
+                aliases = spec.get("aliases", []) if isinstance(spec, dict) else []
+                for al in aliases:
+                    aln = normalize_multilingual_text(str(al))
+                    if _term_in_query(q_norm, aln):
+                        matched = True
+                        break
+            if not matched:
+                continue
+            raw_boxes = spec.get("boxes", []) if isinstance(spec, dict) else (
+                [spec[:4]] if isinstance(spec, (list, tuple)) and len(spec) >= 4 else []
+            )
+            boxes: list[tuple[float, float, float, float]] = []
+            total_area = 0.0
+            for b in raw_boxes:
+                if isinstance(b, (list, tuple)) and len(b) >= 4:
+                    b_t = (float(b[0]), float(b[1]), float(b[2]), float(b[3]))
+                    boxes.append(b_t)
+                    total_area += abs(b_t[1] - b_t[0]) * abs(b_t[3] - b_t[2])
+            if boxes:
+                region_matches.append((total_area, -len(kn), boxes))
+
+    for section in ("gps_landmarks_exact", "gps_landmarks"):
+        lm_map = data.get(section, {})
+        if not isinstance(lm_map, dict):
+            continue
+        for k, v in lm_map.items():
+            if not isinstance(v, (list, tuple)) or len(v) < 3:
+                continue
+            kn = normalize_multilingual_text(k)
+            if not kn:
+                continue
+            if _term_in_query(q_norm, kn) or kn.replace(" ", "") == q_compact:
+                lat, lon, r = float(v[0]), float(v[1]), float(v[2])
+                area = (2.0 * r) * (2.0 * r)
+                region_matches.append((area, -len(kn), [(lat - r, lat + r, lon - r, lon + r)]))
+
+    if not region_matches:
+        return []
+    # Pick the most specific (smallest total area) matching region/city so e.g. "Las Vegas Nevada USA"
+    # narrows to Las Vegas rather than widening to the whole United States.
+    region_matches.sort(key=lambda item: (item[0], item[1]))
+    seen: list[tuple[float, float, float, float]] = []
+    for box in region_matches[0][2]:
+        if box not in seen:
+            seen.append(box)
+    return seen
 
 _PLACES_CACHE: Optional[dict[str, Any]] = None
 
@@ -163,6 +241,8 @@ def expand_location_terms(query: str) -> list[str]:
     q_norm = normalize_multilingual_text(q)
     q_compact = q_norm.replace(" ", "")
     terms = {q, q_norm}
+    if re.search(r"(?<!\w)u\.?s\.?(?!\w)", q_norm):
+        terms.update(["united states", "united states of america", "usa", "america", "สหรัฐอเมริกา", "สหรัฐ", "อเมริกา"])
     places = load_places_data()
     all_maps: list[dict[str, Any]] = [
         places.get("location_synonyms", {}),

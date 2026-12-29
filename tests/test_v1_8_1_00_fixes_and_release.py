@@ -204,19 +204,19 @@ def test_collections_overview_and_refresh_index_grouping(tmp_path):
 
 
 def test_version_v1_8_1_00_and_sync_file_map():
-    assert config.APP_VERSION_NAME == "1.8.1.00"
-    assert config.APP_VERSION_CODE == 100
+    assert config.APP_VERSION_CODE >= 100
+    assert tuple(int(x) for x in config.APP_VERSION_NAME.split(".")) >= (1, 8, 1, 0)
 
     upd = json.loads(Path("update.json").read_text(encoding="utf-8"))
-    assert upd["versionName"] == "1.8.1.00"
-    assert upd["versionCode"] == 100
+    assert upd["versionName"] == config.APP_VERSION_NAME
+    assert upd["versionCode"] == config.APP_VERSION_CODE
 
     manifest = Path("android-app/AndroidManifest.xml").read_text(encoding="utf-8")
-    assert 'android:versionCode="100"' in manifest
-    assert 'android:versionName="1.8.1.00"' in manifest
+    assert f'android:versionCode="{config.APP_VERSION_CODE}"' in manifest
+    assert f'android:versionName="{config.APP_VERSION_NAME}"' in manifest
 
     vi = Path("version_info.txt").read_text(encoding="utf-8")
-    assert "1.8.1.00" in vi
+    assert config.APP_VERSION_NAME in vi
 
     ps = Path("PROJECT_STATUS.md").read_text(encoding="utf-8")
     assert "v1.8.1.00" in ps

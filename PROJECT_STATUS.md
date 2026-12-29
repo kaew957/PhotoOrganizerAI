@@ -5,24 +5,40 @@
 ---
 
 ## 1. เวอร์ชันล่าสุด (Current Release)
-- **Version:** `v1.8.1.00` (`versionCode: 100`)
+- **Version:** `v1.8.1.01` (`versionCode: 101`)
 - **Repository:** `https://github.com/kaew957/PhotoOrganizerAI` (branch `main`)
 - **Supported Platforms (ครบทั้ง 5 แพลตฟอร์ม + Auto Platform & CPU Detection):**
-  1. **Windows 64-bit (`win64`)** — `PhotoOrganizerAI-v1.8.1.00-win64.zip` (Full AI Mode: SigLIP/ONNX + MUSIQ + OpenCV)
-  2. **Windows 32-bit (`win32`)** — `PhotoOrganizerAI-v1.8.1.00-win32.zip` (Lite Mode: OpenCV Fast, Windows 7/8/10/11 x86)
-  3. **Linux (`linux-x64` / `linux-arm64`)** — `PhotoOrganizerAI-v1.8.1.00-linux-x64.tar.gz` (Desktop Mode + Headless Personal Web App + Tailscale + `start_linux.sh` + `.desktop`)
-  4. **macOS (`macos-arm64` / `macos-x64`)** — `PhotoOrganizerAI-v1.8.1.00-macos-arm64.zip` & `PhotoOrganizerAI-v1.8.1.00-macos.dmg` (`PhotoOrganizerAI.app` universal bundle + `.dmg` installer)
-  5. **Android (`android`)** — `PhotoOrganizerAI-v1.8.1.00.apk` (Native Java `PhotoEngine` + `ScanService` + `CacheDb` v5 + WebView UI + `librclone.so`)
+  1. **Windows 64-bit (`win64`)** — `PhotoOrganizerAI-v1.8.1.01-win64.zip` (Full AI Mode: SigLIP/ONNX + MUSIQ + OpenCV)
+  2. **Windows 32-bit (`win32`)** — `PhotoOrganizerAI-v1.8.1.01-win32.zip` (Lite Mode: OpenCV Fast, Windows 7/8/10/11 x86)
+  3. **Linux (`linux-x64` / `linux-arm64`)** — `PhotoOrganizerAI-v1.8.1.01-linux-x64.tar.gz` (Desktop Mode + Headless Personal Web App + Tailscale + `start_linux.sh` + `.desktop`)
+  4. **macOS (`macos-arm64` / `macos-x64`)** — `PhotoOrganizerAI-v1.8.1.01-macos-arm64.zip` & `PhotoOrganizerAI-v1.8.1.01-macos.dmg` (`PhotoOrganizerAI.app` universal bundle + `.dmg` installer)
+  5. **Android (`android`)** — `PhotoOrganizerAI-v1.8.1.01.apk` (Native Java `PhotoEngine` + `ScanService` + `CacheDb` v6 + WebView UI + `librclone.so`)
 - **Universal Auto-Detect Installers:**
   - **Linux & macOS:** `curl -fsSL https://raw.githubusercontent.com/kaew957/PhotoOrganizerAI/main/install.sh | bash`
   - **Windows (PowerShell):** `irm https://raw.githubusercontent.com/kaew957/PhotoOrganizerAI/main/install.ps1 | iex` (คง `_app_profile` และ `cache.db` เดิมไว้ครบถ้วน)
 - **Automated Google Drive AI Sync:**
-  - สคริปต์ `sync_to_gdrive.py` คัดลอก `PROJECT_STATUS.md` และไฟล์โค้ดหลัก (รวมถึง `MainActivity.java`, `PhotoEngine.java`, `ScanService.java`, `CacheDb.java`, `styles.xml`, `AndroidManifest.xml`) เป็น `.txt` ไปยัง `G:\ไดรฟ์ของฉัน\PhotoOrganizerAI_Code` และอัปเดต `PhotoOrganizerAI_Audit_Share`
+  - สคริปต์ `sync_to_gdrive.py` คัดลอก `PROJECT_STATUS.md` และไฟล์โค้ดหลัก (รวมถึง `MainActivity.java`, `PhotoEngine.java`, `ScanService.java`, `CacheDb.java`, `pipeline.py`, `scanner.py`, `styles.xml`, `AndroidManifest.xml`) เป็น `.txt` ไปยัง `G:\ไดรฟ์ของฉัน\PhotoOrganizerAI_Code` และอัปเดต `PhotoOrganizerAI_Audit_Share` (`audit_bundle.txt` + `audit_full_part*.txt`)
   - **ขั้นตอนมาตรฐานหลัง push ขึ้น GitHub ทุกครั้ง:** รัน `.\venv\Scripts\python.exe sync_to_gdrive.py` เพื่ออัปเดตทับไฟล์เดิมบน Google Drive ทันที
 
 ---
 
-## 2.0 ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.1.00`
+## 2.0 ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.1.01`
+1. **Scan 42% Stall/Crash & Checkpoint Recovery (`PhotoEngine.java`, `CacheDb.java`, `ScanService.java`, `core/cache_manager.py`, `core/pipeline.py`, `web_app.py`):**
+   - แก้ `PhotoEngine.runPipelineWorker()` คำนวณ `total = records.size()` หลังกรอง Screenshot ใน Stage 0 พร้อมกัน index out of bounds / OOM สำหรับภาพ panorama และจับ `Throwable` โดยคงความคืบหน้าและ `total_files` ลง SQLite แทนการรีเซ็ตเป็น `0`
+   - อัปเกรด `CacheDb` v6 ให้บันทึก/กู้คืน `dup_group_id`, `duplicate_of`, `set_id`, `set_rank`, `processed_files` และรองรับ `/api/resume/latest` + `/api/resume/dismiss` บน Android
+   - แก้ `get_gallery_payload()` / `PhotoEngine.getGalleryJson()` ไม่ให้แสดง `0 photos • 1 selected` ในหมวด `3_Duplicates` (ตรวจสอบ `visible_keys` และมี disk-original fallback) พร้อมแก้ `loadGallery()` ไม่ให้ค้าง `"Preparing real-time photos in this category..."` ตอน `idle` และแก้ `load_session_into_workspace()` ให้อัปเดต count จาก `photo_cache` เมื่อ session `total_files == 0`
+2. **English Default i18n Sweep & Topbar/Search Layout (`web_app.py`, `PhotoEngine.java`):**
+   - กวาดข้อความภาษาไทยที่ค้างในค่าเริ่มต้นภาษาอังกฤษครบทุกจุด (เมนูหลัก, โฟลเดอร์ย่อย/ตัวเลือกนับรูปใน Browser Modal, ป้ายแจ้งเตือน, หน้า Connect, Preview Modal, Folder Picker Labels บน Android)
+   - ย้ายปุ่มตั้งค่า (`#btnTopProfile`) เข้าแถว `.topbar-row2` ร่วมกับปุ่มควบคุมหลัก (A-/A+, Language, Theme) และปรับ `html { overflow-x: clip; }` / `body { overflow-y: visible }` + dynamic anchor dropdown ไม่ให้ `#topGlobalSearchBar` ถูกตัดครึ่งระหว่าง scroll
+3. **US GPS Place Mapping & Coordinate Reverse Geocoding (`core/places_data.json`, `core/search_synonyms.py`, `core/cache_manager.py`, `core/secretary_search.py`, `core/smart_organizer.py`, `PhotoEngine.java`):**
+   - เพิ่มพิกัด bounding box + ชื่อคำค้นภาษาอังกฤษ/ไทยสำหรับประเทศและรัฐในสหรัฐอเมริกา (`United States`, `USA`, `US`, `California`, `Nevada`, `Utah`, `Texas`, `Arizona`, `New York`, ฯลฯ และเมืองสำคัญ) ในทั้ง Python AI Secretary Search และ Android `PhotoEngine`
+   - อัปเกรด `reverse_geocode_location`, `refresh_collections_index`, และ `PhotoEngine.resolveAddressName` ให้แปลงพิกัด `"GPS lat, lon"` ที่แคชไว้เป็นชื่อเมือง/รัฐ/ประเทศ (และกันไม่ให้บันทึก `"GPS ..."` ลง `geocode_cache`, fallback เป็นพิกัดเฉพาะเมื่อออฟไลน์และไม่พบในตาราง)
+4. **Memories Unlimited + Pagination, Document Filter & People & Pets Index (`web_app.py`, `PhotoEngine.java`):**
+   - ยกเลิกการตัด `[:12]` / `24` ในหน้า Memories & Collections ทั้ง Python และ Android พร้อมเพิ่ม Load More pagination (`48` รูป/หน้า) ใน `_photoGrid`
+   - ปรับ `_is_document_or_screenshot_row()` / `isDocumentOrScreenshotPhoto()` ไม่ให้คัดรูปวิว/บุคคล/GPS/กล้อง EXIF เข้าหมวด `Documents` เพียงเพราะขอบภาพสว่าง/เรียบ และกรอง Screenshot ออกจากหน้าปกและรายการของ Memories ทั้งหมด
+   - ปรับ `refresh_collections_index()` ให้ตรวจจับใบหน้าเพิ่มในรูปกล้องที่แคชไว้เมื่อ `faces_detected == 0` เพื่อจัดกลุ่ม `People & Pets` พร้อมรายงานสถานะชัดเจน
+
+## 2.0a ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.1.00`
 1. **Edge TTS Cache Key Spec Alignment (`web_app.py`):**
    - ยืนยัน `cache_key` ใน `_generate_edge_tts_mp3` ใช้ `(lang_code, norm_gender, voice, clean_text)` ครบถ้วนตรงตามสเปก
 2. **Renamed `IMG_YYYYMMDD_*` Screenshot Detection (`core/scanner.py`, `web_app.py`, `PhotoEngine.java`):**

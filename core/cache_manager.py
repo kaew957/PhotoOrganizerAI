@@ -56,6 +56,23 @@ def _load_blur_extras(record: PhotoRecord, row: dict) -> None:
     if row.get("person_labels"):
         raw_p = str(row["person_labels"]).strip()
         record.person_labels = [p.strip() for p in raw_p.split(",") if p.strip()] if raw_p else []
+    if row.get("dup_group_id") is not None:
+        try:
+            record.dup_group_id = int(row["dup_group_id"])
+        except (TypeError, ValueError):
+            pass
+    if row.get("duplicate_of"):
+        record.duplicate_of = Path(str(row["duplicate_of"]))
+    if row.get("set_id") is not None:
+        try:
+            record.set_id = int(row["set_id"])
+        except (TypeError, ValueError):
+            pass
+    if row.get("set_rank") is not None:
+        try:
+            record.set_rank = int(row["set_rank"])
+        except (TypeError, ValueError):
+            pass
 
 
 def _now_iso() -> str:
@@ -312,6 +329,11 @@ class CacheManager:
                 ("is_smiling_squint", "INTEGER"),
                 # Phase 2B: Face Embedding vectors (JSON list of float vectors)
                 ("face_embeddings", "TEXT"),
+                # v1.8.1.01: Persist dup/set assignment for Load Cache recovery
+                ("dup_group_id", "INTEGER"),
+                ("duplicate_of", "TEXT"),
+                ("set_id", "INTEGER"),
+                ("set_rank", "INTEGER"),
             ):
                 if col not in existing_cols:
                     try:
@@ -367,9 +389,13 @@ class CacheManager:
             pass
         return None
 
+    def is_closed(self) -> bool:
+        return bool(getattr(self, "_closed", False))
+
     def close(self) -> None:
         """Flush and close the SQLite connection cleanly."""
         with self._lock:
+            self._closed = True
             try:
                 self._conn.commit()
                 self._conn.close()
@@ -750,11 +776,13 @@ class CacheManager:
         return vec
 
     def save_duplicate_status(self, input_dir: Path | str, record: PhotoRecord) -> None:
-        """Persist duplicate classification status (3_Duplicates or clear stale duplicate flag)."""
+        """Persist duplicate classification status (3_Duplicates + dup group metadata)."""
         in_key = normalize_path_key(input_dir)
         file_key = normalize_path_key(record.path)
         now = _now_iso()
         new_category = config.FOLDER_DUPLICATES if record.is_duplicate else ""
+        dup_gid = int(record.dup_group_id) if record.dup_group_id is not None else None
+        dup_of = str(record.duplicate_of) if getattr(record, "duplicate_of", None) else ""
 
         with self._lock:
             self._conn.execute(
@@ -765,6 +793,8 @@ class CacheManager:
                         WHEN category = ? THEN ''
                         ELSE category
                     END,
+                    dup_group_id = ?,
+                    duplicate_of = ?,
                     updated_at = ?
                 WHERE input_dir = ? AND file_path = ?
                 """,
@@ -772,12 +802,62 @@ class CacheManager:
                     new_category,
                     new_category,
                     config.FOLDER_DUPLICATES,
+                    dup_gid if record.is_duplicate or dup_gid is not None else None,
+                    dup_of if record.is_duplicate else "",
                     now,
                     in_key,
                     file_key,
                 ),
             )
             self._conn.commit()
+
+    def save_set_assignments(self, input_dir: Path | str, records: list[PhotoRecord]) -> None:
+        """Persist Stage 3 Best/Set category, set_id, and set_rank in one transaction."""
+        if not records:
+            return
+        in_key = normalize_path_key(input_dir)
+        now = _now_iso()
+        rows: list[tuple] = []
+        for rec in records:
+            rows.append((
+                str(rec.category or ""),
+                int(rec.set_id) if rec.set_id is not None else None,
+                int(getattr(rec, "set_rank", 0) or 0),
+                int(rec.dup_group_id) if rec.dup_group_id is not None else None,
+                now,
+                in_key,
+                normalize_path_key(rec.path),
+            ))
+        with self._lock:
+            if getattr(self, "_closed", False):
+                return
+            self._conn.executemany(
+                """
+                UPDATE photo_cache
+                SET category = CASE WHEN ? != '' THEN ? ELSE category END,
+                    set_id = COALESCE(?, set_id),
+                    set_rank = CASE WHEN ? > 0 THEN ? ELSE set_rank END,
+                    dup_group_id = COALESCE(?, dup_group_id),
+                    updated_at = ?
+                WHERE input_dir = ? AND file_path = ?
+                """,
+                [(c, c, sid, srk, srk, dgid, nw, ik, fk) for (c, sid, srk, dgid, nw, ik, fk) in rows],
+            )
+            self._conn.commit()
+
+    def list_cached_photos_for_dir(self, input_dir: Path | str) -> list[dict]:
+        """Return all cached photo_cache rows for a given input folder."""
+        if not input_dir:
+            return []
+        in_key = normalize_path_key(input_dir)
+        with self._lock:
+            if getattr(self, "_closed", False):
+                return []
+            rows = self._conn.execute(
+                "SELECT * FROM photo_cache WHERE input_dir = ? ORDER BY captured_at ASC, file_path ASC",
+                (in_key,),
+            ).fetchall()
+        return [dict(r) for r in rows]
 
     def hydrate_cached_measurements(
         self,
@@ -1577,10 +1657,18 @@ class CacheManager:
                 "SELECT location_name FROM geocode_cache WHERE lat_key = ? AND lon_key = ? AND lang = ?",
                 (lat_k, lon_k, lang_k),
             ).fetchone()
-            return str(row["location_name"]) if row else None
+            if not row:
+                return None
+            val = str(row["location_name"] or "").strip()
+            if not val or val.upper().startswith("GPS ") or val in ("ไม่ระบุสถานที่", "Unknown Location", "unknown"):
+                return None
+            return val
 
     def save_cached_geocode(self, lat: float, lon: float, location_name: str, lang: str = "th") -> None:
         """Persist a reverse-geocoded location name into SQLite cache keyed by (lat, lon, lang)."""
+        loc_clean = str(location_name or "").strip()
+        if not loc_clean or loc_clean.upper().startswith("GPS ") or loc_clean in ("ไม่ระบุสถานที่", "Unknown Location", "unknown"):
+            return
         lat_k = f"{float(lat):.3f}"
         lon_k = f"{float(lon):.3f}"
         lang_k = self._normalize_geocode_lang(lang)
@@ -1594,7 +1682,7 @@ class CacheManager:
                     location_name = excluded.location_name,
                     updated_at = excluded.updated_at
                 """,
-                (lat_k, lon_k, lang_k, str(location_name), now),
+                (lat_k, lon_k, lang_k, loc_clean, now),
             )
             self._conn.commit()
 
@@ -1606,6 +1694,7 @@ class CacheManager:
         gps_lon: Optional[float] = None,
         location_name: str = "",
         person_labels: Optional[list[str]] = None,
+        faces_detected: Optional[int] = None,
     ) -> None:
         """Persist extracted GPS, reverse-geocoded location, and person/face cluster tags."""
         in_key = normalize_path_key(input_dir)
@@ -1620,6 +1709,7 @@ class CacheManager:
                     gps_lon = COALESCE(?, gps_lon),
                     location_name = CASE WHEN ? != '' THEN ? ELSE location_name END,
                     person_labels = CASE WHEN ? != '' THEN ? ELSE person_labels END,
+                    faces_detected = CASE WHEN ? IS NOT NULL THEN ? ELSE faces_detected END,
                     updated_at = ?
                 WHERE input_dir = ? AND file_path = ?
                 """,
@@ -1630,6 +1720,8 @@ class CacheManager:
                     location_name,
                     persons_str,
                     persons_str,
+                    int(faces_detected) if faces_detected is not None else None,
+                    int(faces_detected) if faces_detected is not None else None,
                     now,
                     in_key,
                     file_key,
@@ -1694,9 +1786,11 @@ class CacheManager:
 
                 def _build_token_clause(tok_str: str) -> tuple[str, list[object]]:
                     t_compact = re.sub(r"(?<=[\u0E00-\u0E7F])\s+(?=[\u0E00-\u0E7F])", "", tok_str)
+                    t_gps_boxes: list[tuple[float, float, float, float]] = []
                     try:
-                        from core.search_synonyms import expand_location_terms as _exp
+                        from core.search_synonyms import expand_location_terms as _exp, match_location_gps_boxes as _gps_match
                         t_syns = _exp(tok_str)
+                        t_gps_boxes = _gps_match(tok_str)
                     except Exception:
                         t_syns = [tok_str]
                     t_pets = _pet_map.get(tok_str.lower(), [])
@@ -1714,6 +1808,12 @@ class CacheManager:
                             terms.append(c_str)
                     t_clauses: list[str] = []
                     t_params: list[object] = []
+                    for min_lat, max_lat, min_lon, max_lon in t_gps_boxes[:6]:
+                        t_clauses.append(
+                            "(gps_lat IS NOT NULL AND gps_lon IS NOT NULL "
+                            "AND gps_lat BETWEEN ? AND ? AND gps_lon BETWEEN ? AND ?)"
+                        )
+                        t_params.extend([min_lat, max_lat, min_lon, max_lon])
                     for term in terms[:16]:
                         pat = f"%{term}%"
                         t_clauses.append(
@@ -1729,8 +1829,19 @@ class CacheManager:
                         t_params.extend([pat, pat, pat, pat, pat, pat, pat, pat])
                     return f"({' OR '.join(t_clauses)})", t_params
 
+                is_pure_loc = False
+                try:
+                    from core.search_synonyms import _is_pure_location_query, normalize_multilingual_text
+                    is_pure_loc = _is_pure_location_query(normalize_multilingual_text(q_clean))
+                except Exception:
+                    is_pure_loc = False
+
                 tokens = [t for t in re.split(r"\s+", q_clean) if t.strip()]
-                if len(tokens) > 1 and len(syn_terms or []) <= 1:
+                if is_pure_loc:
+                    sc, sp = _build_token_clause(q_clean)
+                    clauses.append(sc)
+                    params.extend(sp)
+                elif len(tokens) > 1 and len(syn_terms or []) <= 1:
                     sub_clauses: list[str] = []
                     for tok in tokens[:5]:
                         sc, sp = _build_token_clause(tok)
@@ -1738,9 +1849,27 @@ class CacheManager:
                         params.extend(sp)
                     clauses.append(f"({' AND '.join(sub_clauses)})")
                 else:
+                    # Multi-word query containing both a location phrase and other tokens (e.g. "United States 2025")
+                    try:
+                        from core.search_synonyms import match_location_gps_boxes as _gps_match_q
+                        q_boxes = _gps_match_q(q_clean)
+                    except Exception:
+                        q_boxes = []
                     sc, sp = _build_token_clause(q_clean)
-                    clauses.append(sc)
-                    params.extend(sp)
+                    if q_boxes and len(tokens) > 1:
+                        clauses.append(sc)
+                        params.extend(sp)
+                        extra_non_loc = [
+                            t for t in tokens
+                            if re.fullmatch(r"(?:19|20|25)\d{2}(?:-\d{2})?", t)
+                        ]
+                        for dt_tok in extra_non_loc[:2]:
+                            dc, dp = _build_token_clause(dt_tok)
+                            clauses.append(dc)
+                            params.extend(dp)
+                    else:
+                        clauses.append(sc)
+                        params.extend(sp)
 
         if month_filter.strip():
             mm = month_filter.strip().zfill(2)
@@ -1763,9 +1892,11 @@ class CacheManager:
         if location_filter.strip():
             l_clean = location_filter.strip()
             l_compact = re.sub(r"(?<=[\u0E00-\u0E7F])\s+(?=[\u0E00-\u0E7F])", "", l_clean)
+            l_gps_boxes: list[tuple[float, float, float, float]] = []
             try:
-                from core.search_synonyms import expand_location_terms
+                from core.search_synonyms import expand_location_terms, match_location_gps_boxes
                 loc_syns = expand_location_terms(l_clean)
+                l_gps_boxes = match_location_gps_boxes(l_clean)
             except Exception:
                 loc_syns = [l_clean]
             loc_terms: list[str] = []
@@ -1774,6 +1905,12 @@ class CacheManager:
                 if c_str and c_str.lower() not in {s.lower() for s in loc_terms}:
                     loc_terms.append(c_str)
             loc_clauses: list[str] = []
+            for min_lat, max_lat, min_lon, max_lon in l_gps_boxes[:6]:
+                loc_clauses.append(
+                    "(gps_lat IS NOT NULL AND gps_lon IS NOT NULL "
+                    "AND gps_lat BETWEEN ? AND ? AND gps_lon BETWEEN ? AND ?)"
+                )
+                params.extend([min_lat, max_lat, min_lon, max_lon])
             for term in loc_terms[:16]:
                 lpat = f"%{term}%"
                 loc_clauses.append(
@@ -1834,7 +1971,7 @@ class CacheManager:
                        motion_ratio, edge_sharpness, effective_sharpness,
                        blur_type, subject_zone_source, faces_detected, eyes_closed,
                        category, reject_reason, destination_path,
-                       location_name, person_labels, updated_at
+                       gps_lat, gps_lon, location_name, person_labels, updated_at
                 FROM photo_cache
                 {where_sql}
                 ORDER BY captured_at DESC, updated_at DESC

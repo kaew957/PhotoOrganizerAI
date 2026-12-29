@@ -28,9 +28,13 @@ from typing import Dict, List, Optional, Tuple
 # Ordered mapping of single-file (source relative path, destination filename on Google Drive)
 SYNC_FILE_MAP: List[Tuple[str, str]] = [
     ("PROJECT_STATUS.md", "PROJECT_STATUS.md"),
+    ("config.py", "config.txt"),
+    ("version_info.txt", "version_info.txt"),
     ("core/blur_detector.py", "blur_detector.txt"),
     ("core/cache_manager.py", "cache_manager.txt"),
     ("core/cache_prewarmer.py", "cache_prewarmer.txt"),
+    ("core/pipeline.py", "pipeline.txt"),
+    ("core/scanner.py", "scanner.txt"),
     ("core/set_grouper.py", "set_grouper.txt"),
     ("core/smart_organizer.py", "smart_organizer.txt"),
     ("core/face_embedder.py", "face_embedder.txt"),
@@ -46,6 +50,7 @@ SYNC_FILE_MAP: List[Tuple[str, str]] = [
     ("update.json", "update.json.txt"),
     ("install.sh", "install.sh.txt"),
     ("install.ps1", "install.ps1.txt"),
+    ("tests/test_v1_8_1_01_fixes_and_release.py", "test_v1_8_1_01_fixes_and_release.txt"),
     ("android-app/src/com/kaew957/photoorganizerai/CachePrewarmer.java", "CachePrewarmer.java.txt"),
     ("android-app/src/com/kaew957/photoorganizerai/MainActivity.java", "MainActivity.java.txt"),
     ("android-app/src/com/kaew957/photoorganizerai/PhotoEngine.java", "PhotoEngine.java.txt"),

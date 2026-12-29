@@ -3427,6 +3427,14 @@ class MobileAppState:
                     if (self.has_siglip and not config.IS_32BIT)
                     else ("Fast Visual (32-bit Lite)" if config.IS_32BIT else "Fast Visual (Mobile)")
                 ),
+                "total_files": int(
+                    (self.pipeline.telemetry.snapshot().get("total_items") or 0)
+                    or sum(len(v) for v in self.gallery_items.values())
+                ),
+                "processed_files": int(
+                    (self.pipeline.telemetry.snapshot().get("processed_items") or 0)
+                    or sum(len(v) for v in self.gallery_items.values())
+                ),
                 "arch_bits": config.ARCH_BITS,
                 "is_32bit": config.IS_32BIT,
                 "edition_label": config.RUNTIME_EDITION_LABEL,
@@ -3720,19 +3728,39 @@ class MobileAppState:
                             dup_gid_lookup[srec.dup_group_id] = srec
                 # Map each dup item to a group key (dup_group_id or duplicate_of path key)
                 dup_groups: dict[str, list[PhotoRecord]] = {}
+                legacy_dups: list[PhotoRecord] = []
                 orig_added: set[str] = set()
                 for drec in raw_records:
+                    if drec.dup_group_id is None and not getattr(drec, "duplicate_of", None):
+                        legacy_dups.append(drec)
+                        continue
                     gkey = (
                         f"g:{drec.dup_group_id}"
                         if drec.dup_group_id is not None
-                        else (f"p:{normalize_path_key(drec.duplicate_of)}" if drec.duplicate_of else f"s:{normalize_path_key(drec.path)}")
+                        else f"p:{normalize_path_key(drec.duplicate_of)}"
                     )
                     dup_groups.setdefault(gkey, []).append(drec)
-                    # Pull in the matched kept original if available
+                    # Pull in the matched kept original if available (check Best/Set first, then disk)
                     orig_rec: Optional[PhotoRecord] = None
                     if drec.duplicate_of:
                         okey = normalize_path_key(drec.duplicate_of)
                         orig_rec = all_non_dup_lookup.get(okey)
+                        if orig_rec is None:
+                            orig_path_obj = Path(drec.duplicate_of)
+                            if orig_path_obj.is_file():
+                                try:
+                                    st_o = orig_path_obj.stat()
+                                    orig_rec = PhotoRecord(
+                                        path=orig_path_obj,
+                                        captured_at=drec.captured_at,
+                                        file_size=int(st_o.st_size),
+                                        mtime_ns=int(st_o.st_mtime_ns),
+                                        dup_group_id=drec.dup_group_id,
+                                        category=config.FOLDER_BEST_PICKS,
+                                    )
+                                    all_non_dup_lookup[okey] = orig_rec
+                                except OSError:
+                                    orig_rec = None
                     if orig_rec is None and drec.dup_group_id is not None:
                         orig_rec = dup_gid_lookup.get(drec.dup_group_id)
                     if orig_rec is not None:
@@ -3742,7 +3770,7 @@ class MobileAppState:
                             dup_orig_keys.add(ok)
                             dup_groups[gkey].insert(0, orig_rec)
 
-                # Strictly enforce >= 2 photos per duplicate group; hide any singleton group!
+                # Strictly enforce >= 2 photos per duplicate group; hide any orphan singleton group!
                 grouped_dups: list[PhotoRecord] = []
                 seq_gid = 1
                 for _gkey, members in dup_groups.items():
@@ -3758,8 +3786,10 @@ class MobileAppState:
                             m.dup_group_id = gid_val
                         m.dup_group_size = len(members)
                         grouped_dups.append(m)
-                if grouped_dups:
-                    raw_records = grouped_dups
+                for lrec in legacy_dups:
+                    lrec.dup_group_size = 1
+                    grouped_dups.append(lrec)
+                raw_records = grouped_dups
 
             blur_counts: dict[str, int] = {}
             month_counts_raw: dict[str, int] = {}
@@ -3827,12 +3857,16 @@ class MobileAppState:
                     r.set_size = sid_counts.get(r.set_id, r.set_size)
                 all_records.sort(key=lambda r: (r.set_id if r.set_id is not None else 999999, r.set_rank or 999))
             elif category == config.FOLDER_DUPLICATES:
-                # Re-verify >= 2 per duplicate group after any blur filter
+                # Re-verify >= 2 per duplicate group after any blur filter (while keeping legacy ungrouped items)
                 dg_counts: dict[int, int] = {}
                 for r in all_records:
                     if r.dup_group_id is not None:
                         dg_counts[r.dup_group_id] = dg_counts.get(r.dup_group_id, 0) + 1
-                all_records = [r for r in all_records if r.dup_group_id is not None and dg_counts.get(r.dup_group_id, 0) >= 2]
+                all_records = [
+                    r for r in all_records
+                    if (r.dup_group_id is not None and dg_counts.get(r.dup_group_id, 0) >= 2)
+                    or (r.dup_group_id is None and not getattr(r, "duplicate_of", None))
+                ]
                 all_records.sort(key=lambda r: (r.dup_group_id if r.dup_group_id is not None else 999999, 0 if normalize_path_key(r.path) in dup_orig_keys else 1))
 
             total = len(all_records)
@@ -3841,8 +3875,11 @@ class MobileAppState:
             start = (page - 1) * page_size
             slice_recs = all_records[start : start + page_size]
 
+            visible_keys = {normalize_path_key(r.path) for r in all_records}
             checked_recs = []
             for k in checked:
+                if k not in visible_keys:
+                    continue
                 rec = items_od.get(k)
                 if rec is None and category in (config.FOLDER_REVIEW_SETS, config.FOLDER_DUPLICATES):
                     rec = best_od.get(k) or set_od.get(k)
@@ -4743,6 +4780,12 @@ class MobileAppState:
                 category_filter="ALL",
                 limit=50000,
             )
+            cached_rows = self.cache_manager.list_cached_photos_for_dir(sess.input_folder)
+            cached_by_key: dict[str, dict] = {}
+            for cr in cached_rows:
+                fp_c = str(cr.get("file_path") or "").strip()
+                if fp_c:
+                    cached_by_key[normalize_path_key(fp_c)] = cr
 
             for cat in self.gallery_items:
                 self.gallery_items[cat].clear()
@@ -4780,10 +4823,91 @@ class MobileAppState:
                     destination_path=dest_p,
                 )
                 key = normalize_path_key(orig_p)
+                cr = cached_by_key.get(key)
+                if cr:
+                    try:
+                        if cr.get("captured_at"):
+                            rec.captured_at = _dt.fromisoformat(str(cr["captured_at"]).replace("Z", "+00:00"))
+                    except Exception:
+                        pass
+                    rec.width = int(cr.get("width") or 0)
+                    rec.height = int(cr.get("height") or 0)
+                    rec.timestamp_source = str(cr.get("timestamp_source") or "mtime")
+                    if cr.get("blur_type"):
+                        rec.blur_type = str(cr["blur_type"])
+                    if cr.get("effective_sharpness") is not None:
+                        rec.effective_sharpness = float(cr["effective_sharpness"])
+                    if cr.get("dup_group_id") is not None:
+                        rec.dup_group_id = int(cr["dup_group_id"])
+                    if cr.get("duplicate_of"):
+                        rec.duplicate_of = Path(str(cr["duplicate_of"]))
+                    if rec.set_id is None and cr.get("set_id") is not None:
+                        rec.set_id = int(cr["set_id"])
+                    if cr.get("set_rank") is not None:
+                        rec.set_rank = int(cr["set_rank"])
+                if cat == config.FOLDER_BEST_PICKS and is_screenshot_by_metadata(
+                    active_p, width=rec.width, height=rec.height, timestamp_source=rec.timestamp_source
+                ):
+                    continue
                 self.gallery_items[cat][key] = rec
                 if cat in AUTO_CHECK_CATEGORIES:
                     self.checked_keys[cat].add(key)
                 loaded += 1
+
+            if loaded == 0 and cached_rows:
+                for cr in cached_rows:
+                    cat = str(cr.get("category") or "").strip()
+                    if cat not in self.gallery_items:
+                        continue
+                    orig_p = Path(str(cr.get("file_path") or ""))
+                    dst_raw = str(cr.get("destination_path") or "").strip()
+                    dest_p = Path(dst_raw) if dst_raw else None
+                    active_p = dest_p if (dest_p and dest_p.is_file()) else (orig_p if orig_p.is_file() else None)
+                    if active_p is None:
+                        continue
+                    w_val = int(cr.get("width") or 0)
+                    h_val = int(cr.get("height") or 0)
+                    ts_src = str(cr.get("timestamp_source") or "mtime")
+                    if cat == config.FOLDER_BEST_PICKS and is_screenshot_by_metadata(
+                        active_p, width=w_val, height=h_val, timestamp_source=ts_src
+                    ):
+                        continue
+                    try:
+                        st = active_p.stat()
+                        fsize = int(st.st_size)
+                        mtime_ns = int(st.st_mtime_ns)
+                        cap_dt = _dt.fromtimestamp(st.st_mtime)
+                    except OSError:
+                        fsize = int(cr.get("file_size") or 0)
+                        mtime_ns = int(cr.get("mtime_ns") or 0)
+                        cap_dt = _dt.now()
+                    try:
+                        if cr.get("captured_at"):
+                            cap_dt = _dt.fromisoformat(str(cr["captured_at"]).replace("Z", "+00:00"))
+                    except Exception:
+                        pass
+                    rec = PhotoRecord(
+                        path=orig_p,
+                        captured_at=cap_dt,
+                        file_size=fsize,
+                        mtime_ns=mtime_ns,
+                        width=w_val,
+                        height=h_val,
+                        timestamp_source=ts_src,
+                        effective_sharpness=float(cr.get("effective_sharpness") or cr.get("laplacian_var") or 0.0),
+                        blur_type=str(cr.get("blur_type") or "sharp"),
+                        set_id=int(cr["set_id"]) if cr.get("set_id") is not None else None,
+                        set_rank=int(cr.get("set_rank") or 0),
+                        dup_group_id=int(cr["dup_group_id"]) if cr.get("dup_group_id") is not None else None,
+                        duplicate_of=Path(str(cr["duplicate_of"])) if cr.get("duplicate_of") else None,
+                        category=cat,
+                        destination_path=dest_p,
+                    )
+                    key = normalize_path_key(orig_p)
+                    self.gallery_items[cat][key] = rec
+                    if cat in AUTO_CHECK_CATEGORIES:
+                        self.checked_keys[cat].add(key)
+                    loaded += 1
 
             self.current_input_dir = sess.input_folder
             self.current_output_dir = sess.output_folder or _default_output_dir()
@@ -4793,7 +4917,20 @@ class MobileAppState:
                 "dup": len(self.gallery_items[config.FOLDER_DUPLICATES]),
                 "blurry": len(self.gallery_items[config.FOLDER_BLURRY_OR_CLOSED_EYES]),
             }
-            self.progress = 1.0 if sess.status == "Completed" else 0.0
+            if loaded > 0 and sess.total_files <= 0:
+                try:
+                    self.cache_manager.update_scan_session(
+                        sess.session_id,
+                        status="Completed",
+                        total_files=loaded,
+                        best_count=self.counts["best"],
+                        set_count=self.counts["set"],
+                        duplicate_count=self.counts["dup"],
+                        blurry_count=self.counts["blurry"],
+                    )
+                except Exception:
+                    pass
+            self.progress = 1.0 if (sess.status == "Completed" or loaded > 0) else 0.0
             self.last_error = ""
             self.gallery_ver += 1
             folder_name = Path(sess.input_folder).name or sess.input_folder
@@ -4806,6 +4943,7 @@ class MobileAppState:
                 "session_id": sess.session_id,
                 "input_folder": sess.input_folder,
                 "output_folder": self.current_output_dir,
+                "total_files": loaded,
                 "loaded_count": loaded,
                 "counts": dict(self.counts),
                 "message": self.status_message,
@@ -4911,23 +5049,14 @@ class MobileAppState:
         flat_r = float(rd.get("border_flat_ratio") or 0.0)
         white_r = float(rd.get("border_white_ratio") or 0.0)
         border_std = rd.get("border_std")
-        if flat_r >= 0.36 or white_r >= 0.26:
-            return True
-        if border_std is not None and float(border_std) < 8.0 and flat_r >= 0.20:
-            return True
         low_fn = (fname or (Path(path).name if path else "")).lower()
         low_full = str(path or "").lower()
         screenshot_kws = (
             "screenshot", "screenshots", "screen_shot", "screenrecord", "screen_record",
-            "screen_", "screen-", "capture", "snip", "ภาพหน้าจอ", "สกรีนช็อต",
+            "screen capture", "screen_capture", "screencapture", "screencap",
+            "ภาพหน้าจอ", "สกรีนช็อต",
         )
         if any(k in low_full or k in low_fn for k in screenshot_kws):
-            return True
-        doc_kws = (
-            "doc", "scan", "receipt", "slip", "note", "line_", "chat_", "meme",
-            "poster", "flyer", "banner", "slide", "ppt", "pdf", "invoice", "bill", "qr_",
-        )
-        if any(k in low_fn for k in doc_kws):
             return True
         if path:
             try:
@@ -4947,6 +5076,28 @@ class MobileAppState:
             timestamp_source=str(rd.get("timestamp_source") or ""),
         ):
             return True
+        if re.search(
+            r"(?:^|[_\-\s])(document|receipt|slip|invoice|scanned|pdf|ppt|slide|flyer|poster|banner|meme|qr)(?:[_\-\s.]|$)",
+            low_fn,
+        ):
+            return True
+
+        # Never classify real scenic / portrait / GPS / camera-EXIF photos as documents solely
+        # due to uniform sky/wall/snow borders.
+        glat = rd.get("gps_lat")
+        glon = rd.get("gps_lon")
+        has_gps = glat is not None and glon is not None and (float(glat or 0.0) != 0.0 or float(glon or 0.0) != 0.0)
+        has_camera_photo_signal = (
+            int(rd.get("faces_detected") or 0) > 0
+            or bool(rd.get("is_landscape_scene"))
+            or has_gps
+            or str(rd.get("timestamp_source") or "").lower() == "exif"
+        )
+        if not has_camera_photo_signal:
+            if flat_r >= 0.48 or white_r >= 0.38:
+                return True
+            if border_std is not None and float(border_std) < 7.0 and flat_r >= 0.25:
+                return True
         return False
 
     @staticmethod
@@ -4998,10 +5149,18 @@ class MobileAppState:
         except Exception:
             return False
 
-    def get_collections_overview_payload(self) -> dict[str, Any]:
+    def get_collections_overview_payload(self, lang: str = "en") -> dict[str, Any]:
         """Build Google-Photos-style Memories Carousel & Collections counts/previews from cache.db and local folders."""
+        from core.smart_organizer import offline_reverse_geocode_from_places, DEFAULT_UNKNOWN_LOCATION
+        lang_code = str(lang or "en").strip().lower().split("-")[0].split("_")[0] or "en"
         quick_folders = _discover_quick_folders()
-        sessions = self.cache_manager.list_scan_sessions(limit=24)
+        try:
+            if getattr(self, "cache_manager", None) is None or self.cache_manager.is_closed():
+                sessions = []
+            else:
+                sessions = self.cache_manager.list_scan_sessions(limit=24)
+        except Exception:
+            sessions = []
 
         best_items: list[dict[str, Any]] = []
         golden_items: list[dict[str, Any]] = []
@@ -5037,26 +5196,25 @@ class MobileAppState:
                            faces_detected, eyes_closed, blur_type, bokeh_score,
                            border_flat_ratio, border_white_ratio, border_std,
                            location_name, person_labels, effective_sharpness,
-                           gps_lat, gps_lon, has_bokeh_subject, night_bokeh_orbs
+                           gps_lat, gps_lon, has_bokeh_subject, night_bokeh_orbs,
+                           is_landscape_scene
                     FROM photo_cache
                 """
                 not_screenshot_sql = """
                     AND LOWER(COALESCE(destination_path, file_path, '')) NOT LIKE '%screenshot%'
                     AND LOWER(COALESCE(destination_path, file_path, '')) NOT LIKE '%screen_shot%'
                     AND LOWER(COALESCE(destination_path, file_path, '')) NOT LIKE '%screenrecord%'
-                    AND LOWER(COALESCE(destination_path, file_path, '')) NOT LIKE '%capture%'
+                    AND LOWER(COALESCE(destination_path, file_path, '')) NOT LIKE '%screencap%'
                     AND COALESCE(destination_path, file_path, '') NOT LIKE '%ภาพหน้าจอ%'
                     AND COALESCE(destination_path, file_path, '') NOT LIKE '%สกรีนช็อต%'
                 """
                 best_rows = self.cache_manager._conn.execute(
                     cols_sql + f"""
                     WHERE (category = ? OR (COALESCE(category, '') = '' AND blur_type IN ('sharp', 'bokeh', 'portrait_dof') AND COALESCE(effective_sharpness, 0) >= 160.0))
-                      AND COALESCE(border_flat_ratio, 0) < 0.36
-                      AND COALESCE(border_white_ratio, 0) < 0.26
                       {not_screenshot_sql}
                     ORDER BY CASE WHEN timestamp_source = 'exif' THEN 0 ELSE 1 END,
                              COALESCE(effective_sharpness, 0) DESC, updated_at DESC
-                    LIMIT 300
+                    LIMIT 2500
                     """,
                     (config.FOLDER_BEST_PICKS,),
                 ).fetchall()
@@ -5064,11 +5222,9 @@ class MobileAppState:
                     cols_sql + f"""
                     WHERE timestamp_source = 'exif'
                       AND COALESCE(category, '') NOT IN (?, ?)
-                      AND COALESCE(border_flat_ratio, 0) < 0.36
-                      AND COALESCE(border_white_ratio, 0) < 0.26
                       {not_screenshot_sql}
                     ORDER BY COALESCE(effective_sharpness, 0) DESC, updated_at DESC
-                    LIMIT 800
+                    LIMIT 2500
                     """,
                     (config.FOLDER_BLURRY_OR_CLOSED_EYES, config.FOLDER_DUPLICATES),
                 ).fetchall()
@@ -5077,8 +5233,6 @@ class MobileAppState:
                     WHERE COALESCE(faces_detected, 0) > 0
                       AND COALESCE(eyes_closed, 0) = 0
                       AND COALESCE(category, '') NOT IN (?, ?)
-                      AND COALESCE(border_flat_ratio, 0) < 0.36
-                      AND COALESCE(border_white_ratio, 0) < 0.26
                       {not_screenshot_sql}
                     ORDER BY CASE WHEN timestamp_source = 'exif' THEN 0 ELSE 1 END,
                              CASE WHEN blur_type IN ('sharp', 'bokeh', 'portrait_dof') THEN 0 ELSE 1 END,
@@ -5095,12 +5249,10 @@ class MobileAppState:
                            OR COALESCE(has_bokeh_subject, 0) = 1
                            OR COALESCE(night_bokeh_orbs, 0) = 1)
                       AND COALESCE(category, '') NOT IN (?, ?)
-                      AND COALESCE(border_flat_ratio, 0) < 0.36
-                      AND COALESCE(border_white_ratio, 0) < 0.26
                       {not_screenshot_sql}
                     ORDER BY CASE WHEN timestamp_source = 'exif' THEN 0 ELSE 1 END,
                              COALESCE(bokeh_score, 0) DESC, COALESCE(effective_sharpness, 0) DESC, updated_at DESC
-                    LIMIT 600
+                    LIMIT 2500
                     """,
                     (config.FOLDER_BLURRY_OR_CLOSED_EYES, config.FOLDER_DUPLICATES),
                 ).fetchall()
@@ -5113,8 +5265,6 @@ class MobileAppState:
                         OR (gps_lat IS NOT NULL AND gps_lon IS NOT NULL AND (gps_lat != 0 OR gps_lon != 0))
                       )
                       AND COALESCE(category, '') NOT IN (?, ?)
-                      AND COALESCE(border_flat_ratio, 0) < 0.36
-                      AND COALESCE(border_white_ratio, 0) < 0.26
                       {not_screenshot_sql}
                     ORDER BY CASE WHEN timestamp_source = 'exif' THEN 0 ELSE 1 END, updated_at DESC
                     LIMIT 2500
@@ -5125,8 +5275,6 @@ class MobileAppState:
                     cols_sql + f"""
                     WHERE (COALESCE(person_labels, '') != '' OR COALESCE(faces_detected, 0) > 0)
                       AND COALESCE(category, '') NOT IN (?, ?)
-                      AND COALESCE(border_flat_ratio, 0) < 0.36
-                      AND COALESCE(border_white_ratio, 0) < 0.26
                       {not_screenshot_sql}
                     ORDER BY COALESCE(effective_sharpness, 0) DESC, updated_at DESC
                     LIMIT 2500
@@ -5134,13 +5282,11 @@ class MobileAppState:
                     (config.FOLDER_BLURRY_OR_CLOSED_EYES, config.FOLDER_DUPLICATES),
                 ).fetchall()
                 recent_rows = self.cache_manager._conn.execute(
-                    cols_sql + " ORDER BY updated_at DESC LIMIT 400"
+                    cols_sql + " ORDER BY updated_at DESC LIMIT 2500"
                 ).fetchall()
                 timeline_rows = self.cache_manager._conn.execute(
                     cols_sql + f"""
                     WHERE COALESCE(category, '') NOT IN (?, ?)
-                      AND COALESCE(border_flat_ratio, 0) < 0.36
-                      AND COALESCE(border_white_ratio, 0) < 0.26
                       {not_screenshot_sql}
                     ORDER BY CASE WHEN timestamp_source = 'exif' THEN 0 ELSE 1 END,
                              captured_at DESC, updated_at DESC
@@ -5151,6 +5297,35 @@ class MobileAppState:
         except Exception:
             best_rows = golden_rows = selfie_rows = bokeh_rows = place_rows = person_rows = recent_rows = timeline_rows = []
 
+        def _resolve_display_loc(loc_raw: str, glat_raw: Any, glon_raw: Any) -> str:
+            loc_str = str(loc_raw or "").strip()
+            is_missing_or_coord = (
+                not loc_str
+                or loc_str.lower() in unknown_location_labels
+                or loc_str.upper().startswith("GPS ")
+            )
+            if is_missing_or_coord and glat_raw is not None and glon_raw is not None:
+                try:
+                    glat = float(glat_raw)
+                    glon = float(glon_raw)
+                    if glat != 0.0 or glon != 0.0:
+                        cached_name = None
+                        for lg in (lang_code, "en", "th"):
+                            cached_name = self.cache_manager.get_cached_geocode(glat, glon, lang=lg)
+                            if cached_name:
+                                break
+                        if cached_name:
+                            return cached_name
+                        offline_name = offline_reverse_geocode_from_places(glat, glon, lang=lang_code)
+                        if offline_name and offline_name != DEFAULT_UNKNOWN_LOCATION:
+                            return offline_name
+                        if loc_str.upper().startswith("GPS "):
+                            return loc_str
+                        return f"GPS {glat:.2f}, {glon:.2f}"
+                except Exception:
+                    pass
+            return loc_str
+
         def _row_to_entry(r: Any) -> tuple[dict[str, Any], dict[str, Any], str, str] | None:
             rd = dict(r)
             fp = str(rd.get("destination_path") or rd.get("file_path") or "").strip()
@@ -5159,15 +5334,7 @@ class MobileAppState:
             if not active_p:
                 return None
             fname = Path(active_p).name
-            loc_str = str(rd.get("location_name") or "").strip()
-            if (not loc_str or loc_str.lower() in unknown_location_labels) and rd.get("gps_lat") is not None and rd.get("gps_lon") is not None:
-                try:
-                    glat = float(rd["gps_lat"])
-                    glon = float(rd["gps_lon"])
-                    if glat != 0.0 or glon != 0.0:
-                        loc_str = f"GPS {glat:.2f}, {glon:.2f}"
-                except Exception:
-                    pass
+            loc_str = _resolve_display_loc(str(rd.get("location_name") or ""), rd.get("gps_lat"), rd.get("gps_lon"))
             entry = {
                 "filename": fname,
                 "path": active_p,
@@ -5204,7 +5371,7 @@ class MobileAppState:
                 pass
             return ""
 
-        def _collect_exif_first_and_shuffle(rows_in: list[Any], limit: int = 24) -> list[dict[str, Any]]:
+        def _collect_exif_first_and_shuffle(rows_in: list[Any], limit: int = 2500) -> list[dict[str, Any]]:
             exif_pool: list[dict[str, Any]] = []
             fallback_pool: list[dict[str, Any]] = []
             seen: set[str] = set()
@@ -5221,10 +5388,9 @@ class MobileAppState:
                 else:
                     fallback_pool.append(entry)
             pool = exif_pool if exif_pool else fallback_pool
-            random.shuffle(pool)
             return pool[:limit]
 
-        best_items = _collect_exif_first_and_shuffle(best_rows, 24)
+        best_items = _collect_exif_first_and_shuffle(best_rows, 2500)
 
         golden_cands: list[tuple[dict[str, Any], str]] = []
         seen_golden: set[str] = set()
@@ -5249,16 +5415,13 @@ class MobileAppState:
             seen_golden.add(active_p)
             golden_cands.append((entry, active_p))
 
-        random.shuffle(golden_cands)
-        for entry, active_p in golden_cands[:60]:
+        for entry, active_p in golden_cands[:300]:
             if not self._is_warm_golden_photo(active_p):
                 continue
             golden_items.append(entry)
-            if len(golden_items) >= 24:
-                break
 
-        selfie_items = _collect_exif_first_and_shuffle(selfie_rows, 24)
-        bokeh_items = _collect_exif_first_and_shuffle(bokeh_rows, 24)
+        selfie_items = _collect_exif_first_and_shuffle(selfie_rows, 2500)
+        bokeh_items = _collect_exif_first_and_shuffle(bokeh_rows, 2500)
 
         exif_place_rows: list[tuple[dict[str, Any], dict[str, Any]]] = []
         fallback_place_rows: list[tuple[dict[str, Any], dict[str, Any]]] = []
@@ -5281,6 +5444,8 @@ class MobileAppState:
         for _rd, entry in (exif_place_rows + fallback_place_rows):
             place_groups.setdefault(entry["location_name"], []).append(entry)
 
+        portrait_fallback_lbl = "ภาพบุคคล (Portraits)" if lang_code == "th" else "Portraits"
+        group_fallback_lbl = "ภาพกลุ่ม / ครอบครัว" if lang_code == "th" else "Group & Family"
         for r in person_rows:
             parsed = _row_to_entry(r)
             if not parsed:
@@ -5294,23 +5459,28 @@ class MobileAppState:
                 for pl in [x.strip() for x in persons_raw.split(",") if x.strip()]:
                     person_groups.setdefault(pl, []).append(entry)
             elif faces > 0:
-                lbl = "ภาพบุคคล (Portraits)" if faces == 1 else "ภาพกลุ่ม / ครอบครัว"
+                lbl = portrait_fallback_lbl if faces == 1 else group_fallback_lbl
                 person_groups.setdefault(lbl, []).append(entry)
 
+        seen_docs: set[str] = set()
         for r in recent_rows:
             parsed = _row_to_entry(r)
             if not parsed:
                 continue
             rd, entry, fname, active_p = parsed
+            if active_p in seen_docs:
+                continue
             if self._is_document_or_screenshot_row(rd, fname, active_p):
-                if len(doc_items) < 24:
+                seen_docs.add(active_p)
+                if len(doc_items) < 500:
                     doc_items.append(entry)
 
         recent_place_items: list[dict[str, Any]] = []
-        for _loc_name, plist in place_groups.items():
-            recent_place_items.extend(plist[:6])
-        random.shuffle(recent_place_items)
-        recent_place_items = recent_place_items[:24]
+        for _loc_name, plist in sorted(place_groups.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+            recent_place_items.extend(plist)
+            if len(recent_place_items) >= 500:
+                break
+        recent_place_items = recent_place_items[:500]
 
         seen_timeline: set[str] = set()
         for r in timeline_rows:
@@ -5332,11 +5502,17 @@ class MobileAppState:
         sorted_date_groups = sorted(date_groups.items(), key=lambda kv: kv[0], reverse=True)
         sorted_year_groups = sorted(year_groups.items(), key=lambda kv: kv[0], reverse=True)
         recent_date_items: list[dict[str, Any]] = []
-        for _dk, dlist in sorted_date_groups[:8]:
-            recent_date_items.extend(dlist[:4])
+        for _dk, dlist in sorted_date_groups:
+            recent_date_items.extend(dlist)
+            if len(recent_date_items) >= 500:
+                break
+        recent_date_items = recent_date_items[:500]
         recent_year_items: list[dict[str, Any]] = []
-        for _yk, ylist in sorted_year_groups[:6]:
-            recent_year_items.extend(ylist[:4])
+        for _yk, ylist in sorted_year_groups:
+            recent_year_items.extend(ylist)
+            if len(recent_year_items) >= 500:
+                break
+        recent_year_items = recent_year_items[:500]
 
         memories = [
             {
@@ -5348,7 +5524,7 @@ class MobileAppState:
                 "count": len(best_items) or int(self.counts.get("best", 0)),
                 "gradient": "linear-gradient(135deg, #2563EB, #38BDF8)",
                 "cover_path": best_items[0]["path"] if best_items else "",
-                "items": best_items[:12],
+                "items": best_items,
             },
             {
                 "id": "golden_hour",
@@ -5359,7 +5535,7 @@ class MobileAppState:
                 "count": len(golden_items),
                 "gradient": "linear-gradient(135deg, #F59E0B, #EF4444)",
                 "cover_path": golden_items[0]["path"] if golden_items else "",
-                "items": golden_items[:12],
+                "items": golden_items,
             },
             {
                 "id": "selfies",
@@ -5370,7 +5546,7 @@ class MobileAppState:
                 "count": len(selfie_items),
                 "gradient": "linear-gradient(135deg, #F43F5E, #FB7185)",
                 "cover_path": selfie_items[0]["path"] if selfie_items else "",
-                "items": selfie_items[:12],
+                "items": selfie_items,
             },
             {
                 "id": "bokeh",
@@ -5381,7 +5557,7 @@ class MobileAppState:
                 "count": len(bokeh_items),
                 "gradient": "linear-gradient(135deg, #7C3AED, #EC4899)",
                 "cover_path": bokeh_items[0]["path"] if bokeh_items else "",
-                "items": bokeh_items[:12],
+                "items": bokeh_items,
             },
             {
                 "id": "recent_places",
@@ -5392,7 +5568,7 @@ class MobileAppState:
                 "count": sum(len(v) for v in place_groups.values()),
                 "gradient": "linear-gradient(135deg, #10B981, #06B6D4)",
                 "cover_path": recent_place_items[0]["path"] if recent_place_items else "",
-                "items": recent_place_items[:12],
+                "items": recent_place_items,
             },
             {
                 "id": "dates_trips",
@@ -5403,7 +5579,7 @@ class MobileAppState:
                 "count": sum(len(v) for v in date_groups.values()),
                 "gradient": "linear-gradient(135deg, #0EA5E9, #6366F1)",
                 "cover_path": recent_date_items[0]["path"] if recent_date_items else "",
-                "items": recent_date_items[:12],
+                "items": recent_date_items,
             },
             {
                 "id": "years",
@@ -5414,7 +5590,7 @@ class MobileAppState:
                 "count": sum(len(v) for v in year_groups.values()),
                 "gradient": "linear-gradient(135deg, #8B5CF6, #3B82F6)",
                 "cover_path": recent_year_items[0]["path"] if recent_year_items else "",
-                "items": recent_year_items[:12],
+                "items": recent_year_items,
             },
         ]
 
@@ -5428,35 +5604,35 @@ class MobileAppState:
         collections = {
             "pinned": {
                 "count": len(best_items) + (1 if self.current_input_dir else 0),
-                "items": best_items[:12],
+                "items": best_items,
                 "pinned_folder": self.current_input_dir or (quick_folders[0]["path"] if quick_folders else ""),
             },
             "on_device": {
                 "count": len(quick_folders),
-                "folders": quick_folders[:12],
+                "folders": quick_folders[:32],
             },
             "places": {
                 "count": len(place_groups),
                 "photo_count": sum(len(v) for v in place_groups.values()),
                 "groups": [
-                    {"name": k, "count": len(v), "cover_path": v[0]["path"], "items": v[:12]}
-                    for k, v in sorted(place_groups.items(), key=lambda kv: (-len(kv[1]), kv[0]))[:16]
+                    {"name": k, "count": len(v), "cover_path": v[0]["path"], "items": v}
+                    for k, v in sorted(place_groups.items(), key=lambda kv: (-len(kv[1]), kv[0]))[:200]
                 ],
             },
             "dates": {
                 "count": len(sorted_date_groups),
                 "photo_count": sum(len(v) for v in date_groups.values()),
                 "groups": [
-                    {"name": _date_group_label(k, v), "date": k, "count": len(v), "cover_path": v[0]["path"], "items": v[:12]}
-                    for k, v in sorted_date_groups[:24]
+                    {"name": _date_group_label(k, v), "date": k, "count": len(v), "cover_path": v[0]["path"], "items": v}
+                    for k, v in sorted_date_groups[:200]
                 ],
             },
             "years": {
                 "count": len(sorted_year_groups),
                 "photo_count": sum(len(v) for v in year_groups.values()),
                 "groups": [
-                    {"name": k, "year": k, "count": len(v), "cover_path": v[0]["path"], "items": v[:12]}
-                    for k, v in sorted_year_groups[:16]
+                    {"name": k, "year": k, "count": len(v), "cover_path": v[0]["path"], "items": v}
+                    for k, v in sorted_year_groups[:100]
                 ],
             },
             "albums": {
@@ -5470,20 +5646,20 @@ class MobileAppState:
                         "best_count": s.best_count,
                         "timestamp": s.timestamp,
                     }
-                    for s in sessions[:12]
+                    for s in sessions[:32]
                 ],
             },
             "people_pets": {
                 "count": len(person_groups),
                 "photo_count": sum(len(v) for v in person_groups.values()),
                 "groups": [
-                    {"name": k, "count": len(v), "cover_path": v[0]["path"], "items": v[:12]}
-                    for k, v in sorted(person_groups.items(), key=lambda kv: (-len(kv[1]), kv[0]))[:16]
+                    {"name": k, "count": len(v), "cover_path": v[0]["path"], "items": v}
+                    for k, v in sorted(person_groups.items(), key=lambda kv: (-len(kv[1]), kv[0]))[:200]
                 ],
             },
             "documents": {
                 "count": len(doc_items),
-                "items": doc_items[:16],
+                "items": doc_items,
             },
         }
         return {
@@ -5497,25 +5673,32 @@ class MobileAppState:
         max_gps: int = 350,
         max_faces: int = 200,
         allow_network_geocode: bool = True,
-        lang: str = "th",
+        lang: str = "en",
         time_budget_sec: float = 8.0,
     ) -> dict[str, Any]:
-        """Enrich missing EXIF GPS/location_name and face-cluster person_labels in cache.db."""
+        """Enrich missing EXIF GPS/location_name (including GPS coord placeholders) and face-cluster person_labels in cache.db."""
+        from core.face_embedder import extract_face_embeddings
         from core.smart_organizer import (
             cluster_face_labels,
             extract_exif_gps,
+            offline_reverse_geocode_from_places,
             reverse_geocode_location,
             DEFAULT_UNKNOWN_LOCATION,
         )
         budget = max(1.0, float(time_budget_sec or 8.0))
         start_t = time.monotonic()
         deadline = start_t + budget
-        gps_deadline = start_t + max(0.6, budget * 0.55)
+        gps_deadline = start_t + max(0.6, budget * 0.50)
         gps_updated = 0
+        gps_named_count = 0
+        gps_fallback_count = 0
         people_updated = 0
-        lang_code = str(lang or "th").strip().lower().split("-")[0].split("_")[0] or "th"
+        faces_scanned = 0
+        faces_detected_total = 0
+        lang_code = str(lang or "en").strip().lower().split("-")[0].split("_")[0] or "en"
+        unknown_names = ("", DEFAULT_UNKNOWN_LOCATION.lower(), "ไม่ระบุสถานที่", "ไม่ระบุ", "unknown location", "unknown")
 
-        # 1. Enrich missing GPS / location_name for existing files
+        # 1. Enrich missing GPS or coordinate-only ("GPS ...") location_name for existing files
         try:
             with self.cache_manager._lock:
                 gps_rows = self.cache_manager._conn.execute(
@@ -5524,10 +5707,12 @@ class MobileAppState:
                     FROM photo_cache
                     WHERE (
                         gps_lat IS NULL OR gps_lon IS NULL
-                        OR COALESCE(TRIM(location_name), '') IN ('', ?, 'Unknown Location', 'unknown')
+                        OR COALESCE(TRIM(location_name), '') IN ('', ?, 'Unknown Location', 'unknown', 'ไม่ระบุสถานที่')
+                        OR UPPER(TRIM(COALESCE(location_name, ''))) LIKE 'GPS %'
                     )
                       AND COALESCE(category, '') NOT IN (?, ?)
-                    ORDER BY updated_at DESC
+                    ORDER BY CASE WHEN gps_lat IS NOT NULL AND gps_lon IS NOT NULL THEN 0 ELSE 1 END,
+                             updated_at DESC
                     LIMIT ?
                     """,
                     (DEFAULT_UNKNOWN_LOCATION, config.FOLDER_BLURRY_OR_CLOSED_EYES, config.FOLDER_DUPLICATES, int(max_gps) * 2),
@@ -5556,16 +5741,23 @@ class MobileAppState:
             if lat is None or lon is None:
                 continue
             loc = str(rd.get("location_name") or "").strip()
-            if not loc or loc == DEFAULT_UNKNOWN_LOCATION:
-                loc = reverse_geocode_location(
+            needs_resolve = (not loc) or (loc.lower() in unknown_names) or loc.upper().startswith("GPS ")
+            if needs_resolve:
+                resolved = reverse_geocode_location(
                     float(lat),
                     float(lon),
                     cache_manager=self.cache_manager,
                     allow_network=allow_network_geocode and (time.monotonic() < deadline),
                     lang=lang_code,
                 )
-                if loc == DEFAULT_UNKNOWN_LOCATION:
-                    loc = ""
+                if not resolved or resolved == DEFAULT_UNKNOWN_LOCATION:
+                    resolved = offline_reverse_geocode_from_places(float(lat), float(lon), lang=lang_code)
+                if resolved and resolved != DEFAULT_UNKNOWN_LOCATION:
+                    loc = resolved
+                    gps_named_count += 1
+                else:
+                    loc = f"GPS {float(lat):.2f}, {float(lon):.2f}"
+                    gps_fallback_count += 1
             self.cache_manager.save_photo_metadata_tags(
                 in_dir or str(active_p.parent),
                 fp_raw or str(active_p),
@@ -5575,12 +5767,14 @@ class MobileAppState:
             )
             gps_updated += 1
 
-        # 2. Cluster faces & persist person_labels for photos with faces_detected > 0
+        # 2. Cluster faces & persist person_labels (including scanning cached camera photos lacking faces_detected yet)
         try:
             with self.cache_manager._lock:
                 face_rows = self.cache_manager._conn.execute(
                     """
-                    SELECT input_dir, file_path, destination_path, faces_detected, person_labels
+                    SELECT input_dir, file_path, destination_path, faces_detected, person_labels,
+                           width, height, timestamp_source, border_flat_ratio, border_white_ratio,
+                           border_std, gps_lat, gps_lon, is_landscape_scene
                     FROM photo_cache
                     WHERE COALESCE(faces_detected, 0) > 0
                       AND COALESCE(TRIM(person_labels), '') = ''
@@ -5595,6 +5789,7 @@ class MobileAppState:
 
         face_items: list[dict[str, Any]] = []
         key_to_orig: dict[str, tuple[str, str]] = {}
+        seen_face_keys: set[str] = set()
         for r in face_rows:
             if len(face_items) >= max_faces or time.monotonic() > deadline:
                 break
@@ -5605,9 +5800,71 @@ class MobileAppState:
             active_p = Path(dst_raw) if (dst_raw and Path(dst_raw).is_file()) else (Path(fp_raw) if (fp_raw and Path(fp_raw).is_file()) else None)
             if active_p is None:
                 continue
+            if self._is_document_or_screenshot_row(rd, active_p.name, str(active_p)):
+                continue
             k = os.path.normcase(os.path.abspath(str(active_p)))
+            seen_face_keys.add(k)
             key_to_orig[k] = (in_dir or str(active_p.parent), fp_raw or str(active_p))
-            face_items.append({"path": str(active_p), "faces_detected": int(rd.get("faces_detected") or 0)})
+            f_cnt = int(rd.get("faces_detected") or 0)
+            faces_detected_total += f_cnt
+            face_items.append({"path": str(active_p), "faces_detected": f_cnt})
+
+        # Fallback face scan for cached photos where faces_detected wasn't populated (e.g. fast/old cache)
+        if len(face_items) < max_faces and time.monotonic() < deadline:
+            try:
+                with self.cache_manager._lock:
+                    cand_rows = self.cache_manager._conn.execute(
+                        """
+                        SELECT input_dir, file_path, destination_path, faces_detected, person_labels,
+                               width, height, timestamp_source, border_flat_ratio, border_white_ratio,
+                               border_std, gps_lat, gps_lon, is_landscape_scene
+                        FROM photo_cache
+                        WHERE COALESCE(faces_detected, 0) = 0
+                          AND COALESCE(TRIM(person_labels), '') = ''
+                          AND COALESCE(category, '') NOT IN (?, ?)
+                        ORDER BY CASE WHEN timestamp_source = 'exif' THEN 0 ELSE 1 END,
+                                 COALESCE(effective_sharpness, 0) DESC, updated_at DESC
+                        LIMIT ?
+                        """,
+                        (config.FOLDER_BLURRY_OR_CLOSED_EYES, config.FOLDER_DUPLICATES, min(120, int(max_faces) * 2)),
+                    ).fetchall()
+            except Exception:
+                cand_rows = []
+            for r in cand_rows:
+                if len(face_items) >= max_faces or faces_scanned >= 60 or time.monotonic() > deadline:
+                    break
+                rd = dict(r)
+                in_dir = str(rd.get("input_dir") or "").strip()
+                fp_raw = str(rd.get("file_path") or "").strip()
+                dst_raw = str(rd.get("destination_path") or "").strip()
+                active_p = Path(dst_raw) if (dst_raw and Path(dst_raw).is_file()) else (Path(fp_raw) if (fp_raw and Path(fp_raw).is_file()) else None)
+                if active_p is None:
+                    continue
+                if self._is_document_or_screenshot_row(rd, active_p.name, str(active_p)):
+                    continue
+                k = os.path.normcase(os.path.abspath(str(active_p)))
+                if k in seen_face_keys:
+                    continue
+                seen_face_keys.add(k)
+                faces_scanned += 1
+                try:
+                    vecs, _backend = extract_face_embeddings(
+                        active_p,
+                        cache_manager=self.cache_manager,
+                        input_dir=in_dir or str(active_p.parent),
+                    )
+                except Exception:
+                    vecs = []
+                if vecs:
+                    f_cnt = len(vecs)
+                    faces_detected_total += f_cnt
+                    self.cache_manager.save_photo_metadata_tags(
+                        in_dir or str(active_p.parent),
+                        fp_raw or str(active_p),
+                        faces_detected=f_cnt,
+                    )
+                    key_to_orig[k] = (in_dir or str(active_p.parent), fp_raw or str(active_p))
+                    face_items.append({"path": str(active_p), "faces_detected": f_cnt})
 
         if face_items and time.monotonic() < deadline:
             try:
@@ -5624,20 +5881,31 @@ class MobileAppState:
             except Exception:
                 pass
 
-        overview = self.get_collections_overview_payload()
+        if getattr(self, "cache_manager", None) is None or self.cache_manager.is_closed():
+            return {"ok": False, "error": "cache_closed"}
+        overview = self.get_collections_overview_payload(lang=lang_code)
         C = overview.get("collections") or {}
+        people_cnt = int((C.get("people_pets") or {}).get("photo_count") or 0)
+        people_groups_cnt = int((C.get("people_pets") or {}).get("count") or 0)
+        places_cnt = int((C.get("places") or {}).get("photo_count") or 0)
         return {
             "ok": True,
             "gps_updated": gps_updated,
+            "gps_named_count": gps_named_count,
+            "gps_fallback_count": gps_fallback_count,
+            "faces_scanned": faces_scanned,
+            "faces_detected_total": faces_detected_total,
             "people_updated": people_updated,
-            "places_photo_count": int((C.get("places") or {}).get("photo_count") or 0),
-            "people_photo_count": int((C.get("people_pets") or {}).get("photo_count") or 0),
+            "places_photo_count": places_cnt,
+            "people_photo_count": people_cnt,
+            "people_group_count": people_groups_cnt,
+            "people_status": "grouped" if people_cnt > 0 else "no_faces_detected",
             "overview": overview,
         }
 
     def start_background_geocode_enrich(
         self,
-        lang: str = "th",
+        lang: str = "en",
         max_unique_coords: int = 25,
         time_budget_sec: float = 10.0,
     ) -> bool:
@@ -5649,26 +5917,34 @@ class MobileAppState:
 
         def _bg_worker() -> None:
             try:
+                if getattr(self, "cache_manager", None) is None or self.cache_manager.is_closed():
+                    return
                 from core.smart_organizer import (
                     DEFAULT_UNKNOWN_LOCATION,
+                    offline_reverse_geocode_from_places,
                     reverse_geocode_location,
                 )
 
                 deadline = time.monotonic() + max(1.0, float(time_budget_sec or 10.0))
-                lang_code = str(lang or "th").strip().lower().split("-")[0].split("_")[0] or "th"
+                lang_code = str(lang or "en").strip().lower().split("-")[0].split("_")[0] or "en"
                 try:
                     with self.cache_manager._lock:
+                        if self.cache_manager.is_closed():
+                            return
                         rows = self.cache_manager._conn.execute(
                             """
                             SELECT input_dir, file_path, destination_path, gps_lat, gps_lon
                             FROM photo_cache
                             WHERE gps_lat IS NOT NULL AND gps_lon IS NOT NULL
-                              AND COALESCE(TRIM(location_name), '') = ''
+                              AND (
+                                  COALESCE(TRIM(location_name), '') IN ('', ?, 'Unknown Location', 'unknown', 'ไม่ระบุสถานที่')
+                                  OR UPPER(TRIM(COALESCE(location_name, ''))) LIKE 'GPS %'
+                              )
                               AND COALESCE(category, '') NOT IN (?, ?)
                             ORDER BY updated_at DESC
                             LIMIT 250
                             """,
-                            (config.FOLDER_BLURRY_OR_CLOSED_EYES, config.FOLDER_DUPLICATES),
+                            (DEFAULT_UNKNOWN_LOCATION, config.FOLDER_BLURRY_OR_CLOSED_EYES, config.FOLDER_DUPLICATES),
                         ).fetchall()
                 except Exception:
                     rows = []
@@ -5676,7 +5952,7 @@ class MobileAppState:
                 seen_coords: set[tuple[str, str]] = set()
                 updated = 0
                 for r in rows:
-                    if time.monotonic() > deadline:
+                    if time.monotonic() > deadline or self.cache_manager.is_closed():
                         break
                     rd = dict(r)
                     lat = float(rd["gps_lat"])
@@ -5693,18 +5969,23 @@ class MobileAppState:
                         allow_network=(time.monotonic() < deadline),
                         lang=lang_code,
                     )
-                    if loc and loc != DEFAULT_UNKNOWN_LOCATION:
+                    if not loc or loc == DEFAULT_UNKNOWN_LOCATION:
+                        loc = offline_reverse_geocode_from_places(lat, lon, lang=lang_code)
+                    if loc and loc != DEFAULT_UNKNOWN_LOCATION and not self.cache_manager.is_closed():
                         in_dir = str(rd.get("input_dir") or "").strip()
                         fp_raw = str(rd.get("file_path") or "").strip()
                         if in_dir and fp_raw:
-                            self.cache_manager.save_photo_metadata_tags(
-                                in_dir,
-                                fp_raw,
-                                gps_lat=lat,
-                                gps_lon=lon,
-                                location_name=loc,
-                            )
-                            updated += 1
+                            try:
+                                self.cache_manager.save_photo_metadata_tags(
+                                    in_dir,
+                                    fp_raw,
+                                    gps_lat=lat,
+                                    gps_lon=lon,
+                                    location_name=loc,
+                                )
+                                updated += 1
+                            except Exception:
+                                break
                 if updated and hasattr(self, "bump_sync"):
                     self.bump_sync("sync", {"collections_enriched": updated})
             except Exception:
@@ -5894,9 +6175,6 @@ MOBILE_HTML = r"""<!doctype html>
     --shadow-card: 0 10px 28px rgba(15, 23, 42, 0.07);
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-  html {
-    font-size: calc(16px * var(--font-scale, 1));
-  }
   html, body {
     margin: 0; padding: 0; background: var(--bg); background-image: var(--bg-grad); background-attachment: fixed; color: var(--text);
     font-family: "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, "Noto Sans Thai", Roboto, sans-serif;
@@ -5911,25 +6189,43 @@ MOBILE_HTML = r"""<!doctype html>
     overscroll-behavior-y: auto;
     transition: background-color 0.2s ease, color 0.2s ease;
   }
+  html {
+    font-size: calc(16px * var(--font-scale, 1));
+    overflow-x: clip !important;
+    overflow-y: auto;
+    scroll-padding-top: 170px;
+  }
+  body {
+    overflow-y: visible !important;
+    height: auto !important;
+    -webkit-overflow-scrolling: touch;
+  }
   ::-webkit-scrollbar { width: 8px; height: 8px; }
   ::-webkit-scrollbar-track { background: transparent; }
   ::-webkit-scrollbar-thumb { background: rgba(148,163,184,0.28); border-radius: 999px; }
   ::-webkit-scrollbar-thumb:hover { background: rgba(148,163,184,0.45); }
 
   .topbar {
-    position: sticky; top: 0; z-index: 30;
+    position: sticky; top: 0; z-index: 40; width: 100%; max-width: 100%;
     background: var(--topbar-bg); backdrop-filter: blur(16px);
     -webkit-backdrop-filter: blur(16px);
     border-bottom: 1px solid var(--border);
     padding: calc(10px + env(safe-area-inset-top, 0px)) 16px 10px;
     display: flex; flex-direction: column; gap: 8px;
+    transform: translateZ(0);
+    will-change: transform;
   }
   .topbar-row1 {
-    display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; flex-wrap: wrap;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; flex-wrap: nowrap; min-width: 0;
   }
+  .brand { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 auto; }
+  .brand-text { min-width: 0; overflow: hidden; flex: 1 1 auto; }
+  .brand-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .brand-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .topbar-row2 {
-    display: flex; align-items: center; justify-content: flex-start; gap: 6px; width: 100%; flex-wrap: wrap;
+    display: flex; align-items: center; justify-content: flex-start; gap: 6px; width: 100%; flex-wrap: nowrap; min-width: 0;
   }
+  .topbar-row2 .top-gp-actions { margin-left: auto; flex: 0 0 auto; }
   @media (max-width: 520px) {
     .topbar { padding: calc(8px + env(safe-area-inset-top, 0px)) 10px 8px; gap: 6px; }
     .topbar-row2 { gap: 5px; }
@@ -7195,7 +7491,7 @@ MOBILE_HTML = r"""<!doctype html>
   /* Prominent Google-Photos Top Search Bar (Locked Layout, Non-Intrusive) */
   .top-search-shell {
     width: 100%;
-    contain: layout style;
+    position: relative;
   }
   .top-search-bar {
     display: flex; align-items: center; gap: 8px;
@@ -7286,9 +7582,12 @@ MOBILE_HTML = r"""<!doctype html>
     box-shadow: 0 4px 14px rgba(245,158,11,0.34); font-size: 1.15rem;
   }
   .top-gp-circle.gp-profile {
+    width: 34px; height: 34px;
     padding: 0; overflow: hidden;
-    border: 2px solid #EC4899;
-    background: var(--cat-collections-grad); color: #fff;
+    border-radius: 10px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface2); color: var(--text);
+    box-shadow: none;
   }
   .top-gp-circle.gp-profile img { width: 100%; height: 100%; object-fit: cover; display: block; }
   .top-bell-dot {
@@ -7306,6 +7605,7 @@ MOBILE_HTML = r"""<!doctype html>
   /* Top Search Explicit Submit Results Card (Never pops up while typing!) */
   .top-search-results-drawer {
     display: none;
+    contain: layout;
     margin-bottom: 16px;
     background: var(--surface);
     backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
@@ -7709,29 +8009,29 @@ MOBILE_HTML = r"""<!doctype html>
         id="topSearchInput"
         autocomplete="off"
         spellcheck="false"
-        placeholder="ค้นหารูปภาพ, สถานที่, บุคคล, โบเก้, วันที่ หรือถามเลขา AI (กด Enter เพื่อค้นหา)..."
+        placeholder="Search photos, places, people, bokeh, dates, or ask AI Secretary (Enter to search)..."
         data-i18n-placeholder="top_search_ph"
         data-i18n-title="tip_search_input"
         oninput="onTopSearchInput()"
         onkeydown="onTopSearchKeydown(event)"
         onfocus="AiSecretary.noteUserTyping()"
       >
-      <button type="button" class="top-search-clear" id="btnTopSearchClear" onclick="clearTopSearch()" title="ล้างคำค้นหา" data-i18n-title="tip_search_clear" aria-label="Clear search">✕</button>
-      <button type="button" class="top-search-icon-btn" id="btnTopSearchMic" onclick="startVoiceAsk('top')" title="ค้นหาด้วยเสียง (รอพูดจบประโยคแล้วค้นหาอัตโนมัติ)" data-i18n-title="tip_search_mic" aria-label="Voice Search">🎙️</button>
-      <button type="button" class="top-search-submit-btn" id="btnTopSearchSubmit" onclick="submitTopSearch()" title="ค้นหา" data-i18n-title="tip_search_submit">
-        <span>🔍</span><span class="sub-lbl" data-i18n="top_search_btn">ค้นหา</span>
+      <button type="button" class="top-search-clear" id="btnTopSearchClear" onclick="clearTopSearch()" title="Clear search" data-i18n-title="tip_search_clear" aria-label="Clear search">✕</button>
+      <button type="button" class="top-search-icon-btn" id="btnTopSearchMic" onclick="startVoiceAsk('top')" title="Voice search" data-i18n-title="tip_search_mic" aria-label="Voice Search">🎙️</button>
+      <button type="button" class="top-search-submit-btn" id="btnTopSearchSubmit" onclick="submitTopSearch()" title="Search" data-i18n-title="tip_search_submit">
+        <span>🔍</span><span class="sub-lbl" data-i18n="top_search_btn">Search</span>
       </button>
-      <button type="button" class="top-sec-chat-pill" id="btnTopOpenSecChat" onclick="openSecretaryChatFromTop()" title="เปิดเลขา AI / ตั้งค่าเลขา" data-i18n-title="tip_sec_chat">
+      <button type="button" class="top-sec-chat-pill" id="btnTopOpenSecChat" onclick="openSecretaryChatFromTop()" title="Open AI Secretary / Settings" data-i18n-title="tip_sec_chat">
         <span class="top-sec-mini-avatar" id="topSecMiniAvatar">👩‍💼</span>
-        <span class="top-sec-pill-lbl" id="topSecPillName" data-i18n="top_sec_chat">เลขา AI</span>
+        <span class="top-sec-pill-lbl" id="topSecPillName" data-i18n="top_sec_chat">AI Secretary</span>
       </button>
     </div>
   </div>
 
   <div class="topbar-row1">
     <div style="display:flex;align-items:center;gap:8px;min-width:0;flex:1 1 auto;">
-      <button type="button" class="quick-nav-trigger" id="btnQuickNavMenu" onclick="toggleQuickNavMenu()" aria-expanded="false" aria-controls="quickNavDrawer" title="เมนูนำทางด่วน (Quick Menu)" data-i18n-title="tip_quick_nav">
-        <span>☰</span><span class="qnav-btn-txt">เมนูหน้าหลัก</span><span class="qnav-caret">▾</span>
+      <button type="button" class="quick-nav-trigger" id="btnQuickNavMenu" onclick="toggleQuickNavMenu()" aria-expanded="false" aria-controls="quickNavDrawer" title="Quick Menu" data-i18n-title="tip_quick_nav">
+        <span>☰</span><span class="qnav-btn-txt">Main Menu</span><span class="qnav-caret">▾</span>
       </button>
       <div class="brand">
       <div class="brand-icon" style="background:none;padding:0;overflow:hidden;box-shadow:0 4px 14px rgba(37,99,235,0.28);">
@@ -7755,18 +8055,11 @@ MOBILE_HTML = r"""<!doctype html>
       <div class="brand-text">
         <div class="brand-title" style="display:flex;align-items:center;gap:6px;flex-wrap:nowrap;">
           <span>PhotoOrganizerAI</span>
-          <span id="appVersionBadge" onclick="openInstallModal('update')" title="คลิกเพื่อดูสถานะเวอร์ชัน / อัปเดตแอป" data-i18n-title="tip_app_ver" style="cursor:pointer;font-size:0.68rem;font-weight:700;padding:2px 7px;border-radius:999px;background:rgba(59,130,246,0.18);border:1px solid rgba(96,165,250,0.45);color:#93c5fd;letter-spacing:0.01em;">v__APP_VERSION__</span>
+          <span id="appVersionBadge" onclick="openInstallModal('update')" title="View app version / check updates" data-i18n-title="tip_app_ver" style="cursor:pointer;font-size:0.68rem;font-weight:700;padding:2px 7px;border-radius:999px;background:rgba(59,130,246,0.18);border:1px solid rgba(96,165,250,0.45);color:#93c5fd;letter-spacing:0.01em;">v__APP_VERSION__</span>
         </div>
         <div class="brand-sub" id="engineSub">Loading...</div>
       </div>
     </div>
-    </div>
-    <div class="top-gp-actions">
-      <div class="top-settings-wrap">
-        <button type="button" class="top-gp-circle gp-profile" id="btnTopProfile" onclick="toggleTopSettingsDropdown(event)" title="การตั้งค่า (Settings &amp; Tools)" data-i18n-title="tip_top_profile" aria-expanded="false" aria-controls="topSettingsDropdown">
-          <span id="topProfileAvatarWrap">⚙️</span>
-        </button>
-      </div>
     </div>
   </div>
   <div class="topbar-row2">
@@ -7787,27 +8080,34 @@ MOBILE_HTML = r"""<!doctype html>
       <option value="de">🇩🇪 DE</option>
     </select>
     <button class="btn btn-soft" id="btnDesktopQuit" style="display:none;padding:7px 11px;font-size:0.76rem;border-radius:10px;border-color:rgba(239,68,68,0.4);color:#f87171;white-space:nowrap;" onclick="quitDesktopApp()" title="Quit"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg> <span data-i18n="quit_btn">Quit</span></button>
+    <div class="top-gp-actions">
+      <div class="top-settings-wrap">
+        <button type="button" class="top-gp-circle gp-profile" id="btnTopProfile" onclick="toggleTopSettingsDropdown(event)" title="Settings &amp; Tools" data-i18n-title="tip_top_profile" aria-expanded="false" aria-controls="topSettingsDropdown">
+          <span id="topProfileAvatarWrap">⚙️</span>
+        </button>
+      </div>
+    </div>
   </div>
 </header>
 
 <!-- Settings Dropdown Menu (Install, Guide, Feedback, Simple 1-2-3 Mode, 1-2-3 Helper, AI Secretary Settings) -->
 <div class="top-settings-dropdown" id="topSettingsDropdown" role="menu" aria-hidden="true">
   <div style="display:flex;align-items:center;justify-content:space-between;padding-bottom:6px;border-bottom:1px solid var(--border);">
-    <strong style="font-size:0.84rem;color:var(--text);">⚙️ การตั้งค่าและตัวช่วย (Settings)</strong>
+    <strong style="font-size:0.84rem;color:var(--text);" data-i18n="settings_title">⚙️ Settings &amp; Tools</strong>
     <button type="button" class="btn btn-soft" style="padding:3px 9px;font-size:0.72rem;" onclick="closeTopSettingsDropdown()">✕</button>
   </div>
-  <button type="button" class="btn btn-soft top-settings-item-btn" onclick="closeTopSettingsDropdown();openSecPersonalizeModal()">👩‍💼 ตั้งค่าเลขา AI (เสียง/เพศ/Avatar/ชื่อ)</button>
-  <button type="button" class="btn btn-soft top-settings-item-btn" onclick="closeTopSettingsDropdown();openInstallModal()" id="btnTopInstall">📲 ติดตั้ง / อัปเดต (Install / Update)</button>
-  <button type="button" class="btn btn-soft top-settings-item-btn" onclick="closeTopSettingsDropdown();toggleUserGuide()" id="btnTopGuide" title="Interactive Visual User Guide">📖 คู่มือใช้งาน (Guide)</button>
-  <button type="button" class="btn btn-soft top-settings-item-btn" onclick="closeTopSettingsDropdown();openFeedbackModal()" id="btnTopFeedback" data-i18n="feedback_btn" title="Report Bug / Suggest Idea">🐛 แจ้งปัญหา / ไอเดีย</button>
-  <button type="button" class="btn btn-soft top-settings-item-btn" onclick="toggleUiMode()" id="btnUiModeToggle" title="สลับโหมดง่าย 1-2-3 / โหมดขั้นสูง">✨ โหมดง่าย 1-2-3</button>
-  <button type="button" class="btn btn-soft top-settings-item-btn" onclick="closeTopSettingsDropdown();clearWebUiCache()" id="btnClearWebCache" data-i18n="btn_clear_web_cache" title="ล้างเฉพาะแคชหน้าเว็บ/WebView โดยไม่ลบ cache.db">🧹 ล้างแคชหน้าเว็บ / รีเฟรชแคช</button>
+  <button type="button" class="btn btn-soft top-settings-item-btn" onclick="closeTopSettingsDropdown();openSecPersonalizeModal()" data-i18n="settings_sec_btn">👩‍💼 AI Secretary Settings</button>
+  <button type="button" class="btn btn-soft top-settings-item-btn" onclick="closeTopSettingsDropdown();openInstallModal()" id="btnTopInstall">📲 Install / Update</button>
+  <button type="button" class="btn btn-soft top-settings-item-btn" onclick="closeTopSettingsDropdown();toggleUserGuide()" id="btnTopGuide" title="Interactive Visual User Guide">📖 User Guide</button>
+  <button type="button" class="btn btn-soft top-settings-item-btn" onclick="closeTopSettingsDropdown();openFeedbackModal()" id="btnTopFeedback" data-i18n="feedback_btn" title="Report Bug / Suggest Idea">🐛 Feedback / Bug</button>
+  <button type="button" class="btn btn-soft top-settings-item-btn" onclick="toggleUiMode()" id="btnUiModeToggle" title="Toggle Simple 1-2-3 / Advanced Mode">✨ Simple 1-2-3</button>
+  <button type="button" class="btn btn-soft top-settings-item-btn" onclick="closeTopSettingsDropdown();clearWebUiCache()" id="btnClearWebCache" data-i18n="btn_clear_web_cache" title="Clear WebView UI cache without deleting cache.db">🧹 Clear WebView Cache / Refresh UI</button>
   <div class="simple-123-banner simple-only" id="simple123Banner" style="margin:2px 0 0;padding:8px 10px;border-radius:12px;background:var(--surface2);border:1px solid var(--border);flex-direction:column;align-items:flex-start;gap:6px;">
-    <div style="font-size:0.74rem;font-weight:700;color:var(--text-soft);">ตัวช่วยขั้นตอน 1-2-3:</div>
+    <div style="font-size:0.74rem;font-weight:700;color:var(--text-soft);" data-i18n="s123_helper_title">Step 1-2-3 Guide:</div>
     <div class="simple-123-steps" style="display:flex;flex-wrap:wrap;gap:5px;">
-      <span class="simple-123-pill" id="s123Step1">1️⃣ เลือกโฟลเดอร์รูป</span>
-      <span class="simple-123-pill" id="s123Step2">2️⃣ กดเริ่มสแกน</span>
-      <span class="simple-123-pill" id="s123Step3">3️⃣ ดูผลและจัดการ</span>
+      <span class="simple-123-pill" id="s123Step1">1️⃣ Pick Folder</span>
+      <span class="simple-123-pill" id="s123Step2">2️⃣ Start Scan</span>
+      <span class="simple-123-pill" id="s123Step3">3️⃣ Review &amp; Clean</span>
     </div>
   </div>
 </div>
@@ -7816,31 +8116,31 @@ MOBILE_HTML = r"""<!doctype html>
 <div class="quick-nav-backdrop" id="quickNavBackdrop" onclick="closeQuickNavMenu()"></div>
 <div class="quick-nav-drawer" id="quickNavDrawer" role="menu" aria-hidden="true">
   <div class="quick-nav-head">
-    <div class="quick-nav-title" id="quickNavTitle">☰ เมนูนำทางด่วน (Quick Navigation)</div>
+    <div class="quick-nav-title" id="quickNavTitle">☰ Quick Navigation</div>
     <button type="button" class="btn btn-soft" style="padding:4px 9px;font-size:0.74rem;" onclick="closeQuickNavMenu()" aria-label="Close">✕</button>
   </div>
   <div class="quick-nav-grid">
     <button type="button" class="quick-nav-item active" data-qnav="scan" onclick="quickNavGo('scan')">
-      <span class="qnav-ico">✨</span><span class="qnav-lbl" id="qnavLblScan">คัดแยก (Scan)</span>
+      <span class="qnav-ico">✨</span><span class="qnav-lbl" id="qnavLblScan">Scan</span>
     </button>
     <button type="button" class="quick-nav-item" data-qnav="gallery" onclick="quickNavGo('gallery')">
-      <span class="qnav-ico">🖼️</span><span class="qnav-lbl" id="qnavLblGallery">รูปภาพ (Photos)</span>
+      <span class="qnav-ico">🖼️</span><span class="qnav-lbl" id="qnavLblGallery">Gallery</span>
     </button>
     <button type="button" class="quick-nav-item" data-qnav="collections" onclick="quickNavGo('collections')">
-      <span class="qnav-ico">📚</span><span class="qnav-lbl" id="qnavLblCollections">คอลเล็กชัน (Collections)</span>
+      <span class="qnav-ico">📚</span><span class="qnav-lbl" id="qnavLblCollections">Collections</span>
     </button>
     <button type="button" class="quick-nav-item" data-qnav="connect" onclick="quickNavGo('connect')">
-      <span class="qnav-ico">🔗</span><span class="qnav-lbl" id="qnavLblConnect">เชื่อมต่อ (Connect)</span>
+      <span class="qnav-ico">🔗</span><span class="qnav-lbl" id="qnavLblConnect">Connect</span>
     </button>
     <button type="button" class="quick-nav-item" data-qnav="trash" onclick="quickNavGo('trash')">
-      <span class="qnav-ico">🗑️</span><span class="qnav-lbl" id="qnavLblTrash">ถังขยะ 30 วัน (Trash)</span>
+      <span class="qnav-ico">🗑️</span><span class="qnav-lbl" id="qnavLblTrash">30-Day Trash</span>
       <span class="qnav-badge" id="qnavTrashBadge">0</span>
     </button>
     <button type="button" class="quick-nav-item" data-qnav="history" onclick="quickNavGo('history')">
-      <span class="qnav-ico">🕒</span><span class="qnav-lbl" id="qnavLblHistory">ประวัติ (History)</span>
+      <span class="qnav-ico">🕒</span><span class="qnav-lbl" id="qnavLblHistory">History</span>
     </button>
     <button type="button" class="quick-nav-item" data-qnav="guide" onclick="quickNavGo('guide')">
-      <span class="qnav-ico">📖</span><span class="qnav-lbl" id="qnavLblGuide">คู่มือใช้งาน (Guide)</span>
+      <span class="qnav-ico">📖</span><span class="qnav-lbl" id="qnavLblGuide">User Guide</span>
     </button>
   </div>
 </div>
@@ -7850,11 +8150,11 @@ MOBILE_HTML = r"""<!doctype html>
 <!-- Top Notification Popover -->
 <div class="top-notif-popover" id="topNotifPopover" role="dialog" aria-label="Notifications">
   <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
-    <strong style="font-size:0.88rem;">🔔 การแจ้งเตือน &amp; สรุปล่าสุด</strong>
+    <strong style="font-size:0.88rem;" data-i18n="notif_title">🔔 Notifications &amp; Summary</strong>
     <button type="button" class="btn btn-soft" style="padding:3px 9px;font-size:0.72rem;" onclick="closeTopNotifications()">✕</button>
   </div>
   <div id="topNotifList" style="font-size:0.78rem;color:var(--text-soft);display:flex;flex-direction:column;gap:7px;">
-    <div>✨ พร้อมใช้งาน PhotoOrganizerAI v__APP_VERSION__</div>
+    <div>✨ Ready — PhotoOrganizerAI v__APP_VERSION__</div>
   </div>
 </div>
 
@@ -7863,10 +8163,10 @@ MOBILE_HTML = r"""<!doctype html>
   <div class="top-search-results-drawer" id="topSearchResultsPanel">
     <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;flex-wrap:wrap;">
       <strong style="font-size:0.92rem;display:inline-flex;align-items:center;gap:7px;">
-        <span data-i18n="top_search_res_title">✨ ผลการค้นหาจากเลขา AI</span>
+        <span data-i18n="top_search_res_title">✨ AI Secretary Search Results</span>
         <span id="topSearchQueryBadge" style="font-size:0.74rem;padding:2px 9px;border-radius:999px;background:rgba(37,99,235,0.16);color:#38BDF8;"></span>
       </strong>
-      <button type="button" class="btn btn-soft" style="padding:5px 11px;font-size:0.74rem;" onclick="closeTopSearchResults()" data-i18n="top_search_res_close">✕ ปิดผลการค้นหา</button>
+      <button type="button" class="btn btn-soft" style="padding:5px 11px;font-size:0.74rem;" onclick="closeTopSearchResults()" data-i18n="top_search_res_close">✕ Close results</button>
     </div>
     <div id="topSearchResultsBody"></div>
   </div>
@@ -7913,11 +8213,11 @@ MOBILE_HTML = r"""<!doctype html>
       <div class="chips" id="quickFolders" style="flex-wrap:wrap;"></div>
       <div class="subfolder-select-wrap" id="subfolderSelectWrap" style="display:none;">
         <select id="subfolderSelect" onchange="onSubfolderSelectChange(this.value)" aria-label="Subfolders">
-          <option value="">📁 โฟลเดอร์ย่อยทั้งหมด (Subfolders)...</option>
+          <option value="" data-i18n="opt_all_subfolders">📁 All Subfolders...</option>
         </select>
       </div>
-      <div class="skip-exclusion-notice" id="folderSkipNotice" style="margin:8px 0 4px;padding:7px 10px;border-radius:10px;background:rgba(37,99,235,0.08);border:1px solid rgba(37,99,235,0.22);font-size:0.75rem;font-weight:600;color:var(--text-soft);line-height:1.4;">
-        ℹ️ ระบบไม่สแกนรูปแคปเจอร์หน้าจอ (Screenshot) และไม่สแกนวิดีโอ
+      <div class="skip-exclusion-notice" id="folderSkipNotice" data-i18n="skip_exclusion_notice" style="margin:8px 0 4px;padding:7px 10px;border-radius:10px;background:rgba(37,99,235,0.08);border:1px solid rgba(37,99,235,0.22);font-size:0.75rem;font-weight:600;color:var(--text-soft);line-height:1.4;">
+        ℹ️ Screenshots and videos are excluded from scanning
       </div>
       <div class="field">
         <label data-i18n="lbl_input_dir">Source Photo Folder (Input)</label>
@@ -7940,12 +8240,12 @@ MOBILE_HTML = r"""<!doctype html>
     <div class="card">
       <div class="card-title">
         <span data-i18n="sec_ai">⚡ 2. AI Tasks &amp; Settings</span>
-        <button type="button" class="btn btn-soft" id="btnToggleAdvancedFromCard" style="width:auto;padding:4px 10px;font-size:0.72rem;" onclick="toggleUiMode()">⚙️ เมนูขั้นสูง</button>
+        <button type="button" class="btn btn-soft" id="btnToggleAdvancedFromCard" style="width:auto;padding:4px 10px;font-size:0.72rem;" onclick="toggleUiMode()">⚙️ Advanced</button>
       </div>
       <div class="task-item">
         <div class="task-info">
           <div class="task-name" data-i18n="task1_name">1. Detect Blurry &amp; Closed-Eye Photos</div>
-          <div class="task-desc simple-only" id="task1SimpleDesc">ช่วยคัดภาพเบลอหรือหลับตาออกให้อัตโนมัติ</div>
+          <div class="task-desc simple-only" id="task1SimpleDesc" data-i18n="task1_simple_desc">Automatically filter out blurry photos and closed eyes</div>
           <div class="task-desc advanced-only" data-i18n="task1_desc">Analyze sharpness with OpenCV &amp; detect closed eyes with MediaPipe AI</div>
         </div>
         <label class="switch"><input type="checkbox" id="chkBlur" checked><span class="slider-sw"></span></label>
@@ -7953,7 +8253,7 @@ MOBILE_HTML = r"""<!doctype html>
       <div class="task-item">
         <div class="task-info">
           <div class="task-name" data-i18n="task2_name">2. Find Duplicate Photos</div>
-          <div class="task-desc simple-only" id="task2SimpleDesc">ช่วยหารูปซ้ำที่เหมือนกันเพื่อประหยัดพื้นที่</div>
+          <div class="task-desc simple-only" id="task2SimpleDesc" data-i18n="task2_simple_desc">Detect duplicate photos to free up storage space</div>
           <div class="task-desc advanced-only" data-i18n="task2_desc">Detect exact and near-duplicate photos using Perceptual Hash</div>
         </div>
         <label class="switch"><input type="checkbox" id="chkDup" checked><span class="slider-sw"></span></label>
@@ -7961,7 +8261,7 @@ MOBILE_HTML = r"""<!doctype html>
       <div class="task-item">
         <div class="task-info">
           <div class="task-name" data-i18n="task3_name">3. Group Burst Sets &amp; Best Picks</div>
-          <div class="task-desc simple-only" id="task3SimpleDesc">จัดกลุ่มรูปถ่ายรัวและเลือกรูปที่สวยที่สุดให้</div>
+          <div class="task-desc simple-only" id="task3SimpleDesc" data-i18n="task3_simple_desc">Group burst shots and highlight the best photo</div>
           <div class="task-desc advanced-only" data-i18n="task3_desc">Cluster similar burst shots with AI and auto-rank the sharpest Best Pick</div>
         </div>
         <label class="switch"><input type="checkbox" id="chkGroup" checked><span class="slider-sw"></span></label>
@@ -7999,13 +8299,13 @@ MOBILE_HTML = r"""<!doctype html>
       </div>
 
       <div class="field advanced-only" id="advancedTimeGapField">
-        <label data-i18n="lbl_set_time_gap">⏱ ช่วงเวลาห่างสูงสุดในการจัดชุด (Set Capture Time Window)</label>
+        <label data-i18n="lbl_set_time_gap">⏱ Max Capture Time Gap for Grouping (Set Capture Time Window)</label>
         <select id="setTimeGapSelect" style="width:100%;font-size:0.84rem;font-weight:600;">
-          <option value="5" data-i18n="set_gap_5">⚡ 5 นาที (ถ่ายรัว/ต่อเนื่องทันที)</option>
-          <option value="15" data-i18n="set_gap_15">🕒 15 นาที (กิจกรรมเดียวกัน)</option>
-          <option value="20" selected data-i18n="set_gap_20">✨ 20 นาที (ค่าเริ่มต้นแนะนำ)</option>
-          <option value="30" data-i18n="set_gap_30">🕓 30 นาที (สถานที่เดียวกัน)</option>
-          <option value="60" data-i18n="set_gap_60">🕐 60 นาที (ช่วงเวลาเดียวกัน)</option>
+          <option value="5" data-i18n="set_gap_5">⚡ 5 min (Burst / Immediate sequence)</option>
+          <option value="15" data-i18n="set_gap_15">🕒 15 min (Same activity)</option>
+          <option value="20" selected data-i18n="set_gap_20">✨ 20 min (Recommended default)</option>
+          <option value="30" data-i18n="set_gap_30">🕓 30 min (Same location)</option>
+          <option value="60" data-i18n="set_gap_60">🕐 60 min (Same time window)</option>
         </select>
       </div>
 
@@ -8085,8 +8385,8 @@ MOBILE_HTML = r"""<!doctype html>
         <div class="tele-summary" id="teleSummaryTxt" style="display:none;"></div>
       </div>
       <div class="status-txt" id="statusTxt" data-i18n="status_ready_hint">Ready — select a photo folder on the left and click Start.</div>
-      <div class="skip-exclusion-notice" id="scanSkipNotice" style="margin:6px 0 4px;padding:6px 10px;border-radius:10px;background:rgba(37,99,235,0.08);border:1px solid rgba(37,99,235,0.22);font-size:0.74rem;font-weight:600;color:var(--text-soft);">
-        ℹ️ ระบบไม่สแกนรูปแคปเจอร์หน้าจอ (Screenshot) และไม่สแกนวิดีโอ
+      <div class="skip-exclusion-notice" id="scanSkipNotice" data-i18n="skip_exclusion_notice" style="margin:6px 0 4px;padding:6px 10px;border-radius:10px;background:rgba(37,99,235,0.08);border:1px solid rgba(37,99,235,0.22);font-size:0.74rem;font-weight:600;color:var(--text-soft);">
+        ℹ️ Screenshots and videos are excluded from scanning
       </div>
 
       <div class="stats-grid">
@@ -8110,14 +8410,14 @@ MOBILE_HTML = r"""<!doctype html>
 
       <div class="storage-saved-card" id="storageSavedCard">
         <div>
-          <div style="font-size:0.8rem;font-weight:800;color:var(--text);" id="lblStorageSavedTitle">💾 พื้นที่จัดเก็บที่ประหยัดได้ (Storage Saved)</div>
-          <div class="storage-saved-sub" id="storageSavedBreakdown">เบลอ/หลับตา 0 B • ภาพซ้ำ 0 B</div>
+          <div style="font-size:0.8rem;font-weight:800;color:var(--text);" id="lblStorageSavedTitle" data-i18n="storage_saved_title">💾 Estimated Storage Saved</div>
+          <div class="storage-saved-sub" id="storageSavedBreakdown">Blurry/Eyes 0 B • Duplicates 0 B</div>
         </div>
         <div class="storage-saved-val" id="storageSavedTotal">0 B</div>
       </div>
 
       <div class="live-sorted-panel" id="liveSortedPanel" style="display:none;">
-        <div class="live-sorted-hdr" id="liveSortedTitle">🖼️ รูปที่คัดแยกล่าสุดแบบเรียลไทม์ (Recently Sorted)</div>
+        <div class="live-sorted-hdr" id="liveSortedTitle" data-i18n="live_sorted_title">🖼️ Recently Sorted (Real-Time)</div>
         <div class="live-sorted-grid" id="liveSortedGrid"></div>
       </div>
     </div>
@@ -8129,65 +8429,65 @@ MOBILE_HTML = r"""<!doctype html>
    <div class="memories-section" id="memoriesCarouselSection" style="margin-top:16px;">
      <div class="memories-hdr">
        <div class="memories-title">
-         <span data-i18n="memories_title">🌈 ความทรงจำ &amp; ไฮไลต์ AI (Memories)</span>
+         <span data-i18n="memories_title">🌈 Memories &amp; AI Highlights</span>
        </div>
-       <button type="button" class="btn btn-soft" style="padding:4px 10px;font-size:0.73rem;border-radius:999px;" onclick="switchView('collections')" data-i18n="memories_view_all">ดูคอลเล็กชันทั้งหมด ➜</button>
+       <button type="button" class="btn btn-soft" style="padding:4px 10px;font-size:0.73rem;border-radius:999px;" onclick="switchView('collections')" data-i18n="memories_view_all">View All Collections ➜</button>
      </div>
      <div class="memories-carousel" id="memoriesCarousel">
        <div class="memory-card" style="background:linear-gradient(135deg,#2563EB,#38BDF8);" onclick="openMemoryHighlight('best_picks')">
          <div class="memory-card-overlay" style="background:linear-gradient(135deg,#2563EB,#38BDF8);"></div>
          <div class="memory-card-content">
            <div class="memory-badge">✨ Best Picks</div>
-           <div class="memory-name" data-i18n="mem_best_title">ภาพสวยคัดพิเศษ</div>
-           <div class="memory-sub" data-i18n="mem_best_sub">ภาพคมชัดที่สุดที่ AI คัดให้</div>
+           <div class="memory-name" data-i18n="mem_best_title">Best Picks</div>
+           <div class="memory-sub" data-i18n="mem_best_sub">Sharpest AI-curated shots</div>
          </div>
        </div>
        <div class="memory-card" style="background:linear-gradient(135deg,#F59E0B,#EF4444);" onclick="openMemoryHighlight('golden_hour')">
          <div class="memory-card-overlay" style="background:linear-gradient(135deg,#F59E0B,#EF4444);"></div>
          <div class="memory-card-content">
            <div class="memory-badge">🌅 Golden Hour</div>
-           <div class="memory-name" data-i18n="mem_golden_title">แสงสีทองอบอุ่น</div>
-           <div class="memory-sub" data-i18n="mem_golden_sub">ช่วงเช้าตรู่และยามเย็นแสนอบอุ่น</div>
+           <div class="memory-name" data-i18n="mem_golden_title">Golden Hour</div>
+           <div class="memory-sub" data-i18n="mem_golden_sub">Warm sunrise &amp; sunset moments</div>
          </div>
        </div>
        <div class="memory-card" style="background:linear-gradient(135deg,#F43F5E,#FB7185);" onclick="openMemoryHighlight('selfies')">
          <div class="memory-card-overlay" style="background:linear-gradient(135deg,#F43F5E,#FB7185);"></div>
          <div class="memory-card-content">
            <div class="memory-badge">🤳 Selfies</div>
-           <div class="memory-name" data-i18n="mem_selfie_title">เซลฟี่ &amp; รอยยิ้ม</div>
-           <div class="memory-sub" data-i18n="mem_selfie_sub">ภาพบุคคลตาเปิดคมชัด</div>
+           <div class="memory-name" data-i18n="mem_selfie_title">Selfies &amp; Faces</div>
+           <div class="memory-sub" data-i18n="mem_selfie_sub">Crisp portraits with open eyes</div>
          </div>
        </div>
        <div class="memory-card" style="background:linear-gradient(135deg,#7C3AED,#EC4899);" onclick="openMemoryHighlight('bokeh')">
          <div class="memory-card-overlay" style="background:linear-gradient(135deg,#7C3AED,#EC4899);"></div>
          <div class="memory-card-content">
            <div class="memory-badge">🎯 Bokeh</div>
-           <div class="memory-name" data-i18n="mem_bokeh_title">หน้าชัดหลังเบลอ</div>
-           <div class="memory-sub" data-i18n="mem_bokeh_sub">โบเก้ละลายหลังสวยงาม</div>
+           <div class="memory-name" data-i18n="mem_bokeh_title">Bokeh &amp; Portrait DOF</div>
+           <div class="memory-sub" data-i18n="mem_bokeh_sub">Artistic shallow depth of field</div>
          </div>
        </div>
        <div class="memory-card" style="background:linear-gradient(135deg,#10B981,#06B6D4);" onclick="openMemoryHighlight('recent_places')">
          <div class="memory-card-overlay" style="background:linear-gradient(135deg,#10B981,#06B6D4);"></div>
          <div class="memory-card-content">
            <div class="memory-badge">📍 Places</div>
-           <div class="memory-name" data-i18n="mem_places_title">สถานที่ล่าสุด</div>
-           <div class="memory-sub" data-i18n="mem_places_sub_default">พิกัดทริปและสถานที่</div>
+           <div class="memory-name" data-i18n="mem_places_title">Recent Places</div>
+           <div class="memory-sub" data-i18n="mem_places_sub_default">Mapped trip locations</div>
          </div>
        </div>
        <div class="memory-card" style="background:linear-gradient(135deg,#0EA5E9,#6366F1);" onclick="openMemoryHighlight('dates_trips')">
          <div class="memory-card-overlay" style="background:linear-gradient(135deg,#0EA5E9,#6366F1);"></div>
          <div class="memory-card-content">
            <div class="memory-badge">📅 Dates</div>
-           <div class="memory-name" data-i18n="mem_dates_title">วันที่ &amp; ทริป</div>
-           <div class="memory-sub" data-i18n="mem_dates_sub_default">ความทรงจำตามวัน</div>
+           <div class="memory-name" data-i18n="mem_dates_title">Dates &amp; Trips</div>
+           <div class="memory-sub" data-i18n="mem_dates_sub_default">Memories by day &amp; trip</div>
          </div>
        </div>
        <div class="memory-card" style="background:linear-gradient(135deg,#8B5CF6,#3B82F6);" onclick="openMemoryHighlight('years')">
          <div class="memory-card-overlay" style="background:linear-gradient(135deg,#8B5CF6,#3B82F6);"></div>
          <div class="memory-card-content">
            <div class="memory-badge">🗓️ Years</div>
-           <div class="memory-name" data-i18n="mem_years_title">ความทรงจำรายปี</div>
-           <div class="memory-sub" data-i18n="mem_years_sub_default">ย้อนดูภาพแต่ละปี</div>
+           <div class="memory-name" data-i18n="mem_years_title">Years</div>
+           <div class="memory-sub" data-i18n="mem_years_sub_default">Browse memories by year</div>
          </div>
        </div>
      </div>
@@ -8207,7 +8507,7 @@ MOBILE_HTML = r"""<!doctype html>
     <div class="gal-toolbar">
       <span style="font-size:0.8rem;color:var(--muted);" id="galInfo">0 photos</span>
       <div style="display:flex;gap:6px;flex-wrap:wrap;">
-        <button class="btn btn-primary" id="btnSwipeMode" style="padding:7px 11px;font-size:0.76rem;width:auto;" onclick="openSwipeMode()" data-i18n="btn_swipe_mode">👆 ปัดคัดรูป</button>
+        <button class="btn btn-primary" id="btnSwipeMode" style="padding:7px 11px;font-size:0.76rem;width:auto;" onclick="openSwipeMode()" data-i18n="btn_swipe_mode">👆 Swipe Review</button>
         <button class="btn btn-soft" style="padding:7px 11px;font-size:0.76rem;" onclick="selectAllGal(true)" data-i18n="gal_sel_all">Select All</button>
         <button class="btn btn-soft" style="padding:7px 11px;font-size:0.76rem;" onclick="selectAllGal(false)" data-i18n="gal_sel_none">Clear Selection</button>
       </div>
@@ -8238,146 +8538,146 @@ MOBILE_HTML = r"""<!doctype html>
     <div class="card">
       <div class="card-title">
         <span>💾 USB / SSD / Flash Drive / External HDD</span>
-        <button class="btn btn-soft" style="padding:5px 10px;font-size:0.74rem;" onclick="loadExternalDrives()">🔄 รีเฟรช</button>
+        <button class="btn btn-soft" style="padding:5px 10px;font-size:0.74rem;" onclick="loadExternalDrives()" data-i18n="conn_refresh">🔄 Refresh</button>
       </div>
       <div id="externalDriveList"></div>
-      <button class="btn btn-primary" style="margin-top:8px;" onclick="pickExternalUsb()">🔌 เลือกไดรฟ์ USB / SSD / External Disk</button>
-      <div style="font-size:0.73rem;color:var(--muted);margin-top:8px;line-height:1.4;">
-        รองรับ USB OTG, External SSD, Flash Drive, Hard Disk และ SD Card (หากเสียบสายแล้วให้กด "รีเฟรช" หรือปุ่มเลือกด้านบน)
+      <button class="btn btn-primary" style="margin-top:8px;" onclick="pickExternalUsb()" data-i18n="conn_pick_usb">🔌 Select USB / SSD / External Disk</button>
+      <div style="font-size:0.73rem;color:var(--muted);margin-top:8px;line-height:1.4;" data-i18n="conn_usb_hint">
+        Supports USB OTG, External SSD, Flash Drive, Hard Disk, and SD Card (plug in and tap Refresh or the button above)
       </div>
     </div>
 
     <div class="card">
-      <div class="card-title"><span>📡 เชื่อมต่อ Wi-Fi / Hotspot / Tailscale (มือถืออื่น • Tablet • iPhone • iPad • PC • Mac)</span></div>
+      <div class="card-title"><span data-i18n="conn_wifi_title">📡 Connect via Wi-Fi / Hotspot / Tailscale (Other Phone • Tablet • iPhone • iPad • PC • Mac)</span></div>
       <div class="task-item" style="padding-top:2px;">
         <div class="task-info">
-          <div class="task-name">เปิดรับเชื่อมต่อผ่าน Wi-Fi / Hotspot</div>
-          <div class="task-desc">สแกน QR Code จากมือถืออื่น, iPhone, iPad, Tablet, PC, Mac เพื่อส่งรูปเข้ามาสแกนหรือดูผล</div>
+          <div class="task-name" data-i18n="conn_wifi_toggle_name">Enable Wi-Fi / Hotspot Sharing</div>
+          <div class="task-desc" data-i18n="conn_wifi_toggle_desc">Scan QR Code from another phone, iPhone, iPad, Tablet, PC, or Mac to send photos or review results</div>
         </div>
         <label class="switch"><input type="checkbox" id="chkLanShare" onchange="toggleLanShare(this.checked)"><span class="slider-sw"></span></label>
       </div>
       <div id="lanInfoBox" style="display:none;margin-top:10px;background:#0b1220;border:1px solid rgba(59,130,246,0.35);border-radius:12px;padding:12px;">
         <div id="lanQrWrap" style="display:none;text-align:center;margin-bottom:10px;">
           <img id="lanQrImg" alt="QR Code" style="width:176px;height:176px;border-radius:12px;background:#fff;padding:6px;display:inline-block;">
-          <div style="font-size:0.74rem;color:#93c5fd;margin-top:4px;">ใช้กล้อง iPhone / iPad / Android / Tablet สแกนเพื่อเชื่อมต่อทันที (ปลดล็อก PIN อัตโนมัติ)</div>
+          <div style="font-size:0.74rem;color:#93c5fd;margin-top:4px;" data-i18n="conn_qr_hint">Scan with your iPhone / iPad / Android camera to connect immediately (PIN auto-unlocked)</div>
         </div>
-        <div style="font-size:0.76rem;color:var(--muted);">หรือเปิดลิงก์นี้บน Safari / Chrome ของ PC, Mac, iPhone, iPad, Tablet:</div>
+        <div style="font-size:0.76rem;color:var(--muted);" data-i18n="conn_url_hint">Or open this URL in Safari / Chrome on PC, Mac, iPhone, iPad, or Tablet:</div>
         <div id="lanUrlsWrap" style="margin-top:6px;display:flex;flex-direction:column;gap:6px;"></div>
         <div style="margin-top:10px;display:flex;align-items:center;justify-content:space-between;background:rgba(59,130,246,0.12);padding:8px 12px;border-radius:10px;">
-          <span style="font-size:0.78rem;color:#93c5fd;">รหัส PIN ความปลอดภัย:</span>
+          <span style="font-size:0.78rem;color:#93c5fd;" data-i18n="conn_pin_lbl">Security PIN:</span>
           <strong id="lanPinText" style="font-size:1.15rem;letter-spacing:0.18em;color:#fff;">------</strong>
         </div>
       </div>
 
       <div id="wifiPeersWrap" style="margin-top:12px;display:none;">
-        <div style="font-size:0.8rem;font-weight:700;color:#93c5fd;margin-bottom:6px;">📶 อุปกรณ์ PhotoOrganizerAI ที่พบในวง Wi-Fi เดียวกัน</div>
+        <div style="font-size:0.8rem;font-weight:700;color:#93c5fd;margin-bottom:6px;" data-i18n="conn_peers_title">📶 PhotoOrganizerAI Devices on Same Wi-Fi</div>
         <div id="wifiPeersList"></div>
       </div>
 
       <div style="margin-top:14px;border-top:1px solid var(--border);padding-top:12px;">
-        <div style="font-size:0.84rem;font-weight:700;margin-bottom:8px;">📤 ส่งรูปจาก iPhone / iPad / มือถืออื่น / Tablet / PC / Mac เข้ามาสแกน</div>
+        <div style="font-size:0.84rem;font-weight:700;margin-bottom:8px;" data-i18n="conn_upload_title">📤 Send Photos from iPhone / iPad / Another Device / PC / Mac</div>
         <div class="field" style="margin-top:0;">
-          <label>ชื่ออุปกรณ์ / อัลบั้มปลายทาง (ตรวจจับอัตโนมัติ — แก้ไขได้)</label>
-          <input type="text" id="uploadDeviceName" value="iPhone" placeholder="เช่น iPhone, iPad, GalaxyTab, MacBook">
+          <label data-i18n="conn_dev_name_lbl">Device / Destination Album Name (auto-detected — editable)</label>
+          <input type="text" id="uploadDeviceName" value="iPhone" placeholder="e.g. iPhone, iPad, GalaxyTab, MacBook">
         </div>
         <div style="margin-top:10px;background:rgba(14,165,233,0.12);border:1px solid rgba(56,189,248,0.4);border-radius:12px;padding:11px;">
-          <div style="font-size:0.8rem;font-weight:700;color:#bae6fd;margin-bottom:6px;">🍎 แนะนำสำหรับ iPhone / iPad (ได้ชื่อจริง IMG_XXXX + ลบใน Photos ได้ 100%)</div>
-          <button class="btn btn-primary" style="width:100%;padding:10px;font-size:0.82rem;background:linear-gradient(135deg,#0ea5e9,#6366f1);" onclick="runIosSendShortcut()">🚀 ส่งรูปผ่านคำสั่งลัด "PhotoAI Send"</button>
-          <div style="font-size:0.72rem;color:#cbd5e1;margin-top:6px;line-height:1.45;">
-            Safari บน iPad/iPhone มักเปลี่ยนชื่อรูปเป็นรหัสสุ่ม (UUID) ทำให้ลบอัตโนมัติไม่เจอรูป — ส่งผ่าน <b>PhotoAI Send</b> จะได้ชื่อจริง <code>IMG_XXXX</code> + วันที่ถ่ายครบ!
+          <div style="font-size:0.8rem;font-weight:700;color:#bae6fd;margin-bottom:6px;" data-i18n="conn_ios_tip">🍎 Recommended for iPhone / iPad (preserves IMG_XXXX names for Photos deletion)</div>
+          <button class="btn btn-primary" style="width:100%;padding:10px;font-size:0.82rem;background:linear-gradient(135deg,#0ea5e9,#6366f1);" onclick="runIosSendShortcut()" data-i18n="conn_ios_send_btn">🚀 Send Photos via "PhotoAI Send" Shortcut</button>
+          <div style="font-size:0.72rem;color:#cbd5e1;margin-top:6px;line-height:1.45;" data-i18n="conn_ios_desc">
+            Safari on iPad/iPhone renames photos to random UUIDs; sending via <b>PhotoAI Send</b> preserves real <code>IMG_XXXX</code> names and EXIF dates!
           </div>
           <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;">
-            <a class="btn btn-green" id="btnInstallSendShortcut" style="flex:1;text-decoration:none;padding:8px 10px;font-size:0.75rem;" href="https://www.icloud.com/shortcuts/39a2b6bb3bd443e9ade491544a149794" target="_blank" rel="noopener" onclick="return openSavedSendShortcut(event)">📥 ติดตั้ง PhotoAI Send (1 คลิก)</a>
-            <a class="btn btn-soft" style="flex:1;text-decoration:none;padding:8px 10px;font-size:0.74rem;" href="https://apps.apple.com/app/shortcuts/id915249334" target="_blank" rel="noopener">📱 โหลดแอป Shortcuts (ฟรี)</a>
+            <a class="btn btn-green" id="btnInstallSendShortcut" style="flex:1;text-decoration:none;padding:8px 10px;font-size:0.75rem;" href="https://www.icloud.com/shortcuts/39a2b6bb3bd443e9ade491544a149794" target="_blank" rel="noopener" onclick="return openSavedSendShortcut(event)" data-i18n="conn_ios_install_btn">📥 Install PhotoAI Send (1-Tap)</a>
+            <a class="btn btn-soft" style="flex:1;text-decoration:none;padding:8px 10px;font-size:0.74rem;" href="https://apps.apple.com/app/shortcuts/id915249334" target="_blank" rel="noopener" data-i18n="conn_ios_shortcuts_app">📱 Get Shortcuts App (Free)</a>
           </div>
           <details id="iosSendGuide" style="margin-top:8px;background:rgba(15,23,42,0.55);border:1px solid var(--border);border-radius:10px;padding:9px 10px;">
-            <summary style="cursor:pointer;font-size:0.75rem;font-weight:700;color:#93c5fd;">📖 คู่มือสร้างเอง / เปลี่ยนลิงก์ iCloud (ไม่บังคับ)</summary>
+            <summary style="cursor:pointer;font-size:0.75rem;font-weight:700;color:#93c5fd;" data-i18n="conn_ios_manual">📖 Manual Setup / Custom iCloud Link (Optional)</summary>
             <ol style="margin:8px 0 0;padding-left:18px;font-size:0.75rem;color:#cbd5e1;line-height:1.6;">
-              <li>เปิดแอป <b>Shortcuts</b> บน iPad/iPhone → แตะ <b>+</b> → ตั้งชื่อว่า <code style="color:#93c5fd;">PhotoAI Send</code></li>
-              <li><b>บล็อก 1 — Select Photos:</b> แตะ <code>&gt;</code> → เปิดสวิตช์ <b>Select Multiple</b></li>
-              <li><b>บล็อก 2 — Repeat with Each</b> (ใน <code>Photos</code>)</li>
-              <li><b>บล็อก 3 (ในลูป) — Get Details of Images:</b> แตะ <code>Detail</code> เลือก <b>Name</b> ของ <code>Repeat Item</code></li>
-              <li><b>บล็อก 4 (ในลูป) — Get Contents of URL:</b> ช่อง URL ใส่ <code>[Shortcut Input]&amp;filename=[Name]</code> → แตะ <code>&gt;</code> → Method = <b>POST</b>, Request Body = <b>File</b> → เลือก <code>[Repeat Item]</code></li>
+              <li>Open the <b>Shortcuts</b> app on iPad/iPhone → tap <b>+</b> → name it <code style="color:#93c5fd;">PhotoAI Send</code></li>
+              <li><b>Block 1 — Select Photos:</b> tap <code>&gt;</code> → enable <b>Select Multiple</b></li>
+              <li><b>Block 2 — Repeat with Each</b> (in <code>Photos</code>)</li>
+              <li><b>Block 3 (inside loop) — Get Details of Images:</b> tap <code>Detail</code> → pick <b>Name</b> of <code>Repeat Item</code></li>
+              <li><b>Block 4 (inside loop) — Get Contents of URL:</b> URL = <code>[Shortcut Input]&amp;filename=[Name]</code> → Method = <b>POST</b>, Request Body = <b>File</b> → <code>[Repeat Item]</code></li>
             </ol>
             <div style="display:flex;gap:6px;margin-top:8px;">
               <input type="url" id="icloudSendUrlInput" placeholder="https://www.icloud.com/shortcuts/..." style="flex:1;padding:6px 8px;font-size:0.72rem;">
-              <button class="btn btn-soft" style="padding:6px 9px;font-size:0.72rem;white-space:nowrap;" onclick="saveIcloudSendUrl()">💾 บันทึก</button>
+              <button class="btn btn-soft" style="padding:6px 9px;font-size:0.72rem;white-space:nowrap;" onclick="saveIcloudSendUrl()" data-i18n="btn_save_short">💾 Save</button>
             </div>
           </details>
         </div>
         <div class="btn-row" style="margin-top:10px;">
-          <button class="btn btn-primary" style="padding:10px;font-size:0.8rem;" onclick="document.getElementById('fileUploadPhotos').click()">📷 เลือกรูปภาพ (Safari/Chrome)</button>
-          <button class="btn btn-soft" style="padding:10px;font-size:0.8rem;" onclick="document.getElementById('fileUploadFolder').click()">📁 เลือกทั้งโฟลเดอร์</button>
+          <button class="btn btn-primary" style="padding:10px;font-size:0.8rem;" onclick="document.getElementById('fileUploadPhotos').click()" data-i18n="conn_pick_photos">📷 Choose Photos (Safari/Chrome)</button>
+          <button class="btn btn-soft" style="padding:10px;font-size:0.8rem;" onclick="document.getElementById('fileUploadFolder').click()" data-i18n="conn_pick_folder">📁 Choose Entire Folder</button>
         </div>
         <input type="file" id="fileUploadPhotos" accept="image/*" multiple style="display:none;" onchange="uploadSelectedFiles(this)">
         <input type="file" id="fileUploadFolder" webkitdirectory multiple style="display:none;" onchange="uploadSelectedFiles(this)">
         <div id="uploadProgressWrap" style="display:none;margin-top:10px;">
           <div class="prog-track"><div class="prog-fill" id="uploadProgFill"></div></div>
-          <div class="status-txt" id="uploadStatusTxt">กำลังอัปโหลด...</div>
+          <div class="status-txt" id="uploadStatusTxt">Uploading...</div>
         </div>
-        <button class="btn btn-green" id="btnScanUploaded" style="display:none;width:100%;margin-top:10px;" onclick="scanUploadedFolder()">✨ สแกนรูปที่รับมาทันที</button>
+        <button class="btn btn-green" id="btnScanUploaded" style="display:none;width:100%;margin-top:10px;" onclick="scanUploadedFolder()" data-i18n="conn_scan_uploaded">✨ Scan Received Photos Now</button>
       </div>
     </div>
 
     <div class="card">
       <div class="card-title">
-        <span>🔵 Bluetooth (มือถืออื่น • Tablet • PC • Mac)</span>
-        <button class="btn btn-soft" style="padding:5px 10px;font-size:0.74rem;" onclick="loadBluetoothStatus()">🔄 รีเฟรช</button>
+        <span data-i18n="conn_bt_title">🔵 Bluetooth (Other Phone • Tablet • PC • Mac)</span>
+        <button class="btn btn-soft" style="padding:5px 10px;font-size:0.74rem;" onclick="loadBluetoothStatus()" data-i18n="conn_refresh">🔄 Refresh</button>
       </div>
       <div id="btPermBanner" style="display:none;margin-bottom:10px;">
-        <button class="btn btn-amber" style="width:100%;padding:10px;font-size:0.82rem;" onclick="requestBtPerms()">🔓 อนุญาตสิทธิ์ Bluetooth เพื่อดูอุปกรณ์ที่จับคู่</button>
+        <button class="btn btn-amber" style="width:100%;padding:10px;font-size:0.82rem;" onclick="requestBtPerms()" data-i18n="conn_bt_perm">🔓 Grant Bluetooth Permission to View Paired Devices</button>
       </div>
       <div class="btn-row" style="margin-top:0;">
-        <button class="btn btn-primary" style="padding:10px;font-size:0.78rem;" onclick="makeBtDiscoverable()">🔵 เปิดรับไฟล์ Bluetooth</button>
-        <button class="btn btn-soft" style="padding:10px;font-size:0.78rem;" id="btnBtServer" onclick="toggleBtServer()">📡 แชร์ BT Direct: ปิด</button>
+        <button class="btn btn-primary" style="padding:10px;font-size:0.78rem;" onclick="makeBtDiscoverable()" data-i18n="conn_bt_recv">🔵 Receive via Bluetooth</button>
+        <button class="btn btn-soft" style="padding:10px;font-size:0.78rem;" id="btnBtServer" onclick="toggleBtServer()">📡 BT Direct Share: OFF</button>
       </div>
-      <div style="font-size:0.73rem;color:var(--muted);margin-top:8px;line-height:1.45;">
-        • <strong>Bluetooth (จับคู่และส่งต่อพิกัด Wi-Fi เท่านั้น):</strong> ใช้ Bluetooth ค้นหา/จับคู่อุปกรณ์และรับลิงก์ Wi-Fi อัตโนมัติ (Handover) แล้วถ่ายโอนไฟล์รูปทั้งหมดผ่าน <strong>Wi-Fi Local HTTP</strong> เพื่อความเร็วและความเสถียรสูงสุด<br>
-        • <strong>iPhone / iPad:</strong> สแกน <strong>QR Code ผ่าน Wi-Fi / Hotspot</strong> ด้านบนเพื่อเชื่อมต่อและคัดแยกรูปความเร็วสูงทันที
+      <div style="font-size:0.73rem;color:var(--muted);margin-top:8px;line-height:1.45;" data-i18n="conn_bt_desc">
+        • <strong>Bluetooth Handover:</strong> Uses Bluetooth to pair and exchange Wi-Fi coordinates, then transfers all photos over high-speed <strong>Wi-Fi Local HTTP</strong>.<br>
+        • <strong>iPhone / iPad:</strong> Scan the <strong>Wi-Fi / Hotspot QR Code</strong> above for instant high-speed photo sorting.
       </div>
 
       <div id="btRecvSection" style="margin-top:12px;">
-        <div style="font-size:0.8rem;font-weight:700;color:#cbd5e1;margin-bottom:6px;">📥 โฟลเดอร์ที่รับไฟล์จาก Bluetooth / Quick Share</div>
+        <div style="font-size:0.8rem;font-weight:700;color:#cbd5e1;margin-bottom:6px;" data-i18n="conn_bt_recv_dirs">📥 Folders Received from Bluetooth / Quick Share</div>
         <div id="btRecvList"></div>
       </div>
 
       <div id="btDevSection" style="margin-top:12px;">
-        <div style="font-size:0.8rem;font-weight:700;color:#cbd5e1;margin-bottom:6px;">🔗 อุปกรณ์ Bluetooth ที่จับคู่ไว้ (ดึงรูปตรงผ่าน BT Direct)</div>
+        <div style="font-size:0.8rem;font-weight:700;color:#cbd5e1;margin-bottom:6px;" data-i18n="conn_bt_devs">🔗 Paired Bluetooth Devices (Direct Pull via BT)</div>
         <div id="btDevList"></div>
       </div>
     </div>
 
     <div class="card" id="cloudStorageCard">
       <div class="card-title">
-        <span>☁️ เชื่อมต่อ Cloud Storage (Google Drive, Google Photos, OneDrive, iCloud, Dropbox, pCloud)</span>
-        <button class="btn btn-soft" style="padding:5px 10px;font-size:0.74rem;" onclick="loadCloudStatus()">🔄 รีเฟรช</button>
+        <span data-i18n="conn_cloud_title">☁️ Connect Cloud Storage (Google Drive, Google Photos, OneDrive, iCloud, Dropbox, pCloud)</span>
+        <button class="btn btn-soft" style="padding:5px 10px;font-size:0.74rem;" onclick="loadCloudStatus()" data-i18n="conn_refresh">🔄 Refresh</button>
       </div>
       <div id="rcloneStatusBox" style="background:#0b1220;border:1px solid var(--border);border-radius:12px;padding:10px 12px;margin-bottom:10px;">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
           <div>
-            <div id="rcloneStatusBadge" style="font-size:0.82rem;font-weight:700;color:#93c5fd;">กำลังตรวจสอบ rclone...</div>
-            <div id="rcloneStatusSub" style="font-size:0.72rem;color:var(--muted);margin-top:2px;">รองรับ Google Drive, Google Photos (โหมด Picker / Takeout), OneDrive, iCloud Drive, Dropbox, pCloud และ Box</div>
+            <div id="rcloneStatusBadge" style="font-size:0.82rem;font-weight:700;color:#93c5fd;" data-i18n="conn_rclone_chk">Checking rclone...</div>
+            <div id="rcloneStatusSub" style="font-size:0.72rem;color:var(--muted);margin-top:2px;" data-i18n="conn_rclone_sub">Supports Google Drive, Google Photos (Picker / Takeout), OneDrive, iCloud Drive, Dropbox, pCloud, and Box</div>
           </div>
-          <button class="btn btn-amber" id="btnInstallRclone" style="display:none;padding:8px 12px;font-size:0.76rem;" onclick="installRcloneAuto()">⬇️ ติดตั้ง rclone อัตโนมัติ (Android / Windows)</button>
+          <button class="btn btn-amber" id="btnInstallRclone" style="display:none;padding:8px 12px;font-size:0.76rem;" onclick="installRcloneAuto()" data-i18n="conn_install_rclone">⬇️ Auto-Install rclone (Android / Windows)</button>
         </div>
         <div id="rcloneInstallError" style="display:none;margin-top:8px;padding:8px 10px;border-radius:8px;background:rgba(239,68,68,0.14);border:1px solid rgba(248,113,113,0.45);color:#fecaca;font-size:0.74rem;line-height:1.45;word-break:break-word;"></div>
       </div>
 
       <div style="margin-bottom:12px;">
-        <div style="font-size:0.8rem;font-weight:700;color:#cbd5e1;margin-bottom:6px;">🔗 บัญชีคลาวด์ที่เชื่อมต่อแล้ว</div>
+        <div style="font-size:0.8rem;font-weight:700;color:#cbd5e1;margin-bottom:6px;" data-i18n="conn_connected_accounts">🔗 Connected Cloud Accounts</div>
         <div id="cloudRemotesList">
-          <div style="font-size:0.78rem;color:var(--muted);">ยังไม่มีบัญชีคลาวด์ที่เชื่อมต่อ</div>
+          <div style="font-size:0.78rem;color:var(--muted);" data-i18n="conn_no_accounts">No cloud accounts connected yet</div>
         </div>
       </div>
 
       <div style="border-top:1px solid var(--border);padding-top:11px;">
-        <div style="font-size:0.82rem;font-weight:700;margin-bottom:8px;">➕ เชื่อมต่อบัญชี Cloud Storage ใหม่</div>
+        <div style="font-size:0.82rem;font-weight:700;margin-bottom:8px;" data-i18n="conn_add_account">➕ Connect a New Cloud Storage Account</div>
         <div class="btn-row" style="margin-top:0;">
           <div class="field" style="margin-top:0;">
-            <label>ผู้ให้บริการคลาวด์</label>
+            <label data-i18n="conn_provider_lbl">Cloud Provider</label>
             <select id="cloudProviderSelect" onchange="onCloudProviderChange()" style="width:100%;padding:9px 10px;border-radius:10px;background:#0f172a;color:#f8fafc;border:1px solid var(--border);font-size:0.82rem;">
               <option value="drive">🟢 Google Drive (OAuth)</option>
-              <option value="googlephotos">🖼️ Google Photos (โหมด Picker / Takeout)</option>
+              <option value="googlephotos">🖼️ Google Photos (Picker / Takeout)</option>
               <option value="onedrive">🔵 OneDrive (OAuth)</option>
               <option value="iclouddrive">🍎 iCloud Drive (Apple ID / Credentials)</option>
               <option value="dropbox">📦 Dropbox (OAuth)</option>
@@ -8386,35 +8686,35 @@ MOBILE_HTML = r"""<!doctype html>
             </select>
           </div>
           <div class="field" id="cloudRemoteNameWrap" style="margin-top:0;">
-            <label>ชื่อบัญชี (Remote Name)</label>
-            <input type="text" id="cloudRemoteName" value="google_drive" placeholder="เช่น my_gdrive">
+            <label data-i18n="conn_remote_name_lbl">Account / Remote Name</label>
+            <input type="text" id="cloudRemoteName" value="google_drive" placeholder="e.g. my_gdrive">
           </div>
         </div>
 
         <div id="googleOauthConfigBox" style="margin-top:10px;background:rgba(16,185,129,0.08);border:1px solid rgba(52,211,153,0.38);border-radius:12px;padding:10px 12px;">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
-            <strong style="font-size:0.81rem;color:#d1fae5;">🔑 Custom Google OAuth (แก้ Error 403 rate_limit_exceeded ของ rclone)</strong>
-            <span id="googleOauthStatusBadge" style="display:inline-block;padding:2px 8px;border-radius:999px;font-size:0.7rem;font-weight:700;background:rgba(245,158,11,0.18);color:#fde68a;border:1px solid rgba(245,158,11,0.45);">ยังไม่ได้ตั้งค่าส่วนตัว</span>
+            <strong style="font-size:0.81rem;color:#d1fae5;" data-i18n="conn_oauth_custom_title">🔑 Custom Google OAuth (Avoids shared rclone Error 403 rate_limit_exceeded)</strong>
+            <span id="googleOauthStatusBadge" style="display:inline-block;padding:2px 8px;border-radius:999px;font-size:0.7rem;font-weight:700;background:rgba(245,158,11,0.18);color:#fde68a;border:1px solid rgba(245,158,11,0.45);" data-i18n="conn_oauth_unset">Not configured</span>
           </div>
-          <div style="font-size:0.72rem;color:#cbd5e1;line-height:1.45;margin-bottom:8px;">
-            บันทึกเก็บไว้เฉพาะในเครื่อง (<code>_app_profile/google_oauth.json</code>) และใส่ลงใน <code>rclone.conf</code> อัตโนมัติทุกครั้งที่สร้างหรือเชื่อมต่อ Google Drive / Google Photos เพื่อหลีกเลี่ยงโควตาเต็มของ rclone ส่วนกลาง
+          <div style="font-size:0.72rem;color:#cbd5e1;line-height:1.45;margin-bottom:8px;" data-i18n="conn_oauth_desc">
+            Stored locally in <code>_app_profile/google_oauth.json</code> and automatically injected into <code>rclone.conf</code> for Google Drive / Google Photos.
           </div>
           <div class="btn-row" style="margin-top:0;">
             <div class="field" style="margin-top:0;">
               <label for="googleClientIdInput">Google Client ID</label>
-              <input type="text" id="googleClientIdInput" autocomplete="off" spellcheck="false" placeholder="เช่น 1234567890-xxxx.apps.googleusercontent.com">
+              <input type="text" id="googleClientIdInput" autocomplete="off" spellcheck="false" placeholder="e.g. 1234567890-xxxx.apps.googleusercontent.com">
             </div>
             <div class="field" style="margin-top:0;">
               <label for="googleClientSecretInput">Google Client Secret</label>
               <div style="display:flex;gap:6px;align-items:center;">
-                <input type="password" id="googleClientSecretInput" autocomplete="new-password" spellcheck="false" placeholder="เช่น GOCSPX-xxxxxxxxxxxx" style="flex:1;min-width:0;">
-                <button type="button" class="btn btn-soft" id="btnToggleGoogleSecret" style="padding:8px 10px;font-size:0.74rem;white-space:nowrap;" onclick="toggleGoogleSecretVis()" title="แสดง/ซ่อน Client Secret">👁</button>
+                <input type="password" id="googleClientSecretInput" autocomplete="new-password" spellcheck="false" placeholder="e.g. GOCSPX-xxxxxxxxxxxx" style="flex:1;min-width:0;">
+                <button type="button" class="btn btn-soft" id="btnToggleGoogleSecret" style="padding:8px 10px;font-size:0.74rem;white-space:nowrap;" onclick="toggleGoogleSecretVis()" title="Show / Hide Client Secret">👁</button>
               </div>
             </div>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px;">
-            <button type="button" class="btn btn-green" id="btnSaveGoogleOauth" style="padding:7px 12px;font-size:0.75rem;" onclick="saveGoogleOauthConfig(false)">💾 บันทึกค่า Google OAuth &amp; อัปเดต rclone.conf</button>
-            <button type="button" class="btn btn-soft" id="btnClearGoogleOauth" style="padding:7px 10px;font-size:0.74rem;" onclick="saveGoogleOauthConfig(true)">🗑 ล้างค่า</button>
+            <button type="button" class="btn btn-green" id="btnSaveGoogleOauth" style="padding:7px 12px;font-size:0.75rem;" onclick="saveGoogleOauthConfig(false)" data-i18n="conn_oauth_save">💾 Save Google OAuth &amp; Update rclone.conf</button>
+            <button type="button" class="btn btn-soft" id="btnClearGoogleOauth" style="padding:7px 10px;font-size:0.74rem;" onclick="saveGoogleOauthConfig(true)" data-i18n="conn_oauth_clear">🗑 Clear</button>
           </div>
           <div id="googleOauthSavedHint" style="font-size:0.71rem;color:#94a3b8;margin-top:6px;line-height:1.4;word-break:break-word;"></div>
         </div>
@@ -8423,56 +8723,56 @@ MOBILE_HTML = r"""<!doctype html>
           <div style="background:rgba(59,130,246,0.12);border:1px solid rgba(59,130,246,0.4);border-radius:12px;padding:10px 12px;margin-bottom:10px;">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
               <strong style="font-size:0.83rem;color:#e0f2fe;">🖼️ Google Photos</strong>
-              <span id="gphotosModeBadge" style="display:inline-block;padding:2px 8px;border-radius:999px;font-size:0.7rem;font-weight:700;background:rgba(251,191,36,0.2);color:#fde68a;border:1px solid rgba(251,191,36,0.45);">โหมด Picker / Takeout</span>
+              <span id="gphotosModeBadge" style="display:inline-block;padding:2px 8px;border-radius:999px;font-size:0.7rem;font-weight:700;background:rgba(251,191,36,0.2);color:#fde68a;border:1px solid rgba(251,191,36,0.45);" data-i18n="conn_gp_mode">Picker / Takeout Mode</span>
             </div>
-            <div style="font-size:0.74rem;color:#cbd5e1;line-height:1.45;">
-              เนื่องจาก <strong>Google ยกเลิก Library API แบบอ่านทั้งคลังอัตโนมัติ</strong> แอปจึงรองรับการดึงรูปจาก Google Photos มาสแกนผ่าน 2 ช่องทางด้านล่าง (ไม่ต้องติดตั้ง rclone)
+            <div style="font-size:0.74rem;color:#cbd5e1;line-height:1.45;" data-i18n="conn_gp_desc">
+              Since <strong>Google deprecated full-library read access in Library API</strong>, import Google Photos cleanly via the two options below (no rclone needed).
             </div>
           </div>
 
           <div id="gphotosChannelPicker" style="background:#0b1220;border:1px solid var(--border);border-radius:12px;padding:11px 12px;margin-bottom:10px;">
-            <div style="font-size:0.82rem;font-weight:700;color:#f8fafc;margin-bottom:4px;">⚡ ช่องทางที่ 1 (เลือกรูปด่วน): Google Photos Web / Picker</div>
-            <div style="font-size:0.74rem;color:var(--muted);line-height:1.45;margin-bottom:9px;">
-              เปิดหน้า Google Photos Web / Picker เพื่อเลือกรูปที่ต้องการตรวจสอบ หรือแชร์/ดาวน์โหลดรูปจาก Google Photos เข้ามาสแกนในแอปทันที (กรองเฉพาะรูปภาพ ข้ามวิดีโออัตโนมัติ)
+            <div style="font-size:0.82rem;font-weight:700;color:#f8fafc;margin-bottom:4px;" data-i18n="conn_gp_ch1_title">⚡ Option 1 (Quick Pick): Google Photos Web / Picker</div>
+            <div style="font-size:0.74rem;color:var(--muted);line-height:1.45;margin-bottom:9px;" data-i18n="conn_gp_ch1_desc">
+              Open Google Photos Web / Picker to select photos, or import downloaded/shared images directly for scanning (videos skipped automatically)
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
-              <a id="btnOpenGooglePhotosWeb" class="btn btn-primary" style="flex:1;min-width:190px;text-decoration:none;padding:9px 11px;font-size:0.76rem;text-align:center;" href="https://photos.google.com/" target="_blank" rel="noopener">🌐 เปิด Google Photos Web / Picker</a>
-              <button id="btnGooglePhotosPickFiles" type="button" class="btn btn-green" style="flex:1;min-width:190px;padding:9px 11px;font-size:0.76rem;" onclick="pickGooglePhotosFiles()">📥 นำเข้ารูปที่เลือก/ดาวน์โหลดมาสแกนทันที</button>
+              <a id="btnOpenGooglePhotosWeb" class="btn btn-primary" style="flex:1;min-width:190px;text-decoration:none;padding:9px 11px;font-size:0.76rem;text-align:center;" href="https://photos.google.com/" target="_blank" rel="noopener" data-i18n="conn_gp_open_web">🌐 Open Google Photos Web / Picker</a>
+              <button id="btnGooglePhotosPickFiles" type="button" class="btn btn-green" style="flex:1;min-width:190px;padding:9px 11px;font-size:0.76rem;" onclick="pickGooglePhotosFiles()" data-i18n="conn_gp_import_btn">📥 Import Selected Photos &amp; Scan Now</button>
             </div>
             <input type="file" id="googlePhotosFileInput" accept="image/*" multiple style="display:none;" onchange="uploadGooglePhotosFiles(this)">
             <div id="gphotosUploadProgressWrap" style="display:none;margin-top:9px;">
               <div class="prog-track"><div class="prog-fill" id="gphotosUploadProgFill"></div></div>
-              <div class="status-txt" id="gphotosUploadStatusTxt">กำลังนำเข้ารูปจาก Google Photos...</div>
+              <div class="status-txt" id="gphotosUploadStatusTxt">Importing photos from Google Photos...</div>
             </div>
-            <div id="gphotosDeleteWarning" style="margin-top:9px;background:rgba(245,158,11,0.13);border:1px solid rgba(245,158,11,0.45);border-radius:10px;padding:8px 10px;font-size:0.73rem;color:#fde68a;line-height:1.45;">
-              ⚠️ <strong>คำเตือนสำคัญ:</strong> Google ไม่อนุญาตให้แอปภายนอกสั่งลบไฟล์ใน Google Photos โดยตรง การลบในแอปจะลบเฉพาะไฟล์ที่นำเข้ามาในเครื่องเท่านั้น — หลังคัดแยกเสร็จกรุณากดลบในแอป Google Photos เอง
+            <div id="gphotosDeleteWarning" style="margin-top:9px;background:rgba(245,158,11,0.13);border:1px solid rgba(245,158,11,0.45);border-radius:10px;padding:8px 10px;font-size:0.73rem;color:#fde68a;line-height:1.45;" data-i18n="conn_gp_del_warn">
+              ⚠️ <strong>Important:</strong> Google does not allow external apps to delete items inside Google Photos remotely. Deleting here removes local imported copies only.
             </div>
           </div>
 
           <div id="gphotosChannelTakeout" style="background:#0b1220;border:1px solid var(--border);border-radius:12px;padding:11px 12px;">
-            <div style="font-size:0.82rem;font-weight:700;color:#f8fafc;margin-bottom:4px;">📦 ช่องทางที่ 2 (สแกนทั้งคลังผ่าน Google Takeout)</div>
-            <div style="font-size:0.74rem;color:var(--muted);line-height:1.45;margin-bottom:9px;">
-              ส่งออกคลังรูปภาพทั้งหมดจาก Google Takeout ลงในเครื่องหรือ USB/SSD แล้วแตกไฟล์ ZIP จากนั้นเลือกโฟลเดอร์ Takeout ด้านล่าง เพื่อสแกนรูปภาพทั้งหมดแบบ <strong>Recursive Image-Only</strong> (ค้นหาทุกโฟลเดอร์ย่อยและข้ามวิดีโอทุกสกุล)
+            <div style="font-size:0.82rem;font-weight:700;color:#f8fafc;margin-bottom:4px;" data-i18n="conn_gp_ch2_title">📦 Option 2 (Full Library via Google Takeout)</div>
+            <div style="font-size:0.74rem;color:var(--muted);line-height:1.45;margin-bottom:9px;" data-i18n="conn_gp_ch2_desc">
+              Export your library via Google Takeout to local disk or USB/SSD, unzip it, and choose the Takeout folder below for <strong>Recursive Image-Only</strong> scanning.
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
-              <a id="btnOpenGoogleTakeout" class="btn btn-amber" style="flex:1;min-width:190px;text-decoration:none;padding:9px 11px;font-size:0.76rem;text-align:center;" href="https://takeout.google.com" target="_blank" rel="noopener">📦 เปิดหน้า Google Takeout</a>
-              <button id="btnPickTakeoutFolder" type="button" class="btn btn-soft" style="flex:1;min-width:190px;padding:9px 11px;font-size:0.76rem;" onclick="pickGoogleTakeoutFolder()">📂 เลือกโฟลเดอร์ Takeout (ในเครื่อง / USB / SSD)</button>
+              <a id="btnOpenGoogleTakeout" class="btn btn-amber" style="flex:1;min-width:190px;text-decoration:none;padding:9px 11px;font-size:0.76rem;text-align:center;" href="https://takeout.google.com" target="_blank" rel="noopener" data-i18n="conn_gp_open_takeout">📦 Open Google Takeout</a>
+              <button id="btnPickTakeoutFolder" type="button" class="btn btn-soft" style="flex:1;min-width:190px;padding:9px 11px;font-size:0.76rem;" onclick="pickGoogleTakeoutFolder()" data-i18n="conn_gp_pick_takeout">📂 Choose Takeout Folder (Local / USB / SSD)</button>
             </div>
             <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-              <input type="text" id="googleTakeoutDirInput" placeholder="พาธโฟลเดอร์ Takeout เช่น D:\Takeout\Google Photos หรือ /storage/emulated/0/Download/Takeout" style="flex:1;min-width:180px;">
-              <button id="btnScanTakeoutFolder" type="button" class="btn btn-green" style="padding:9px 12px;font-size:0.76rem;white-space:nowrap;" onclick="scanGoogleTakeoutFolder()">🔍 สแกนโฟลเดอร์ Takeout (Image-Only)</button>
+              <input type="text" id="googleTakeoutDirInput" placeholder="Takeout folder path e.g. D:\Takeout\Google Photos or /storage/emulated/0/Download/Takeout" style="flex:1;min-width:180px;">
+              <button id="btnScanTakeoutFolder" type="button" class="btn btn-green" style="padding:9px 12px;font-size:0.76rem;white-space:nowrap;" onclick="scanGoogleTakeoutFolder()" data-i18n="conn_gp_scan_takeout">🔍 Scan Takeout Folder (Image-Only)</button>
             </div>
             <div id="gphotosTakeoutStatus" style="display:none;margin-top:7px;font-size:0.73rem;color:#86efac;line-height:1.4;"></div>
           </div>
 
           <div id="gphotosChannelRclone" style="background:#0b1220;border:1px solid var(--border);border-radius:12px;padding:11px 12px;margin-top:10px;">
-            <div style="font-size:0.82rem;font-weight:700;color:#f8fafc;margin-bottom:4px;">☁️ ช่องทางที่ 3 (ขั้นสูง): เชื่อมต่อ Google Photos ผ่าน rclone (Custom Google OAuth)</div>
-            <div style="font-size:0.73rem;color:var(--muted);line-height:1.45;margin-bottom:8px;">
-              เชื่อมต่อ remote ชนิด <code>google photos</code> ใน <code>rclone.conf</code> โดยใช้ Google Client ID และ Client Secret ส่วนตัวที่บันทึกไว้ด้านบนโดยอัตโนมัติ
+            <div style="font-size:0.82rem;font-weight:700;color:#f8fafc;margin-bottom:4px;" data-i18n="conn_gp_ch3_title">☁️ Option 3 (Advanced): Google Photos via rclone (Custom Google OAuth)</div>
+            <div style="font-size:0.73rem;color:var(--muted);line-height:1.45;margin-bottom:8px;" data-i18n="conn_gp_ch3_desc">
+              Configure a <code>google photos</code> remote in <code>rclone.conf</code> automatically using your custom Google Client ID and Client Secret saved above.
             </div>
             <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-              <input type="text" id="googlePhotosRemoteName" value="google_photos" placeholder="ชื่อบัญชี เช่น google_photos" style="flex:1;min-width:160px;">
-              <button id="btnConnectGooglePhotosRclone" type="button" class="btn btn-primary" style="padding:9px 12px;font-size:0.76rem;white-space:nowrap;" onclick="connectGooglePhotosRclone()">☁️ เชื่อมต่อ Google Photos (rclone OAuth)</button>
+              <input type="text" id="googlePhotosRemoteName" value="google_photos" placeholder="Remote name e.g. google_photos" style="flex:1;min-width:160px;">
+              <button id="btnConnectGooglePhotosRclone" type="button" class="btn btn-primary" style="padding:9px 12px;font-size:0.76rem;white-space:nowrap;" onclick="connectGooglePhotosRclone()" data-i18n="conn_gp_connect_rclone">☁️ Connect Google Photos (rclone OAuth)</button>
             </div>
           </div>
         </div>
@@ -8480,58 +8780,58 @@ MOBILE_HTML = r"""<!doctype html>
         <div id="cloudIcloudFields" style="display:none;margin-top:8px;">
           <div class="btn-row" style="margin-top:0;">
             <div class="field" style="margin-top:0;">
-              <label>Apple ID (อีเมล)</label>
+              <label>Apple ID (Email)</label>
               <input type="text" id="cloudAppleId" placeholder="name@icloud.com">
             </div>
             <div class="field" style="margin-top:0;">
-              <label>รหัสผ่าน / App-Specific Password</label>
+              <label>Password / App-Specific Password</label>
               <input type="password" id="cloudApplePass" placeholder="••••••••">
             </div>
           </div>
         </div>
 
         <details id="cloudManualCreds" style="margin-top:8px;background:rgba(15,23,42,0.55);border:1px solid var(--border);border-radius:10px;padding:8px 10px;">
-          <summary style="cursor:pointer;font-size:0.74rem;color:#93c5fd;font-weight:600;">🔑 ใส่ OAuth Token / Client Credentials เอง (ไม่บังคับ)</summary>
+          <summary style="cursor:pointer;font-size:0.74rem;color:#93c5fd;font-weight:600;" data-i18n="conn_manual_creds">🔑 Enter OAuth Token / Client Credentials Manually (Optional)</summary>
           <div class="field" style="margin-top:6px;">
-            <label>rclone OAuth Token JSON (ถ้าคัดลอกจากเครื่องอื่น)</label>
+            <label>rclone OAuth Token JSON (if copied from another machine)</label>
             <input type="text" id="cloudTokenJson" placeholder='{"access_token":"..."}'>
           </div>
         </details>
 
         <div id="cloudOauthBanner" style="display:none;margin-top:8px;background:rgba(59,130,246,0.14);border:1px solid rgba(59,130,246,0.45);border-radius:10px;padding:9px 11px;">
           <div id="cloudOauthMsg" style="font-size:0.76rem;color:#bfdbfe;margin-bottom:6px;"></div>
-          <a id="cloudOauthLink" class="btn btn-primary" style="display:none;text-decoration:none;padding:7px 12px;font-size:0.76rem;" href="#" target="_blank" rel="noopener">🌐 เปิดหน้าล็อกอิน OAuth</a>
+          <a id="cloudOauthLink" class="btn btn-primary" style="display:none;text-decoration:none;padding:7px 12px;font-size:0.76rem;" href="#" target="_blank" rel="noopener" data-i18n="conn_open_oauth">🌐 Open OAuth Login Page</a>
         </div>
 
-        <button class="btn btn-primary" style="width:100%;margin-top:10px;" id="btnConnectCloud" onclick="connectCloudRemote()">☁️ เชื่อมต่อบัญชีคลาวด์นี้</button>
-        <div id="cloudRcloneNotes" style="font-size:0.72rem;color:var(--muted);margin-top:7px;line-height:1.45;">
-          • ค้นหาทุกรูปภาพในทุกโฟลเดอร์ย่อยอัตโนมัติ (JPG, PNG, WebP, GIF, HEIC, AVIF, JXL, RAW/CR2/CR3/NEF/ARW/DNG ฯลฯ) และข้ามไฟล์วิดีโอทุกสกุล<br>
-          • เมื่อกด <strong>ย้ายลงถังขยะ / ลบถาวร</strong> ในหน้า Gallery ระบบจะซิงก์ย้ายหรือลบไฟล์จริงบนคลาวด์ให้ด้วยทันที
+        <button class="btn btn-primary" style="width:100%;margin-top:10px;" id="btnConnectCloud" onclick="connectCloudRemote()" data-i18n="conn_connect_btn">☁️ Connect This Cloud Account</button>
+        <div id="cloudRcloneNotes" style="font-size:0.72rem;color:var(--muted);margin-top:7px;line-height:1.45;" data-i18n="conn_cloud_notes">
+          • Scans images recursively across all subfolders (JPG, PNG, WebP, GIF, HEIC, AVIF, JXL, RAW/CR2/CR3/NEF/ARW/DNG, etc.) and skips all video files<br>
+          • Using <strong>Move to Trash / Delete Forever</strong> in Gallery syncs deletion with your cloud storage as well
         </div>
       </div>
     </div>
 
     <div class="card">
-      <div class="card-title"><span>💻 ดึงรูปจาก PC / Mac / NAS (WebDAV / HTTP Share)</span></div>
+      <div class="card-title"><span data-i18n="conn_nas_title">💻 Pull Photos from PC / Mac / NAS (WebDAV / HTTP Share)</span></div>
       <div class="field" style="margin-top:0;">
-        <label>URL โฟลเดอร์บน PC / Mac / NAS (รองรับ WebDAV &amp; HTTP Index)</label>
+        <label data-i18n="conn_nas_url_lbl">Folder URL on PC / Mac / NAS (supports WebDAV &amp; HTTP Index)</label>
         <input type="text" id="remoteUrl" placeholder="http://192.168.1.50:8000/photos/">
       </div>
       <div class="btn-row">
         <div class="field" style="margin-top:6px;">
-          <label>ชื่อโฟลเดอร์ปลายทาง</label>
+          <label data-i18n="conn_nas_dest_lbl">Destination Folder Name</label>
           <input type="text" id="remoteDeviceName" value="PC_Mac" placeholder="MacBook / HomePC">
         </div>
         <div class="field" style="margin-top:6px;">
-          <label>Username (ถ้ามี)</label>
-          <input type="text" id="remoteUser" placeholder="ไม่บังคับ">
+          <label>Username (Optional)</label>
+          <input type="text" id="remoteUser" placeholder="Optional">
         </div>
       </div>
       <div class="field">
-        <label>Password (ถ้ามี)</label>
-        <input type="text" id="remotePass" placeholder="ไม่บังคับ">
+        <label>Password (Optional)</label>
+        <input type="text" id="remotePass" placeholder="Optional">
       </div>
-      <button class="btn btn-primary" style="margin-top:12px;" id="btnPullRemote" onclick="pullFromRemote()">⬇ ดึงรูปจาก PC / Mac เข้ามาสแกน</button>
+      <button class="btn btn-primary" style="margin-top:12px;" id="btnPullRemote" onclick="pullFromRemote()" data-i18n="conn_nas_pull_btn">⬇ Pull Photos from PC / Mac to Scan</button>
     </div>
    </div>
   </section>
@@ -8542,7 +8842,7 @@ MOBILE_HTML = r"""<!doctype html>
       <div>
         <div style="font-weight:700;font-size:0.95rem;" data-i18n="trash_title">🗑 30-Day Trash</div>
         <div style="font-size:0.76rem;color:var(--muted);margin-top:2px;" id="trashSummaryTxt" data-i18n="trash_empty_short">Empty</div>
-        <div style="font-size:0.74rem;color:#34d399;font-weight:700;margin-top:3px;" id="trashStorageSavedHint">💾 ประหยัดพื้นที่ได้เพิ่มจากรูปเบลอ/ซ้ำ: 0 B</div>
+        <div style="font-size:0.74rem;color:#34d399;font-weight:700;margin-top:3px;" id="trashStorageSavedHint">💾 Extra space saved from blurry &amp; duplicate photos: 0 B</div>
       </div>
       <button class="btn btn-danger" style="padding:9px 13px;font-size:0.78rem;" id="btnEmptyTrash" onclick="emptyTrash()" data-i18n="trash_empty_btn">Empty Trash</button>
     </div>
@@ -8554,7 +8854,7 @@ MOBILE_HTML = r"""<!doctype html>
     <div class="card">
       <div style="display:flex;gap:8px;align-items:center;">
         <input type="search" id="histSearch" placeholder="🔍 Search folder or filename..." data-i18n-placeholder="hist_search_ph" oninput="onHistSearchInput()" onkeydown="if(event.key==='Enter'){loadHistory();}" style="flex:1;">
-        <button class="btn btn-primary" style="width:auto;padding:10px 14px;font-size:0.76rem;white-space:nowrap;" onclick="loadHistory()">🔍 ค้นหา</button>
+        <button class="btn btn-primary" style="width:auto;padding:10px 14px;font-size:0.76rem;white-space:nowrap;" onclick="loadHistory()" data-i18n="top_search_btn">🔍 Search</button>
         <button class="btn btn-danger" style="padding:10px 12px;font-size:0.76rem;white-space:nowrap;" onclick="clearAllHistory()" data-i18n="hist_clear_all">🗑 Clear All</button>
       </div>
     </div>
@@ -8566,12 +8866,12 @@ MOBILE_HTML = r"""<!doctype html>
     <div class="card" style="background:linear-gradient(135deg,rgba(124,58,237,0.16),rgba(236,72,153,0.12));border-color:rgba(236,72,153,0.34);">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
         <div>
-          <div style="font-size:1.06rem;font-weight:800;" data-i18n="col_hub_title">📚 คอลเล็กชัน &amp; อัลบั้มอัจฉริยะ (Collections)</div>
-          <div style="font-size:0.78rem;color:var(--muted);margin-top:3px;" data-i18n="col_hub_sub">จัดหมวดหมู่ตามที่ปักหมุด อุปกรณ์ สถานที่ อัลบั้ม ผู้คน และเอกสาร สไตล์ Google Photos</div>
+          <div style="font-size:1.06rem;font-weight:800;" data-i18n="col_hub_title">📚 Collections &amp; Smart Albums</div>
+          <div style="font-size:0.78rem;color:var(--muted);margin-top:3px;" data-i18n="col_hub_sub">Organized by pinned items, devices, places, albums, people &amp; documents</div>
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
-          <button type="button" class="btn btn-primary" id="btnRefreshColIndex" style="width:auto;padding:6px 12px;font-size:0.76rem;border-radius:999px;" onclick="refreshCollectionsIndex()" data-i18n="col_refresh_idx_btn">⚡ รีเฟรชดัชนี (People &amp; Places)</button>
-          <button type="button" class="btn btn-soft" style="padding:6px 12px;font-size:0.76rem;border-radius:999px;" onclick="loadCollectionsView()" data-i18n="col_refresh_btn">🔄 รีเฟรชคอลเล็กชัน</button>
+          <button type="button" class="btn btn-primary" id="btnRefreshColIndex" style="width:auto;padding:6px 12px;font-size:0.76rem;border-radius:999px;" onclick="refreshCollectionsIndex()" data-i18n="col_refresh_idx_btn">⚡ Refresh Index (People &amp; Places)</button>
+          <button type="button" class="btn btn-soft" style="padding:6px 12px;font-size:0.76rem;border-radius:999px;" onclick="loadCollectionsView()" data-i18n="col_refresh_btn">🔄 Refresh</button>
         </div>
       </div>
     </div>
@@ -8580,72 +8880,72 @@ MOBILE_HTML = r"""<!doctype html>
       <div class="collection-tile" onclick="openCollectionCategory('pinned')">
         <div class="collection-tile-accent" style="background:linear-gradient(135deg,#2563EB,#38BDF8);">📌</div>
         <div>
-          <div class="collection-tile-title" data-i18n="col_pinned_title">ที่ปักหมุด (Pinned)</div>
-          <div class="collection-tile-sub" id="colSubPinned" data-i18n="col_pinned_sub">Best Picks &amp; โฟลเดอร์โปรด</div>
+          <div class="collection-tile-title" data-i18n="col_pinned_title">Pinned</div>
+          <div class="collection-tile-sub" id="colSubPinned" data-i18n="col_pinned_sub">Best Picks &amp; favorite folders</div>
         </div>
       </div>
       <div class="collection-tile" onclick="openCollectionCategory('on_device')">
         <div class="collection-tile-accent" style="background:linear-gradient(135deg,#6366F1,#38BDF8);">📱</div>
         <div>
-          <div class="collection-tile-title" data-i18n="col_ondevice_title">บนอุปกรณ์นี้ (On this device)</div>
-          <div class="collection-tile-sub" id="colSubOnDevice" data-i18n="col_ondevice_sub">โฟลเดอร์รูปในเครื่อง &amp; USB</div>
+          <div class="collection-tile-title" data-i18n="col_ondevice_title">On this device</div>
+          <div class="collection-tile-sub" id="colSubOnDevice" data-i18n="col_ondevice_sub">Local &amp; USB photo folders</div>
         </div>
       </div>
       <div class="collection-tile" onclick="openCollectionCategory('places')">
         <div class="collection-tile-accent" style="background:linear-gradient(135deg,#10B981,#06B6D4);">📍</div>
         <div>
-          <div class="collection-tile-title" data-i18n="col_places_title">สถานที่ (Places)</div>
-          <div class="collection-tile-sub" id="colSubPlaces" data-i18n="col_places_sub">จัดตามพิกัด GPS &amp; ทริป</div>
+          <div class="collection-tile-title" data-i18n="col_places_title">Places</div>
+          <div class="collection-tile-sub" id="colSubPlaces" data-i18n="col_places_sub">Grouped by GPS &amp; trips</div>
         </div>
       </div>
       <div class="collection-tile" onclick="openCollectionCategory('dates')">
         <div class="collection-tile-accent" style="background:linear-gradient(135deg,#0EA5E9,#6366F1);">📅</div>
         <div>
-          <div class="collection-tile-title" data-i18n="col_dates_title">วันที่ &amp; ทริป (Dates &amp; Trips)</div>
-          <div class="collection-tile-sub" id="colSubDates" data-i18n="col_dates_sub">จัดกลุ่มตามวันที่ถ่าย</div>
+          <div class="collection-tile-title" data-i18n="col_dates_title">Dates &amp; Trips</div>
+          <div class="collection-tile-sub" id="colSubDates" data-i18n="col_dates_sub">Grouped by capture date</div>
         </div>
       </div>
       <div class="collection-tile" onclick="openCollectionCategory('years')">
         <div class="collection-tile-accent" style="background:linear-gradient(135deg,#8B5CF6,#3B82F6);">🗓️</div>
         <div>
-          <div class="collection-tile-title" data-i18n="col_years_title">รายปี (Years)</div>
-          <div class="collection-tile-sub" id="colSubYears" data-i18n="col_years_sub">ความทรงจำแยกตามปี</div>
+          <div class="collection-tile-title" data-i18n="col_years_title">Years</div>
+          <div class="collection-tile-sub" id="colSubYears" data-i18n="col_years_sub">Memories grouped by year</div>
         </div>
       </div>
       <div class="collection-tile" onclick="openCollectionCategory('albums')">
         <div class="collection-tile-accent" style="background:linear-gradient(135deg,#7C3AED,#EC4899);">📚</div>
         <div>
-          <div class="collection-tile-title" data-i18n="col_albums_title">อัลบั้ม (Albums)</div>
-          <div class="collection-tile-sub" id="colSubAlbums" data-i18n="col_albums_sub">ชุดภาพ &amp; เซสชันที่จัดแล้ว</div>
+          <div class="collection-tile-title" data-i18n="col_albums_title">Albums</div>
+          <div class="collection-tile-sub" id="colSubAlbums" data-i18n="col_albums_sub">Organized sets &amp; sessions</div>
         </div>
       </div>
       <div class="collection-tile" onclick="openCollectionCategory('people_pets')">
         <div class="collection-tile-accent" style="background:linear-gradient(135deg,#F43F5E,#FB7185);">👥</div>
         <div>
-          <div class="collection-tile-title" data-i18n="col_people_title">ผู้คนและสัตว์เลี้ยง (People &amp; Pets)</div>
-          <div class="collection-tile-sub" id="colSubPeople" data-i18n="col_people_sub">ใบหน้าบุคคล &amp; ครอบครัว</div>
+          <div class="collection-tile-title" data-i18n="col_people_title">People &amp; Pets</div>
+          <div class="collection-tile-sub" id="colSubPeople" data-i18n="col_people_sub">Faces, portraits &amp; family</div>
         </div>
       </div>
       <div class="collection-tile" onclick="openCollectionCategory('documents')">
         <div class="collection-tile-accent" style="background:linear-gradient(135deg,#F59E0B,#EF4444);">📄</div>
         <div>
-          <div class="collection-tile-title" data-i18n="col_docs_title">เอกสาร (Documents)</div>
-          <div class="collection-tile-sub" id="colSubDocs" data-i18n="col_docs_sub">สกรีนช็อต สลิป &amp; เอกสาร</div>
+          <div class="collection-tile-title" data-i18n="col_docs_title">Documents</div>
+          <div class="collection-tile-sub" id="colSubDocs" data-i18n="col_docs_sub">Screenshots, slips &amp; documents</div>
         </div>
       </div>
     </div>
 
     <!-- Utility Shortcuts inside Collections (Connect / Cloud, 30-Day Trash, Scan History) -->
     <div class="btn-row" style="margin-bottom:14px;">
-      <button type="button" class="btn btn-soft" style="border-radius:18px;padding:12px;" onclick="switchView('connect')" data-i18n="col_sc_connect">🔗 เชื่อมต่อคลาวด์ / Wi-Fi / USB</button>
-      <button type="button" class="btn btn-soft" style="border-radius:18px;padding:12px;border-color:rgba(251,113,133,0.38);" onclick="switchView('trash')" data-i18n="col_sc_trash">🗑️ ถังขยะ 30 วัน &amp; รูปเบลอ</button>
-      <button type="button" class="btn btn-soft" style="border-radius:18px;padding:12px;" onclick="switchView('history')" data-i18n="col_sc_history">🕒 ประวัติการสแกนทั้งหมด</button>
+      <button type="button" class="btn btn-soft" style="border-radius:18px;padding:12px;" onclick="switchView('connect')" data-i18n="col_sc_connect">🔗 Connect Cloud / Wi-Fi / USB</button>
+      <button type="button" class="btn btn-soft" style="border-radius:18px;padding:12px;border-color:rgba(251,113,133,0.38);" onclick="switchView('trash')" data-i18n="col_sc_trash">🗑️ 30-Day Trash &amp; Blurry</button>
+      <button type="button" class="btn btn-soft" style="border-radius:18px;padding:12px;" onclick="switchView('history')" data-i18n="col_sc_history">🕒 Full Scan History</button>
     </div>
 
     <div class="card" id="collectionDetailPanel" style="display:none;">
       <div class="card-title">
-        <span id="collectionDetailTitle" data-i18n="col_detail_title">📚 รายการในคอลเล็กชัน</span>
-        <button type="button" class="btn btn-soft" style="padding:4px 10px;font-size:0.74rem;" onclick="document.getElementById('collectionDetailPanel').style.display='none'" data-i18n="col_detail_close">✕ ปิด</button>
+        <span id="collectionDetailTitle" data-i18n="col_detail_title">📚 Collection Items</span>
+        <button type="button" class="btn btn-soft" style="padding:4px 10px;font-size:0.74rem;" onclick="document.getElementById('collectionDetailPanel').style.display='none'" data-i18n="col_detail_close">✕ Close</button>
       </div>
       <div id="collectionDetailBody"></div>
     </div>
@@ -8695,10 +8995,10 @@ MOBILE_HTML = r"""<!doctype html>
         <path d="M4.5 18L9.5 12.5L13.2 16L16.2 13L19.5 18H4.5Z" fill="url(#navPhotoGrad)"/>
       </svg>
     </span>
-    <span data-i18n="nav_gallery">รูปภาพ</span>
+    <span data-i18n="nav_gallery">Photos</span>
   </button>
 
-  <!-- 2. คอลเล็กชัน (Collections) — Custom Violet-Pink Stacked Albums SVG -->
+  <!-- 2. Collections — Custom Violet-Pink Stacked Albums SVG -->
   <button class="nav-btn" data-view="collections" onclick="switchView('collections')">
     <span class="ico" style="display:inline-flex;align-items:center;justify-content:center;">
       <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -8708,10 +9008,10 @@ MOBILE_HTML = r"""<!doctype html>
         <path d="M8 14.2H16" stroke="#FFFFFF" stroke-width="1.9" stroke-linecap="round"/>
       </svg>
     </span>
-    <span data-i18n="nav_collections">คอลเล็กชัน</span>
+    <span data-i18n="nav_collections">Collections</span>
   </button>
 
-  <!-- 3. สแกน / จัดการ (Organize/AI) — Custom Amber-Gold AI Sparkle Wand SVG -->
+  <!-- 3. Scan / AI — Custom Amber-Gold AI Sparkle Wand SVG -->
   <button class="nav-btn active" data-view="scan" onclick="switchView('scan')">
     <span class="ico" style="display:inline-flex;align-items:center;justify-content:center;">
       <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -8721,7 +9021,7 @@ MOBILE_HTML = r"""<!doctype html>
         <circle cx="5.2" cy="18.5" r="1.4" fill="#FB923C"/>
       </svg>
     </span>
-    <span data-i18n="nav_scan">สแกน / AI</span>
+    <span data-i18n="nav_scan">Scan / AI</span>
   </button>
 
   <!-- Desktop Rail Extras (also accessible via Quick Menu & Collections on Mobile) -->
@@ -8737,7 +9037,7 @@ MOBILE_HTML = r"""<!doctype html>
 </nav>
 
 <!-- 4. Prominent Separated Circular Bottom-Right Search / AI Assistant Button -->
-<button type="button" class="floating-assistant-orb" id="btnNavAssistantOrb" onclick="focusTopSearchOrAssistant()" title="เลขา AI / ค้นหาอัจฉริยะ (Search &amp; AI Assistant)" aria-label="Search and AI Assistant">
+<button type="button" class="floating-assistant-orb" id="btnNavAssistantOrb" onclick="focusTopSearchOrAssistant()" title="AI Secretary / Smart Search" aria-label="Search and AI Assistant">
   <svg width="26" height="26" viewBox="0 0 24 24" fill="none" aria-hidden="true">
     <circle cx="10.5" cy="10.5" r="6.5" stroke="#FFFFFF" stroke-width="2.3"/>
     <path d="M15.5 15.5L20.5 20.5" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round"/>
@@ -8750,14 +9050,14 @@ MOBILE_HTML = r"""<!doctype html>
   <div class="guide-shell">
     <div class="guide-head">
       <div class="guide-head-title-wrap">
-        <div style="font-weight:800;font-size:0.96rem;color:var(--text);line-height:1.25;" id="guideModalTitle">📖 คู่มือการใช้งาน PhotoOrganizerAI</div>
-        <div style="font-size:0.7rem;color:var(--muted);margin-top:2px;line-height:1.3;" id="guideModalSub">คู่มือแบบภาพประกอบครบทุกขั้นตอน • รองรับทุกภาษา • บันทึก PDF และค้นหาด้วย AI</div>
+        <div style="font-weight:800;font-size:0.96rem;color:var(--text);line-height:1.25;" id="guideModalTitle">📖 PhotoOrganizerAI User Guide</div>
+        <div style="font-size:0.7rem;color:var(--muted);margin-top:2px;line-height:1.3;" id="guideModalSub">Step-by-step visual guide • All languages • Export PDF &amp; AI Search</div>
       </div>
       <div class="guide-head-actions">
-        <button type="button" class="quick-nav-trigger" id="btnGuideQuickNavMenu" onclick="toggleQuickNavMenu()" aria-expanded="false" aria-controls="quickNavDrawer" title="เมนูนำทางด่วน (Quick Menu)">
-          <span>☰</span><span class="qnav-btn-txt">เมนูหน้าหลัก</span><span class="qnav-caret">▾</span>
+        <button type="button" class="quick-nav-trigger" id="btnGuideQuickNavMenu" onclick="toggleQuickNavMenu()" aria-expanded="false" aria-controls="quickNavDrawer" title="Quick Menu">
+          <span>☰</span><span class="qnav-btn-txt">Quick Menu</span><span class="qnav-caret">▾</span>
         </button>
-        <button type="button" class="btn btn-primary" id="btnGuideBackHome" style="width:auto;padding:6px 11px;font-size:0.75rem;white-space:nowrap;" onclick="goHomeFromGuide()">← กลับหน้าแรก (Scan)</button>
+        <button type="button" class="btn btn-primary" id="btnGuideBackHome" style="width:auto;padding:6px 11px;font-size:0.75rem;white-space:nowrap;" onclick="goHomeFromGuide()">← Back to Scan</button>
         <div class="font-zoom-group" id="guideFontZoomGroup" role="group" aria-label="Font Size">
           <button type="button" class="font-zoom-btn" id="btnGuideFontDec" onclick="stepFontScale(-1)" title="Decrease text size (A-)" aria-label="Decrease text size">A-</button>
           <button type="button" class="font-zoom-val" id="btnGuideFontReset" onclick="resetFontScale()" title="Tap to reset text size to 100%" aria-label="Reset text size to 100%">100%</button>
@@ -8773,7 +9073,7 @@ MOBILE_HTML = r"""<!doctype html>
           <option value="fr">🇫🇷 Français</option>
           <option value="de">🇩🇪 Deutsch</option>
         </select>
-        <button class="btn btn-amber" id="btnGuideExportPdf" style="padding:6px 10px;font-size:0.74rem;white-space:nowrap;" onclick="exportGuidePdf()">📄 บันทึกเป็น PDF / พิมพ์คู่มือ</button>
+        <button class="btn btn-amber" id="btnGuideExportPdf" style="padding:6px 10px;font-size:0.74rem;white-space:nowrap;" onclick="exportGuidePdf()">📄 Save PDF / Print</button>
         <button class="btn btn-soft" id="btnGuideClose" style="padding:6px 10px;font-size:0.76rem;" onclick="closeUserGuide()">✕</button>
       </div>
     </div>
@@ -8783,12 +9083,12 @@ MOBILE_HTML = r"""<!doctype html>
       <div id="guideSectionsWrap" style="display:flex;flex-direction:column;gap:14px;"></div>
       <div class="guide-wishlist-box" id="guideWishlistBox">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-          <strong style="font-size:0.82rem;color:#93c5fd;" id="guideWishlistTitle">📝 รายการคำขอฟีเจอร์ที่จดบันทึกไว้ (Feature Wishlist)</strong>
+          <strong style="font-size:0.82rem;color:#93c5fd;" id="guideWishlistTitle">📝 Saved Feature Wishlist</strong>
           <button type="button" class="btn btn-soft" style="padding:4px 9px;font-size:0.7rem;" onclick="loadFeatureWishlist()">🔄</button>
         </div>
         <div id="guideWishlistList" style="margin-top:6px;font-size:0.76rem;color:var(--muted);"></div>
       </div>
-      <div class="guide-print-footer" id="guidePrintFooter">PhotoOrganizerAI — คู่มือการใช้งานฉบับสมบูรณ์ (พร้อมภาพประกอบ)</div>
+      <div class="guide-print-footer" id="guidePrintFooter">PhotoOrganizerAI — Complete Visual User Guide</div>
     </div>
   </div>
 </div>
@@ -8847,14 +9147,14 @@ MOBILE_HTML = r"""<!doctype html>
       </div>
       <div style="font-size:0.82rem;color:var(--text-soft);line-height:1.55;background:var(--input-bg);border:1px solid var(--border);border-radius:12px;padding:12px;white-space:pre-line;max-height:160px;overflow:auto;" id="updAlertNotes"></div>
       <div id="updAlertReinstallBox" style="display:none;margin-top:12px;background:rgba(245,158,11,0.14);border:1px solid rgba(245,158,11,0.55);border-radius:12px;padding:12px;">
-        <div style="font-weight:800;font-size:0.84rem;color:#fcd34d;margin-bottom:6px;">⚠️ สำคัญ: ต้องถอนการติดตั้งเวอร์ชันเก่าออก 1 ครั้งก่อนติดตั้งใหม่</div>
-        <div style="font-size:0.78rem;color:#fef3c7;line-height:1.5;margin-bottom:8px;">
-          1. กด <strong>ดาวน์โหลดไฟล์ APK ก่อน</strong> (ไฟล์จะถูกเก็บไว้ในโฟลเดอร์ Download)<br>
-          2. กดถอนการติดตั้งแอปเวอร์ชันเก่าออก <strong>1 ครั้ง</strong> เพื่อป้องกันข้อความ "แพ็กเกจขัดแย้งกับแพ็กเกจที่มีอยู่"<br>
-          3. เปิดไฟล์ APK ที่ดาวน์โหลดไว้เพื่อติดตั้งใหม่ (หลังจากนี้จะอัปเดตทับได้ทันที)
+        <div style="font-weight:800;font-size:0.84rem;color:#fcd34d;margin-bottom:6px;" data-i18n="upd_reinstall_title">⚠️ Important: Uninstall previous version once before installing</div>
+        <div style="font-size:0.78rem;color:#fef3c7;line-height:1.5;margin-bottom:8px;" data-i18n="upd_reinstall_steps">
+          1. Tap <strong>Download APK First</strong> (saved to your Download folder)<br>
+          2. Uninstall the old app version <strong>once</strong> to prevent package signature conflict<br>
+          3. Open the downloaded APK to install cleanly (future updates install directly on top)
         </div>
         <div id="updAlertReinstallNotice" style="font-size:0.74rem;color:#fde68a;line-height:1.45;white-space:pre-line;background:rgba(0,0,0,0.22);border-radius:8px;padding:8px;"></div>
-        <button class="btn btn-amber" id="btnUpdAlertAppInfo" style="display:none;width:100%;margin-top:10px;padding:9px 12px;font-size:0.8rem;" onclick="openAndroidAppInfo()">⚙ เปิด App Info เพื่อถอนการติดตั้งตัวเก่า</button>
+        <button class="btn btn-amber" id="btnUpdAlertAppInfo" style="display:none;width:100%;margin-top:10px;padding:9px 12px;font-size:0.8rem;" onclick="openAndroidAppInfo()" data-i18n="upd_app_info_btn">⚙ Open App Info to Uninstall Old Build</button>
       </div>
       <div id="updAlertOsGuideBox" style="display:none;margin-top:12px;background:rgba(59,130,246,0.12);border:1px solid rgba(96,165,250,0.45);border-radius:12px;padding:12px;">
         <div id="updAlertOsGuideTitle" style="font-weight:800;font-size:0.84rem;color:#93c5fd;margin-bottom:6px;"></div>
@@ -9186,7 +9486,7 @@ MOBILE_HTML = r"""<!doctype html>
 <div class="modal update-modal-overlay" id="secPersonalizeModal" onclick="if(event.target===this)closeSecPersonalizeModal()" style="z-index:9998;">
   <div class="update-modal-box">
     <div class="modal-head">
-      <div style="font-weight:800;font-size:0.98rem;">👩‍💼 ตั้งค่าตัวตนเลขา AI (Personalize AI Secretary)</div>
+      <div style="font-weight:800;font-size:0.98rem;" data-i18n="sec_modal_title">👩‍💼 Personalize AI Secretary</div>
       <button type="button" class="btn btn-soft" style="padding:6px 11px;" onclick="closeSecPersonalizeModal()">✕</button>
     </div>
     <div class="modal-body" style="display:block;padding:18px;">
@@ -9194,51 +9494,51 @@ MOBILE_HTML = r"""<!doctype html>
         <div id="secModalAvatarPreview" style="width:96px;height:96px;border-radius:50%;overflow:hidden;border:3px solid #38BDF8;background:linear-gradient(135deg,#2563EB,#7C3AED);display:flex;align-items:center;justify-content:center;box-shadow:0 10px 26px rgba(37,99,235,0.3);font-size:2.4rem;">👩‍💼</div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;">
           <input type="file" id="secAvatarFileInput" accept="image/jpeg,image/png,image/webp" style="display:none;" onchange="handleSecAvatarFileChange(this)">
-          <button type="button" class="btn btn-primary" style="width:auto;padding:8px 14px;font-size:0.78rem;" onclick="document.getElementById('secAvatarFileInput').click()" data-i18n="btn_upload_sec_avatar">📷 อัปโหลดรูป Avatar (JPG / PNG / WebP)</button>
-          <button type="button" class="btn btn-soft" style="width:auto;padding:8px 12px;font-size:0.76rem;" onclick="resetSecretaryAvatar()" data-i18n="btn_reset_sec_avatar">↺ คืนค่ารูปเริ่มต้น</button>
+          <button type="button" class="btn btn-primary" style="width:auto;padding:8px 14px;font-size:0.78rem;" onclick="document.getElementById('secAvatarFileInput').click()" data-i18n="btn_upload_sec_avatar">📷 Upload Avatar (JPG / PNG / WebP)</button>
+          <button type="button" class="btn btn-soft" style="width:auto;padding:8px 12px;font-size:0.76rem;" onclick="resetSecretaryAvatar()" data-i18n="btn_reset_sec_avatar">↺ Reset Avatar</button>
         </div>
-        <div style="font-size:0.73rem;color:var(--muted);text-align:center;">รูปที่อัปโหลดจะแสดงพร้อมแอนิเมชันวงแหวนและคลื่นเสียงตรงจังหวะคำพูดอัตโนมัติ (บันทึกถาวรใน cache.db)</div>
+        <div style="font-size:0.73rem;color:var(--muted);text-align:center;" data-i18n="sec_avatar_hint">Uploaded photo animates with circular waves and voice lip-sync (saved in cache.db)</div>
       </div>
 
       <div class="field" style="margin-top:0;">
-        <label style="font-weight:700;color:var(--text);">✏️ ชื่อเลขา AI ของคุณ</label>
+        <label style="font-weight:700;color:var(--text);" data-i18n="sec_name_lbl">✏️ Your AI Secretary Name</label>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-          <input type="text" id="secModalNameInput" maxlength="28" placeholder="เช่น น้องแก้ว, Mina, Aria..." oninput="AiSecretary.noteUserTyping()" onkeydown="if(event.key==='Enter'){saveSecPersonalizeModal();}" style="flex:1;min-width:160px;">
-          <button type="button" class="btn btn-soft" style="width:auto;padding:9px 12px;font-size:0.76rem;" onclick="resetSecretaryNameFromSettings();document.getElementById('secModalNameInput').value='';">↺ ชื่อเริ่มต้น</button>
+          <input type="text" id="secModalNameInput" maxlength="28" placeholder="e.g. Mina, Aria..." oninput="AiSecretary.noteUserTyping()" onkeydown="if(event.key==='Enter'){saveSecPersonalizeModal();}" style="flex:1;min-width:160px;">
+          <button type="button" class="btn btn-soft" style="width:auto;padding:9px 12px;font-size:0.76rem;" onclick="resetSecretaryNameFromSettings();document.getElementById('secModalNameInput').value='';" data-i18n="sec_name_reset">↺ Default</button>
         </div>
       </div>
 
       <div style="margin-top:12px;padding:11px 12px;border-radius:14px;background:var(--surface2);border:1px solid var(--border);display:flex;flex-direction:column;gap:10px;">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-          <span style="font-size:0.78rem;font-weight:700;" id="lblSecGenderTitle">🎙️ เสียงเลขา AI (Voice Gender)</span>
+          <span style="font-size:0.78rem;font-weight:700;" id="lblSecGenderTitle" data-i18n="sec_gender_lbl">🎙️ Voice Gender</span>
           <div id="secModalGenderBar" class="v1890-gender-bar" style="margin:0;">
-            <button type="button" class="v1890-gender-btn sec-gender-btn" data-g="female" onclick="setSecGenderFromModal('female')">👩 หญิง</button>
-            <button type="button" class="v1890-gender-btn sec-gender-btn" data-g="male" onclick="setSecGenderFromModal('male')">👨 ชาย</button>
+            <button type="button" class="v1890-gender-btn sec-gender-btn" data-g="female" onclick="setSecGenderFromModal('female')" data-i18n="gender_female">👩 Female</button>
+            <button type="button" class="v1890-gender-btn sec-gender-btn" data-g="male" onclick="setSecGenderFromModal('male')" data-i18n="gender_male">👨 Male</button>
           </div>
         </div>
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-          <span style="font-size:0.78rem;font-weight:700;" id="lblSecSoundStateTitle">🔊 เสียงพูดเลขา AI (ON / OFF)</span>
+          <span style="font-size:0.78rem;font-weight:700;" id="lblSecSoundStateTitle" data-i18n="sec_sound_lbl">🔊 AI Secretary Voice (ON / OFF)</span>
           <div style="display:flex;align-items:center;gap:6px;">
             <button type="button" class="v1890-gender-btn" id="btnSecVoiceOn" onclick="setSecVoiceOnOff(true)">🔊 ON</button>
             <button type="button" class="v1890-gender-btn" id="btnSecVoiceOff" onclick="setSecVoiceOnOff(false)">🔇 OFF</button>
           </div>
         </div>
         <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-          <span style="font-size:0.78rem;font-weight:600;">👄 ทดสอบเสียงพูด + แอนิเมชันปากขยับ (Lip-Sync)</span>
-          <button type="button" class="btn btn-green" style="width:auto;padding:7px 13px;font-size:0.76rem;" onclick="testSecretaryLipSync()">▶ ทดสอบเสียงพูดตรงปาก</button>
+          <span style="font-size:0.78rem;font-weight:600;" data-i18n="sec_test_lbl">👄 Test Voice + Lip-Sync Animation</span>
+          <button type="button" class="btn btn-green" style="width:auto;padding:7px 13px;font-size:0.76rem;" onclick="testSecretaryLipSync()" data-i18n="sec_test_btn">▶ Test Lip-Sync</button>
         </div>
       </div>
       <div style="margin-top:10px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
         <label style="display:inline-flex;align-items:center;gap:7px;font-size:0.76rem;color:var(--text);cursor:pointer;margin:0;">
           <input type="checkbox" id="chkSecVoiceMute" onchange="setSecVoiceOnOff(!this.checked)" style="width:16px;height:16px;accent-color:#f87171;">
-          <span id="lblSecMuteSetting">🔇 ปิดเสียงพูดเลขา AI (ยังแสดงตัวละครและข้อความ)</span>
+          <span id="lblSecMuteSetting" data-i18n="sec_mute_lbl">🔇 Mute AI Secretary voice (keep character &amp; captions)</span>
         </label>
-        <button type="button" class="btn btn-soft" id="btnOpenSpeechSettings" style="width:auto;padding:5px 10px;font-size:0.72rem;" onclick="AiSecretary.openSpeechSettings()">⚙️ ตั้งค่าเสียงพูด (TTS)</button>
+        <button type="button" class="btn btn-soft" id="btnOpenSpeechSettings" style="width:auto;padding:5px 10px;font-size:0.72rem;" onclick="AiSecretary.openSpeechSettings()" data-i18n="sec_tts_btn">⚙️ TTS Settings</button>
       </div>
     </div>
     <div class="modal-foot" style="justify-content:space-between;">
-      <button type="button" class="btn btn-soft" onclick="closeSecPersonalizeModal()">ปิด</button>
-      <button type="button" class="btn btn-primary" style="width:auto;padding:9px 20px;" onclick="saveSecPersonalizeModal()">💾 บันทึกการตั้งค่า</button>
+      <button type="button" class="btn btn-soft" onclick="closeSecPersonalizeModal()" data-i18n="fb_close_btn">Close</button>
+      <button type="button" class="btn btn-primary" style="width:auto;padding:9px 20px;" onclick="saveSecPersonalizeModal()" data-i18n="sec_save_btn">💾 Save Settings</button>
     </div>
   </div>
 </div>
@@ -10022,7 +10322,7 @@ async function init() {
     wrap.style.display = 'none';
   }
   if (subSel) {
-    subSel.innerHTML = '<option value="">📁 โฟลเดอร์ย่อยทั้งหมด (Subfolders)...</option>';
+    subSel.innerHTML = `<option value="" data-i18n="opt_all_subfolders">${tr('opt_all_subfolders') || '📁 All Subfolders...'}</option>`;
   }
   const allFolders = (Array.isArray(data.folders) ? data.folders : []).filter((f) => {
     const pNorm = String(f.path || '').replace(/\\/g, '/').toLowerCase();
@@ -10144,6 +10444,13 @@ function toggleTopSettingsDropdown(ev) {
   const btn = document.getElementById('btnTopProfile');
   if (!dd) return;
   const open = !dd.classList.contains('open');
+  if (open && btn && btn.getBoundingClientRect) {
+    try {
+      const rect = btn.getBoundingClientRect();
+      dd.style.top = Math.min(Math.max(48, window.innerHeight - 280), Math.max(52, Math.round(rect.bottom + 8))) + 'px';
+      dd.style.right = Math.max(8, Math.round(window.innerWidth - rect.right)) + 'px';
+    } catch (e) {}
+  }
   dd.classList.toggle('open', open);
   dd.setAttribute('aria-hidden', open ? 'false' : 'true');
   if (btn) btn.setAttribute('aria-expanded', open ? 'true' : 'false');
@@ -10715,6 +11022,73 @@ const UI_I18N = {
     col_refresh_idx_btn: '⚡ Refresh Index (People & Places)',
     col_refresh_idx_busy: '⏳ Indexing...',
     col_refresh_idx_done: 'Refreshed index: {places} places, {people} people/face photos',
+    col_refresh_idx_no_faces: 'Refreshed index: {places} places (no faces detected in scanned photos yet)',
+    col_load_more_tpl: 'Load more ({v} / {t} photos)',
+    col_showing_tpl: 'Showing {v} of {t} photos',
+    conn_refresh: '🔄 Refresh',
+    conn_pick_usb: '🔌 Select USB / SSD / External Disk',
+    conn_usb_hint: 'Supports USB OTG, External SSD, Flash Drive, Hard Disk, and SD Card (plug in and tap Refresh or the button above)',
+    conn_wifi_title: '📡 Connect via Wi-Fi / Hotspot / Tailscale (Other Phone • Tablet • iPhone • iPad • PC • Mac)',
+    conn_wifi_toggle_name: 'Enable Wi-Fi / Hotspot Sharing',
+    conn_wifi_toggle_desc: 'Scan QR Code from another phone, iPhone, iPad, Tablet, PC, or Mac to send photos or review results',
+    conn_qr_hint: 'Scan with your iPhone / iPad / Android camera to connect immediately (PIN auto-unlocked)',
+    conn_url_hint: 'Or open this URL in Safari / Chrome on PC, Mac, iPhone, iPad, or Tablet:',
+    conn_pin_lbl: 'Security PIN:',
+    conn_peers_title: '📶 PhotoOrganizerAI Devices on Same Wi-Fi',
+    conn_upload_title: '📤 Send Photos from iPhone / iPad / Another Device / PC / Mac',
+    conn_dev_name_lbl: 'Device / Destination Album Name (auto-detected — editable)',
+    conn_ios_tip: '🍎 Recommended for iPhone / iPad (preserves IMG_XXXX names for Photos deletion)',
+    conn_ios_send_btn: '🚀 Send Photos via "PhotoAI Send" Shortcut',
+    conn_ios_desc: 'Safari on iPad/iPhone renames photos to random UUIDs; sending via PhotoAI Send preserves real IMG_XXXX names and EXIF dates!',
+    conn_ios_install_btn: '📥 Install PhotoAI Send (1-Tap)',
+    conn_ios_shortcuts_app: '📱 Get Shortcuts App (Free)',
+    conn_ios_manual: '📖 Manual Setup / Custom iCloud Link (Optional)',
+    btn_save_short: '💾 Save',
+    conn_pick_photos: '📷 Choose Photos (Safari/Chrome)',
+    conn_pick_folder: '📁 Choose Entire Folder',
+    conn_scan_uploaded: '✨ Scan Received Photos Now',
+    conn_bt_title: '🔵 Bluetooth (Other Phone • Tablet • PC • Mac)',
+    conn_bt_perm: '🔓 Grant Bluetooth Permission to View Paired Devices',
+    conn_bt_recv: '🔵 Receive via Bluetooth',
+    conn_bt_recv_dirs: '📥 Folders Received from Bluetooth / Quick Share',
+    conn_bt_devs: '🔗 Paired Bluetooth Devices (Direct Pull via BT)',
+    conn_cloud_title: '☁️ Connect Cloud Storage (Google Drive, Google Photos, OneDrive, iCloud, Dropbox, pCloud)',
+    conn_rclone_chk: 'Checking rclone...',
+    conn_rclone_sub: 'Supports Google Drive, Google Photos (Picker / Takeout), OneDrive, iCloud Drive, Dropbox, pCloud, and Box',
+    conn_install_rclone: '⬇️ Auto-Install rclone (Android / Windows)',
+    conn_connected_accounts: '🔗 Connected Cloud Accounts',
+    conn_no_accounts: 'No cloud accounts connected yet',
+    conn_add_account: '➕ Connect a New Cloud Storage Account',
+    conn_provider_lbl: 'Cloud Provider',
+    conn_remote_name_lbl: 'Account / Remote Name',
+    conn_oauth_custom_title: '🔑 Custom Google OAuth (Avoids shared rclone Error 403 rate_limit_exceeded)',
+    conn_oauth_unset: 'Not configured',
+    conn_oauth_desc: 'Stored locally in _app_profile/google_oauth.json and automatically injected into rclone.conf for Google Drive / Google Photos.',
+    conn_oauth_save: '💾 Save Google OAuth & Update rclone.conf',
+    conn_oauth_clear: '🗑 Clear',
+    conn_gp_mode: 'Picker / Takeout Mode',
+    conn_gp_desc: 'Since Google deprecated full-library read access in Library API, import Google Photos cleanly via the two options below (no rclone needed).',
+    conn_gp_ch1_title: '⚡ Option 1 (Quick Pick): Google Photos Web / Picker',
+    conn_gp_ch1_desc: 'Open Google Photos Web / Picker to select photos, or import downloaded/shared images directly for scanning (videos skipped automatically)',
+    conn_gp_open_web: '🌐 Open Google Photos Web / Picker',
+    conn_gp_import_btn: '📥 Import Selected Photos & Scan Now',
+    conn_gp_del_warn: '⚠️ Important: Google does not allow external apps to delete items inside Google Photos remotely. Deleting here removes local imported copies only.',
+    conn_gp_ch2_title: '📦 Option 2 (Full Library via Google Takeout)',
+    conn_gp_ch2_desc: 'Export your library via Google Takeout to local disk or USB/SSD, unzip it, and choose the Takeout folder below for Recursive Image-Only scanning.',
+    conn_gp_open_takeout: '📦 Open Google Takeout',
+    conn_gp_pick_takeout: '📂 Choose Takeout Folder (Local / USB / SSD)',
+    conn_gp_scan_takeout: '🔍 Scan Takeout Folder (Image-Only)',
+    conn_gp_ch3_title: '☁️ Option 3 (Advanced): Google Photos via rclone (Custom Google OAuth)',
+    conn_gp_ch3_desc: 'Configure a google photos remote in rclone.conf automatically using your custom Google Client ID and Client Secret saved above.',
+    conn_gp_connect_rclone: '☁️ Connect Google Photos (rclone OAuth)',
+    conn_manual_creds: '🔑 Enter OAuth Token / Client Credentials Manually (Optional)',
+    conn_open_oauth: '🌐 Open OAuth Login Page',
+    conn_connect_btn: '☁️ Connect This Cloud Account',
+    conn_cloud_notes: '• Scans images recursively across all subfolders (JPG, PNG, WebP, GIF, HEIC, AVIF, JXL, RAW/CR2/CR3/NEF/ARW/DNG, etc.) and skips all video files • Using Move to Trash / Delete Forever in Gallery syncs deletion with your cloud storage as well',
+    conn_nas_title: '💻 Pull Photos from PC / Mac / NAS (WebDAV / HTTP Share)',
+    conn_nas_url_lbl: 'Folder URL on PC / Mac / NAS (supports WebDAV & HTTP Index)',
+    conn_nas_dest_lbl: 'Destination Folder Name',
+    conn_nas_pull_btn: '⬇ Pull Photos from PC / Mac to Scan',
     col_pinned_title: 'Pinned',
     col_pinned_sub: 'Best Picks & favorite folders',
     col_ondevice_title: 'On this device',
@@ -10756,6 +11130,31 @@ const UI_I18N = {
     gal_page_info_tpl: 'Page {cur} / {tot} ({total} photos)',
     top_search_res_title: '✨ AI Secretary Search Results',
     top_search_res_close: '✕ Close results',
+    opt_all_subfolders: '📁 All Subfolders...',
+    skip_exclusion_notice: 'ℹ️ Screenshots and videos are excluded from scanning',
+    tele_skip_notice: 'Note: Screenshots and videos are excluded from scanning',
+    task1_simple_desc: 'Automatically filter out blurry photos and closed eyes',
+    task2_simple_desc: 'Detect duplicate photos to free up storage space',
+    task3_simple_desc: 'Group burst shots and highlight the best photo',
+    storage_saved_title: '💾 Estimated Storage Saved',
+    live_sorted_title: '🖼️ Recently Sorted (Real-Time)',
+    settings_title: '⚙️ Settings & Tools',
+    settings_sec_btn: '👩‍💼 AI Secretary Settings',
+    s123_helper_title: 'Step 1-2-3 Guide:',
+    notif_title: '🔔 Notifications & Summary',
+    sec_modal_title: '👩‍💼 Personalize AI Secretary',
+    sec_avatar_hint: 'Uploaded photo animates with circular waves and voice lip-sync (saved in cache.db)',
+    sec_name_lbl: '✏️ Your AI Secretary Name',
+    sec_name_reset: '↺ Default',
+    sec_gender_lbl: '🎙️ Voice Gender',
+    sec_sound_lbl: '🔊 AI Secretary Voice (ON / OFF)',
+    sec_test_lbl: '👄 Test Voice + Lip-Sync Animation',
+    sec_test_btn: '▶ Test Lip-Sync',
+    sec_mute_lbl: '🔇 Mute AI Secretary voice (keep character & captions)',
+    sec_tts_btn: '⚙️ TTS Settings',
+    sec_save_btn: '💾 Save Settings',
+    month_all_lbl: '📅 All Months / Years',
+    month_unknown_lbl: '📅 Unknown Date',
     top_search_empty_q: 'Please enter a search query first',
     top_search_loading: '⏳ Searching...',
     top_search_not_found: 'No results matched your search',
@@ -10916,6 +11315,73 @@ const UI_I18N = {
     col_refresh_idx_btn: '⚡ รีเฟรชดัชนี (People & Places)',
     col_refresh_idx_busy: '⏳ กำลังจัดทำดัชนี...',
     col_refresh_idx_done: 'อัปเดตดัชนีแล้ว: สถานที่ {places} รูป, ใบหน้า/บุคคล {people} รูป',
+    col_refresh_idx_no_faces: 'อัปเดตดัชนีแล้ว: สถานที่ {places} รูป (ยังไม่พบภาพใบหน้าในแคช)',
+    col_load_more_tpl: 'โหลดเพิ่มอีก ({v} / {t} รูป)',
+    col_showing_tpl: 'แสดง {v} จาก {t} รูป',
+    conn_refresh: '🔄 รีเฟรช',
+    conn_pick_usb: '🔌 เลือกไดรฟ์ USB / SSD / External Disk',
+    conn_usb_hint: 'รองรับ USB OTG, External SSD, Flash Drive, Hard Disk และ SD Card (หากเสียบสายแล้วให้กด "รีเฟรช" หรือปุ่มเลือกด้านบน)',
+    conn_wifi_title: '📡 เชื่อมต่อ Wi-Fi / Hotspot / Tailscale (มือถืออื่น • Tablet • iPhone • iPad • PC • Mac)',
+    conn_wifi_toggle_name: 'เปิดรับเชื่อมต่อผ่าน Wi-Fi / Hotspot',
+    conn_wifi_toggle_desc: 'สแกน QR Code จากมือถืออื่น, iPhone, iPad, Tablet, PC, Mac เพื่อส่งรูปเข้ามาสแกนหรือดูผล',
+    conn_qr_hint: 'ใช้กล้อง iPhone / iPad / Android / Tablet สแกนเพื่อเชื่อมต่อทันที (ปลดล็อก PIN อัตโนมัติ)',
+    conn_url_hint: 'หรือเปิดลิงก์นี้บน Safari / Chrome ของ PC, Mac, iPhone, iPad, Tablet:',
+    conn_pin_lbl: 'รหัส PIN ความปลอดภัย:',
+    conn_peers_title: '📶 อุปกรณ์ PhotoOrganizerAI ที่พบในวง Wi-Fi เดียวกัน',
+    conn_upload_title: '📤 ส่งรูปจาก iPhone / iPad / มือถืออื่น / Tablet / PC / Mac เข้ามาสแกน',
+    conn_dev_name_lbl: 'ชื่ออุปกรณ์ / อัลบั้มปลายทาง (ตรวจจับอัตโนมัติ — แก้ไขได้)',
+    conn_ios_tip: '🍎 แนะนำสำหรับ iPhone / iPad (ได้ชื่อจริง IMG_XXXX + ลบใน Photos ได้ 100%)',
+    conn_ios_send_btn: '🚀 ส่งรูปผ่านคำสั่งลัด "PhotoAI Send"',
+    conn_ios_desc: 'Safari บน iPad/iPhone มักเปลี่ยนชื่อรูปเป็นรหัสสุ่ม (UUID) — ส่งผ่าน PhotoAI Send จะได้ชื่อจริง IMG_XXXX + วันที่ถ่ายครบ!',
+    conn_ios_install_btn: '📥 ติดตั้ง PhotoAI Send (1 คลิก)',
+    conn_ios_shortcuts_app: '📱 โหลดแอป Shortcuts (ฟรี)',
+    conn_ios_manual: '📖 คู่มือสร้างเอง / เปลี่ยนลิงก์ iCloud (ไม่บังคับ)',
+    btn_save_short: '💾 บันทึก',
+    conn_pick_photos: '📷 เลือกรูปภาพ (Safari/Chrome)',
+    conn_pick_folder: '📁 เลือกทั้งโฟลเดอร์',
+    conn_scan_uploaded: '✨ สแกนรูปที่รับมาทันที',
+    conn_bt_title: '🔵 Bluetooth (มือถืออื่น • Tablet • PC • Mac)',
+    conn_bt_perm: '🔓 อนุญาตสิทธิ์ Bluetooth เพื่อดูอุปกรณ์ที่จับคู่',
+    conn_bt_recv: '🔵 เปิดรับไฟล์ Bluetooth',
+    conn_bt_recv_dirs: '📥 โฟลเดอร์ที่รับไฟล์จาก Bluetooth / Quick Share',
+    conn_bt_devs: '🔗 อุปกรณ์ Bluetooth ที่จับคู่ไว้ (ดึงรูปตรงผ่าน BT Direct)',
+    conn_cloud_title: '☁️ เชื่อมต่อ Cloud Storage (Google Drive, Google Photos, OneDrive, iCloud, Dropbox, pCloud)',
+    conn_rclone_chk: 'กำลังตรวจสอบ rclone...',
+    conn_rclone_sub: 'รองรับ Google Drive, Google Photos (โหมด Picker / Takeout), OneDrive, iCloud Drive, Dropbox, pCloud และ Box',
+    conn_install_rclone: '⬇️ ติดตั้ง rclone อัตโนมัติ (Android / Windows)',
+    conn_connected_accounts: '🔗 บัญชีคลาวด์ที่เชื่อมต่อแล้ว',
+    conn_no_accounts: 'ยังไม่มีบัญชีคลาวด์ที่เชื่อมต่อ',
+    conn_add_account: '➕ เชื่อมต่อบัญชี Cloud Storage ใหม่',
+    conn_provider_lbl: 'ผู้ให้บริการคลาวด์',
+    conn_remote_name_lbl: 'ชื่อบัญชี (Remote Name)',
+    conn_oauth_custom_title: '🔑 Custom Google OAuth (แก้ Error 403 rate_limit_exceeded ของ rclone)',
+    conn_oauth_unset: 'ยังไม่ได้ตั้งค่าส่วนตัว',
+    conn_oauth_desc: 'บันทึกเก็บไว้เฉพาะในเครื่อง (_app_profile/google_oauth.json) และใส่ลงใน rclone.conf อัตโนมัติทุกครั้ง',
+    conn_oauth_save: '💾 บันทึกค่า Google OAuth & อัปเดต rclone.conf',
+    conn_oauth_clear: '🗑 ล้างค่า',
+    conn_gp_mode: 'โหมด Picker / Takeout',
+    conn_gp_desc: 'เนื่องจาก Google ยกเลิก Library API แบบอ่านทั้งคลังอัตโนมัติ จึงรองรับการดึงรูปผ่าน 2 ช่องทางด้านล่าง (ไม่ต้องใช้ rclone)',
+    conn_gp_ch1_title: '⚡ ช่องทางที่ 1 (เลือกรูปด่วน): Google Photos Web / Picker',
+    conn_gp_ch1_desc: 'เปิดหน้า Google Photos Web / Picker เพื่อเลือกรูปหรือนำเข้ารูปเข้ามาสแกนทันที (ข้ามวิดีโออัตโนมัติ)',
+    conn_gp_open_web: '🌐 เปิด Google Photos Web / Picker',
+    conn_gp_import_btn: '📥 นำเข้ารูปที่เลือก/ดาวน์โหลดมาสแกนทันที',
+    conn_gp_del_warn: '⚠️ คำเตือนสำคัญ: การลบในแอปจะลบเฉพาะไฟล์ที่นำเข้ามาในเครื่องเท่านั้น — กรุณากดลบในแอป Google Photos เองด้วย',
+    conn_gp_ch2_title: '📦 ช่องทางที่ 2 (สแกนทั้งคลังผ่าน Google Takeout)',
+    conn_gp_ch2_desc: 'ส่งออกคลังจาก Google Takeout ลงเครื่องหรือ USB/SSD แล้วเลือกโฟลเดอร์ด้านล่างเพื่อสแกนเฉพาะรูปภาพทุกโฟลเดอร์ย่อย',
+    conn_gp_open_takeout: '📦 เปิดหน้า Google Takeout',
+    conn_gp_pick_takeout: '📂 เลือกโฟลเดอร์ Takeout (ในเครื่อง / USB / SSD)',
+    conn_gp_scan_takeout: '🔍 สแกนโฟลเดอร์ Takeout (Image-Only)',
+    conn_gp_ch3_title: '☁️ ช่องทางที่ 3 (ขั้นสูง): Google Photos ผ่าน rclone (Custom Google OAuth)',
+    conn_gp_ch3_desc: 'เชื่อมต่อ remote ชนิด google photos ใน rclone.conf ด้วย Google Client ID / Secret ด้านบน',
+    conn_gp_connect_rclone: '☁️ เชื่อมต่อ Google Photos (rclone OAuth)',
+    conn_manual_creds: '🔑 ใส่ OAuth Token / Client Credentials เอง (ไม่บังคับ)',
+    conn_open_oauth: '🌐 เปิดหน้าล็อกอิน OAuth',
+    conn_connect_btn: '☁️ เชื่อมต่อบัญชีคลาวด์นี้',
+    conn_cloud_notes: '• ค้นหาทุกรูปภาพในทุกโฟลเดอร์ย่อยอัตโนมัติ และข้ามไฟล์วิดีโอทุกสกุล • เมื่อกดย้ายลงถังขยะ / ลบถาวร ใน Gallery ระบบจะซิงก์ลบจริงบนคลาวด์ด้วย',
+    conn_nas_title: '💻 ดึงรูปจาก PC / Mac / NAS (WebDAV / HTTP Share)',
+    conn_nas_url_lbl: 'URL โฟลเดอร์บน PC / Mac / NAS (รองรับ WebDAV & HTTP Index)',
+    conn_nas_dest_lbl: 'ชื่อโฟลเดอร์ปลายทาง',
+    conn_nas_pull_btn: '⬇ ดึงรูปจาก PC / Mac เข้ามาสแกน',
     col_pinned_title: 'ที่ปักหมุด (Pinned)',
     col_pinned_sub: 'Best Picks & โฟลเดอร์โปรด',
     col_ondevice_title: 'บนอุปกรณ์นี้ (On this device)',
@@ -10991,6 +11457,31 @@ const UI_I18N = {
     zoom_selected_btn: '✓ เลือกอยู่ (แตะเพื่อยกเลิก)',
     zoom_select_btn: 'ติ๊กเลือกรูปนี้',
     btn_clear_web_cache: '🧹 ล้างแคชหน้าเว็บ / รีเฟรชแคช',
+    opt_all_subfolders: '📁 โฟลเดอร์ย่อยทั้งหมด (Subfolders)...',
+    skip_exclusion_notice: 'ℹ️ ระบบไม่สแกนรูปแคปเจอร์หน้าจอ (Screenshot) และไม่สแกนวิดีโอ',
+    tele_skip_notice: 'ระบบไม่สแกนรูปแคปเจอร์หน้าจอ (Screenshot) และไม่สแกนวิดีโอ',
+    task1_simple_desc: 'ช่วยคัดภาพเบลอหรือหลับตาออกให้อัตโนมัติ',
+    task2_simple_desc: 'ช่วยหารูปซ้ำที่เหมือนกันเพื่อประหยัดพื้นที่',
+    task3_simple_desc: 'จัดกลุ่มรูปถ่ายรัวและเลือกรูปที่สวยที่สุดให้',
+    storage_saved_title: '💾 พื้นที่จัดเก็บที่ประหยัดได้ (Storage Saved)',
+    live_sorted_title: '🖼️ รูปที่คัดแยกล่าสุดแบบเรียลไทม์ (Recently Sorted)',
+    settings_title: '⚙️ การตั้งค่าและตัวช่วย (Settings)',
+    settings_sec_btn: '👩‍💼 ตั้งค่าเลขา AI (เสียง/เพศ/Avatar/ชื่อ)',
+    s123_helper_title: 'ตัวช่วยขั้นตอน 1-2-3:',
+    notif_title: '🔔 การแจ้งเตือน & สรุปล่าสุด',
+    sec_modal_title: '👩‍💼 ตั้งค่าตัวตนเลขา AI (Personalize AI Secretary)',
+    sec_avatar_hint: 'รูปที่อัปโหลดจะแสดงพร้อมแอนิเมชันวงแหวนและคลื่นเสียงตรงจังหวะคำพูดอัตโนมัติ (บันทึกถาวรใน cache.db)',
+    sec_name_lbl: '✏️ ชื่อเลขา AI ของคุณ',
+    sec_name_reset: '↺ ชื่อเริ่มต้น',
+    sec_gender_lbl: '🎙️ เสียงเลขา AI (Voice Gender)',
+    sec_sound_lbl: '🔊 เสียงพูดเลขา AI (ON / OFF)',
+    sec_test_lbl: '👄 ทดสอบเสียงพูด + แอนิเมชันปากขยับ (Lip-Sync)',
+    sec_test_btn: '▶ ทดสอบเสียงพูดตรงปาก',
+    sec_mute_lbl: '🔇 ปิดเสียงพูดเลขา AI (ยังแสดงตัวละครและข้อความ)',
+    sec_tts_btn: '⚙️ ตั้งค่าเสียงพูด (TTS)',
+    sec_save_btn: '💾 บันทึกการตั้งค่า',
+    month_all_lbl: '📅 ทุกเดือน/ปี',
+    month_unknown_lbl: '📅 ไม่ทราบวันที่',
     top_search_prompt_folder: 'ระบุชื่อโฟลเดอร์ใหม่:',
     top_search_action_done: 'ดำเนินการเสร็จแล้ว'
   },
@@ -11999,6 +12490,8 @@ function setLanguage(lang, silent) {
   if (s1) s1.value = lang;
   if (s2) s2.value = lang;
 
+  const subFirst = document.querySelector('#subfolderSelect option[value=""]');
+  if (subFirst) subFirst.textContent = tr('opt_all_subfolders') || '📁 All Subfolders...';
   const btnInst = document.getElementById('btnTopInstall');
   if (btnInst) btnInst.textContent = t.install_btn;
   const btnGuide = document.getElementById('btnTopGuide');
@@ -14151,9 +14644,9 @@ function renderScanTelemetry(tele, runState) {
     if (valSpeed) valSpeed.textContent = spdStr;
     if (sumEl) {
       sumEl.style.display = 'block';
-      const skipMsg = (typeof currentLang !== 'undefined' && String(currentLang).startsWith('en'))
-        ? 'Note: Screenshots and videos are excluded from scanning'
-        : 'ระบบไม่สแกนรูปแคปเจอร์หน้าจอ (Screenshot) และไม่สแกนวิดีโอ';
+      const skipMsg = (typeof currentLang !== 'undefined' && String(currentLang).startsWith('th'))
+        ? 'ระบบไม่สแกนรูปแคปเจอร์หน้าจอ (Screenshot) และไม่สแกนวิดีโอ'
+        : (tr('tele_skip_notice') || 'Note: Screenshots and videos are excluded from scanning');
       sumEl.textContent = `${tr('tele_done_summary') || '✅ Completed'} • ${totalPrefix} ${elapsedStr} • ${tr('tele_avg_speed') || '⚡ Avg Speed'} ${spdStr} • ${finishLbl} ${finClock} • ℹ️ ${skipMsg}`;
     }
   } else {
@@ -14243,7 +14736,7 @@ async function pollStatus() {
       if (bo.active) {
         const pct = bo.total > 0 ? Math.min(100, Math.round((bo.processed / bo.total) * 100)) : 0;
         bBanner.style.display = 'block';
-        document.getElementById('bulkProgressText').textContent = '🗑 ' + translateScanStatus(bo.message || 'กำลังลบไฟล์...', currentLang);
+        document.getElementById('bulkProgressText').textContent = '🗑 ' + translateScanStatus(bo.message || (String(currentLang || '').startsWith('th') ? 'กำลังลบไฟล์...' : 'Deleting files...'), currentLang);
         document.getElementById('bulkProgressPct').textContent = pct + '%';
         document.getElementById('bulkProgressFill').style.width = pct + '%';
       } else {
@@ -14267,7 +14760,9 @@ async function pollStatus() {
         lastExtImportVer = s.external_import_ver;
         loadExternalDrives();
         if (s.last_imported_label) {
-          toast('📥 รับรูปใหม่จาก ' + s.last_imported_label + ' แล้ว — เลือกสแกนได้ทันที');
+          toast(String(currentLang || '').startsWith('th')
+            ? ('📥 รับรูปใหม่จาก ' + s.last_imported_label + ' แล้ว — เลือกสแกนได้ทันที')
+            : ('📥 Received new photos from ' + s.last_imported_label + ' — ready to scan'));
         }
       }
     }
@@ -14366,7 +14861,11 @@ async function pollStatus() {
     }
     if (lastRunState !== 'idle' && s.run_state === 'idle') {
       checkFolderResume();
-      if (!s.last_error) toast('สแกนเสร็จแล้ว! แตะแท็บแกลเลอรีเพื่อดูผล');
+      if (!s.last_error) {
+        toast(String(currentLang || '').startsWith('th')
+          ? 'สแกนเสร็จแล้ว! แตะแท็บแกลเลอรีเพื่อดูผล'
+          : 'Scan complete! Open Photos tab to review results');
+      }
     }
     const prevRunState = lastRunState;
     lastRunState = s.run_state;
@@ -14375,8 +14874,11 @@ async function pollStatus() {
     pollFailCount += 1;
     if (pollFailCount >= 2) {
       const rp = document.getElementById('runStatePill');
-      if (rp) rp.textContent = 'ขาดการเชื่อมต่อ...';
-      document.getElementById('statusTxt').textContent = 'กำลังเชื่อมต่อเซิร์ฟเวอร์ใหม่... (ข้อมูลที่สแกนไปแล้วถูกบันทึกไว้ใน cache.db แล้ว)';
+      const isTh = String(currentLang || '').startsWith('th');
+      if (rp) rp.textContent = isTh ? 'ขาดการเชื่อมต่อ...' : 'Reconnecting...';
+      document.getElementById('statusTxt').textContent = isTh
+        ? 'กำลังเชื่อมต่อเซิร์ฟเวอร์ใหม่... (ข้อมูลที่สแกนไปแล้วถูกบันทึกไว้ใน cache.db แล้ว)'
+        : 'Reconnecting to server... (scanned progress is saved in cache.db)';
     }
   } finally {
     pollInFlight = false;
@@ -14401,10 +14903,12 @@ function buildScanPayload() {
 
 async function startScan() {
   const payload = buildScanPayload();
+  const isTh = String(currentLang || '').startsWith('th');
   const r = await api('/api/scan/start', {
     method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload)
   });
-  toast(r.message || (r.ok ? 'เริ่มสแกนแล้ว' : 'ไม่สามารถเริ่มได้'));
+  const msg = r.message ? translateScanStatus(r.message, currentLang) : (r.ok ? (isTh ? 'เริ่มสแกนแล้ว' : 'Scan started') : (isTh ? 'ไม่สามารถเริ่มได้' : 'Cannot start scan'));
+  toast(msg);
   if (r.ok && window.AiSecretary) {
     AiSecretary.announceCommandStart(payload.mode || 'inplace');
   }
@@ -14412,16 +14916,18 @@ async function startScan() {
 }
 
 async function pauseScan() {
+  const isTh = String(currentLang || '').startsWith('th');
   await api('/api/scan/pause', {method:'POST'});
-  toast('กำลังหยุดชั่วคราว...');
+  toast(isTh ? 'กำลังหยุดชั่วคราว...' : 'Pausing scan...');
   if (window.AiSecretary) AiSecretary.announcePause();
   pollStatus();
 }
 
 async function resumeScan() {
+  const isTh = String(currentLang || '').startsWith('th');
   if (lastRunState === 'paused') {
     await api('/api/scan/resume', {method:'POST'});
-    toast('กำลังสแกนต่อ...');
+    toast(isTh ? 'กำลังสแกนต่อ...' : 'Resuming scan...');
     pollStatus();
     return;
   }
@@ -14434,12 +14940,13 @@ async function loadLatestSession(openGallery) {
 }
 
 async function loadSessionById(sessionId, openGallery) {
+  const isTh = String(currentLang || '').startsWith('th');
   const r = await api('/api/history/load', {
     method: 'POST', headers: {'Content-Type':'application/json'},
     body: JSON.stringify({session_id: sessionId})
   });
   if (!r.ok) {
-    toast(r.message || 'โหลดประวัติไม่สำเร็จ');
+    toast(r.message ? translateScanStatus(r.message, currentLang) : (isTh ? 'โหลดประวัติไม่สำเร็จ' : 'Failed to load session'));
     return;
   }
   loadedSessionId = r.session_id;
@@ -14447,7 +14954,7 @@ async function loadSessionById(sessionId, openGallery) {
   await checkFolderResume();
   document.getElementById('outputDir').value = r.output_folder;
   await pollStatus();
-  toast(r.message);
+  toast(translateScanStatus(r.message || '', currentLang));
   if (openGallery) {
     galPage = 1;
     // Auto-select first category that has items
@@ -14463,18 +14970,20 @@ async function loadSessionById(sessionId, openGallery) {
 }
 
 async function stopScan() {
+  const isTh = String(currentLang || '').startsWith('th');
   await api('/api/scan/stop', {method:'POST'});
-  toast('กำลังหยุดและบันทึกความคืบหน้า...');
+  toast(isTh ? 'กำลังหยุดและบันทึกความคืบหน้า...' : 'Stopping and saving progress...');
   if (window.AiSecretary) AiSecretary.announceStop();
   pollStatus();
 }
 
 async function rescanFolder() {
-  if (!confirm('ล้างแคชของโฟลเดอร์นี้แล้วสแกนใหม่ทั้งหมดตั้งแต่ต้น?')) return;
+  const isTh = String(currentLang || '').startsWith('th');
+  if (!confirm(isTh ? 'ล้างแคชของโฟลเดอร์นี้แล้วสแกนใหม่ทั้งหมดตั้งแต่ต้น?' : 'Clear cache for this folder and rescan from scratch?')) return;
   const r = await api('/api/scan/rescan', {
     method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(buildScanPayload())
   });
-  toast(r.message || 'เริ่มสแกนใหม่แล้ว');
+  toast(r.message ? translateScanStatus(r.message, currentLang) : (isTh ? 'เริ่มสแกนใหม่แล้ว' : 'Rescan started'));
   checkFolderResume();
   pollStatus();
 }
@@ -14499,12 +15008,13 @@ async function clearWebUiCache() {
 }
 
 async function clearCache() {
+  const isTh = String(currentLang || '').startsWith('th');
   const dir = document.getElementById('inputDir').value.trim();
-  if (!confirm('ยืนยันล้างแคชของโฟลเดอร์ที่เลือก?')) return;
+  if (!confirm(isTh ? 'ยืนยันล้างแคชของโฟลเดอร์ที่เลือก?' : 'Clear cache for the selected folder?')) return;
   const r = await api('/api/cache/clear', {
     method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({input_dir: dir})
   });
-  toast(r.message || 'Cleared cache');
+  toast((r.message && translateScanStatus(r.message, currentLang)) || 'Cleared cache');
   if (window.AiSecretary && typeof AiSecretary.resetSession === 'function') {
     AiSecretary.resetSession();
   }
@@ -14570,8 +15080,8 @@ function renderMonthFilterChips(monthCounts, monthProgress) {
   wrap.style.display = 'flex';
   wrap.innerHTML = '';
   const totalAll = keys.reduce((acc, k) => acc + (monthCounts[k] || 0), 0);
-  const defs = [{ k: 'all', lbl: '📅 ทุกเดือน/ปี', cnt: totalAll }].concat(
-    keys.map(k => ({ k, lbl: k === 'unknown' ? '📅 ไม่ทราบวันที่' : `📅 ${k}`, cnt: monthCounts[k] || 0 }))
+  const defs = [{ k: 'all', lbl: tr('month_all_lbl') || '📅 All Months / Years', cnt: totalAll }].concat(
+    keys.map(k => ({ k, lbl: k === 'unknown' ? (tr('month_unknown_lbl') || '📅 Unknown Date') : `📅 ${k}`, cnt: monthCounts[k] || 0 }))
   );
   defs.forEach(d => {
     const b = document.createElement('button');
@@ -14584,9 +15094,12 @@ function renderMonthFilterChips(monthCounts, monthProgress) {
     const tot = Math.max(1, monthProgress.total || 0);
     const clr = monthProgress.cleared || 0;
     const pct = Math.min(100, Math.round((clr / tot) * 100));
-    const lblMonth = monthProgress.month && monthProgress.month !== 'all' ? monthProgress.month : 'ทั้งหมด';
+    const isTh = String(currentLang || '').startsWith('th');
+    const lblMonth = monthProgress.month && monthProgress.month !== 'all' ? monthProgress.month : (isTh ? 'ทั้งหมด' : 'All');
     bar.style.display = 'flex';
-    document.getElementById('galMonthProgressTxt').textContent = `📅 ${lblMonth}: เคลียร์แล้ว ${clr} / ${monthProgress.total || 0} รูป (เหลือ ${monthProgress.remaining || 0})`;
+    document.getElementById('galMonthProgressTxt').textContent = isTh
+      ? `📅 ${lblMonth}: เคลียร์แล้ว ${clr} / ${monthProgress.total || 0} รูป (เหลือ ${monthProgress.remaining || 0})`
+      : `📅 ${lblMonth}: Cleared ${clr} / ${monthProgress.total || 0} photos (${monthProgress.remaining || 0} left)`;
     document.getElementById('galMonthProgressFill').style.width = pct + '%';
     document.getElementById('galMonthProgressPct').textContent = pct + '%';
   }
@@ -14620,8 +15133,7 @@ async function loadGallery() {
   const grid = document.getElementById('photoGrid');
   const empty = document.getElementById('galEmpty');
   const pager = document.getElementById('galPager');
-  const lastCatCnt = (window._lastGalleryCounts && window._lastGalleryCounts[activeCat]) || 0;
-  if (!galItems.length && (lastRunState === 'running' || lastCatCnt > 0)) {
+  if (!galItems.length && lastRunState === 'running') {
     empty.textContent = currentLang === 'th'
       ? '⏳ กำลังจัดเตรียมรูปภาพในหมวดนี้แบบเรียลไทม์...'
       : '⏳ Preparing real-time photos in this category...';
@@ -14833,6 +15345,7 @@ function handleActionPostResult(r) {
 
 function openActionPreviewModal(preview, onConfirmFn) {
   _pendingPreviewConfirmFn = onConfirmFn;
+  const isTh = String(currentLang || '').startsWith('th');
   const act = preview.action || 'trash';
   const titleEl = document.getElementById('apModalTitle');
   const subEl = document.getElementById('apModalSubtitle');
@@ -14841,60 +15354,77 @@ function openActionPreviewModal(preview, onConfirmFn) {
   const warnEl = document.getElementById('apWarnBox');
   const listEl = document.getElementById('apSampleList');
   const confirmBtn = document.getElementById('btnApConfirm');
+  const fileUnit = isTh ? 'ไฟล์' : 'files';
 
   if (act === 'delete') {
-    titleEl.textContent = '🗑️ ยืนยันลบไฟล์ถาวร (Preview Summary)';
+    titleEl.textContent = isTh ? '🗑️ ยืนยันลบไฟล์ถาวร (Preview Summary)' : '🗑️ Confirm Permanent Delete (Preview Summary)';
     subEl.textContent = galHasImported
-      ? 'ลบไฟล์สำเนาบนเครื่องหลักแบบถาวร (ต้นฉบับ iPhone ยังอยู่)'
-      : 'ไฟล์จะถูกลบออกจากดิสก์ทันทีและไม่สามารถกู้คืนได้';
+      ? (isTh ? 'ลบไฟล์สำเนาบนเครื่องหลักแบบถาวร (ต้นฉบับ iPhone ยังอยู่)' : 'Permanently delete local imported copies (iPhone originals remain)')
+      : (isTh ? 'ไฟล์จะถูกลบออกจากดิสก์ทันทีและไม่สามารถกู้คืนได้' : 'Files will be deleted immediately from disk and cannot be recovered');
     badgeEl.style.background = 'rgba(239,68,68,0.16)';
     badgeEl.style.border = '1px solid rgba(248,113,113,0.5)';
     badgeEl.style.color = '#fecaca';
-    badgeEl.innerHTML = '🔴 <b>ลบถาวร (ไม่สามารถ Undo ได้):</b> กรุณาตรวจสอบรายการด้านล่างให้แน่ใจก่อนยืนยัน';
+    badgeEl.innerHTML = isTh
+      ? '🔴 <b>ลบถาวร (ไม่สามารถ Undo ได้):</b> กรุณาตรวจสอบรายการด้านล่างให้แน่ใจก่อนยืนยัน'
+      : '🔴 <b>Permanent Delete (Cannot Undo):</b> Please review the items below carefully before confirming';
     confirmBtn.className = 'btn btn-danger';
-    confirmBtn.textContent = `🗑️ ยืนยันลบถาวร (${Number(preview.file_count || 0).toLocaleString()} ไฟล์)`;
+    confirmBtn.textContent = isTh
+      ? `🗑️ ยืนยันลบถาวร (${Number(preview.file_count || 0).toLocaleString()} ไฟล์)`
+      : `🗑️ Confirm Permanent Delete (${Number(preview.file_count || 0).toLocaleString()} files)`;
   } else if (act === 'finalize') {
-    titleEl.textContent = '📦 สรุปการเก็บงานคืนโฟลเดอร์ต้นทาง (Preview Summary)';
-    subEl.textContent = preview.output_dir || 'เฉพาะโฟลเดอร์ที่ใช้งานอยู่ปัจจุบัน';
+    titleEl.textContent = isTh ? '📦 สรุปการเก็บงานคืนโฟลเดอร์ต้นทาง (Preview Summary)' : '📦 Finalize Summary: Return to Source (Preview)';
+    subEl.textContent = preview.output_dir || (isTh ? 'เฉพาะโฟลเดอร์ที่ใช้งานอยู่ปัจจุบัน' : 'Active folder only');
     badgeEl.style.background = 'rgba(34,197,94,0.14)';
     badgeEl.style.border = '1px solid rgba(74,222,128,0.45)';
     badgeEl.style.color = '#bbf7d0';
     badgeEl.innerHTML = preview.can_undo
-      ? '🟢 <b>ปลอดภัย & รองรับ Undo:</b> คืนไฟล์จากโหมด Move กลับโฟลเดอร์ต้นทาง และลบเฉพาะสำเนาซ้ำซ้อนที่ต้นฉบับยังอยู่ครบ'
-      : '🟢 <b>ปลอดภัย:</b> ลบเฉพาะไฟล์สำเนาซ้ำซ้อนในโฟลเดอร์ Output ที่ต้นฉบับยังอยู่ครบในโฟลเดอร์หลัก';
+      ? (isTh
+          ? '🟢 <b>ปลอดภัย & รองรับ Undo:</b> คืนไฟล์จากโหมด Move กลับโฟลเดอร์ต้นทาง และลบเฉพาะสำเนาซ้ำซ้อนที่ต้นฉบับยังอยู่ครบ'
+          : '🟢 <b>Safe & Undo Supported:</b> Returns moved files to source and removes only redundant output copies')
+      : (isTh
+          ? '🟢 <b>ปลอดภัย:</b> ลบเฉพาะไฟล์สำเนาซ้ำซ้อนในโฟลเดอร์ Output ที่ต้นฉบับยังอยู่ครบในโฟลเดอร์หลัก'
+          : '🟢 <b>Safe:</b> Removes only redundant copies in Output whose originals remain intact in source');
     confirmBtn.className = 'btn btn-primary';
-    confirmBtn.textContent = '✓ ยืนยันเก็บงาน';
+    confirmBtn.textContent = isTh ? '✓ ยืนยันเก็บงาน' : '✓ Confirm Finalize';
   } else {
-    titleEl.textContent = '♻️ ยืนยันย้ายลงถังขยะ 30 วัน (Preview Summary)';
-    subEl.textContent = 'ย้ายเข้า _Trash_30Days สามารถกด Undo หรือกู้คืนได้ภายใน 30 วัน';
+    titleEl.textContent = isTh ? '♻️ ยืนยันย้ายลงถังขยะ 30 วัน (Preview Summary)' : '♻️ Confirm Move to 30-Day Trash (Preview)';
+    subEl.textContent = isTh
+      ? 'ย้ายเข้า _Trash_30Days สามารถกด Undo หรือกู้คืนได้ภายใน 30 วัน'
+      : 'Moves into _Trash_30Days — Undo or restore within 30 days';
     badgeEl.style.background = 'rgba(14,165,233,0.14)';
     badgeEl.style.border = '1px solid rgba(56,189,248,0.45)';
     badgeEl.style.color = '#bae6fd';
-    badgeEl.innerHTML = '🟢 <b>ปลอดภัย & รองรับ Undo ทันที:</b> ไฟล์จะถูกย้ายไปเก็บไว้ในถังขยะ 30 วัน ไม่ถูกลบทิ้งทันที';
+    badgeEl.innerHTML = isTh
+      ? '🟢 <b>ปลอดภัย & รองรับ Undo ทันที:</b> ไฟล์จะถูกย้ายไปเก็บไว้ในถังขยะ 30 วัน ไม่ถูกลบทิ้งทันที'
+      : '🟢 <b>Safe & Undo Supported:</b> Files move to 30-day Trash instead of permanent deletion';
     confirmBtn.className = 'btn btn-primary';
-    confirmBtn.textContent = `♻️ ยืนยันย้ายลงถังขยะ (${Number(preview.file_count || 0).toLocaleString()} ไฟล์)`;
+    confirmBtn.textContent = isTh
+      ? `♻️ ยืนยันย้ายลงถังขยะ (${Number(preview.file_count || 0).toLocaleString()} ไฟล์)`
+      : `♻️ Move to Trash (${Number(preview.file_count || 0).toLocaleString()} files)`;
   }
 
   const statBox = (lbl, val, col) => `<div style="background:rgba(15,23,42,0.55);border:1px solid rgba(148,163,184,0.2);border-radius:10px;padding:8px 10px;text-align:center;"><div style="font-size:0.7rem;color:var(--muted);">${lbl}</div><div style="font-size:0.95rem;font-weight:700;color:${col};margin-top:2px;">${val}</div></div>`;
   if (act === 'finalize') {
     statsEl.innerHTML =
-      statBox('คืนต้นทาง', `${Number(preview.moved_back_count || 0).toLocaleString()} ไฟล์`, '#38bdf8') +
-      statBox('ลบสำเนาซ้ำ', `${Number(preview.redundant_delete_count || 0).toLocaleString()} ไฟล์`, '#4ade80') +
-      statBox('พื้นที่ที่ได้คืน', preview.bytes_fmt || '0 B', '#fbbf24');
+      statBox(isTh ? 'คืนต้นทาง' : 'Return to Source', `${Number(preview.moved_back_count || 0).toLocaleString()} ${fileUnit}`, '#38bdf8') +
+      statBox(isTh ? 'ลบสำเนาซ้ำ' : 'Remove Copies', `${Number(preview.redundant_delete_count || 0).toLocaleString()} ${fileUnit}`, '#4ade80') +
+      statBox(isTh ? 'พื้นที่ที่ได้คืน' : 'Space Reclaimed', preview.bytes_fmt || '0 B', '#fbbf24');
   } else {
     const warnCnt = (preview.permission_warnings || []).length + Number(preview.skipped_count || 0);
     statsEl.innerHTML =
-      statBox('จำนวนไฟล์', `${Number(preview.file_count || 0).toLocaleString()} ไฟล์`, '#f8fafc') +
-      statBox('ขนาดรวม', preview.bytes_fmt || '0 B', '#38bdf8') +
-      statBox('คำเตือน/ติดสิทธิ์', warnCnt > 0 ? `${warnCnt} รายการ` : '0 (ปกติ)', warnCnt > 0 ? '#fbbf24' : '#4ade80');
+      statBox(isTh ? 'จำนวนไฟล์' : 'Files', `${Number(preview.file_count || 0).toLocaleString()} ${fileUnit}`, '#f8fafc') +
+      statBox(isTh ? 'ขนาดรวม' : 'Total Size', preview.bytes_fmt || '0 B', '#38bdf8') +
+      statBox(isTh ? 'คำเตือน/ติดสิทธิ์' : 'Warnings', warnCnt > 0 ? `${warnCnt}` : '0 (OK)', warnCnt > 0 ? '#fbbf24' : '#4ade80');
   }
 
   const pWarns = preview.permission_warnings || [];
   if (pWarns.length > 0) {
     warnEl.style.display = 'block';
-    warnEl.innerHTML = `<b>⚠️ แจ้งเตือนไฟล์ที่อาจถูกข้ามหรือติดสิทธิ์การเข้าถึง (${pWarns.length} รายการ):</b><br>` +
+    warnEl.innerHTML = (isTh
+        ? `<b>⚠️ แจ้งเตือนไฟล์ที่อาจถูกข้ามหรือติดสิทธิ์การเข้าถึง (${pWarns.length} รายการ):</b><br>`
+        : `<b>⚠️ Permission / Skip Warnings (${pWarns.length}):</b><br>`) +
       pWarns.slice(0, 6).map(w => `• ${String(w).replace(/</g, '&lt;')}`).join('<br>') +
-      (pWarns.length > 6 ? `<br>... และอีก ${pWarns.length - 6} รายการ` : '');
+      (pWarns.length > 6 ? (isTh ? `<br>... และอีก ${pWarns.length - 6} รายการ` : `<br>... and ${pWarns.length - 6} more`) : '');
   } else {
     warnEl.style.display = 'none';
     warnEl.innerHTML = '';
@@ -14903,12 +15433,14 @@ function openActionPreviewModal(preview, onConfirmFn) {
   const samples = preview.sample_files || [];
   listEl.innerHTML = '';
   if (samples.length === 0) {
-    listEl.innerHTML = '<div style="color:var(--muted);padding:6px 0;">ไม่มีไฟล์ในโฟลเดอร์ Output ที่ต้องย้าย/ลบ (จะล้างเฉพาะสถานะหน้าจอให้เป็นปัจจุบัน)</div>';
+    listEl.innerHTML = isTh
+      ? '<div style="color:var(--muted);padding:6px 0;">ไม่มีไฟล์ในโฟลเดอร์ Output ที่ต้องย้าย/ลบ (จะล้างเฉพาะสถานะหน้าจอให้เป็นปัจจุบัน)</div>'
+      : '<div style="color:var(--muted);padding:6px 0;">No files in Output folder need moving/deleting (view state will refresh)</div>';
   } else {
     samples.forEach(s => {
       const row = document.createElement('div');
       row.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 9px;background:rgba(15,23,42,0.45);border-radius:8px;border:1px solid rgba(148,163,184,0.14);';
-      const badge = s.action_type === 'move_back' ? '↩️ คืนต้นทาง' : (s.action_type === 'delete_copy' ? '🧹 ลบสำเนา' : (s.size_fmt || ''));
+      const badge = s.action_type === 'move_back' ? (isTh ? '↩️ คืนต้นทาง' : '↩️ Return') : (s.action_type === 'delete_copy' ? (isTh ? '🧹 ลบสำเนา' : '🧹 Copy') : (s.size_fmt || ''));
       const warnTxt = s.warning ? ` <span style="color:#fbbf24;">⚠️</span>` : '';
       row.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${String(s.name || '').replace(/</g, '&lt;')}${warnTxt}</span><span style="color:var(--muted);font-size:0.72rem;white-space:nowrap;">${badge}</span>`;
       listEl.appendChild(row);
@@ -15700,19 +16232,26 @@ async function loadHistory() {
   data.sessions.forEach(s => {
     const row = document.createElement('div');
     row.className = 'card';
+    const isTh = String(currentLang || '').startsWith('th');
+    const summaryTxt = isTh
+      ? `ทั้งหมด ${s.total_files} • Best ${s.best_count} • ชุด ${s.set_count} • ซ้ำ ${s.duplicate_count} • เบลอ ${s.blurry_count}`
+      : `Total ${s.total_files} • Best ${s.best_count} • Sets ${s.set_count} • Duplicates ${s.duplicate_count} • Blurry ${s.blurry_count}`;
+    const btnLoadTxt = isTh ? '▶ โหลดมาทำต่อ' : (tr('btn_load_cache') || '📂 Load Cache');
+    const btnGalTxt = isTh ? '🖼 เปิดแกลเลอรี' : (tr('btn_open_gallery') || '🖼 Open Gallery');
+    const btnDelTxt = isTh ? '🗑 ลบ' : '🗑 Delete';
     row.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
         <strong style="font-size:0.88rem;">#${s.session_id} • ${s.status}</strong>
         <span style="font-size:0.72rem;color:var(--muted);">${s.timestamp}</span>
       </div>
-      <div style="font-size:0.78rem;color:#cbd5e1;word-break:break-all;">📁 ${s.input_folder}</div>
+      <div style="font-size:0.78rem;color:var(--text-soft);word-break:break-all;">📁 ${s.input_folder}</div>
       <div style="font-size:0.74rem;color:var(--muted);margin-top:6px;">
-        ทั้งหมด ${s.total_files} • Best ${s.best_count} • ชุด ${s.set_count} • ซ้ำ ${s.duplicate_count} • เบลอ ${s.blurry_count}
+        ${summaryTxt}
       </div>
       <div style="display:flex;gap:6px;margin-top:10px;">
-        <button class="btn btn-green" style="flex:1;padding:9px 8px;font-size:0.76rem;" onclick="loadSessionById(${s.session_id}, false)">▶ โหลดมาทำต่อ</button>
-        <button class="btn btn-soft" style="flex:1;padding:9px 8px;font-size:0.76rem;" onclick="loadSessionById(${s.session_id}, true)">🖼 เปิดแกลเลอรี</button>
-        <button class="btn btn-danger" style="flex:0 0 auto;padding:9px 11px;font-size:0.76rem;" onclick="deleteHistorySession(${s.session_id})">🗑 ลบ</button>
+        <button class="btn btn-green" style="flex:1;padding:9px 8px;font-size:0.76rem;" onclick="loadSessionById(${s.session_id}, false)">${btnLoadTxt}</button>
+        <button class="btn btn-soft" style="flex:1;padding:9px 8px;font-size:0.76rem;" onclick="loadSessionById(${s.session_id}, true)">${btnGalTxt}</button>
+        <button class="btn btn-danger" style="flex:0 0 auto;padding:9px 11px;font-size:0.76rem;" onclick="deleteHistorySession(${s.session_id})">${btnDelTxt}</button>
       </div>
     `;
     wrap.appendChild(row);
@@ -15720,87 +16259,107 @@ async function loadHistory() {
 }
 
 async function deleteHistorySession(sessionId) {
-  if (!confirm(`ยืนยันลบประวัติการสแกน #${sessionId} ออกจากรายการหรือไม่? (ไม่ลบไฟล์รูปจริงในเครื่อง)`)) return;
+  const isTh = String(currentLang || '').startsWith('th');
+  if (!confirm(isTh ? `ยืนยันลบประวัติการสแกน #${sessionId} ออกจากรายการหรือไม่? (ไม่ลบไฟล์รูปจริงในเครื่อง)` : `Delete scan session #${sessionId} from history? (Original photos remain safe on disk)`)) return;
   const r = await api('/api/history/delete', {
     method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({session_id: sessionId})
   });
-  toast(r.message || 'ลบประวัติแล้ว');
+  toast(r.message || (isTh ? 'ลบประวัติแล้ว' : 'Session deleted'));
   loadHistory();
   pollStatus();
 }
 
 async function clearAllHistory() {
-  if (!confirm('ยืนยันล้างประวัติการสแกนทั้งหมดหรือไม่? (ไม่ลบไฟล์รูปจริงในเครื่อง)')) return;
+  const isTh = String(currentLang || '').startsWith('th');
+  if (!confirm(isTh ? 'ยืนยันล้างประวัติการสแกนทั้งหมดหรือไม่? (ไม่ลบไฟล์รูปจริงในเครื่อง)' : 'Clear all scan history? (Original photos remain safe on disk)')) return;
   const r = await api('/api/history/delete', {
     method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({clear_all: true})
   });
-  toast(r.message || 'ล้างประวัติทั้งหมดแล้ว');
+  toast(r.message || (isTh ? 'ล้างประวัติทั้งหมดแล้ว' : 'History cleared'));
   loadHistory();
   pollStatus();
 }
 
 function formatCountLabel(count, isApprox) {
   const n = Math.max(0, Number(count || 0));
-  return isApprox ? `~${n.toLocaleString()}+ รูป` : `${n.toLocaleString()} รูป`;
+  const unit = tr('col_photos_unit') || 'photos';
+  return isApprox ? `~${n.toLocaleString()}+ ${unit}` : `${n.toLocaleString()} ${unit}`;
 }
 
 async function runFullFolderCount(targetPath, rowSubEl, rowBtnEl) {
   const pathToCount = targetPath || browserCurPath;
   if (!pathToCount || pathToCount === '__ROOT__' || pathToCount === '__ALBUMS__') return;
+  const isTh = String(currentLang || '').startsWith('th');
+  const unit = tr('col_photos_unit') || (isTh ? 'รูป' : 'photos');
   const barBtn = !targetPath ? document.getElementById('btnBrowserFullCount') : null;
   const activeBtn = rowBtnEl || barBtn;
   const origLabel = activeBtn ? activeBtn.textContent : '';
   if (activeBtn) {
     activeBtn.disabled = true;
-    activeBtn.textContent = '⏳ กำลังนับ...';
+    activeBtn.textContent = isTh ? '⏳ กำลังนับ...' : '⏳ Counting...';
   }
   try {
     const res = await api('/api/folder/full-count?path=' + encodeURIComponent(pathToCount));
     if (!res || !res.ok) {
-      toast((res && res.error) || 'ไม่สามารถนับจำนวนรูปได้');
+      toast((res && res.error) || (isTh ? 'ไม่สามารถนับจำนวนรูปได้' : 'Unable to count photos in folder'));
       return;
     }
     const directCnt = Number(res.photo_count || 0);
     const exactRec = Math.max(directCnt, Number(res.recursive_photo_count || 0));
     const ms = Number(res.elapsed_ms || 0);
     if (rowSubEl) {
-      rowSubEl.textContent = `${exactRec.toLocaleString()} รูป (นับจริงครบแล้ว • ${ms} ms)`;
+      rowSubEl.textContent = isTh
+        ? `${exactRec.toLocaleString()} ${unit} (นับจริงครบแล้ว • ${ms} ms)`
+        : `${exactRec.toLocaleString()} ${unit} (exact count • ${ms} ms)`;
       if (rowBtnEl) rowBtnEl.remove();
-      toast(`นับจริงครบแล้ว: ${exactRec.toLocaleString()} รูป`);
+      toast(isTh ? `นับจริงครบแล้ว: ${exactRec.toLocaleString()} ${unit}` : `Exact count complete: ${exactRec.toLocaleString()} ${unit}`);
       return;
     }
     // Update current open folder header, banner, and OK button
     const pathEl = document.getElementById('browserPath');
     if (pathEl) {
       pathEl.textContent = pathToCount + (exactRec > directCnt
-        ? ` (พบ ${directCnt.toLocaleString()} รูปในชั้นนี้ • รวมโฟลเดอร์ย่อยทั้งหมด ${exactRec.toLocaleString()} รูป ✓ นับจริงครบแล้ว)`
-        : ` (พบ ${directCnt.toLocaleString()} รูปในโฟลเดอร์นี้ ✓ นับจริงครบแล้ว)`);
+        ? (isTh
+            ? ` (พบ ${directCnt.toLocaleString()} รูปในชั้นนี้ • รวมโฟลเดอร์ย่อยทั้งหมด ${exactRec.toLocaleString()} รูป ✓ นับจริงครบแล้ว)`
+            : ` (${directCnt.toLocaleString()} here • ${exactRec.toLocaleString()} total across subfolders ✓ exact)`)
+        : (isTh
+            ? ` (พบ ${directCnt.toLocaleString()} รูปในโฟลเดอร์นี้ ✓ นับจริงครบแล้ว)`
+            : ` (${directCnt.toLocaleString()} ${unit} in this folder ✓ exact)`));
     }
     const okBtn = document.getElementById('btnPickBrowserOk');
     if (okBtn) {
-      okBtn.textContent = exactRec > 0 ? `✓ ใช้โฟลเดอร์นี้ (${exactRec.toLocaleString()} รูป)` : '✓ ใช้โฟลเดอร์นี้';
+      okBtn.textContent = exactRec > 0
+        ? (isTh ? `✓ ใช้โฟลเดอร์นี้ (${exactRec.toLocaleString()} รูป)` : `✓ Use This Folder (${exactRec.toLocaleString()} ${unit})`)
+        : (isTh ? '✓ ใช้โฟลเดอร์นี้' : '✓ Use This Folder');
     }
     const bannerEl = document.getElementById('browserCountBanner');
     if (bannerEl) {
-      const subNote = exactRec > directCnt ? ` (รวมโฟลเดอร์ย่อยทุกชั้นทั้งหมด ${exactRec.toLocaleString()} รูป)` : '';
-      bannerEl.innerHTML = `<span>✅ นับจำนวนจริงครบแล้ว: <b>${exactRec.toLocaleString()} รูป</b>${subNote} (${ms} ms) — กด "✓ ใช้โฟลเดอร์นี้" เพื่อเริ่มสแกนได้ทันที</span>`;
+      if (isTh) {
+        const subNote = exactRec > directCnt ? ` (รวมโฟลเดอร์ย่อยทุกชั้นทั้งหมด ${exactRec.toLocaleString()} รูป)` : '';
+        bannerEl.innerHTML = `<span>✅ นับจำนวนจริงครบแล้ว: <b>${exactRec.toLocaleString()} รูป</b>${subNote} (${ms} ms) — กด "✓ ใช้โฟลเดอร์นี้" เพื่อเริ่มสแกนได้ทันที</span>`;
+      } else {
+        const subNote = exactRec > directCnt ? ` (${exactRec.toLocaleString()} total including subfolders)` : '';
+        bannerEl.innerHTML = `<span>✅ Exact count: <b>${exactRec.toLocaleString()} ${unit}</b>${subNote} (${ms} ms) — tap "✓ Use This Folder" to scan</span>`;
+      }
     }
     if (barBtn) {
-      barBtn.textContent = `✓ นับจริงครบแล้ว (${exactRec.toLocaleString()} รูป)`;
+      barBtn.textContent = isTh ? `✓ นับจริงครบแล้ว (${exactRec.toLocaleString()} รูป)` : `✓ Exact (${exactRec.toLocaleString()} ${unit})`;
       barBtn.disabled = false;
     }
-    toast(`นับจริงครบแล้ว: ${exactRec.toLocaleString()} รูป (${ms} ms)`);
+    toast(isTh ? `นับจริงครบแล้ว: ${exactRec.toLocaleString()} รูป (${ms} ms)` : `Exact count complete: ${exactRec.toLocaleString()} ${unit} (${ms} ms)`);
   } catch (e) {
-    toast('เกิดข้อผิดพลาดขณะนับจำนวนรูป: ' + e.message);
+    toast((isTh ? 'เกิดข้อผิดพลาดขณะนับจำนวนรูป: ' : 'Error counting photos: ') + e.message);
     if (activeBtn) {
       activeBtn.disabled = false;
-      activeBtn.textContent = origLabel || '🔢 นับจำนวนจริงทั้งหมด (Full Count)';
+      activeBtn.textContent = origLabel || (isTh ? '🔢 นับจำนวนจริงทั้งหมด (Full Count)' : '🔢 Full Count');
     }
   }
 }
 
 async function openBrowser(path, targetField) {
   if (targetField) browserTargetField = targetField;
+  const isTh = String(currentLang || '').startsWith('th');
+  const unit = tr('col_photos_unit') || (isTh ? 'รูป' : 'photos');
   const start = (path !== undefined && path !== null && path !== '')
     ? path
     : (document.getElementById(browserTargetField || 'inputDir').value.trim() || '__ROOT__');
@@ -15818,32 +16377,34 @@ async function openBrowser(path, targetField) {
   const rootBtn = document.getElementById('btnBrowserRoot');
   if (rootBtn) {
     rootBtn.textContent = isDesk
-      ? (currentLang === 'th' ? '💻 This PC (ทุกไดรฟ์)' : '💻 This PC (All Drives)')
-      : (currentLang === 'th' ? '📱 อัลบั้มทั้งหมดในเครื่อง (All Device Albums)' : '📱 All Device Albums');
+      ? (isTh ? '💻 This PC (ทุกไดรฟ์)' : '💻 This PC (All Drives)')
+      : (isTh ? '📱 อัลบั้มทั้งหมดในเครื่อง (All Device Albums)' : '📱 All Device Albums');
   }
   const fullCntBtn = document.getElementById('btnBrowserFullCount');
   if (fullCntBtn) {
     fullCntBtn.style.display = isRoot ? 'none' : 'inline-flex';
     fullCntBtn.disabled = false;
     fullCntBtn.textContent = recApprox
-      ? '🔢 นับจำนวนจริงทั้งหมด (Full Count)'
-      : '🔢 นับจำนวนจริงอีกครั้ง (Full Count)';
+      ? (isTh ? '🔢 นับจำนวนจริงทั้งหมด (Full Count)' : '🔢 Full Count (Exact)')
+      : (isTh ? '🔢 นับจำนวนจริงอีกครั้ง (Full Count)' : '🔢 Recount (Full Count)');
   }
 
   document.getElementById('browserPath').textContent = isRoot
     ? (isDesk
-        ? 'This PC — เลือกไดรฟ์หรือโฟลเดอร์ที่เก็บรูปภาพ (C:, D:, E:, USB, Pictures, OneDrive, iCloud)'
-        : '📱 อัลบั้มทั้งหมดในเครื่อง (All Device Albums) — เลือกอัลบั้มหรือโฟลเดอร์รูปภาพ')
+        ? (isTh ? 'This PC — เลือกไดรฟ์หรือโฟลเดอร์ที่เก็บรูปภาพ (C:, D:, E:, USB, Pictures, OneDrive, iCloud)' : 'This PC — Select drive or photo folder (C:, D:, E:, USB, Pictures, OneDrive, iCloud)')
+        : (isTh ? '📱 อัลบั้มทั้งหมดในเครื่อง (All Device Albums) — เลือกอัลบั้มหรือโฟลเดอร์รูปภาพ' : '📱 All Device Albums — Select a photo album or folder'))
     : (data.path + (recPhotoCnt > photoCnt || recApprox
-        ? ` (พบ ${photoCnt.toLocaleString()} รูปในชั้นนี้ • รวมโฟลเดอร์ย่อย ${recLabel}${recApprox ? ' — ประมาณการ' : ''})`
-        : ` (พบ ${photoCnt.toLocaleString()} รูปในโฟลเดอร์นี้)`));
+        ? (isTh
+            ? ` (พบ ${photoCnt.toLocaleString()} รูปในชั้นนี้ • รวมโฟลเดอร์ย่อย ${recLabel}${recApprox ? ' — ประมาณการ' : ''})`
+            : ` (${photoCnt.toLocaleString()} here • ${recLabel} incl. subfolders${recApprox ? ' — approx' : ''})`)
+        : (isTh ? ` (พบ ${photoCnt.toLocaleString()} รูปในโฟลเดอร์นี้)` : ` (${photoCnt.toLocaleString()} ${unit} in this folder)`)));
 
   const okBtn = document.getElementById('btnPickBrowserOk');
   if (okBtn) {
     okBtn.disabled = isRoot;
     okBtn.textContent = isRoot
-      ? '✓ กรุณาเข้าโฟลเดอร์ก่อน'
-      : (recPhotoCnt > 0 ? `✓ ใช้โฟลเดอร์นี้ (${recLabel})` : '✓ ใช้โฟลเดอร์นี้');
+      ? (isTh ? '✓ กรุณาเข้าโฟลเดอร์ก่อน' : '✓ Open a folder first')
+      : (recPhotoCnt > 0 ? (isTh ? `✓ ใช้โฟลเดอร์นี้ (${recLabel})` : `✓ Use This Folder (${recLabel})`) : (isTh ? '✓ ใช้โฟลเดอร์นี้' : '✓ Use This Folder'));
   }
   const winBtn = document.getElementById('btnNativeWinPick');
   if (winBtn) {
@@ -15864,10 +16425,17 @@ async function openBrowser(path, targetField) {
       banner.style.justifyContent = 'space-between';
       banner.style.gap = '10px';
       banner.style.flexWrap = 'wrap';
-      banner.innerHTML = `<span>⚡ พบโดยประมาณ <b>${recLabel}</b> (หยุดนับตาม time budget เพื่อไม่ให้แอปค้าง)</span><button class="btn btn-soft" style="padding:5px 10px;font-size:0.74rem;" onclick="runFullFolderCount()">🔢 นับจำนวนจริงทั้งหมด (Full Count)</button>`;
+      banner.innerHTML = isTh
+        ? `<span>⚡ พบโดยประมาณ <b>${recLabel}</b> (หยุดนับตาม time budget เพื่อไม่ให้แอปค้าง)</span><button class="btn btn-soft" style="padding:5px 10px;font-size:0.74rem;" onclick="runFullFolderCount()">🔢 นับจำนวนจริงทั้งหมด (Full Count)</button>`
+        : `<span>⚡ Approx <b>${recLabel}</b> (capped by quick budget)</span><button class="btn btn-soft" style="padding:5px 10px;font-size:0.74rem;" onclick="runFullFolderCount()">🔢 Full Count</button>`;
     } else {
-      const subNote = recPhotoCnt > photoCnt ? ` (รวมโฟลเดอร์ย่อยทุกชั้นทั้งหมด ${recPhotoCnt.toLocaleString()} รูป)` : '';
-      banner.innerHTML = `<span>✅ พบ ${recPhotoCnt.toLocaleString()} รูปภาพ${subNote} — กดปุ่ม "✓ ใช้โฟลเดอร์นี้" เพื่อเริ่มสแกนได้ทันที</span>`;
+      if (isTh) {
+        const subNote = recPhotoCnt > photoCnt ? ` (รวมโฟลเดอร์ย่อยทุกชั้นทั้งหมด ${recPhotoCnt.toLocaleString()} รูป)` : '';
+        banner.innerHTML = `<span>✅ พบ ${recPhotoCnt.toLocaleString()} รูปภาพ${subNote} — กดปุ่ม "✓ ใช้โฟลเดอร์นี้" เพื่อเริ่มสแกนได้ทันที</span>`;
+      } else {
+        const subNote = recPhotoCnt > photoCnt ? ` (${recPhotoCnt.toLocaleString()} total across subfolders)` : '';
+        banner.innerHTML = `<span>✅ Found ${recPhotoCnt.toLocaleString()} ${unit}${subNote} — tap "✓ Use This Folder" to scan</span>`;
+      }
     }
     list.appendChild(banner);
   }
@@ -15878,9 +16446,9 @@ async function openBrowser(path, targetField) {
     sec1.className = 'browser-sec-title';
     sec1.textContent = isRoot
       ? (isDesk
-          ? `💾 ไดรฟ์และโฟลเดอร์ด่วน (${data.subdirs.length})`
-          : `📱 อัลบั้มทั้งหมดในเครื่อง (${data.subdirs.length} อัลบั้ม)`)
-      : `📁 โฟลเดอร์ย่อย (${data.subdirs.length})`;
+          ? (isTh ? `💾 ไดรฟ์และโฟลเดอร์ด่วน (${data.subdirs.length})` : `💾 Drives & Quick Folders (${data.subdirs.length})`)
+          : (isTh ? `📱 อัลบั้มทั้งหมดในเครื่อง (${data.subdirs.length} อัลบั้ม)` : `📱 All Device Albums (${data.subdirs.length})`))
+      : (isTh ? `📁 โฟลเดอร์ย่อย (${data.subdirs.length})` : `📁 Subfolders (${data.subdirs.length})`);
     list.appendChild(sec1);
 
     const dirGrid = document.createElement('div');
@@ -15892,7 +16460,7 @@ async function openBrowser(path, targetField) {
       const ico = d.icon || '📁';
       const subTxt = d.sub ? `<div class="list-sub"></div>` : '';
       const approxBtnHtml = d.photo_count_approx
-        ? `<button type="button" class="btn btn-soft row-fullcount-btn" style="padding:4px 8px;font-size:0.7rem;white-space:nowrap;" title="นับจำนวนรูปจริงทั้งหมดในโฟลเดอร์นี้">🔢 นับจริง</button>`
+        ? `<button type="button" class="btn btn-soft row-fullcount-btn" style="padding:4px 8px;font-size:0.7rem;white-space:nowrap;" title="${isTh ? 'นับจำนวนรูปจริงทั้งหมดในโฟลเดอร์นี้' : 'Count exact total photos in this folder'}">${isTh ? '🔢 นับจริง' : '🔢 Count'}</button>`
         : '';
       row.innerHTML = `<span style="font-size:1.35rem;">${ico}</span><div class="list-body"><div class="list-title"></div>${subTxt}</div>${approxBtnHtml}<span style="color:var(--muted);font-weight:700;">›</span>`;
       row.querySelector('.list-title').textContent = d.name;
@@ -15915,7 +16483,9 @@ async function openBrowser(path, targetField) {
   if (!isRoot && samplePhotos.length) {
     const sec2 = document.createElement('div');
     sec2.className = 'browser-sec-title';
-    sec2.textContent = `🖼 ตัวอย่างรูปภาพในโฟลเดอร์นี้ (แสดง ${samplePhotos.length} จาก ${photoCnt.toLocaleString()} รูป)`;
+    sec2.textContent = isTh
+      ? `🖼 ตัวอย่างรูปภาพในโฟลเดอร์นี้ (แสดง ${samplePhotos.length} จาก ${photoCnt.toLocaleString()} รูป)`
+      : `🖼 Preview Photos in Folder (${samplePhotos.length} of ${photoCnt.toLocaleString()})`;
     list.appendChild(sec2);
 
     const pgrid = document.createElement('div');
@@ -15937,7 +16507,9 @@ async function openBrowser(path, targetField) {
     if (photoCnt > samplePhotos.length) {
       const more = document.createElement('div');
       more.className = 'bthumb-more';
-      more.textContent = `+ อีก ${(photoCnt - samplePhotos.length).toLocaleString()} รูป`;
+      more.textContent = isTh
+        ? `+ อีก ${(photoCnt - samplePhotos.length).toLocaleString()} รูป`
+        : `+ ${(photoCnt - samplePhotos.length).toLocaleString()} more`;
       pgrid.appendChild(more);
     }
     list.appendChild(pgrid);
@@ -15945,8 +16517,8 @@ async function openBrowser(path, targetField) {
     const emp = document.createElement('div');
     emp.className = 'empty';
     emp.textContent = otherCnt > 0
-      ? `ไม่พบไฟล์รูปภาพที่รองรับในโฟลเดอร์นี้ (มีไฟล์ชนิดอื่น ${otherCnt.toLocaleString()} ไฟล์)`
-      : 'โฟลเดอร์นี้ว่างเปล่า (ไม่มีรูปภาพหรือโฟลเดอร์ย่อย)';
+      ? (isTh ? `ไม่พบไฟล์รูปภาพที่รองรับในโฟลเดอร์นี้ (มีไฟล์ชนิดอื่น ${otherCnt.toLocaleString()} ไฟล์)` : `No supported photos in this folder (${otherCnt.toLocaleString()} other files)`)
+      : (isTh ? 'โฟลเดอร์นี้ว่างเปล่า (ไม่มีรูปภาพหรือโฟลเดอร์ย่อย)' : 'This folder is empty (no photos or subfolders)');
     list.appendChild(emp);
   }
 
@@ -15974,8 +16546,9 @@ function browseUp() {
   if (idx > 0) openBrowser(p.slice(0, idx), browserTargetField);
 }
 function pickBrowserFolder() {
+  const isTh = String(currentLang || '').startsWith('th');
   if (!browserCurPath || browserCurPath === '__ROOT__') {
-    toast('กรุณาเข้าไปในไดรฟ์หรือโฟลเดอร์ที่ต้องการก่อน');
+    toast(isTh ? 'กรุณาเข้าไปในไดรฟ์หรือโฟลเดอร์ที่ต้องการก่อน' : 'Please open a drive or folder first');
     return;
   }
   const fieldId = browserTargetField || 'inputDir';
@@ -15987,7 +16560,7 @@ function pickBrowserFolder() {
   } else if (fieldId === 'googleTakeoutDirInput') {
     inspectGoogleTakeoutFolder(browserCurPath);
   }
-  toast('เลือกโฟลเดอร์แล้ว');
+  toast(isTh ? 'เลือกโฟลเดอร์แล้ว' : 'Folder selected');
 }
 
 document.addEventListener('keydown', (ev) => {
@@ -19040,11 +19613,12 @@ function renderTopNotifications() {
   const list = document.getElementById('topNotifList');
   if (!list) return;
   list.textContent = '';
-  list.appendChild(_mkEl('div', '', '✨ พร้อมใช้งาน PhotoOrganizerAI v' + '__APP_VERSION__'));
+  const isTh = String(currentLang || '').startsWith('th');
+  list.appendChild(_mkEl('div', '', (isTh ? '✨ พร้อมใช้งาน PhotoOrganizerAI v' : '✨ PhotoOrganizerAI ready • v') + '__APP_VERSION__'));
   const c = window._lastGalleryCounts || {};
   const sum = Object.keys(c).map((k) => k + ': ' + c[k]).join(' • ');
   if (sum) list.appendChild(_mkEl('div', '', '📊 ' + sum));
-  if (window._lastRawStatusMessage) list.appendChild(_mkEl('div', '', '🤖 ' + window._lastRawStatusMessage));
+  if (window._lastRawStatusMessage) list.appendChild(_mkEl('div', '', '🤖 ' + translateScanStatus(window._lastRawStatusMessage, currentLang)));
 }
 function onHistSearchInput() {
   AiSecretary.noteUserTyping();
@@ -19069,7 +19643,7 @@ function applyCollectionsSubtitles() {
 }
 async function loadCollectionsView() {
   try {
-    const d = await api('/api/collections/overview');
+    const d = await api('/api/collections/overview?lang=' + encodeURIComponent(currentLang || 'en'));
     if (!d || !d.ok) return;
     _memoriesData = d.memories || [];
     _collectionsData = d.collections || {};
@@ -19094,9 +19668,11 @@ async function refreshCollectionsIndex() {
       } else {
         await loadCollectionsView();
       }
-      toast(tr('col_refresh_idx_done')
+      const pplCnt = Number(d.people_photo_count || 0);
+      const tplKey = pplCnt > 0 ? 'col_refresh_idx_done' : 'col_refresh_idx_no_faces';
+      toast(tr(tplKey)
         .replace('{places}', d.places_photo_count || 0)
-        .replace('{people}', d.people_photo_count || 0));
+        .replace('{people}', pplCnt));
     }
   } catch (e) {
     toast(tr('top_search_err') + (e && e.message ? e.message : e));
@@ -19167,19 +19743,48 @@ function previewCollectionItem(path, name, sub) {
 }
 function _photoGrid(body, items) {
   if (!items || !items.length) { body.appendChild(_mkEl('div', 'empty', tr('col_empty_photos'))); return; }
+  const PAGE_SIZE = 48;
+  let shown = 0;
+  const countHdr = _mkEl('div', '', '', 'font-size:0.74rem;color:var(--muted);margin-bottom:8px;');
   const grid = _mkEl('div', '', null, 'display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:10px;');
-  items.forEach((it) => {
-    const card = _mkEl('div', '', null, 'cursor:pointer;border-radius:16px;overflow:hidden;border:1px solid var(--border);');
-    const im = document.createElement('img');
-    im.loading = 'lazy';
-    im.src = withPin('/api/thumb?size=240&path=' + encodeURIComponent(it.path));
-    im.style.cssText = 'width:100%;height:110px;object-fit:cover;display:block;';
-    card.appendChild(im);
-    card.appendChild(_mkEl('div', '', it.filename || '', 'font-size:0.68rem;padding:4px 7px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;'));
-    card.onclick = () => previewCollectionItem(it.path, it.filename, (it.location_name || '') + ' ' + (it.captured_at || ''));
-    grid.appendChild(card);
-  });
+  const moreWrap = _mkEl('div', '', null, 'margin-top:12px;text-align:center;');
+  const moreBtn = _mkEl('button', 'btn btn-soft', '', 'width:auto;padding:8px 16px;font-size:0.78rem;');
+  moreBtn.type = 'button';
+
+  const appendBatch = () => {
+    const end = Math.min(items.length, shown + PAGE_SIZE);
+    for (let idx = shown; idx < end; idx += 1) {
+      const it = items[idx];
+      const card = _mkEl('div', '', null, 'cursor:pointer;border-radius:16px;overflow:hidden;border:1px solid var(--border);');
+      const im = document.createElement('img');
+      im.loading = 'lazy';
+      im.src = withPin('/api/thumb?size=240&path=' + encodeURIComponent(it.path));
+      im.style.cssText = 'width:100%;height:110px;object-fit:cover;display:block;';
+      card.appendChild(im);
+      card.appendChild(_mkEl('div', '', it.filename || '', 'font-size:0.68rem;padding:4px 7px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;'));
+      card.onclick = () => previewCollectionItem(it.path, it.filename, (it.location_name || '') + ' ' + (it.captured_at || ''));
+      grid.appendChild(card);
+    }
+    shown = end;
+    countHdr.textContent = (tr('col_showing_tpl') || 'Showing {v} of {t} photos')
+      .replace('{v}', shown.toLocaleString())
+      .replace('{t}', items.length.toLocaleString());
+    if (shown < items.length) {
+      moreBtn.textContent = (tr('col_load_more_tpl') || 'Load more ({v} / {t} photos)')
+        .replace('{v}', shown.toLocaleString())
+        .replace('{t}', items.length.toLocaleString());
+      moreWrap.style.display = 'block';
+    } else {
+      moreWrap.style.display = 'none';
+    }
+  };
+
+  moreBtn.onclick = appendBatch;
+  moreWrap.appendChild(moreBtn);
+  body.appendChild(countHdr);
   body.appendChild(grid);
+  body.appendChild(moreWrap);
+  appendBatch();
 }
 function _groupList(body, groups) {
   if (!groups || !groups.length) { body.appendChild(_mkEl('div', 'empty', tr('col_empty_groups'))); return; }
@@ -19547,13 +20152,18 @@ bootV89Ui();
   function injectFinalizeCategories() {
     const modal = document.querySelector("#finalizeModal, .finalize-modal");
     if (!modal || modal.querySelector(".v1890-cat-preview")) return;
+    const isTh = (typeof currentLang !== "undefined" && String(currentLang).startsWith("th"));
     const box = document.createElement("div");
     box.className = "v1890-cat-preview";
-    box.innerHTML =
-      '<div style="font-weight:600;margin-bottom:6px;">📂 โฟลเดอร์ที่คัดแยกแล้ว (ตรวจสอบก่อนคืนรูป):</div>' +
-      '<label><input type="checkbox" checked data-cat="travel"> ✈️ ท่องเที่ยว</label>' +
-      '<label><input type="checkbox" checked data-cat="people"> 👤 บุคคล</label>' +
-      '<label><input type="checkbox" checked data-cat="other"> 📁 อื่น ๆ</label>';
+    box.innerHTML = isTh
+      ? '<div style="font-weight:600;margin-bottom:6px;">📂 โฟลเดอร์ที่คัดแยกแล้ว (ตรวจสอบก่อนคืนรูป):</div>' +
+        '<label><input type="checkbox" checked data-cat="travel"> ✈️ ท่องเที่ยว</label>' +
+        '<label><input type="checkbox" checked data-cat="people"> 👤 บุคคล</label>' +
+        '<label><input type="checkbox" checked data-cat="other"> 📁 อื่น ๆ</label>'
+      : '<div style="font-weight:600;margin-bottom:6px;">📂 Sorted Folders (Review before finalizing):</div>' +
+        '<label><input type="checkbox" checked data-cat="travel"> ✈️ Travel</label>' +
+        '<label><input type="checkbox" checked data-cat="people"> 👤 People</label>' +
+        '<label><input type="checkbox" checked data-cat="other"> 📁 Other</label>';
     const body = modal.querySelector(".modal-body, .modal-content") || modal;
     body.appendChild(box);
   }
@@ -20225,7 +20835,8 @@ def make_handler(state: MobileAppState):
                 self._send_json(state.get_secretary_profile_payload())
                 return
             if path == "/api/collections/overview":
-                self._send_json(state.get_collections_overview_payload())
+                _ov_lang = unquote(qs.get("lang", ["en"])[0]).strip() or "en"
+                self._send_json(state.get_collections_overview_payload(lang=_ov_lang))
                 return
             if path == "/api/folder/full-count":
                 req_path = unquote(qs.get("path", [""])[0]).strip()
@@ -20756,7 +21367,7 @@ def make_handler(state: MobileAppState):
                 self._send_json(res, status=200 if res.get("ok") else 400)
                 return
             if path == "/api/collections/refresh-index":
-                _req_lang = str(body.get("lang", "") or "th").strip() or "th"
+                _req_lang = str(body.get("lang", "") or "en").strip() or "en"
                 _allow_net = bool(body.get("allow_network_geocode", True))
                 res = state.refresh_collections_index(
                     max_gps=350,

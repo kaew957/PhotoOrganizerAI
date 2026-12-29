@@ -504,6 +504,7 @@ class PhotoPipeline:
                 return PipelineResult(
                     total_scanned=len(records),
                     cancelled=True,
+                    session_id=self._current_session_id,
                     tasks_executed=active_tasks,
                 )
 
@@ -523,12 +524,14 @@ class PhotoPipeline:
                 on_item_classified=emit_item,
                 musiq_scorer=self._musiq_scorer,
             )
+            self.cache_manager.save_set_assignments(in_path, best_picks + review_sets)
             emit_counts(len(best_picks), len(review_sets), len(duplicates), len(blurry_or_closed))
             if self.stop_event.is_set():
                 self._save_checkpoint("stopped")
                 return PipelineResult(
                     total_scanned=len(records),
                     cancelled=True,
+                    session_id=self._current_session_id,
                     tasks_executed=active_tasks,
                 )
         else:

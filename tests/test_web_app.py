@@ -910,13 +910,14 @@ class TestMobileWebApp(unittest.TestCase):
         import urllib.error
         import urllib.request
 
-        # 1. Verify Connect tab HTML shows Google Photos option, mode badge, both channels, and delete warning
+        # 1. Verify Connect tab HTML shows Google Photos option, mode badge, both channels, and delete warning (EN default + TH i18n)
         html = self._get("/").decode("utf-8")
-        self.assertIn('<option value="googlephotos">🖼️ Google Photos (โหมด Picker / Takeout)</option>', html)
+        self.assertIn('<option value="googlephotos">🖼️ Google Photos (Picker / Takeout)</option>', html)
         self.assertIn('id="cloudGooglePhotosPanel"', html)
         self.assertIn('id="gphotosModeBadge"', html)
+        self.assertIn("Picker / Takeout Mode", html)
         self.assertIn("โหมด Picker / Takeout", html)
-        self.assertIn("Google ยกเลิก Library API แบบอ่านทั้งคลังอัตโนมัติ", html)
+        self.assertIn("Library API", html)
 
         # Channel 1: Quick Picker + direct upload + clear no-direct-delete warning
         self.assertIn('id="gphotosChannelPicker"', html)
@@ -925,8 +926,8 @@ class TestMobileWebApp(unittest.TestCase):
         self.assertIn('id="btnGooglePhotosPickFiles"', html)
         self.assertIn('id="googlePhotosFileInput"', html)
         self.assertIn('id="gphotosDeleteWarning"', html)
-        self.assertIn("Google ไม่อนุญาตให้แอปภายนอกสั่งลบไฟล์ใน Google Photos โดยตรง", html)
-        self.assertIn("ต้องกดลบในแอป Google Photos เอง", html)
+        self.assertIn("Google does not allow external apps to delete items inside Google Photos remotely", html)
+        self.assertIn("การลบในแอปจะลบเฉพาะไฟล์ที่นำเข้ามาในเครื่องเท่านั้น", html)
 
         # Channel 2: Google Takeout link + local/USB folder picker + Recursive Image-Only scan
         self.assertIn('id="gphotosChannelTakeout"', html)
@@ -936,7 +937,7 @@ class TestMobileWebApp(unittest.TestCase):
         self.assertIn('id="googleTakeoutDirInput"', html)
         self.assertIn('id="btnScanTakeoutFolder"', html)
         self.assertIn("Recursive Image-Only", html)
-        self.assertIn("ข้ามวิดีโอทุกสกุล", html)
+        self.assertIn("ข้ามไฟล์วิดีโอทุกสกุล", html)
 
         # 2. Verify /api/cloud/remotes/connect cleanly redirects Google Photos to Picker / Takeout mode
         req_gp = urllib.request.Request(

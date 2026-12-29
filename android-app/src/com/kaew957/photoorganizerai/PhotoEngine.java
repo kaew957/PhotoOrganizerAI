@@ -141,7 +141,7 @@ public class PhotoEngine {
     // Live scan state
     private volatile String runState = "idle"; // idle | running | paused | stopping
     private volatile double progress = 0.0;
-    private volatile String statusMessage = "พร้อมใช้งาน — เลือกโฟลเดอร์รูปภาพแล้วกดเริ่มสแกน";
+    private volatile String statusMessage = "Ready — select a photo folder and tap Start";
     private volatile String lastError = "";
     private volatile String currentInputDir = "";
     private volatile String currentOutputDir = defaultOutputDir();
@@ -150,6 +150,7 @@ public class PhotoEngine {
     private Thread workerThread;
 
     private int cntBest = 0, cntSet = 0, cntDup = 0, cntBlur = 0;
+    private final List<PhotoItem> recentSortedLog = new ArrayList<>();
 
     // Real-time scan telemetry (pause-aware elapsed time + EMA speed + ETA + finish time)
     private boolean teleActive = false;
@@ -444,7 +445,7 @@ public class PhotoEngine {
 
     private static String formatPhotoCountLabel(int count, boolean approx) {
         String num = String.format(Locale.US, "%,d", Math.max(0, count));
-        return approx ? ("~" + num + "+ รูป") : (num + " รูป");
+        return approx ? ("~" + num + "+ photos") : (num + " photos");
     }
 
     private static CountResult countImagesWithBudget(File dir, int depth, int maxDepth, long deadlineMs, int maxCount) {
@@ -1001,9 +1002,9 @@ public class PhotoEngine {
             boolean isDupName = (nameFreq.containsKey(bn.toLowerCase(Locale.US)) && nameFreq.get(bn.toLowerCase(Locale.US)) > 1);
             String label;
             if ("DCIM/Camera".equalsIgnoreCase(rel)) {
-                label = "กล้อง (DCIM/Camera)";
+                label = "Camera (DCIM/Camera)";
             } else if ("Screenshots".equalsIgnoreCase(bn)) {
-                label = "ภาพหน้าจอ (" + rel + ")";
+                label = "Screenshots (" + rel + ")";
             } else if (isDupName || rel.contains("/")) {
                 label = bn + " (" + rel + ")";
             } else {
@@ -1104,7 +1105,7 @@ public class PhotoEngine {
             // Also include Internal Storage root so user can manually navigate anywhere on device
             File ext = Environment.getExternalStorageDirectory();
             JSONObject extObj = new JSONObject();
-            extObj.put("name", "พื้นที่จัดเก็บในเครื่อง (Internal Storage)");
+            extObj.put("name", "Internal Storage");
             extObj.put("path", ext.getAbsolutePath());
             extObj.put("icon", "📱");
             extObj.put("sub", ext.getAbsolutePath());
@@ -1178,6 +1179,67 @@ public class PhotoEngine {
     // ------------------------------------------------------------------
     // Status & Resume
     // ------------------------------------------------------------------
+    private static JSONObject checkpointToJson(CacheDb.ResumeInfo r) throws Exception {
+        if (r == null || r.inputDir == null || r.inputDir.isEmpty()) return null;
+        JSONObject cp = new JSONObject();
+        cp.put("input_dir", r.inputDir);
+        cp.put("folder_name", new File(r.inputDir).getName());
+        cp.put("output_dir", r.outputDir != null ? r.outputDir : "");
+        cp.put("status", r.status != null ? r.status : "none");
+        cp.put("last_stage", r.lastStage != null ? r.lastStage : "");
+        cp.put("total_files", r.totalFiles);
+        cp.put("processed_files", r.processedFiles);
+        cp.put("cached_count", r.cachedCount);
+        cp.put("blur_threshold", r.blurThreshold);
+        cp.put("mode", r.mode != null ? r.mode : "inplace");
+        cp.put("updated_at", r.updatedAt != null ? r.updatedAt : "");
+        return cp;
+    }
+
+    public JSONObject getLatestUnfinishedCheckpointJson() throws Exception {
+        CacheDb.ResumeInfo r = db.getLatestUnfinishedCheckpoint();
+        JSONObject cp = checkpointToJson(r);
+        return new JSONObject()
+            .put("ok", true)
+            .put("checkpoint", cp != null ? cp : JSONObject.NULL);
+    }
+
+    public void dismissCheckpoint(String inputDir) {
+        db.dismissCheckpoint(inputDir);
+    }
+
+    private JSONArray buildRecentSortedJsonLocked() throws Exception {
+        JSONArray arr = new JSONArray();
+        List<PhotoItem> src = new ArrayList<>();
+        if (!recentSortedLog.isEmpty()) {
+            int start = Math.max(0, recentSortedLog.size() - 8);
+            for (int i = start; i < recentSortedLog.size(); i++) {
+                src.add(recentSortedLog.get(i));
+            }
+        } else {
+            for (String cat : ALL_CATS) {
+                LinkedHashMap<String, PhotoItem> m = galleryItems.get(cat);
+                if (m == null) continue;
+                for (PhotoItem it : m.values()) {
+                    if (it != null) {
+                        src.add(it);
+                        if (src.size() >= 8) break;
+                    }
+                }
+                if (src.size() >= 8) break;
+            }
+        }
+        for (PhotoItem it : src) {
+            if (it == null) continue;
+            arr.put(new JSONObject()
+                .put("filename", it.filename != null ? it.filename : "")
+                .put("path", it.path != null ? it.path : "")
+                .put("active_path", it.activePath())
+                .put("category", it.category != null ? it.category : ""));
+        }
+        return arr;
+    }
+
     public JSONObject getStatusJson() throws Exception {
         synchronized (stateLock) {
             JSONObject out = new JSONObject();
@@ -1188,6 +1250,10 @@ public class PhotoEngine {
             out.put("input_dir", currentInputDir);
             out.put("output_dir", currentOutputDir);
             out.put("grouping_engine", "Native Android Engine");
+            int knownTotal = Math.max(teleTotalItems, cntBest + cntSet + cntDup + cntBlur);
+            int knownDone = Math.max((int) Math.round(teleProcessed), cntBest + cntSet + cntDup + cntBlur);
+            out.put("total_files", knownTotal);
+            out.put("processed_files", knownDone);
 
             JSONObject counts = new JSONObject();
             counts.put("best", cntBest);
@@ -1258,6 +1324,18 @@ public class PhotoEngine {
             } else {
                 out.put("latest_session", JSONObject.NULL);
             }
+
+            CacheDb.ResumeInfo unfin = null;
+            if (!currentInputDir.isEmpty()) {
+                CacheDb.ResumeInfo rCur = db.getResumeInfo(currentInputDir);
+                if (rCur.isUnfinished) unfin = rCur;
+            }
+            if (unfin == null) {
+                unfin = db.getLatestUnfinishedCheckpoint();
+            }
+            JSONObject cpJson = checkpointToJson(unfin);
+            out.put("unfinished_checkpoint", cpJson != null ? cpJson : JSONObject.NULL);
+            out.put("recent_sorted", buildRecentSortedJsonLocked());
             return out;
         }
     }
@@ -1269,6 +1347,7 @@ public class PhotoEngine {
             o.put("is_unfinished", false);
             o.put("cached_count", 0);
             o.put("total_files", 0);
+            o.put("processed_files", 0);
             o.put("status", "none");
             return o;
         }
@@ -1277,6 +1356,7 @@ public class PhotoEngine {
         o.put("is_unfinished", r.isUnfinished);
         o.put("cached_count", r.cachedCount);
         o.put("total_files", r.totalFiles);
+        o.put("processed_files", r.processedFiles);
         o.put("status", r.status);
         o.put("last_stage", r.lastStage);
         o.put("output_dir", r.outputDir);
@@ -1339,6 +1419,7 @@ public class PhotoEngine {
                 galleryItems.get(cat).clear();
                 checkedKeys.get(cat).clear();
             }
+            recentSortedLog.clear();
 
             List<String> tParts = new ArrayList<>();
             if (runBlur) tParts.add("Blur");
@@ -1412,6 +1493,7 @@ public class PhotoEngine {
                 galleryItems.get(cat).clear();
                 checkedKeys.get(cat).clear();
             }
+            recentSortedLog.clear();
             cntBest = cntSet = cntDup = cntBlur = 0;
             progress = 0.0;
             lastError = "";
@@ -1608,6 +1690,12 @@ public class PhotoEngine {
             cntDup = galleryItems.get(CAT_DUP).size();
             cntSet = galleryItems.get(CAT_SET).size();
             cntBest = galleryItems.get(CAT_BEST).size();
+            if (isNew) {
+                recentSortedLog.add(item);
+                if (recentSortedLog.size() > 16) {
+                    recentSortedLog.remove(0);
+                }
+            }
             galleryVersion.incrementAndGet();
         }
     }
@@ -1619,6 +1707,10 @@ public class PhotoEngine {
                                    String blurMode, String mode, boolean runBlur, boolean runDup, boolean runGroup,
                                    String tasksLabel, long maxTimeGapMs) {
         long sessionId = db.createScanSession(inputDir, outputDir, tasksLabel, mode, 0);
+        List<PhotoItem> records = new ArrayList<>();
+        int total = 0;
+        String activeStage = "scanning";
+        int activeProcessed = 0;
         try {
             db.updateCheckpoint(inputDir, outputDir, blurThreshold, mode, "running", "scanning", 0, 0);
 
@@ -1626,24 +1718,26 @@ public class PhotoEngine {
             List<File> files = new ArrayList<>();
             File outRoot = new File(outputDir);
             collectImages(new File(inputDir), outRoot, trashDir, files);
-            int total = files.size();
-            if (total == 0) {
+            int rawTotal = files.size();
+            if (rawTotal == 0) {
                 db.updateCheckpoint(inputDir, outputDir, blurThreshold, mode, "completed", "done", 0, 0);
                 db.updateScanSession(sessionId, "Completed", 0, 0, 0, 0, 0);
                 synchronized (stateLock) {
                     runState = "idle";
                     progress = 1.0;
-                    statusMessage = "ไม่พบไฟล์รูปภาพในโฟลเดอร์ที่เลือก";
+                    teleFinishLocked(0, false);
+                    statusMessage = "No image files found in selected folder";
                 }
-                notifyService("ไม่พบรูปภาพในโฟลเดอร์", 1.0, false);
+                notifyService("No images found in folder", 1.0, false);
                 return;
             }
 
-            List<PhotoItem> records = new ArrayList<>(total);
+            records = new ArrayList<>(rawTotal);
             int cacheBlurHits = 0, cachePhashHits = 0, cacheEmbHits = 0;
 
-            for (int i = 0; i < total; i++) {
-                if (checkPauseOrStop(inputDir, outputDir, blurThreshold, mode, "scanning", total, i, sessionId)) {
+            for (int i = 0; i < rawTotal; i++) {
+                activeProcessed = i;
+                if (checkPauseOrStop(inputDir, outputDir, blurThreshold, mode, "scanning", rawTotal, i, sessionId)) {
                     finishCancelled(sessionId, records);
                     return;
                 }
@@ -1687,11 +1781,13 @@ public class PhotoEngine {
                     item.timestampSource = cp.timestampSource == null ? "" : cp.timestampSource;
                 } else {
                     item.capturedMs = readCaptureTimeMs(f);
-                    BitmapFactory.Options bounds = new BitmapFactory.Options();
-                    bounds.inJustDecodeBounds = true;
-                    BitmapFactory.decodeFile(item.path, bounds);
-                    item.width = Math.max(0, bounds.outWidth);
-                    item.height = Math.max(0, bounds.outHeight);
+                    try {
+                        BitmapFactory.Options bounds = new BitmapFactory.Options();
+                        bounds.inJustDecodeBounds = true;
+                        BitmapFactory.decodeFile(item.path, bounds);
+                        item.width = Math.max(0, bounds.outWidth);
+                        item.height = Math.max(0, bounds.outHeight);
+                    } catch (Throwable ignored) {}
                     try {
                         ExifInterface exif = new ExifInterface(item.path);
                         float[] ll = new float[2];
@@ -1701,7 +1797,7 @@ public class PhotoEngine {
                         }
                         String dt = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL);
                         item.timestampSource = (dt != null && !dt.trim().isEmpty()) ? "exif" : "mtime";
-                    } catch (Exception ignored) {
+                    } catch (Throwable ignored) {
                         item.timestampSource = "mtime";
                     }
                 }
@@ -1710,28 +1806,53 @@ public class PhotoEngine {
                 }
                 records.add(item);
 
-                if (i % 25 == 0 || i == total - 1) {
-                    double p = 0.12 * ((double) (i + 1) / total);
+                if (i % 25 == 0 || i == rawTotal - 1) {
+                    double p = 0.12 * ((double) (i + 1) / rawTotal);
                     progress = p;
-                    teleUpdate(p, total);
-                    statusMessage = "สแกนรายชื่อรูปภาพ (" + (i + 1) + "/" + total + ")...";
+                    teleUpdate(p, rawTotal);
+                    statusMessage = "Scanning photos (" + (i + 1) + "/" + rawTotal + ")...";
                     notifyService(statusMessage, p, true);
                 }
             }
+
+            // Recompute exact count AFTER excluding screenshots/non-photos so Stage 1..4 never go out of bounds!
+            total = records.size();
+            if (total == 0) {
+                db.updateCheckpoint(inputDir, outputDir, blurThreshold, mode, "completed", "done", 0, 0);
+                db.updateScanSession(sessionId, "Completed", 0, 0, 0, 0, 0);
+                synchronized (stateLock) {
+                    runState = "idle";
+                    progress = 1.0;
+                    teleFinishLocked(0, false);
+                    statusMessage = "No camera photos found in selected folder";
+                }
+                notifyService("No camera photos found", 1.0, false);
+                return;
+            }
+            activeStage = "blur";
+            activeProcessed = 0;
+            db.updateCheckpoint(inputDir, outputDir, blurThreshold, mode, "running", "blur", total, 0);
+            db.updateScanSession(sessionId, "Running", total, 0, 0, 0, 0);
 
             // Stage 1: Blur / Sharpness detection
             List<PhotoItem> survivors = new ArrayList<>();
             if (runBlur) {
                 for (int i = 0; i < total; i++) {
+                    activeProcessed = i;
                     if (checkPauseOrStop(inputDir, outputDir, blurThreshold, mode, "blur", total, i, sessionId)) {
                         finishCancelled(sessionId, records);
                         return;
                     }
                     PhotoItem it = records.get(i);
-                    if (it.blurDone) {
+                    boolean wasCachedBlur = it.blurDone;
+                    if (wasCachedBlur) {
                         cacheBlurHits++;
                     } else {
-                        computeSharpnessAndQuality(it);
+                        try {
+                            computeSharpnessAndQuality(it);
+                        } catch (Throwable perItemErr) {
+                            it.sharpness = 0.0;
+                        }
                         it.blurDone = true;
                         classifyBlurType(it, blurThreshold, blurMode);
                         db.upsertPhotoCache(inputDir, it);
@@ -1740,6 +1861,9 @@ public class PhotoEngine {
                     if (rejectedBlur) {
                         it.category = CAT_BLUR;
                         addGalleryItem(it);
+                        if (wasCachedBlur) {
+                            db.upsertPhotoCache(inputDir, it);
+                        }
                     } else {
                         survivors.add(it);
                     }
@@ -1747,8 +1871,11 @@ public class PhotoEngine {
                         double p = 0.12 + 0.30 * ((double) (i + 1) / total);
                         progress = p;
                         teleUpdate(p, total);
-                        statusMessage = "ตรวจความคมชัด (" + (i + 1) + "/" + total + "): " + it.filename;
+                        statusMessage = "Analyzing sharpness (" + (i + 1) + "/" + total + "): " + it.filename;
                         notifyService(statusMessage, p, true);
+                    }
+                    if (i > 0 && (i % 25 == 0 || i == total - 1)) {
+                        db.updateCheckpoint(inputDir, outputDir, blurThreshold, mode, "running", "blur", total, i + 1);
                     }
                 }
             } else {
@@ -1756,10 +1883,14 @@ public class PhotoEngine {
             }
 
             // Stage 2: Duplicate detection via 64-bit Perceptual Hash
+            activeStage = "phash";
+            activeProcessed = 0;
+            db.updateCheckpoint(inputDir, outputDir, blurThreshold, mode, "running", "phash", total, 0);
             List<PhotoItem> nonDups = new ArrayList<>();
             if (runDup) {
                 int nSurv = survivors.size();
                 for (int i = 0; i < nSurv; i++) {
+                    activeProcessed = i;
                     if (checkPauseOrStop(inputDir, outputDir, blurThreshold, mode, "phash", nSurv, i, sessionId)) {
                         finishCancelled(sessionId, records);
                         return;
@@ -1768,15 +1899,22 @@ public class PhotoEngine {
                     if (it.phash != null && !it.phash.isEmpty()) {
                         cachePhashHits++;
                     } else {
-                        it.phash = computeDHashHex(it.path);
+                        try {
+                            it.phash = computeDHashHex(it.path);
+                        } catch (Throwable ignored) {
+                            it.phash = "";
+                        }
                         db.upsertPhotoCache(inputDir, it);
                     }
                     if (i % 5 == 0 || i == nSurv - 1) {
-                        double p = 0.42 + 0.22 * ((double) (i + 1) / Math.max(1, nSurv));
+                        double p = 0.42 + 0.11 * ((double) (i + 1) / Math.max(1, nSurv));
                         progress = p;
                         teleUpdate(p, total);
-                        statusMessage = "ค้นหารูปซ้ำ (" + (i + 1) + "/" + nSurv + "): " + it.filename;
+                        statusMessage = "Computing hashes (" + (i + 1) + "/" + nSurv + "): " + it.filename;
                         notifyService(statusMessage, p, true);
+                    }
+                    if (i > 0 && (i % 25 == 0 || i == nSurv - 1)) {
+                        db.updateCheckpoint(inputDir, outputDir, blurThreshold, mode, "running", "phash", total, i + 1);
                     }
                 }
                 // Keep best (highest sharpness or largest file) among strict duplicates:
@@ -1806,7 +1944,17 @@ public class PhotoEngine {
                 Set<Integer> seenArBins = new HashSet<>();
                 Map<Integer, List<PhotoItem>> dupGroupsMap = new HashMap<>();
                 int nextDupGroupId = 1;
+                activeStage = "duplicates";
+                activeProcessed = 0;
+                int nOrd = ordered.size();
+                int dupMatchIdx = 0;
                 for (PhotoItem it : ordered) {
+                    activeProcessed = dupMatchIdx;
+                    if (checkPauseOrStop(inputDir, outputDir, blurThreshold, mode, "duplicates", nOrd, dupMatchIdx, sessionId)) {
+                        finishCancelled(sessionId, records);
+                        return;
+                    }
+                    dupMatchIdx++;
                     long h = (it.phash != null && !it.phash.isEmpty()) ? parseHex64(it.phash) : 0L;
                     boolean hasHash = (it.phash != null && !it.phash.isEmpty());
                     int arBin = computeAspectRatioBin(it);
@@ -1869,10 +2017,10 @@ public class PhotoEngine {
                             if (dist <= PHASH_MAX_DISTANCE && dist < matchedDist) {
                                 if (!aspectRatiosClose(it, kept)) continue;
                                 if (it.embedding == null || it.embedding.length == 0) {
-                                    it.embedding = computeVisualEmbedding(it.path);
+                                    try { it.embedding = computeVisualEmbedding(it.path); } catch (Throwable ignored) {}
                                 }
                                 if (kept.embedding == null || kept.embedding.length == 0) {
-                                    kept.embedding = computeVisualEmbedding(kept.path);
+                                    try { kept.embedding = computeVisualEmbedding(kept.path); } catch (Throwable ignored) {}
                                 }
                                 double sim = cosineSim(it.embedding, kept.embedding);
                                 if (sim >= DUP_SIMILARITY_THRESHOLD) {
@@ -1896,7 +2044,7 @@ public class PhotoEngine {
                         it.duplicateOf = orig.path;
                         dupGroupsMap.get(gid).add(it);
                         it.category = CAT_DUP;
-                        it.rejectReason = "ภาพซ้ำ (ชุด #" + gid + ")";
+                        it.rejectReason = "Duplicate (Set #" + gid + ")";
                         addGalleryItem(it);
                     } else {
                         int newIdx = keptItems.size();
@@ -1943,6 +2091,13 @@ public class PhotoEngine {
                             }
                         }
                     }
+                    if (dupMatchIdx % 10 == 0 || dupMatchIdx == nOrd) {
+                        double p = 0.53 + 0.11 * ((double) dupMatchIdx / Math.max(1, nOrd));
+                        progress = p;
+                        teleUpdate(p, total);
+                        statusMessage = "Matching duplicates (" + dupMatchIdx + "/" + nOrd + "): " + it.filename;
+                        notifyService(statusMessage, p, true);
+                    }
                 }
                 for (List<PhotoItem> grp : dupGroupsMap.values()) {
                     int sz = grp.size();
@@ -1953,9 +2108,13 @@ public class PhotoEngine {
             }
 
             // Stage 3: Burst / Set Grouping & Best Pick
+            activeStage = "grouping";
+            activeProcessed = 0;
+            db.updateCheckpoint(inputDir, outputDir, blurThreshold, mode, "running", "grouping", total, 0);
             if (runGroup) {
                 int nGrp = nonDups.size();
                 for (int i = 0; i < nGrp; i++) {
+                    activeProcessed = i;
                     if (checkPauseOrStop(inputDir, outputDir, blurThreshold, mode, "grouping", nGrp, i, sessionId)) {
                         finishCancelled(sessionId, records);
                         return;
@@ -1963,14 +2122,14 @@ public class PhotoEngine {
                     PhotoItem it = nonDups.get(i);
                     boolean changed = false;
                     if (!it.blurDone) {
-                        computeSharpnessAndQuality(it);
+                        try { computeSharpnessAndQuality(it); } catch (Throwable ignored) {}
                         it.blurDone = true;
                         changed = true;
                     }
                     if (it.embedding != null && it.embedding.length > 0) {
                         cacheEmbHits++;
                     } else {
-                        it.embedding = computeVisualEmbedding(it.path);
+                        try { it.embedding = computeVisualEmbedding(it.path); } catch (Throwable ignored) {}
                         changed = true;
                     }
                     if (changed) db.upsertPhotoCache(inputDir, it);
@@ -1979,8 +2138,11 @@ public class PhotoEngine {
                         double p = 0.64 + 0.24 * ((double) (i + 1) / Math.max(1, nGrp));
                         progress = p;
                         teleUpdate(p, total);
-                        statusMessage = "จัดกลุ่มภาพชุด (" + (i + 1) + "/" + nGrp + "): " + it.filename;
+                        statusMessage = "Grouping photo sets (" + (i + 1) + "/" + nGrp + "): " + it.filename;
                         notifyService(statusMessage, p, true);
+                    }
+                    if (i > 0 && (i % 25 == 0 || i == nGrp - 1)) {
+                        db.updateCheckpoint(inputDir, outputDir, blurThreshold, mode, "running", "grouping", total, i + 1);
                     }
                 }
 
@@ -2154,6 +2316,8 @@ public class PhotoEngine {
                 }
             }
 
+            // Persist assigned categories/dup groups/set ids into photo_cache across all modes (including inplace)
+            db.upsertPhotoCacheBatch(inputDir, records);
             db.upsertSessionFiles(sessionId, records);
             db.updateCheckpoint(inputDir, outputDir, blurThreshold, mode, "completed", "done", total, total);
             db.updateScanSession(sessionId, "Completed", total, cntBest, cntSet, cntDup, cntBlur);
@@ -2163,26 +2327,33 @@ public class PhotoEngine {
             if (cacheBlurHits > 0) cParts.add("Blur " + cacheBlurHits);
             if (cachePhashHits > 0) cParts.add("pHash " + cachePhashHits);
             if (cacheEmbHits > 0) cParts.add("Group " + cacheEmbHits);
-            if (!cParts.isEmpty()) cacheNote.append(" (แคช: ").append(joinStrings(cParts, ", ")).append(")");
+            if (!cParts.isEmpty()) cacheNote.append(" (Cache: ").append(joinStrings(cParts, ", ")).append(")");
 
             synchronized (stateLock) {
                 runState = "idle";
                 progress = 1.0;
                 teleFinishLocked(total, false);
-                statusMessage = "เสร็จสิ้น! สแกนทั้งหมด " + total + " รูป" + cacheNote;
+                statusMessage = "Completed! Scanned " + total + " photos" + cacheNote;
+                syncVersion.incrementAndGet();
             }
-            notifyService("สแกนเสร็จสิ้น (" + total + " รูป)", 1.0, false);
+            notifyService("Scan complete (" + total + " photos)", 1.0, false);
 
-        } catch (Exception exc) {
-            db.updateCheckpoint(inputDir, outputDir, blurThreshold, mode, "stopped", "error", 0, 0);
-            db.updateScanSession(sessionId, "Stopped", 0, cntBest, cntSet, cntDup, cntBlur);
+        } catch (Throwable exc) {
+            int errTotal = Math.max(total, records.size());
+            int errDone = Math.max(0, Math.min(errTotal, activeProcessed));
+            try { db.upsertPhotoCacheBatch(inputDir, records); } catch (Throwable ignored) {}
+            try { db.upsertSessionFiles(sessionId, records); } catch (Throwable ignored) {}
+            try { db.updateCheckpoint(inputDir, outputDir, blurThreshold, mode, "stopped", activeStage, errTotal, errDone); } catch (Throwable ignored) {}
+            try { db.updateScanSession(sessionId, "Stopped", errTotal, cntBest, cntSet, cntDup, cntBlur); } catch (Throwable ignored) {}
             synchronized (stateLock) {
                 runState = "idle";
                 teleFinishLocked(teleTotalItems, true);
                 lastError = exc.getMessage() != null ? exc.getMessage() : exc.toString();
-                statusMessage = "เกิดข้อผิดพลาด: " + lastError;
+                statusMessage = "Scan interrupted: " + lastError;
+                galleryVersion.incrementAndGet();
+                syncVersion.incrementAndGet();
             }
-            notifyService("เกิดข้อผิดพลาดระหว่างสแกน", 0.0, false);
+            notifyService("Scan interrupted", progress, false);
         } finally {
             releaseScanMemory();
         }
@@ -2252,20 +2423,35 @@ public class PhotoEngine {
     }
 
     private static Bitmap decodeSampled(String path, int targetSize) {
-        BitmapFactory.Options opts = new BitmapFactory.Options();
-        opts.inJustDecodeBounds = true;
-        BitmapFactory.decodeFile(path, opts);
-        int w = opts.outWidth;
-        int h = opts.outHeight;
-        if (w <= 0 || h <= 0) return null;
-        int sample = 1;
-        while ((w / (sample * 2)) >= targetSize && (h / (sample * 2)) >= targetSize) {
-            sample *= 2;
+        try {
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(path, opts);
+            int w = opts.outWidth;
+            int h = opts.outHeight;
+            if (w <= 0 || h <= 0) return null;
+            int maxDim = Math.max(targetSize * 3, 768);
+            int sample = 1;
+            while (((w / (sample * 2)) >= targetSize && (h / (sample * 2)) >= targetSize)
+                || (((w / sample) > maxDim || (h / sample) > maxDim)
+                    && (w / (sample * 2)) >= 16 && (h / (sample * 2)) >= 16)) {
+                sample *= 2;
+            }
+            for (int attempt = 0; attempt < 3; attempt++) {
+                try {
+                    opts.inJustDecodeBounds = false;
+                    opts.inSampleSize = sample;
+                    opts.inPreferredConfig = Bitmap.Config.RGB_565;
+                    return BitmapFactory.decodeFile(path, opts);
+                } catch (OutOfMemoryError oom) {
+                    sample *= 2;
+                    try { System.gc(); } catch (Throwable ignored) {}
+                }
+            }
+            return null;
+        } catch (Throwable ignored) {
+            return null;
         }
-        opts.inJustDecodeBounds = false;
-        opts.inSampleSize = sample;
-        opts.inPreferredConfig = Bitmap.Config.RGB_565;
-        return BitmapFactory.decodeFile(path, opts);
     }
 
     private static void computeSharpnessAndQuality(PhotoItem item) {
@@ -2752,6 +2938,7 @@ public class PhotoEngine {
 
             // In Duplicates (CAT_DUP), group each duplicate with its kept original and enforce >= 2 photos per group!
             final Set<String> dupOrigKeys = new HashSet<>();
+            final List<PhotoItem> legacyUngroupedDups = new ArrayList<>();
             if (CAT_DUP.equals(category) && !rawAll.isEmpty()) {
                 Map<String, PhotoItem> nonDupLookup = new HashMap<>();
                 if (bestMap != null) nonDupLookup.putAll(bestMap);
@@ -2759,9 +2946,13 @@ public class PhotoEngine {
                 LinkedHashMap<String, List<PhotoItem>> dupGroups = new LinkedHashMap<>();
                 Set<String> origAdded = new HashSet<>();
                 for (PhotoItem d : rawAll) {
+                    if (d.dupGroupId == null && (d.duplicateOf == null || d.duplicateOf.isEmpty())) {
+                        legacyUngroupedDups.add(d);
+                        continue;
+                    }
                     String gkey = (d.dupGroupId != null)
                         ? ("g:" + d.dupGroupId)
-                        : ((d.duplicateOf != null && !d.duplicateOf.isEmpty()) ? ("p:" + d.duplicateOf) : ("s:" + d.path));
+                        : ("p:" + d.duplicateOf);
                     List<PhotoItem> grp = dupGroups.get(gkey);
                     if (grp == null) {
                         grp = new ArrayList<>();
@@ -2771,6 +2962,20 @@ public class PhotoEngine {
                     PhotoItem orig = null;
                     if (d.duplicateOf != null && !d.duplicateOf.isEmpty()) {
                         orig = nonDupLookup.get(d.duplicateOf);
+                        if (orig == null) {
+                            File origFile = new File(d.duplicateOf);
+                            if (origFile.isFile()) {
+                                orig = new PhotoItem();
+                                orig.path = origFile.getAbsolutePath();
+                                orig.filename = origFile.getName();
+                                orig.fileSize = origFile.length();
+                                orig.mtimeMs = origFile.lastModified();
+                                orig.capturedMs = orig.mtimeMs;
+                                orig.dupGroupId = d.dupGroupId;
+                                orig.category = CAT_BEST;
+                                nonDupLookup.put(orig.path, orig);
+                            }
+                        }
                     }
                     if (orig == null && d.dupGroupId != null) {
                         for (PhotoItem cand : nonDupLookup.values()) {
@@ -2801,7 +3006,19 @@ public class PhotoEngine {
                         groupedDups.add(m);
                     }
                 }
+                for (PhotoItem leg : legacyUngroupedDups) {
+                    leg.dupGroupSize = 1;
+                    groupedDups.add(leg);
+                }
                 rawAll = groupedDups;
+            } else if (CAT_BEST.equals(category) && !rawAll.isEmpty()) {
+                List<PhotoItem> nonShots = new ArrayList<>();
+                for (PhotoItem pi : rawAll) {
+                    if (pi != null && !isLikelyScreenshotByMetadata(new File(pi.path), pi.width, pi.height)) {
+                        nonShots.add(pi);
+                    }
+                }
+                rawAll = nonShots;
             }
 
             JSONObject blurCounts = new JSONObject();
@@ -2856,7 +3073,10 @@ public class PhotoEngine {
                 }
                 List<PhotoItem> validDups = new ArrayList<>();
                 for (PhotoItem pi : all) {
-                    if (pi.dupGroupId != null) {
+                    if (pi.dupGroupId == null && (pi.duplicateOf == null || pi.duplicateOf.isEmpty())) {
+                        pi.dupGroupSize = 1;
+                        validDups.add(pi);
+                    } else if (pi.dupGroupId != null) {
                         Integer c = dgCounts.get(pi.dupGroupId);
                         if (c != null && c >= 2) {
                             pi.dupGroupSize = c;
@@ -2893,8 +3113,13 @@ public class PhotoEngine {
                     break;
                 }
             }
+            Set<String> visibleKeys = new HashSet<>();
+            for (PhotoItem pi : all) {
+                if (pi != null && pi.path != null) visibleKeys.add(pi.path);
+            }
             LinkedHashMap<String, PhotoItem> bestLookup = galleryItems.get(CAT_BEST);
             for (String k : checked) {
+                if (!visibleKeys.contains(k)) continue;
                 PhotoItem pi = map.get(k);
                 if (pi == null && CAT_SET.equals(category) && bestLookup != null) {
                     pi = bestLookup.get(k);
@@ -4162,32 +4387,98 @@ public class PhotoEngine {
                 return resp;
             }
             List<CacheDb.SessionFileRow> rows = db.getSessionFiles(sessionId);
+            List<CacheDb.CachedPhoto> cachedRows = db.queryCachedPhotosForDir(sess.inputFolder);
+            Map<String, CacheDb.CachedPhoto> cachedByPath = new HashMap<>();
+            for (CacheDb.CachedPhoto cp : cachedRows) {
+                if (cp != null && cp.filePath != null) cachedByPath.put(cp.filePath, cp);
+            }
             for (String cat : ALL_CATS) {
                 galleryItems.get(cat).clear();
                 checkedKeys.get(cat).clear();
             }
+            recentSortedLog.clear();
             int loaded = 0;
-            for (CacheDb.SessionFileRow r : rows) {
-                if (!galleryItems.containsKey(r.category)) continue;
-                File orig = new File(r.originalPath);
-                File dest = (r.destinationPath != null && !r.destinationPath.isEmpty()) ? new File(r.destinationPath) : null;
-                File active = (dest != null && dest.isFile()) ? dest : (orig.isFile() ? orig : null);
-                if (active == null) continue;
-                PhotoItem it = new PhotoItem();
-                it.path = r.originalPath;
-                it.filename = r.originalFilename;
-                it.destinationPath = r.destinationPath;
-                it.category = r.category;
-                it.sharpness = r.blurScore;
-                it.setId = r.setGroupId;
-                it.fileSize = active.length();
-                it.mtimeMs = active.lastModified();
-                it.capturedMs = active.lastModified();
-                galleryItems.get(r.category).put(it.path, it);
-                if (CAT_BLUR.equals(r.category) || CAT_DUP.equals(r.category)) {
-                    checkedKeys.get(r.category).add(it.path);
+            if (!rows.isEmpty()) {
+                for (CacheDb.SessionFileRow r : rows) {
+                    if (!galleryItems.containsKey(r.category)) continue;
+                    File orig = new File(r.originalPath);
+                    File dest = (r.destinationPath != null && !r.destinationPath.isEmpty()) ? new File(r.destinationPath) : null;
+                    File active = (dest != null && dest.isFile()) ? dest : (orig.isFile() ? orig : null);
+                    if (active == null) continue;
+                    PhotoItem it = new PhotoItem();
+                    it.path = r.originalPath;
+                    it.filename = r.originalFilename;
+                    it.destinationPath = r.destinationPath;
+                    it.category = r.category;
+                    it.sharpness = r.blurScore;
+                    it.setId = r.setGroupId;
+                    it.fileSize = active.length();
+                    it.mtimeMs = active.lastModified();
+                    it.capturedMs = active.lastModified();
+                    CacheDb.CachedPhoto cp = cachedByPath.get(it.path);
+                    if (cp != null) {
+                        it.capturedMs = cp.capturedMs > 0 ? cp.capturedMs : it.mtimeMs;
+                        it.width = cp.width;
+                        it.height = cp.height;
+                        it.blurType = (cp.blurType != null && !cp.blurType.isEmpty()) ? cp.blurType : "sharp";
+                        it.sharpness = cp.sharpness > 0 ? cp.sharpness : it.sharpness;
+                        it.dupGroupId = cp.dupGroupId;
+                        it.duplicateOf = cp.duplicateOf != null ? cp.duplicateOf : "";
+                        if (it.setId == null) it.setId = cp.setId;
+                        it.setRank = cp.setRank;
+                        it.gpsLat = cp.gpsLat;
+                        it.gpsLon = cp.gpsLon;
+                        it.locationName = cp.locationName != null ? cp.locationName : "";
+                        it.facesDetected = cp.facesDetected;
+                        it.personLabels = cp.personLabels != null ? cp.personLabels : "";
+                    }
+                    if (CAT_BEST.equals(it.category) && isLikelyScreenshotByMetadata(active, it.width, it.height)) {
+                        continue;
+                    }
+                    galleryItems.get(r.category).put(it.path, it);
+                    if (CAT_BLUR.equals(r.category) || CAT_DUP.equals(r.category)) {
+                        checkedKeys.get(r.category).add(it.path);
+                    }
+                    loaded++;
                 }
-                loaded++;
+            }
+            if (loaded == 0 && !cachedRows.isEmpty()) {
+                for (CacheDb.CachedPhoto cp : cachedRows) {
+                    if (cp == null || !galleryItems.containsKey(cp.category)) continue;
+                    File orig = new File(cp.filePath);
+                    File dest = (cp.destinationPath != null && !cp.destinationPath.isEmpty()) ? new File(cp.destinationPath) : null;
+                    File active = (dest != null && dest.isFile()) ? dest : (orig.isFile() ? orig : null);
+                    if (active == null) continue;
+                    if (CAT_BEST.equals(cp.category) && isLikelyScreenshotByMetadata(active, cp.width, cp.height)) {
+                        continue;
+                    }
+                    PhotoItem it = new PhotoItem();
+                    it.path = cp.filePath;
+                    it.filename = orig.getName();
+                    it.destinationPath = cp.destinationPath != null ? cp.destinationPath : "";
+                    it.category = cp.category;
+                    it.sharpness = cp.sharpness;
+                    it.blurType = (cp.blurType != null && !cp.blurType.isEmpty()) ? cp.blurType : "sharp";
+                    it.dupGroupId = cp.dupGroupId;
+                    it.duplicateOf = cp.duplicateOf != null ? cp.duplicateOf : "";
+                    it.setId = cp.setId;
+                    it.setRank = cp.setRank;
+                    it.width = cp.width;
+                    it.height = cp.height;
+                    it.fileSize = active.length();
+                    it.mtimeMs = active.lastModified();
+                    it.capturedMs = cp.capturedMs > 0 ? cp.capturedMs : it.mtimeMs;
+                    it.gpsLat = cp.gpsLat;
+                    it.gpsLon = cp.gpsLon;
+                    it.locationName = cp.locationName != null ? cp.locationName : "";
+                    it.facesDetected = cp.facesDetected;
+                    it.personLabels = cp.personLabels != null ? cp.personLabels : "";
+                    galleryItems.get(cp.category).put(it.path, it);
+                    if (CAT_BLUR.equals(cp.category) || CAT_DUP.equals(cp.category)) {
+                        checkedKeys.get(cp.category).add(it.path);
+                    }
+                    loaded++;
+                }
             }
             currentInputDir = sess.inputFolder;
             currentOutputDir = (sess.outputFolder != null && !sess.outputFolder.isEmpty()) ? sess.outputFolder : defaultOutputDir();
@@ -4195,10 +4486,15 @@ public class PhotoEngine {
             cntDup = galleryItems.get(CAT_DUP).size();
             cntSet = galleryItems.get(CAT_SET).size();
             cntBest = galleryItems.get(CAT_BEST).size();
-            progress = "Completed".equals(sess.status) ? 1.0 : 0.0;
+            if (loaded > 0 && sess.totalFiles <= 0) {
+                db.updateScanSession(sess.sessionId, "Completed", loaded, cntBest, cntSet, cntDup, cntBlur);
+            }
+            galleryVersion.incrementAndGet();
+            syncVersion.incrementAndGet();
+            progress = ("Completed".equals(sess.status) || loaded > 0) ? 1.0 : 0.0;
             lastError = "";
             String fname = new File(sess.inputFolder).getName();
-            statusMessage = "โหลดประวัติ #" + sess.sessionId + " (" + fname + ") กลับมาแล้ว " + loaded + " รูป";
+            statusMessage = "Loaded session #" + sess.sessionId + " (" + fname + "): " + loaded + " photos";
 
             JSONObject counts = new JSONObject();
             counts.put("best", cntBest);
@@ -4428,8 +4724,194 @@ public class PhotoEngine {
         {"ทะเล", "beach"}, {"ชายหาด", "beach"}, {"ภูเขา", "mountain"}, {"ดอย", "mountain"},
         {"วัด", "temple"}, {"คาเฟ่", "cafe"}, {"ญี่ปุ่น", "japan"}, {"โตเกียว", "tokyo"},
         {"โอซาก้า", "osaka"}, {"เกียวโต", "kyoto"}, {"เกาหลี", "korea"}, {"โซล", "seoul"},
-        {"สิงคโปร์", "singapore"}, {"ลอนดอน", "london"}, {"ปารีส", "paris"}
+        {"สิงคโปร์", "singapore"}, {"ลอนดอน", "london"}, {"ปารีส", "paris"},
+        {"สหรัฐอเมริกา", "united states"}, {"สหรัฐ", "united states"}, {"อเมริกา", "united states"},
+        {"usa", "united states"}, {"u.s.a.", "united states"}, {"america", "united states"},
+        {"แคลิฟอร์เนีย", "california"}, {"เนวาดา", "nevada"}, {"ยูทาห์", "utah"},
+        {"เท็กซัส", "texas"}, {"แอริโซนา", "arizona"}, {"นิวยอร์ก", "new york"},
+        {"ฟลอริดา", "florida"}, {"โอเรกอน", "oregon"}, {"วอชิงตัน", "washington"},
+        {"โคโลราโด", "colorado"}, {"อลาสก้า", "alaska"}, {"ฮาวาย", "hawaii"},
+        {"ลอสแอนเจลิส", "los angeles"}, {"ซานฟรานซิสโก", "san francisco"},
+        {"ซานดิเอโก", "san diego"}, {"ลาสเวกัส", "las vegas"},
+        {"ซอลต์เลกซิตี", "salt lake city"}, {"ไซออน", "zion"},
+        {"ไบรซ์แคนยอน", "bryce canyon"}, {"แกรนด์แคนยอน", "grand canyon"},
+        {"ฮิวสตัน", "houston"}, {"ดัลลาส", "dallas"}, {"ออสติน", "austin"},
+        {"ซานอันโตนิโอ", "san antonio"}, {"ซีแอตเทิล", "seattle"},
+        {"ไมอามี", "miami"}, {"โยเซมิตี", "yosemite"}
     };
+
+    private static final Map<String, String> GEOCODE_MEM_CACHE =
+        Collections.synchronizedMap(new LinkedHashMap<String, String>(256, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
+                return size() > 512;
+            }
+        });
+
+    private static final class RegionBox {
+        final String key;
+        final String labelEn;
+        final String labelTh;
+        final double[][] boxes; // {minLat, maxLat, minLon, maxLon}
+        final String[] aliases;
+        final double area;
+
+        RegionBox(String key, String labelEn, String labelTh, double[][] boxes, String... aliases) {
+            this.key = key;
+            this.labelEn = labelEn;
+            this.labelTh = labelTh;
+            this.boxes = boxes;
+            this.aliases = aliases;
+            double sum = 0.0;
+            for (double[] b : boxes) {
+                sum += Math.abs(b[1] - b[0]) * Math.abs(b[3] - b[2]);
+            }
+            this.area = sum;
+        }
+
+        boolean contains(double lat, double lon) {
+            for (double[] b : boxes) {
+                if (lat >= b[0] && lat <= b[1] && lon >= b[2] && lon <= b[3]) return true;
+            }
+            return false;
+        }
+    }
+
+    private static final RegionBox[] OFFLINE_REGION_BOXES = new RegionBox[]{
+        new RegionBox("los angeles", "Los Angeles, California, United States", "ลอสแอนเจลิส, แคลิฟอร์เนีย, สหรัฐอเมริกา",
+            new double[][]{{33.70, 34.35, -118.67, -118.15}}, "ลอสแอนเจลิส", "los angeles", "hollywood", "santa monica"),
+        new RegionBox("san francisco", "San Francisco, California, United States", "ซานฟรานซิสโก, แคลิฟอร์เนีย, สหรัฐอเมริกา",
+            new double[][]{{37.65, 37.85, -122.52, -122.34}}, "ซานฟรานซิสโก", "san francisco"),
+        new RegionBox("san diego", "San Diego, California, United States", "ซานดิเอโก, แคลิฟอร์เนีย, สหรัฐอเมริกา",
+            new double[][]{{32.53, 33.12, -117.31, -116.90}}, "ซานดิเอโก", "san diego"),
+        new RegionBox("yosemite", "Yosemite, California, United States", "โยเซมิตี, แคลิฟอร์เนีย, สหรัฐอเมริกา",
+            new double[][]{{37.49, 38.19, -119.89, -119.19}}, "โยเซมิตี", "yosemite", "yosemite national park"),
+        new RegionBox("las vegas", "Las Vegas, Nevada, United States", "ลาสเวกัส, เนวาดา, สหรัฐอเมริกา",
+            new double[][]{{35.95, 36.38, -115.38, -114.95}}, "ลาสเวกัส", "las vegas", "vegas"),
+        new RegionBox("salt lake city", "Salt Lake City, Utah, United States", "ซอลต์เลกซิตี, ยูทาห์, สหรัฐอเมริกา",
+            new double[][]{{40.50, 40.90, -112.15, -111.70}}, "ซอลต์เลกซิตี", "salt lake city"),
+        new RegionBox("zion", "Zion National Park, Utah, United States", "ไซออน, ยูทาห์, สหรัฐอเมริกา",
+            new double[][]{{37.14, 37.51, -113.22, -112.82}}, "ไซออน", "zion", "zion national park"),
+        new RegionBox("bryce canyon", "Bryce Canyon, Utah, United States", "ไบรซ์แคนยอน, ยูทาห์, สหรัฐอเมริกา",
+            new double[][]{{37.43, 37.72, -112.32, -112.06}}, "ไบรซ์แคนยอน", "bryce canyon"),
+        new RegionBox("grand canyon", "Grand Canyon, Arizona, United States", "แกรนด์แคนยอน, แอริโซนา, สหรัฐอเมริกา",
+            new double[][]{{35.95, 36.45, -112.50, -111.75}}, "แกรนด์แคนยอน", "grand canyon"),
+        new RegionBox("phoenix", "Phoenix, Arizona, United States", "ฟีนิกซ์, แอริโซนา, สหรัฐอเมริกา",
+            new double[][]{{33.25, 33.80, -112.35, -111.75}}, "ฟีนิกซ์", "phoenix"),
+        new RegionBox("houston", "Houston, Texas, United States", "ฮิวสตัน, เท็กซัส, สหรัฐอเมริกา",
+            new double[][]{{29.52, 30.11, -95.79, -95.01}}, "ฮิวสตัน", "houston"),
+        new RegionBox("dallas", "Dallas, Texas, United States", "ดัลลาส, เท็กซัส, สหรัฐอเมริกา",
+            new double[][]{{32.61, 33.02, -97.00, -96.46}}, "ดัลลาส", "dallas"),
+        new RegionBox("austin", "Austin, Texas, United States", "ออสติน, เท็กซัส, สหรัฐอเมริกา",
+            new double[][]{{30.09, 30.52, -97.94, -97.56}}, "ออสติน", "austin"),
+        new RegionBox("san antonio", "San Antonio, Texas, United States", "ซานอันโตนิโอ, เท็กซัส, สหรัฐอเมริกา",
+            new double[][]{{29.22, 29.70, -98.76, -98.29}}, "ซานอันโตนิโอ", "san antonio"),
+        new RegionBox("new york city", "New York, United States", "นิวยอร์ก, สหรัฐอเมริกา",
+            new double[][]{{40.48, 40.92, -74.26, -73.70}}, "nyc", "manhattan", "new york city"),
+        new RegionBox("seattle", "Seattle, Washington, United States", "ซีแอตเทิล, วอชิงตัน, สหรัฐอเมริกา",
+            new double[][]{{47.48, 47.74, -122.44, -122.22}}, "ซีแอตเทิล", "seattle"),
+        new RegionBox("miami", "Miami, Florida, United States", "ไมอามี, ฟลอริดา, สหรัฐอเมริกา",
+            new double[][]{{25.60, 25.95, -80.42, -80.11}}, "ไมอามี", "miami"),
+        new RegionBox("california", "California, United States", "แคลิฟอร์เนีย, สหรัฐอเมริกา",
+            new double[][]{{35.20, 42.05, -124.50, -115.50}, {32.50, 35.50, -121.00, -114.10}}, "แคลิฟอร์เนีย", "california"),
+        new RegionBox("nevada", "Nevada, United States", "เนวาดา, สหรัฐอเมริกา",
+            new double[][]{{35.00, 42.00, -120.00, -114.00}}, "เนวาดา", "nevada"),
+        new RegionBox("utah", "Utah, United States", "ยูทาห์, สหรัฐอเมริกา",
+            new double[][]{{37.00, 42.00, -114.05, -109.04}}, "ยูทาห์", "utah"),
+        new RegionBox("texas", "Texas, United States", "เท็กซัส, สหรัฐอเมริกา",
+            new double[][]{{25.80, 36.50, -106.65, -93.50}}, "เท็กซัส", "texas"),
+        new RegionBox("arizona", "Arizona, United States", "แอริโซนา, สหรัฐอเมริกา",
+            new double[][]{{31.33, 37.00, -114.82, -109.04}}, "แอริโซนา", "arizona"),
+        new RegionBox("new york", "New York, United States", "นิวยอร์ก, สหรัฐอเมริกา",
+            new double[][]{{40.47, 45.02, -79.77, -71.85}}, "นิวยอร์ก", "new york"),
+        new RegionBox("florida", "Florida, United States", "ฟลอริดา, สหรัฐอเมริกา",
+            new double[][]{{24.40, 31.00, -87.64, -80.00}}, "ฟลอริดา", "florida"),
+        new RegionBox("oregon", "Oregon, United States", "โอเรกอน, สหรัฐอเมริกา",
+            new double[][]{{41.99, 46.30, -124.60, -116.46}}, "โอเรกอน", "oregon"),
+        new RegionBox("washington", "Washington, United States", "วอชิงตัน, สหรัฐอเมริกา",
+            new double[][]{{45.54, 49.01, -124.85, -116.91}}, "วอชิงตัน", "washington"),
+        new RegionBox("colorado", "Colorado, United States", "โคโลราโด, สหรัฐอเมริกา",
+            new double[][]{{36.99, 41.00, -109.06, -102.04}}, "โคโลราโด", "colorado"),
+        new RegionBox("alaska", "Alaska, United States", "อลาสก้า, สหรัฐอเมริกา",
+            new double[][]{{51.00, 71.50, -179.50, -129.90}}, "อลาสก้า", "alaska"),
+        new RegionBox("hawaii", "Hawaii, United States", "ฮาวาย, สหรัฐอเมริกา",
+            new double[][]{{18.80, 22.40, -160.50, -154.70}}, "ฮาวาย", "hawaii"),
+        new RegionBox("united states", "United States", "สหรัฐอเมริกา",
+            new double[][]{{24.30, 49.50, -125.00, -66.50}, {51.00, 71.50, -179.50, -129.90}, {18.80, 22.40, -160.50, -154.70}},
+            "united states", "united states of america", "usa", "u.s.a.", "u.s.", "america", "สหรัฐอเมริกา", "สหรัฐ", "อเมริกา"),
+        new RegionBox("centralworld", "CentralWorld, Bangkok, Thailand", "เซ็นทรัลเวิลด์, กรุงเทพ",
+            new double[][]{{13.7446, 13.7486, 100.5373, 100.5413}}, "centralworld", "ctw", "เซ็นทรัลเวิลด์"),
+        new RegionBox("siam paragon", "Siam Paragon, Bangkok, Thailand", "สยามพารากอน, กรุงเทพ",
+            new double[][]{{13.7441, 13.7481, 100.5327, 100.5367}}, "siam paragon", "paragon", "สยามพารากอน", "พารากอน"),
+        new RegionBox("bangpu", "Bangpu, Samut Prakan, Thailand", "บางปู, สมุทรปราการ",
+            new double[][]{{13.4989, 13.5349, 100.6364, 100.6724}}, "bangpu", "bangpoo", "bamgpoo", "บางปู"),
+        new RegionBox("bangkok", "Bangkok, Thailand", "กรุงเทพมหานคร, ไทย",
+            new double[][]{{13.40, 14.10, 100.15, 100.95}}, "bangkok", "bkk", "กรุงเทพ", "กทม", "krung thep"),
+        new RegionBox("chiang mai", "Chiang Mai, Thailand", "เชียงใหม่, ไทย",
+            new double[][]{{18.30, 19.30, 98.40, 99.45}}, "chiang mai", "เชียงใหม่"),
+        new RegionBox("phuket", "Phuket, Thailand", "ภูเก็ต, ไทย",
+            new double[][]{{7.70, 8.22, 98.25, 98.48}}, "phuket", "ภูเก็ต"),
+        new RegionBox("hokkaido", "Hokkaido, Japan", "ฮอกไกโด, ญี่ปุ่น",
+            new double[][]{{41.35, 45.55, 139.30, 145.85}}, "hokkaido", "sapporo", "ฮอกไกโด", "ซัปโปโร"),
+        new RegionBox("japan", "Japan", "ญี่ปุ่น",
+            new double[][]{{24.00, 45.60, 122.90, 146.00}}, "japan", "tokyo", "osaka", "kyoto", "ญี่ปุ่น", "โตเกียว")
+    };
+
+    private static boolean termMatchesQuery(String qLow, String term) {
+        if (qLow == null || term == null) return false;
+        String kn = term.trim().toLowerCase(Locale.US);
+        if (kn.isEmpty()) return false;
+        boolean ascii = true;
+        for (int i = 0; i < kn.length(); i++) {
+            if (kn.charAt(i) > 127) { ascii = false; break; }
+        }
+        if (ascii && kn.matches("[a-z0-9\\s.\\-]+")) {
+            return Pattern.compile("(?<!\\w)" + Pattern.quote(kn) + "(?!\\w)").matcher(qLow).find();
+        }
+        return qLow.contains(kn) || qLow.replace(" ", "").equals(kn.replace(" ", ""));
+    }
+
+    private static List<RegionBox> matchRegionsForQuery(String query) {
+        String qLow = query == null ? "" : query.trim().toLowerCase(Locale.US);
+        if (qLow.isEmpty()) return new ArrayList<>();
+        boolean hasUsWord = Pattern.compile("(?<!\\w)u\\.?s\\.?(?!\\w)").matcher(qLow).find();
+        List<RegionBox> hits = new ArrayList<>();
+        for (RegionBox rb : OFFLINE_REGION_BOXES) {
+            boolean matched = termMatchesQuery(qLow, rb.key) || (hasUsWord && "united states".equals(rb.key));
+            if (!matched) {
+                for (String al : rb.aliases) {
+                    if (termMatchesQuery(qLow, al)) {
+                        matched = true;
+                        break;
+                    }
+                }
+            }
+            if (matched) hits.add(rb);
+        }
+        if (hits.size() > 1) {
+            Collections.sort(hits, (a, b) -> {
+                int c = Double.compare(a.area, b.area);
+                return c != 0 ? c : Integer.compare(b.key.length(), a.key.length());
+            });
+            List<RegionBox> narrow = new ArrayList<>();
+            narrow.add(hits.get(0));
+            return narrow;
+        }
+        return hits;
+    }
+
+    private static String offlineResolveAddress(Double lat, Double lon, String lang) {
+        if (lat == null || lon == null || (lat == 0.0 && lon == 0.0)) return "";
+        boolean isTh = lang != null && lang.toLowerCase(Locale.US).startsWith("th");
+        RegionBox best = null;
+        for (RegionBox rb : OFFLINE_REGION_BOXES) {
+            if (rb.contains(lat, lon)) {
+                if (best == null || rb.area < best.area) best = rb;
+            }
+        }
+        if (best != null) return isTh ? best.labelTh : best.labelEn;
+        return "";
+    }
 
     private static List<String> expandSearchTerms(String rawToken) {
         LinkedHashSet<String> out = new LinkedHashSet<>();
@@ -4438,8 +4920,15 @@ public class PhotoEngine {
         out.add(t);
         String tNoSpace = t.replace(" ", "");
         if (!tNoSpace.isEmpty()) out.add(tNoSpace);
+        if (Pattern.compile("(?<!\\w)u\\.?s\\.?a?\\.?(?!\\w)").matcher(t).find()) {
+            out.add("united states");
+            out.add("usa");
+            out.add("america");
+            out.add("สหรัฐอเมริกา");
+            out.add("อเมริกา");
+        }
         for (String[] pair : TH_EN_LOCATION_PAIRS) {
-            if (t.contains(pair[0]) || t.contains(pair[1])) {
+            if (termMatchesQuery(t, pair[0]) || termMatchesQuery(t, pair[1])) {
                 out.add(pair[0]);
                 out.add(pair[1]);
             }
@@ -4465,9 +4954,14 @@ public class PhotoEngine {
     }
 
     private String resolveAddressName(double lat, double lon, String lang) {
+        String langKey = (lang != null && lang.toLowerCase(Locale.US).startsWith("th")) ? "th" : "en";
+        String cacheKey = String.format(Locale.US, "%.3f,%.3f,%s", lat, lon, langKey);
+        String cached = GEOCODE_MEM_CACHE.get(cacheKey);
+        if (cached != null && !cached.isEmpty() && !cached.toUpperCase(Locale.US).startsWith("GPS ")) {
+            return cached;
+        }
         try {
-            Locale loc = (lang != null && lang.toLowerCase(Locale.US).startsWith("th"))
-                ? new Locale("th", "TH") : Locale.ENGLISH;
+            Locale loc = "th".equals(langKey) ? new Locale("th", "TH") : Locale.ENGLISH;
             Geocoder geo = new Geocoder(appContext, loc);
             List<Address> list = geo.getFromLocation(lat, lon, 1);
             if (list != null && !list.isEmpty()) {
@@ -4477,14 +4971,58 @@ public class PhotoEngine {
                 String locality = a.getLocality();
                 String country = a.getCountryName();
                 List<String> parts = new ArrayList<>();
-                if (locality != null && !locality.trim().isEmpty()) parts.add(locality.trim());
-                else if (sub != null && !sub.trim().isEmpty()) parts.add(sub.trim());
-                if (admin != null && !admin.trim().isEmpty() && !parts.contains(admin.trim())) parts.add(admin.trim());
-                if (parts.isEmpty() && country != null && !country.trim().isEmpty()) parts.add(country.trim());
-                if (!parts.isEmpty()) return joinStrings(parts, ", ");
+                if (locality != null && !locality.trim().isEmpty()) {
+                    parts.add(locality.trim());
+                } else if (sub != null && !sub.trim().isEmpty()) {
+                    parts.add(sub.trim());
+                }
+                if (admin != null && !admin.trim().isEmpty() && !parts.contains(admin.trim())) {
+                    parts.add(admin.trim());
+                }
+                if (country != null && !country.trim().isEmpty() && !parts.contains(country.trim())) {
+                    parts.add(country.trim());
+                }
+                if (!parts.isEmpty()) {
+                    String resolved = joinStrings(parts, ", ");
+                    if (!resolved.toUpperCase(Locale.US).startsWith("GPS ")) {
+                        GEOCODE_MEM_CACHE.put(cacheKey, resolved);
+                    }
+                    return resolved;
+                }
             }
         } catch (Exception ignored) {}
+        String offline = offlineResolveAddress(lat, lon, langKey);
+        if (!offline.isEmpty()) {
+            GEOCODE_MEM_CACHE.put(cacheKey, offline);
+            return offline;
+        }
         return String.format(Locale.US, "GPS %.2f, %.2f", lat, lon);
+    }
+
+    private boolean isDocumentOrScreenshotPhoto(File f, CacheDb.CachedPhoto cp) {
+        String nameLow = f.getName().toLowerCase(Locale.US);
+        String fullLow = f.getAbsolutePath().toLowerCase(Locale.US);
+        if (fullLow.contains("screenshot") || fullLow.contains("screen_shot")
+                || fullLow.contains("screenrecord") || fullLow.contains("screen_record")
+                || fullLow.contains("screencap") || fullLow.contains("ภาพหน้าจอ") || fullLow.contains("สกรีนช็อต")) {
+            return true;
+        }
+        if (isLikelyScreenshotByMetadata(f, cp.width, cp.height)) {
+            return true;
+        }
+        if (nameLow.matches(".*(?:^|[_\\-\\s])(document|receipt|slip|invoice|scanned|pdf|ppt|slide|flyer|poster|banner|meme|qr)(?:[_\\-\\s.]|$).*")) {
+            return true;
+        }
+        boolean hasGps = cp.gpsLat != null && cp.gpsLon != null && (cp.gpsLat != 0.0 || cp.gpsLon != 0.0);
+        boolean hasCameraSignal = cp.facesDetected > 0
+            || cp.isLandscapeScene
+            || hasGps
+            || "exif".equalsIgnoreCase(cp.timestampSource);
+        if (!hasCameraSignal) {
+            if (cp.borderFlatRatio >= 0.48 || cp.borderWhiteRatio >= 0.38) return true;
+            if (cp.borderStd < 7.0 && cp.borderFlatRatio >= 0.25) return true;
+        }
+        return false;
     }
 
     private int detectFacesInFile(File f) {
@@ -4534,11 +5072,14 @@ public class PhotoEngine {
     public JSONObject refreshCollectionsIndexJson(int maxGps, int maxFaces, String lang) {
         int gpsUpdated = 0;
         int peopleUpdated = 0;
+        int facesScanned = 0;
+        String langNorm = (lang != null && lang.toLowerCase(Locale.US).startsWith("th")) ? "th" : "en";
+        boolean isTh = "th".equals(langNorm);
         long start = System.currentTimeMillis();
         long gpsDeadline = start + 2500L;
-        long faceDeadline = start + 5000L;
+        long faceDeadline = start + 5500L;
         try {
-            List<CacheDb.CachedPhoto> rows = db.queryAllCachedPhotos(2000);
+            List<CacheDb.CachedPhoto> rows = db.queryAllCachedPhotos(2500);
             int gpsChecked = 0;
             for (CacheDb.CachedPhoto cp : rows) {
                 if (gpsChecked >= maxGps || System.currentTimeMillis() > gpsDeadline) break;
@@ -4546,10 +5087,12 @@ public class PhotoEngine {
                 String activeP = (cp.destinationPath != null && !cp.destinationPath.isEmpty() && new File(cp.destinationPath).isFile())
                     ? cp.destinationPath : cp.filePath;
                 File f = new File(activeP);
-                if (!f.isFile() || isLikelyScreenshotByMetadata(f, cp.width, cp.height)) continue;
-                boolean needLoc = (cp.locationName == null || cp.locationName.trim().isEmpty()
-                    || "ไม่ระบุสถานที่".equals(cp.locationName.trim())
-                    || cp.locationName.startsWith("GPS "));
+                if (!f.isFile() || isDocumentOrScreenshotPhoto(f, cp)) continue;
+                String locTrim = cp.locationName == null ? "" : cp.locationName.trim();
+                boolean needLoc = (locTrim.isEmpty()
+                    || "ไม่ระบุสถานที่".equals(locTrim)
+                    || "Unknown Location".equalsIgnoreCase(locTrim)
+                    || locTrim.toUpperCase(Locale.US).startsWith("GPS "));
                 if (cp.gpsLat == null || cp.gpsLon == null || needLoc) {
                     gpsChecked++;
                     Double lat = cp.gpsLat;
@@ -4565,7 +5108,7 @@ public class PhotoEngine {
                         } catch (Exception ignored) {}
                     }
                     if (lat != null && lon != null && (lat != 0.0 || lon != 0.0)) {
-                        String loc = resolveAddressName(lat, lon, lang);
+                        String loc = resolveAddressName(lat, lon, langNorm);
                         db.updatePhotoMetadataTags(cp.inputDir, cp.filePath, lat, lon, loc, null, null);
                         gpsUpdated++;
                     }
@@ -4578,18 +5121,21 @@ public class PhotoEngine {
                 String activeP = (cp.destinationPath != null && !cp.destinationPath.isEmpty() && new File(cp.destinationPath).isFile())
                     ? cp.destinationPath : cp.filePath;
                 File f = new File(activeP);
-                if (!f.isFile() || isLikelyScreenshotByMetadata(f, cp.width, cp.height)) continue;
+                if (!f.isFile() || isDocumentOrScreenshotPhoto(f, cp)) continue;
                 if (cp.personLabels == null || cp.personLabels.trim().isEmpty()) {
                     faceChecked++;
+                    facesScanned++;
                     int faces = cp.facesDetected > 0 ? cp.facesDetected : detectFacesInFile(f);
                     if (faces > 0) {
-                        String lbl = (faces == 1) ? "ภาพบุคคล (Portraits)" : "ภาพกลุ่ม / ครอบครัว";
+                        String lbl = (faces == 1)
+                            ? (isTh ? "ภาพบุคคล (Portraits)" : "Portraits")
+                            : (isTh ? "ภาพกลุ่ม / ครอบครัว" : "Group & Family");
                         db.updatePhotoMetadataTags(cp.inputDir, cp.filePath, null, null, null, faces, lbl);
                         peopleUpdated++;
                     }
                 }
             }
-            JSONObject overview = buildCollectionsOverviewJson();
+            JSONObject overview = buildCollectionsOverviewJson(langNorm);
             JSONObject cols = overview.optJSONObject("collections");
             int placesPhotoCount = cols != null && cols.optJSONObject("places") != null ? cols.getJSONObject("places").optInt("photo_count", 0) : 0;
             int peoplePhotoCount = cols != null && cols.optJSONObject("people_pets") != null ? cols.getJSONObject("people_pets").optInt("photo_count", 0) : 0;
@@ -4597,8 +5143,10 @@ public class PhotoEngine {
                 .put("ok", true)
                 .put("gps_updated", gpsUpdated)
                 .put("people_updated", peopleUpdated)
+                .put("faces_scanned", facesScanned)
                 .put("places_photo_count", placesPhotoCount)
                 .put("people_photo_count", peoplePhotoCount)
+                .put("people_status", peoplePhotoCount > 0 ? "grouped" : "no_faces_detected")
                 .put("overview", overview);
         } catch (Exception e) {
             try {
@@ -4610,6 +5158,11 @@ public class PhotoEngine {
     }
 
     public JSONObject buildCollectionsOverviewJson() throws Exception {
+        return buildCollectionsOverviewJson("en");
+    }
+
+    public JSONObject buildCollectionsOverviewJson(String lang) throws Exception {
+        boolean isTh = lang != null && lang.toLowerCase(Locale.US).startsWith("th");
         JSONObject status = getStatusJson();
         JSONObject counts = status.optJSONObject("counts");
         int bestCnt = counts != null ? counts.optInt("best", 0) : 0;
@@ -4643,8 +5196,17 @@ public class PhotoEngine {
             long ts = cp.capturedMs > 0 ? cp.capturedMs : f.lastModified();
             String dateStr = ts > 0 ? dayFmt.format(new Date(ts)) : "";
             String locStr = cp.locationName == null ? "" : cp.locationName.trim();
-            if (locStr.isEmpty() && cp.gpsLat != null && cp.gpsLon != null && (cp.gpsLat != 0.0 || cp.gpsLon != 0.0)) {
-                locStr = String.format(Locale.US, "GPS %.2f, %.2f", cp.gpsLat, cp.gpsLon);
+            boolean isMissingOrGps = locStr.isEmpty()
+                || "ไม่ระบุสถานที่".equals(locStr)
+                || "Unknown Location".equalsIgnoreCase(locStr)
+                || locStr.toUpperCase(Locale.US).startsWith("GPS ");
+            if (isMissingOrGps && cp.gpsLat != null && cp.gpsLon != null && (cp.gpsLat != 0.0 || cp.gpsLon != 0.0)) {
+                String off = offlineResolveAddress(cp.gpsLat, cp.gpsLon, lang);
+                if (!off.isEmpty()) {
+                    locStr = off;
+                } else if (!locStr.toUpperCase(Locale.US).startsWith("GPS ")) {
+                    locStr = String.format(Locale.US, "GPS %.2f, %.2f", cp.gpsLat, cp.gpsLon);
+                }
             }
             JSONObject entry = new JSONObject()
                 .put("filename", fname)
@@ -4655,20 +5217,18 @@ public class PhotoEngine {
                 .put("location_name", locStr)
                 .put("captured_at", dateStr);
 
-            boolean isDocOrShot = isLikelyScreenshotByMetadata(f, cp.width, cp.height)
-                || cp.borderFlatRatio >= 0.36 || cp.borderWhiteRatio >= 0.26;
-            if (isDocOrShot) {
-                if (docList.size() < 24) docList.add(entry);
+            if (isDocumentOrScreenshotPhoto(f, cp)) {
+                if (docList.size() < 500) docList.add(entry);
                 continue;
             }
             if (CAT_BLUR.equals(cp.category) || CAT_DUP.equals(cp.category)) continue;
 
-            if (CAT_BEST.equals(cp.category) && bestList.size() < 24) bestList.add(entry);
-            if (("bokeh".equals(cp.blurType) || "portrait_dof".equals(cp.blurType) || cp.hasBokehSubject) && bokehList.size() < 24) {
+            if (CAT_BEST.equals(cp.category) && bestList.size() < 2000) bestList.add(entry);
+            if (("bokeh".equals(cp.blurType) || "portrait_dof".equals(cp.blurType) || cp.hasBokehSubject) && bokehList.size() < 2000) {
                 bokehList.add(entry);
             }
-            if (cp.facesDetected > 0 && selfieList.size() < 24) selfieList.add(entry);
-            if ("exif".equalsIgnoreCase(cp.timestampSource) && ts > 0 && goldenList.size() < 24) {
+            if (cp.facesDetected > 0 && selfieList.size() < 2000) selfieList.add(entry);
+            if ("exif".equalsIgnoreCase(cp.timestampSource) && ts > 0 && goldenList.size() < 2000) {
                 String hm = hmFmt.format(new Date(ts));
                 int mins = Integer.parseInt(hm.substring(0, 2)) * 60 + Integer.parseInt(hm.substring(3, 5));
                 if ((mins >= 330 && mins <= 480) || (mins >= 990 && mins <= 1155)) goldenList.add(entry);
@@ -4686,13 +5246,15 @@ public class PhotoEngine {
                     if (!pTrim.isEmpty()) personGroups.computeIfAbsent(pTrim, k -> new ArrayList<>()).add(entry);
                 }
             } else if (cp.facesDetected > 0) {
-                String lbl = (cp.facesDetected == 1) ? "ภาพบุคคล (Portraits)" : "ภาพกลุ่ม / ครอบครัว";
+                String lbl = (cp.facesDetected == 1)
+                    ? (isTh ? "ภาพบุคคล (Portraits)" : "Portraits")
+                    : (isTh ? "ภาพกลุ่ม / ครอบครัว" : "Group & Family");
                 personGroups.computeIfAbsent(lbl, k -> new ArrayList<>()).add(entry);
             }
         }
 
         if (bestList.isEmpty()) {
-            JSONObject bestGal = getGalleryJson(CAT_BEST, 1, 12, "all");
+            JSONObject bestGal = getGalleryJson(CAT_BEST, 1, 500, "all");
             JSONArray rawBestItems = bestGal != null ? bestGal.optJSONArray("items") : null;
             if (rawBestItems != null) {
                 for (int i = 0; i < rawBestItems.length(); i++) {
@@ -4700,28 +5262,38 @@ public class PhotoEngine {
                     if (it == null) continue;
                     String p = it.optString("active_path", it.optString("path", ""));
                     if (p.isEmpty()) continue;
+                    File bf = new File(p);
+                    if (isLikelyScreenshotByMetadata(bf, 0, 0)) continue;
                     bestList.add(new JSONObject().put("filename", it.optString("filename", "")).put("path", p).put("category", CAT_BEST));
                 }
             }
         }
 
         List<JSONObject> recentPlaceItems = new ArrayList<>();
-        for (List<JSONObject> plist : placeGroups.values()) {
-            for (int i = 0; i < Math.min(4, plist.size()) && recentPlaceItems.size() < 24; i++) recentPlaceItems.add(plist.get(i));
+        for (Map.Entry<String, List<JSONObject>> pe : sortGroupsByCount(placeGroups)) {
+            for (JSONObject item : pe.getValue()) {
+                recentPlaceItems.add(item);
+                if (recentPlaceItems.size() >= 500) break;
+            }
+            if (recentPlaceItems.size() >= 500) break;
         }
         List<Map.Entry<String, List<JSONObject>>> sortedDates = new ArrayList<>(dateGroups.entrySet());
         Collections.sort(sortedDates, (a, b) -> b.getKey().compareTo(a.getKey()));
         List<JSONObject> recentDateItems = new ArrayList<>();
-        for (int i = 0; i < Math.min(8, sortedDates.size()); i++) {
-            List<JSONObject> dl = sortedDates.get(i).getValue();
-            for (int j = 0; j < Math.min(4, dl.size()); j++) recentDateItems.add(dl.get(j));
+        for (int i = 0; i < sortedDates.size() && recentDateItems.size() < 500; i++) {
+            for (JSONObject item : sortedDates.get(i).getValue()) {
+                recentDateItems.add(item);
+                if (recentDateItems.size() >= 500) break;
+            }
         }
         List<Map.Entry<String, List<JSONObject>>> sortedYears = new ArrayList<>(yearGroups.entrySet());
         Collections.sort(sortedYears, (a, b) -> b.getKey().compareTo(a.getKey()));
         List<JSONObject> recentYearItems = new ArrayList<>();
-        for (int i = 0; i < Math.min(6, sortedYears.size()); i++) {
-            List<JSONObject> yl = sortedYears.get(i).getValue();
-            for (int j = 0; j < Math.min(4, yl.size()); j++) recentYearItems.add(yl.get(j));
+        for (int i = 0; i < sortedYears.size() && recentYearItems.size() < 500; i++) {
+            for (JSONObject item : sortedYears.get(i).getValue()) {
+                recentYearItems.add(item);
+                if (recentYearItems.size() >= 500) break;
+            }
         }
 
         JSONArray memories = new JSONArray();
@@ -4735,7 +5307,7 @@ public class PhotoEngine {
 
         String curIn = status.optString("input_dir", "");
         JSONArray albumSessions = new JSONArray();
-        for (int i = 0; i < Math.min(12, sessions.length()); i++) {
+        for (int i = 0; i < Math.min(32, sessions.length()); i++) {
             JSONObject s = sessions.optJSONObject(i);
             if (s == null) continue;
             String inFolder = s.optString("input_folder", "");
@@ -4750,14 +5322,14 @@ public class PhotoEngine {
         }
 
         JSONObject cols = new JSONObject();
-        cols.put("pinned", new JSONObject().put("count", bestList.size() + (curIn.isEmpty() ? 0 : 1)).put("items", toJsonArraySlice(bestList, 12)).put("pinned_folder", curIn));
+        cols.put("pinned", new JSONObject().put("count", bestList.size() + (curIn.isEmpty() ? 0 : 1)).put("items", toJsonArraySlice(bestList, 2000)).put("pinned_folder", curIn));
         cols.put("on_device", new JSONObject().put("count", folders.length()).put("folders", folders));
-        cols.put("places", buildGroupCollectionJson(sortGroupsByCount(placeGroups), 16));
-        cols.put("dates", buildDateCollectionJson(sortedDates, 24));
-        cols.put("years", buildYearCollectionJson(sortedYears, 16));
+        cols.put("places", buildGroupCollectionJson(sortGroupsByCount(placeGroups), 200));
+        cols.put("dates", buildDateCollectionJson(sortedDates, 200));
+        cols.put("years", buildYearCollectionJson(sortedYears, 100));
         cols.put("albums", new JSONObject().put("count", albumSessions.length()).put("sessions", albumSessions));
-        cols.put("people_pets", buildGroupCollectionJson(sortGroupsByCount(personGroups), 16));
-        cols.put("documents", new JSONObject().put("count", docList.size()).put("items", toJsonArraySlice(docList, 16)));
+        cols.put("people_pets", buildGroupCollectionJson(sortGroupsByCount(personGroups), 200));
+        cols.put("documents", new JSONObject().put("count", docList.size()).put("items", toJsonArraySlice(docList, 500)));
 
         return new JSONObject().put("ok", true).put("memories", memories).put("collections", cols);
     }
@@ -4768,7 +5340,7 @@ public class PhotoEngine {
             .put("id", id).put("title_th", th).put("title_en", en)
             .put("subtitle_th", subTh).put("subtitle_en", subEn)
             .put("count", count).put("gradient", grad)
-            .put("cover_path", cover).put("items", toJsonArraySlice(items, 12));
+            .put("cover_path", cover).put("items", toJsonArraySlice(items, 2000));
     }
 
     private static JSONArray toJsonArraySlice(List<JSONObject> items, int max) {
@@ -4800,7 +5372,7 @@ public class PhotoEngine {
                 .put("name", e.getKey())
                 .put("count", v.size())
                 .put("cover_path", v.isEmpty() ? "" : v.get(0).optString("path", ""))
-                .put("items", toJsonArraySlice(v, 12)));
+                .put("items", toJsonArraySlice(v, 500)));
         }
         return new JSONObject().put("count", sorted.size()).put("photo_count", photoTotal).put("groups", arr);
     }
@@ -4822,7 +5394,7 @@ public class PhotoEngine {
                 .put("date", e.getKey())
                 .put("count", v.size())
                 .put("cover_path", v.isEmpty() ? "" : v.get(0).optString("path", ""))
-                .put("items", toJsonArraySlice(v, 12)));
+                .put("items", toJsonArraySlice(v, 500)));
         }
         return new JSONObject().put("count", sorted.size()).put("photo_count", photoTotal).put("groups", arr);
     }
@@ -4839,7 +5411,7 @@ public class PhotoEngine {
                 .put("year", e.getKey())
                 .put("count", v.size())
                 .put("cover_path", v.isEmpty() ? "" : v.get(0).optString("path", ""))
-                .put("items", toJsonArraySlice(v, 12)));
+                .put("items", toJsonArraySlice(v, 500)));
         }
         return new JSONObject().put("count", sorted.size()).put("photo_count", photoTotal).put("groups", arr);
     }
@@ -4847,11 +5419,13 @@ public class PhotoEngine {
     public JSONObject searchSecretaryJson(String query, String lang, int limit) {
         try {
             String q = query == null ? "" : query.trim();
-            boolean isTh = lang == null || lang.toLowerCase(Locale.US).startsWith("th");
+            boolean isTh = lang != null && lang.toLowerCase(Locale.US).startsWith("th");
             List<CacheDb.CachedPhoto> rows = db.queryAllCachedPhotos(Math.max(1000, limit));
             SimpleDateFormat dtFmt = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US);
             String[] rawTokens = q.isEmpty() ? new String[0] : q.split("\\s+");
             boolean matchAll = q.isEmpty() || "ทั้งหมด".equals(q) || "รูปทั้งหมด".equals(q) || "all".equalsIgnoreCase(q) || "all photos".equalsIgnoreCase(q);
+            List<RegionBox> queryRegions = matchRegionsForQuery(q);
+            List<String> fullPhraseTerms = expandSearchTerms(q);
 
             List<JSONObject> items = new ArrayList<>();
             LinkedHashMap<String, Integer> folderCounts = new LinkedHashMap<>();
@@ -4861,33 +5435,85 @@ public class PhotoEngine {
                 File f = new File(activeP);
                 String fname = f.getName();
                 String dateStr = cp.capturedMs > 0 ? dtFmt.format(new Date(cp.capturedMs)) : "";
+                String effLoc = cp.locationName == null ? "" : cp.locationName;
+                if ((effLoc.trim().isEmpty() || effLoc.toUpperCase(Locale.US).startsWith("GPS "))
+                        && cp.gpsLat != null && cp.gpsLon != null) {
+                    String off = offlineResolveAddress(cp.gpsLat, cp.gpsLon, lang);
+                    if (!off.isEmpty()) effLoc = off + " " + effLoc;
+                }
                 String haystack = (
                     cp.filePath + " " + cp.inputDir + " " + (cp.destinationPath == null ? "" : cp.destinationPath) + " "
-                    + (cp.locationName == null ? "" : cp.locationName) + " " + (cp.personLabels == null ? "" : cp.personLabels) + " "
+                    + effLoc + " " + (cp.personLabels == null ? "" : cp.personLabels) + " "
                     + (cp.category == null ? "" : cp.category) + " " + (cp.blurType == null ? "" : cp.blurType) + " " + dateStr
                 ).toLowerCase(Locale.US);
 
                 boolean matched = matchAll;
                 if (!matchAll) {
-                    matched = true;
-                    for (String tok : rawTokens) {
-                        if (tok.trim().isEmpty()) continue;
-                        List<String> alts = expandSearchTerms(tok);
-                        boolean tokHit = false;
-                        for (String alt : alts) {
-                            if (haystack.contains(alt.toLowerCase(Locale.US))) {
-                                tokHit = true;
+                    boolean gpsRegionHit = false;
+                    if (!queryRegions.isEmpty() && cp.gpsLat != null && cp.gpsLon != null && (cp.gpsLat != 0.0 || cp.gpsLon != 0.0)) {
+                        for (RegionBox rb : queryRegions) {
+                            if (rb.contains(cp.gpsLat, cp.gpsLon)) {
+                                gpsRegionHit = true;
                                 break;
                             }
                         }
-                        if (!tokHit) { matched = false; break; }
+                    }
+                    boolean phraseHit = gpsRegionHit;
+                    if (!phraseHit && !queryRegions.isEmpty()) {
+                        for (RegionBox rb : queryRegions) {
+                            for (String al : rb.aliases) {
+                                if (haystack.contains(al.toLowerCase(Locale.US))) {
+                                    phraseHit = true;
+                                    break;
+                                }
+                            }
+                            if (phraseHit) break;
+                        }
+                    }
+                    if (!phraseHit && fullPhraseTerms.size() > 1) {
+                        for (String alt : fullPhraseTerms) {
+                            if (haystack.contains(alt.toLowerCase(Locale.US))) {
+                                phraseHit = true;
+                                break;
+                            }
+                        }
+                    }
+                    // For multi-word queries matching a region + date/year (e.g. "California 2025"), verify non-location date tokens too
+                    if (phraseHit && rawTokens.length > 1) {
+                        for (String tok : rawTokens) {
+                            if (tok.matches("(?:19|20|25)\\d{2}")) {
+                                List<String> dtAlts = expandSearchTerms(tok);
+                                boolean dtHit = false;
+                                for (String da : dtAlts) {
+                                    if (haystack.contains(da.toLowerCase(Locale.US))) { dtHit = true; break; }
+                                }
+                                if (!dtHit) { phraseHit = false; break; }
+                            }
+                        }
+                    }
+                    if (phraseHit) {
+                        matched = true;
+                    } else if (queryRegions.isEmpty()) {
+                        matched = true;
+                        for (String tok : rawTokens) {
+                            if (tok.trim().isEmpty()) continue;
+                            List<String> alts = expandSearchTerms(tok);
+                            boolean tokHit = false;
+                            for (String alt : alts) {
+                                if (haystack.contains(alt.toLowerCase(Locale.US))) {
+                                    tokHit = true;
+                                    break;
+                                }
+                            }
+                            if (!tokHit) { matched = false; break; }
+                        }
                     }
                 }
                 if (!matched) continue;
 
                 String folder = f.getParent() == null ? cp.inputDir : f.getParent();
                 folderCounts.put(folder, folderCounts.getOrDefault(folder, 0) + 1);
-                items.add(new JSONObject()
+                JSONObject itemJson = new JSONObject()
                     .put("path", cp.filePath)
                     .put("active_path", activeP)
                     .put("filename", fname)
@@ -4902,7 +5528,10 @@ public class PhotoEngine {
                     .put("category", cp.category == null ? "" : cp.category)
                     .put("destination_path", cp.destinationPath == null ? "" : cp.destinationPath)
                     .put("location_name", cp.locationName == null ? "" : cp.locationName)
-                    .put("person_labels", cp.personLabels == null || cp.personLabels.isEmpty() ? new JSONArray() : new JSONArray(Arrays.asList(cp.personLabels.split("\\s*,\\s*")))));
+                    .put("person_labels", cp.personLabels == null || cp.personLabels.isEmpty() ? new JSONArray() : new JSONArray(Arrays.asList(cp.personLabels.split("\\s*,\\s*"))));
+                if (cp.gpsLat != null) itemJson.put("gps_lat", cp.gpsLat);
+                if (cp.gpsLon != null) itemJson.put("gps_lon", cp.gpsLon);
+                items.add(itemJson);
                 if (items.size() >= limit) break;
             }
 
