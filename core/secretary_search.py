@@ -767,17 +767,48 @@ def _get_siglip_text_vec(prompt: str, model_name: str):
         _SIGLIP_TEXT_CACHE["failed"] = True
         return None
 
+class _BorrowedConnProxy:
+    """Proxy wrapping CacheManager._conn so keyword helpers reuse the shared connection."""
+    def __init__(self, conn):
+        self._conn = conn
+
+    def cursor(self):
+        return self._conn.cursor()
+
+    def close(self):
+        return None
+
+
 def _query_photo_cache_keywords(cache_manager, query_text: str, limit: int = 5000, allow_siglip: bool = True):
     import sqlite3, numpy as np
     from pathlib import Path
     q = (query_text or "").strip().lower()
     if not q:
         return []
+    shared_conn = getattr(cache_manager, "_conn", None)
+    shared_lock = getattr(cache_manager, "_lock", None)
+    if shared_conn is not None:
+        if shared_lock is not None:
+            with shared_lock:
+                return _query_photo_cache_keywords_inner(_BorrowedConnProxy(shared_conn), query_text, q, limit, allow_siglip)
+        return _query_photo_cache_keywords_inner(_BorrowedConnProxy(shared_conn), query_text, q, limit, allow_siglip)
+
     db_path = getattr(cache_manager, "db_path", "cache.db")
     if not Path(db_path).exists():
         return []
     con = sqlite3.connect(db_path)
     con.row_factory = sqlite3.Row
+    try:
+        return _query_photo_cache_keywords_inner(con, query_text, q, limit, allow_siglip)
+    finally:
+        try:
+            con.close()
+        except Exception:
+            pass
+
+
+def _query_photo_cache_keywords_inner(con, query_text: str, q: str, limit: int = 5000, allow_siglip: bool = True):
+    import numpy as np
     cur = con.cursor()
     # 00. Hybrid Multi-Faceted Intent Search (combines location + year/month + traits with AND)
     _hybrid_res = _run_hybrid_query(cur, query_text, limit)
@@ -1260,6 +1291,10 @@ class SecretarySearchEngine:
         allow_siglip: bool = True,
         allow_fs_fallback: bool = True,
         status_snapshot: Optional[dict[str, Any]] = None,
+        candidate_queries: Optional[list[str]] = None,
+        source: str = "text",
+        mic_lang: Optional[str] = None,
+        heard_transcript: Optional[str] = None,
     ) -> dict[str, Any]:
         """Execute a natural-language search or multi-turn follow-up filter (with Multi-Alias Union Search)."""
         q_str = str(query or "").strip()
@@ -1286,21 +1321,38 @@ class SecretarySearchEngine:
             and not parsed_probe.get("folder_filter")
             and not parsed_probe.get("create_folder_name")
         ):
-            alias_candidates: list[str] = [q_str]
+            alias_candidates: list[str] = []
+            seen_cand_low: set[str] = set()
+
+            def _add_cand(c: str) -> None:
+                cs = str(c or "").strip()
+                if cs and cs.lower() not in seen_cand_low:
+                    seen_cand_low.add(cs.lower())
+                    alias_candidates.append(cs)
+
+            _add_cand(q_str)
             if q_compact and q_compact != q_str:
-                alias_candidates.append(q_compact)
+                _add_cand(q_compact)
+            for cq in (candidate_queries or []):
+                _add_cand(cq)
             try:
                 from smart_search_helper import get_alias_group
                 for a in get_alias_group(q_str):
-                    if a not in alias_candidates:
-                        alias_candidates.append(a)
+                    _add_cand(a)
             except Exception:
                 pass
+            if source == "voice":
+                try:
+                    from core.search_synonyms import generate_voice_search_candidates
+                    for vc in generate_voice_search_candidates(heard_transcript or q_str)[:6]:
+                        _add_cand(vc)
+                except Exception:
+                    pass
             if len(alias_candidates) > 1:
                 seen_paths: set[str] = set()
                 merged_items: list[dict[str, Any]] = []
                 last_res: dict[str, Any] | None = None
-                for idx, cand_q in enumerate(alias_candidates):
+                for idx, cand_q in enumerate(alias_candidates[:8]):
                     sub_res = self._search_single(
                         cand_q,
                         session_key=f"__union_{session_key}_{idx}",
@@ -1309,7 +1361,7 @@ class SecretarySearchEngine:
                         limit=limit,
                         allow_siglip=False,
                         lang=lang,
-                        allow_fs_fallback=allow_fs_fallback,
+                        allow_fs_fallback=(allow_fs_fallback if idx == 0 else False),
                     )
                     if last_res is None:
                         last_res = sub_res
@@ -1318,6 +1370,8 @@ class SecretarySearchEngine:
                         if dedup_key and dedup_key not in seen_paths:
                             seen_paths.add(dedup_key)
                             merged_items.append(it)
+                    if idx >= 1 and len(merged_items) >= limit:
+                        break
                 sess = self._get_session(session_key)
                 sess["last_results"] = merged_items
                 sess["last_query"] = query
@@ -1350,8 +1404,11 @@ class SecretarySearchEngine:
                     "folders": found_folders,
                     "total": len(merged_items),
                     "quick_actions": quick_actions,
+                    "candidate_queries": alias_candidates[:12],
+                    "heard_transcript": heard_transcript or (q_str if source == "voice" else ""),
+                    "mic_lang": mic_lang or "",
                 }
-        return self._search_single(
+        single_res = self._search_single(
             query=query,
             session_key=session_key,
             active_input_dir=active_input_dir,
@@ -1361,6 +1418,10 @@ class SecretarySearchEngine:
             lang=lang,
             allow_fs_fallback=allow_fs_fallback,
         )
+        single_res["candidate_queries"] = candidate_queries or [q_str] if q_str else []
+        single_res["heard_transcript"] = heard_transcript or (q_str if source == "voice" else "")
+        single_res["mic_lang"] = mic_lang or ""
+        return single_res
 
     def _handle_assistant_or_status(
         self,
@@ -1691,9 +1752,13 @@ class SecretarySearchEngine:
             # Anti-dead-end fallback across Places, Dates & Trips, Albums, and filenames in cache.db
             if not rows and query.strip():
                 try:
+                    from difflib import SequenceMatcher
                     from core.search_synonyms import normalize_multilingual_text, strip_thai_tone_marks
                     _q_nt = strip_thai_tone_marks(normalize_multilingual_text(query.strip()))
-                    _q_toks = [t for t in re.split(r"\s+", _q_nt) if len(t) >= 2]
+                    _q_toks = [
+                        t for t in re.split(r"\s+", _q_nt)
+                        if len(t) >= 2 or any(ord(c) > 127 for c in t)
+                    ]
                     with self.cache_manager._lock:
                         _pool = self.cache_manager._conn.execute(
                             """
@@ -1718,6 +1783,11 @@ class SecretarySearchEngine:
                             f"{_rd.get('location_name', '')} {_rd.get('captured_at', '')} {_rd.get('category', '')} {_rd.get('file_path', '')} {_rd.get('person_labels', '')}"
                         ))
                         _hits = sum(1 for _tk in _q_toks if _tk in _hay)
+                        if _hits == 0 and len(_q_nt) >= 3:
+                            _fname = strip_thai_tone_marks(normalize_multilingual_text(Path(str(_rd.get("file_path") or "")).stem))
+                            _loc_n = strip_thai_tone_marks(normalize_multilingual_text(str(_rd.get("location_name") or "")))
+                            if SequenceMatcher(None, _q_nt, _fname[:len(_q_nt) + 6]).ratio() >= 0.68 or SequenceMatcher(None, _q_nt, _loc_n[:len(_q_nt) + 6]).ratio() >= 0.68:
+                                _hits = 1
                         if _hits > 0:
                             _close_hits.append((_hits, _rd))
                     if _close_hits:
@@ -1933,6 +2003,9 @@ class SecretaryActionRouter:
         undo_callback: Optional[Callable[[], dict[str, Any]]] = None,
         allow_siglip: bool = True,
         allow_fs_fallback: bool = True,
+        candidate_queries: Optional[list[str]] = None,
+        mic_lang: Optional[str] = None,
+        heard_transcript: Optional[str] = None,
     ) -> dict[str, Any]:
         """Route a voice or typed command to search, progress, summary+next-step, or undo."""
         q_str = str(command or "").strip()
@@ -1959,6 +2032,10 @@ class SecretaryActionRouter:
             allow_siglip=allow_siglip,
             allow_fs_fallback=allow_fs_fallback,
             status_snapshot=status_snapshot,
+            candidate_queries=candidate_queries,
+            source=src,
+            mic_lang=mic_lang,
+            heard_transcript=heard_transcript,
         )
         res["source"] = src
         res.setdefault("action", "search" if res.get("result_type") == "photos" else intent or "search")

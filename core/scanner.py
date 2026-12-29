@@ -5,6 +5,7 @@ from __future__ import annotations
 import mimetypes
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Optional
@@ -248,6 +249,24 @@ def extract_capture_info(image_path: Path) -> tuple[datetime, str, int, int]:
         return datetime.now(), "fallback", width, height
 
 
+_SCAN_FILE_TIMEOUT_SEC = 10.0
+_SCAN_TIMEOUT_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="ScanFileIO")
+
+
+def _extract_capture_info_guarded(img_path: Path, timeout_s: float = _SCAN_FILE_TIMEOUT_SEC) -> tuple[datetime, str, int, int]:
+    """Run extract_capture_info with a per-file timeout and exception guard."""
+    fut = _SCAN_TIMEOUT_POOL.submit(extract_capture_info, img_path)
+    try:
+        return fut.result(timeout=timeout_s)
+    except (FuturesTimeoutError, Exception):
+        fut.cancel()
+        try:
+            mtime = datetime.fromtimestamp(img_path.stat().st_mtime)
+        except OSError:
+            mtime = datetime.now()
+        return mtime, "fallback", 0, 0
+
+
 def scan_photos(
     input_dir: Path | str,
     output_dir: Optional[Path | str] = None,
@@ -394,7 +413,7 @@ def scan_photos(
                     location_name=loc_name,
                 )
             except Exception:
-                captured_at, source, width, height = extract_capture_info(img_path)
+                captured_at, source, width, height = _extract_capture_info_guarded(img_path)
                 gps_lat, gps_lon, loc_name = None, None, ""
                 try:
                     from core.smart_organizer import (
@@ -431,7 +450,7 @@ def scan_photos(
                     cache_manager.upsert_scan_metadata(input_root, rec)
         else:
             try:
-                captured_at, source, width, height = extract_capture_info(img_path)
+                captured_at, source, width, height = _extract_capture_info_guarded(img_path)
             except Exception:
                 captured_at, source, width, height = datetime.now(), "fallback", 0, 0
             gps_lat, gps_lon, loc_name = None, None, ""

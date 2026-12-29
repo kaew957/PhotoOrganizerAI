@@ -48,6 +48,13 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public class PhotoEngine {
@@ -65,6 +72,7 @@ public class PhotoEngine {
     private static final double DUP_MAX_AR_DIFF = 0.06;
     private static final double SIMILARITY_THRESHOLD = 0.90;
     private static final long DEFAULT_MAX_TIME_GAP_MS = 20L * 60L * 1000L; // 20 minutes default
+    private static final long PER_FILE_TIMEOUT_MS = 12_000L; // 12s per-file guard for 108MP/200MP/corrupt files
 
     public interface ProgressListener {
         void onNotificationUpdate(String title, String text, int progressPct, boolean ongoing);
@@ -148,6 +156,29 @@ public class PhotoEngine {
     private final AtomicBoolean pauseFlag = new AtomicBoolean(false);
     private final AtomicBoolean stopFlag = new AtomicBoolean(false);
     private Thread workerThread;
+    private volatile JSONObject lastScanParams = null;
+    private final ExecutorService fileTaskPool = Executors.newCachedThreadPool(new ThreadFactory() {
+        @Override
+        public Thread newThread(Runnable r) {
+            Thread t = new Thread(r, "PhotoFileTask");
+            t.setDaemon(true);
+            return t;
+        }
+    });
+
+    private <T> T runWithFileTimeout(Callable<T> task, long timeoutMs, T fallback) {
+        Future<T> fut = null;
+        try {
+            fut = fileTaskPool.submit(task);
+            return fut.get(timeoutMs, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException te) {
+            if (fut != null) fut.cancel(true);
+            return fallback;
+        } catch (Throwable err) {
+            if (fut != null) fut.cancel(true);
+            return fallback;
+        }
+    }
 
     private int cntBest = 0, cntSet = 0, cntDup = 0, cntBlur = 0;
     private final List<PhotoItem> recentSortedLog = new ArrayList<>();
@@ -1268,6 +1299,22 @@ public class PhotoEngine {
                 gCounts.put(cat, galleryItems.get(cat).size());
                 cCounts.put(cat, checkedKeys.get(cat).size());
             }
+            if (!"running".equals(runState) && !"paused".equals(runState)) {
+                int gBest = galleryItems.get(CAT_BEST).size();
+                int gSet = galleryItems.get(CAT_SET).size();
+                int gDup = galleryItems.get(CAT_DUP).size();
+                int gBlur = galleryItems.get(CAT_BLUR).size();
+                if ((gBest + gSet + gDup + gBlur) > 0) {
+                    cntBest = Math.max(cntBest, gBest);
+                    cntSet = Math.max(cntSet, gSet);
+                    cntDup = Math.max(cntDup, gDup);
+                    cntBlur = Math.max(cntBlur, gBlur);
+                    counts.put("best", cntBest);
+                    counts.put("set", cntSet);
+                    counts.put("dup", cntDup);
+                    counts.put("blurry", cntBlur);
+                }
+            }
             out.put("gallery_counts", gCounts);
             out.put("checked_counts", cCounts);
             out.put("trash_summary", buildTrashSummaryJson());
@@ -1308,17 +1355,30 @@ public class PhotoEngine {
             List<CacheDb.SessionInfo> latest = db.listScanSessions("", 1);
             if (!latest.isEmpty()) {
                 CacheDb.SessionInfo s = latest.get(0);
+                int lsBest = s.bestCount, lsSet = s.setCount, lsDup = s.duplicateCount, lsBlur = s.blurryCount;
+                if ((lsBest + lsSet + lsDup + lsBlur) == 0 && s.inputFolder != null && !s.inputFolder.isEmpty()) {
+                    try {
+                        List<CacheDb.CachedPhoto> cpRows = db.queryCachedPhotosForDir(s.inputFolder);
+                        for (CacheDb.CachedPhoto cp : cpRows) {
+                            if (cp == null) continue;
+                            if (CAT_BEST.equals(cp.category)) lsBest++;
+                            else if (CAT_SET.equals(cp.category)) lsSet++;
+                            else if (CAT_DUP.equals(cp.category)) lsDup++;
+                            else if (CAT_BLUR.equals(cp.category)) lsBlur++;
+                        }
+                    } catch (Throwable ignored) {}
+                }
                 JSONObject ls = new JSONObject();
                 ls.put("session_id", s.sessionId);
                 ls.put("input_folder", s.inputFolder);
                 ls.put("output_folder", s.outputFolder);
                 ls.put("folder_name", new File(s.inputFolder).getName());
                 ls.put("status", s.status);
-                ls.put("total_files", s.totalFiles);
-                ls.put("best_count", s.bestCount);
-                ls.put("set_count", s.setCount);
-                ls.put("duplicate_count", s.duplicateCount);
-                ls.put("blurry_count", s.blurryCount);
+                ls.put("total_files", Math.max(s.totalFiles, lsBest + lsSet + lsDup + lsBlur));
+                ls.put("best_count", lsBest);
+                ls.put("set_count", lsSet);
+                ls.put("duplicate_count", lsDup);
+                ls.put("blurry_count", lsBlur);
                 ls.put("timestamp", s.timestamp);
                 out.put("latest_session", ls);
             } else {
@@ -1407,11 +1467,15 @@ public class PhotoEngine {
 
             currentInputDir = inDir.getAbsolutePath();
             currentOutputDir = new File(outDirStr).getAbsolutePath();
+            try { lastScanParams = new JSONObject(params.toString()); } catch (Throwable ignored) {}
+            final boolean isRescan = params.optBoolean("is_rescan", false);
+            CacheDb.ResumeInfo resumeCp = (!isRescan) ? db.getResumeInfo(currentInputDir) : null;
+            boolean hasResumeCp = (resumeCp != null && resumeCp.isUnfinished && resumeCp.totalFiles > 0);
             runState = "running";
-            progress = 0.0;
+            progress = hasResumeCp ? Math.max(0.0, Math.min(0.95, (double) resumeCp.processedFiles / Math.max(1, resumeCp.totalFiles))) : 0.0;
             lastError = "";
             cntBest = cntSet = cntDup = cntBlur = 0;
-            teleStartLocked(0);
+            teleStartLocked(hasResumeCp ? resumeCp.totalFiles : 0);
             galleryVersion.incrementAndGet();
             pauseFlag.set(false);
             stopFlag.set(false);
@@ -1457,6 +1521,7 @@ public class PhotoEngine {
     }
 
     public void resumeScan() {
+        JSONObject restartParams = null;
         synchronized (stateLock) {
             if ("paused".equals(runState)) {
                 pauseFlag.set(false);
@@ -1464,7 +1529,24 @@ public class PhotoEngine {
                 teleResumeLocked();
                 statusMessage = "กำลังสแกนต่อจากจุดที่ค้างไว้...";
                 notifyService(statusMessage, progress, true);
+                return;
             }
+            if ("idle".equals(runState)) {
+                CacheDb.ResumeInfo cp = !currentInputDir.isEmpty() ? db.getResumeInfo(currentInputDir) : db.getLatestUnfinishedCheckpoint();
+                if (cp != null && cp.isUnfinished && cp.inputDir != null && new File(cp.inputDir).isDirectory()) {
+                    try {
+                        restartParams = (lastScanParams != null) ? new JSONObject(lastScanParams.toString()) : new JSONObject();
+                        restartParams.put("input_dir", cp.inputDir);
+                        if (cp.outputDir != null && !cp.outputDir.isEmpty()) restartParams.put("output_dir", cp.outputDir);
+                        restartParams.put("blur_threshold", cp.blurThreshold > 0 ? cp.blurThreshold : 100.0);
+                        if (cp.mode != null && !cp.mode.isEmpty()) restartParams.put("mode", cp.mode);
+                        restartParams.put("is_rescan", false);
+                    } catch (Throwable ignored) {}
+                }
+            }
+        }
+        if (restartParams != null) {
+            try { startScan(restartParams); } catch (Throwable ignored) {}
         }
     }
 
@@ -1517,6 +1599,7 @@ public class PhotoEngine {
             if (!inDirStr.isEmpty()) {
                 db.clearCache(new File(inDirStr).getAbsolutePath());
             }
+            try { params.put("is_rescan", true); } catch (Throwable ignored) {}
             return startScan(params);
         }
     }
@@ -1707,6 +1790,9 @@ public class PhotoEngine {
                                    String blurMode, String mode, boolean runBlur, boolean runDup, boolean runGroup,
                                    String tasksLabel, long maxTimeGapMs) {
         long sessionId = db.createScanSession(inputDir, outputDir, tasksLabel, mode, 0);
+        CacheDb.ResumeInfo resumeCp = db.getResumeInfo(inputDir);
+        final String resumeStage = (resumeCp != null && resumeCp.isUnfinished && resumeCp.lastStage != null) ? resumeCp.lastStage : "";
+        final int resumeOffset = (resumeCp != null && resumeCp.isUnfinished) ? Math.max(0, resumeCp.processedFiles) : 0;
         List<PhotoItem> records = new ArrayList<>();
         int total = 0;
         String activeStage = "scanning";
@@ -1848,11 +1934,18 @@ public class PhotoEngine {
                     if (wasCachedBlur) {
                         cacheBlurHits++;
                     } else {
-                        try {
-                            computeSharpnessAndQuality(it);
-                        } catch (Throwable perItemErr) {
-                            it.sharpness = 0.0;
-                        }
+                        final PhotoItem targetIt = it;
+                        runWithFileTimeout(new Callable<Boolean>() {
+                            @Override
+                            public Boolean call() {
+                                try {
+                                    computeSharpnessAndQuality(targetIt);
+                                } catch (Throwable perItemErr) {
+                                    targetIt.sharpness = 0.0;
+                                }
+                                return Boolean.TRUE;
+                            }
+                        }, PER_FILE_TIMEOUT_MS, Boolean.FALSE);
                         it.blurDone = true;
                         classifyBlurType(it, blurThreshold, blurMode);
                         db.upsertPhotoCache(inputDir, it);
@@ -1869,10 +1962,12 @@ public class PhotoEngine {
                     }
                     if (i % 5 == 0 || i == total - 1) {
                         double p = 0.12 + 0.30 * ((double) (i + 1) / total);
-                        progress = p;
-                        teleUpdate(p, total);
+                        if (!"blur".equals(resumeStage) || i >= resumeOffset) {
+                            progress = Math.max(progress, p);
+                        }
+                        teleUpdate(progress, total);
                         statusMessage = "Analyzing sharpness (" + (i + 1) + "/" + total + "): " + it.filename;
-                        notifyService(statusMessage, p, true);
+                        notifyService(statusMessage, progress, true);
                     }
                     if (i > 0 && (i % 25 == 0 || i == total - 1)) {
                         db.updateCheckpoint(inputDir, outputDir, blurThreshold, mode, "running", "blur", total, i + 1);
@@ -1899,19 +1994,22 @@ public class PhotoEngine {
                     if (it.phash != null && !it.phash.isEmpty()) {
                         cachePhashHits++;
                     } else {
-                        try {
-                            it.phash = computeDHashHex(it.path);
-                        } catch (Throwable ignored) {
-                            it.phash = "";
-                        }
+                        final String pPath = it.path;
+                        String computed = runWithFileTimeout(new Callable<String>() {
+                            @Override
+                            public String call() {
+                                return computeDHashHex(pPath);
+                            }
+                        }, PER_FILE_TIMEOUT_MS, "");
+                        it.phash = (computed != null && !computed.isEmpty()) ? computed : ("err_" + Integer.toHexString(pPath.hashCode()));
                         db.upsertPhotoCache(inputDir, it);
                     }
                     if (i % 5 == 0 || i == nSurv - 1) {
                         double p = 0.42 + 0.11 * ((double) (i + 1) / Math.max(1, nSurv));
-                        progress = p;
-                        teleUpdate(p, total);
+                        progress = Math.max(progress, p);
+                        teleUpdate(progress, total);
                         statusMessage = "Computing hashes (" + (i + 1) + "/" + nSurv + "): " + it.filename;
-                        notifyService(statusMessage, p, true);
+                        notifyService(statusMessage, progress, true);
                     }
                     if (i > 0 && (i % 25 == 0 || i == nSurv - 1)) {
                         db.updateCheckpoint(inputDir, outputDir, blurThreshold, mode, "running", "phash", total, i + 1);
@@ -1955,8 +2053,8 @@ public class PhotoEngine {
                         return;
                     }
                     dupMatchIdx++;
-                    long h = (it.phash != null && !it.phash.isEmpty()) ? parseHex64(it.phash) : 0L;
-                    boolean hasHash = (it.phash != null && !it.phash.isEmpty());
+                    boolean hasHash = (it.phash != null && !it.phash.isEmpty() && !it.phash.startsWith("err_"));
+                    long h = hasHash ? parseHex64(it.phash) : 0L;
                     int arBin = computeAspectRatioBin(it);
                     String sha = "";
                     int matchedIdx = -1;
@@ -2093,10 +2191,13 @@ public class PhotoEngine {
                     }
                     if (dupMatchIdx % 10 == 0 || dupMatchIdx == nOrd) {
                         double p = 0.53 + 0.11 * ((double) dupMatchIdx / Math.max(1, nOrd));
-                        progress = p;
-                        teleUpdate(p, total);
+                        progress = Math.max(progress, p);
+                        teleUpdate(progress, total);
                         statusMessage = "Matching duplicates (" + dupMatchIdx + "/" + nOrd + "): " + it.filename;
-                        notifyService(statusMessage, p, true);
+                        notifyService(statusMessage, progress, true);
+                    }
+                    if (dupMatchIdx > 0 && (dupMatchIdx % 25 == 0 || dupMatchIdx == nOrd)) {
+                        db.updateCheckpoint(inputDir, outputDir, blurThreshold, mode, "running", "duplicates", total, dupMatchIdx);
                     }
                 }
                 for (List<PhotoItem> grp : dupGroupsMap.values()) {
@@ -2920,6 +3021,36 @@ public class PhotoEngine {
             // In Review Sets (CAT_SET), ALSO include each multi-photo set's #1 Best Pick right beside #2..#N
             // so users can directly compare #1 against the rest of the set!
             List<PhotoItem> rawAll = new ArrayList<>(map.values());
+            if (rawAll.isEmpty() && ("running".equals(runState) || "paused".equals(runState)) && !currentInputDir.isEmpty()) {
+                try {
+                    List<CacheDb.CachedPhoto> cachedReady = db.queryCachedPhotosForDir(currentInputDir);
+                    for (CacheDb.CachedPhoto cp : cachedReady) {
+                        if (cp == null || !category.equals(cp.category)) continue;
+                        File f = new File(cp.filePath);
+                        if (!f.isFile()) continue;
+                        PhotoItem it = new PhotoItem();
+                        it.path = cp.filePath;
+                        it.filename = f.getName();
+                        it.destinationPath = cp.destinationPath != null ? cp.destinationPath : "";
+                        it.category = cp.category;
+                        it.sharpness = cp.sharpness;
+                        it.blurType = (cp.blurType != null && !cp.blurType.isEmpty()) ? cp.blurType : "sharp";
+                        it.dupGroupId = cp.dupGroupId;
+                        it.duplicateOf = cp.duplicateOf != null ? cp.duplicateOf : "";
+                        it.setId = cp.setId;
+                        it.setRank = cp.setRank;
+                        it.width = cp.width;
+                        it.height = cp.height;
+                        it.fileSize = f.length();
+                        it.mtimeMs = f.lastModified();
+                        it.capturedMs = cp.capturedMs > 0 ? cp.capturedMs : it.mtimeMs;
+                        it.gpsLat = cp.gpsLat;
+                        it.gpsLon = cp.gpsLon;
+                        it.locationName = cp.locationName != null ? cp.locationName : "";
+                        rawAll.add(it);
+                    }
+                } catch (Throwable ignored) {}
+            }
             LinkedHashMap<String, PhotoItem> bestMap = galleryItems.get(CAT_BEST);
             LinkedHashMap<String, PhotoItem> setMap = galleryItems.get(CAT_SET);
             if (CAT_SET.equals(category) && !rawAll.isEmpty()) {

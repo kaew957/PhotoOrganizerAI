@@ -3407,12 +3407,23 @@ class MobileAppState:
                             "category": cat_key,
                             "thumb_url": f"/api/thumb?path={_url_quote(p_str)}",
                         })
+            synced_counts = dict(self.counts)
+            if self.run_state not in ("running", "paused"):
+                g_best = len(self.gallery_items.get(config.FOLDER_BEST_PICKS, {}))
+                g_set = len(self.gallery_items.get(config.FOLDER_REVIEW_SETS, {}))
+                g_dup = len(self.gallery_items.get(config.FOLDER_DUPLICATES, {}))
+                g_blur = len(self.gallery_items.get(config.FOLDER_BLURRY_OR_CLOSED_EYES, {}))
+                if (g_best + g_set + g_dup + g_blur) > 0:
+                    synced_counts["best"] = max(int(synced_counts.get("best", 0)), g_best)
+                    synced_counts["set"] = max(int(synced_counts.get("set", 0)), g_set)
+                    synced_counts["dup"] = max(int(synced_counts.get("dup", 0)), g_dup)
+                    synced_counts["blurry"] = max(int(synced_counts.get("blurry", 0)), g_blur)
             return {
                 "run_state": self.run_state,
                 "progress": round(self.progress, 4),
                 "status_message": self.status_message,
                 "last_error": self.last_error,
-                "counts": dict(self.counts),
+                "counts": synced_counts,
                 "recent_sorted": recent_sorted[-8:],
                 "storage_saved": storage_saved,
                 "unfinished_checkpoint": unfinished_cp,
@@ -15127,6 +15138,9 @@ function renderMonthFilterChips(monthCounts, monthProgress) {
 
 let _galReqSeq = 0;
 let _galRenderedSig = '';
+let _galPreparingSince = 0;
+let _galPreparingCat = '';
+let _galPrepTimeoutTimer = null;
 
 async function loadGallery() {
   const reqSeq = ++_galReqSeq;
@@ -15153,12 +15167,28 @@ async function loadGallery() {
   const grid = document.getElementById('photoGrid');
   const empty = document.getElementById('galEmpty');
   const pager = document.getElementById('galPager');
+  if (_galPrepTimeoutTimer) { clearTimeout(_galPrepTimeoutTimer); _galPrepTimeoutTimer = null; }
   if (!galItems.length && lastRunState === 'running') {
-    empty.textContent = currentLang === 'th'
-      ? '⏳ กำลังจัดเตรียมรูปภาพในหมวดนี้แบบเรียลไทม์...'
-      : '⏳ Preparing real-time photos in this category...';
+    const nowMs = Date.now();
+    if (_galPreparingCat !== activeCat || !_galPreparingSince) {
+      _galPreparingCat = activeCat;
+      _galPreparingSince = nowMs;
+    }
+    const elapsedPrep = nowMs - _galPreparingSince;
+    if (elapsedPrep >= 6000) {
+      empty.textContent = currentLang === 'th'
+        ? 'ยังไม่มีรูปที่พร้อมแสดงในหมวดนี้ (กำลังประมวลผลต่อ — กด Load Cache หรือรอสักครู่ได้ค่ะ)'
+        : 'No ready photos in this category yet (still processing — you can Load Cache or check back shortly).';
+    } else {
+      empty.textContent = currentLang === 'th'
+        ? '⏳ กำลังจัดเตรียมรูปภาพในหมวดนี้แบบเรียลไทม์...'
+        : '⏳ Preparing real-time photos in this category...';
+      _galPrepTimeoutTimer = setTimeout(() => { if (currentView === 'gallery' && !galItems.length) loadGallery(); }, 6200 - elapsedPrep);
+    }
     empty.style.display = 'block';
   } else {
+    _galPreparingSince = 0;
+    _galPreparingCat = '';
     empty.textContent = tr('gal_empty');
     empty.style.display = galItems.length ? 'none' : 'block';
   }
@@ -18679,12 +18709,17 @@ function _endVoiceSession() {
   _setMicListeningUi(false);
 }
 
+let _lastVoiceTranscript = '';
+let _lastVoiceLocale = '';
+
 function _dispatchVoiceQuery(q) {
   _endVoiceSession();
   AiSecretary.noteUserSubmitted();
+  _lastVoiceTranscript = String(q || '').trim();
+  _lastVoiceLocale = _getSelectedMicLocale();
   const inp = document.getElementById('topSearchInput');
   if (inp) inp.value = q;
-  submitTopSearch(q);
+  submitTopSearch(q, { source: 'voice', mic_lang: _lastVoiceLocale, heard_transcript: _lastVoiceTranscript });
 }
 
 function _scheduleVoiceDispatch(q, delayMs) {
@@ -18715,8 +18750,31 @@ function _showVoiceHeardBar(transcript, locale) {
 function runFlexibleVoiceSearch() {
   const inp = document.getElementById('topSearchInput');
   const q = inp ? String(inp.value || '').trim() : '';
-  if (q) submitTopSearch(q);
+  if (q) submitTopSearch(q, {
+    source: 'voice',
+    mic_lang: _getSelectedMicLocale(),
+    heard_transcript: _lastVoiceTranscript || q,
+  });
 }
+
+(function _initMicLangSelectNotice() {
+  const sel = document.getElementById('micLangSelect');
+  if (!sel || sel.dataset.boundNotice) return;
+  sel.dataset.boundNotice = '1';
+  try {
+    const saved = localStorage.getItem('poai_mic_lang');
+    if (saved && Array.from(sel.options).some(o => o.value === saved)) sel.value = saved;
+  } catch (e) {}
+  sel.addEventListener('change', () => {
+    const val = String(sel.value || 'auto');
+    try { localStorage.setItem('poai_mic_lang', val); } catch (e) {}
+    const isTh = String(currentLang || 'th').toLowerCase().startsWith('th');
+    const lbl = sel.options[sel.selectedIndex] ? sel.options[sel.selectedIndex].textContent : val;
+    try {
+      toast(isTh ? `🎙️ เปลี่ยนภาษาไมค์เป็น: ${lbl}` : `🎙️ Mic language set to: ${lbl}`);
+    } catch (e) {}
+  });
+})();
 
 window.__onAndroidTtsStatus = function(st) {
   if (!st || st.ok !== false) return;
@@ -19417,6 +19475,7 @@ let _topSearchAbort = null;
 let _topSearchSeq = 0;
 
 async function submitTopSearch(overrideQ) {
+  const opts = arguments.length > 1 ? arguments[1] : null;
   if (window.AiSecretary && typeof AiSecretary.warmUpTts === 'function') {
     AiSecretary.warmUpTts();
   }
@@ -19424,6 +19483,10 @@ async function submitTopSearch(overrideQ) {
   const q = (overrideQ != null ? String(overrideQ) : (inp ? inp.value : '')).trim();
   if (!q) { toast(tr('top_search_empty_q')); return; }
   if (inp && overrideQ != null) inp.value = q;
+  const voiceOpts = (opts && typeof opts === 'object') ? opts : {};
+  const srcMode = voiceOpts.source || 'text';
+  const micLang = voiceOpts.mic_lang || _getSelectedMicLocale();
+  const heardTxt = voiceOpts.heard_transcript || (srcMode === 'voice' ? q : '');
   AiSecretary.noteUserSubmitted();
   if (_topSearchAbort) {
     try { _topSearchAbort.abort(); } catch (e) {}
@@ -19446,7 +19509,15 @@ async function submitTopSearch(overrideQ) {
     const fetchOpts = {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({ query: q, session_key: _topSearchSession, active_input_dir: activeIn, lang: currentLang }),
+      body: JSON.stringify({
+        query: q,
+        session_key: _topSearchSession,
+        active_input_dir: activeIn,
+        lang: currentLang,
+        source: srcMode,
+        mic_lang: micLang,
+        heard_transcript: heardTxt,
+      }),
     };
     if (controller) fetchOpts.signal = controller.signal;
     const data = await api('/api/secretary/search', fetchOpts);
@@ -19730,14 +19801,22 @@ function applyCollectionsSubtitles() {
   if (C.documents) setSub('colSubDocs', tr('col_sub_docs_tpl').replace('{n}', C.documents.count || 0));
 }
 async function loadCollectionsView() {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const tid = controller ? setTimeout(() => { try { controller.abort(); } catch (e) {} }, 8000) : null;
   try {
-    const d = await api('/api/collections/overview?lang=' + encodeURIComponent(currentLang || 'en'));
+    const opts = controller ? { signal: controller.signal } : {};
+    const d = await api('/api/collections/overview?lang=' + encodeURIComponent(currentLang || 'en'), opts);
+    if (tid) clearTimeout(tid);
     if (!d || !d.ok) return;
     _memoriesData = d.memories || [];
     _collectionsData = d.collections || {};
     renderMemoriesCarousel(_memoriesData);
     applyCollectionsSubtitles();
-  } catch (e) {}
+  } catch (e) {
+    if (tid) clearTimeout(tid);
+    renderMemoriesCarousel(_memoriesData || []);
+    applyCollectionsSubtitles();
+  }
 }
 async function refreshCollectionsIndex() {
   const btn = document.getElementById('btnRefreshColIndex');
@@ -21504,6 +21583,10 @@ def make_handler(state: MobileAppState):
                 _lim = int(body.get("limit", 5000) or 5000)
                 _req_lang = str(body.get("lang", "") or "").strip() or None
                 _src = str(body.get("source", "text") or "text")
+                _mic_lang = str(body.get("mic_lang", "") or "").strip() or None
+                _heard = str(body.get("heard_transcript", "") or "").strip() or None
+                _cand_in = body.get("candidate_queries")
+                _cand_list = [str(x).strip() for x in _cand_in if str(x).strip()] if isinstance(_cand_in, list) else None
                 res = state.secretary_router.route(
                     command=_raw_q,
                     source=_src,
@@ -21512,30 +21595,56 @@ def make_handler(state: MobileAppState):
                     lang=_req_lang,
                     status_snapshot=state.get_status_payload(),
                     undo_callback=lambda: state.undo_last_action(),
+                    candidate_queries=_cand_list,
+                    mic_lang=_mic_lang,
+                    heard_transcript=_heard,
                 )
                 if not res.get("items") and res.get("result_type") != "assistant":
+                    _alt_cands = []
                     try:
-                        from smart_search_helper import generate_candidate_queries, learn_alias, log_unmatched_query
-                        _found_alt = False
-                        for _cand in generate_candidate_queries(_raw_q, allow_online=False)[:2]:
-                            _alt = state.secretary_search.search(
-                                query=_cand,
-                                session_key=_sess,
-                                active_input_dir=_act_dir,
-                                limit=_lim,
-                                lang=_req_lang,
-                                allow_siglip=False,
-                                allow_fs_fallback=False,
-                            )
-                            if _alt.get("items"):
-                                learn_alias(_raw_q, _cand)
-                                res = _alt
-                                _found_alt = True
-                                break
-                        if not _found_alt:
-                            log_unmatched_query(_raw_q)
+                        from core.search_synonyms import generate_voice_search_candidates
+                        _alt_cands.extend(generate_voice_search_candidates(_heard or _raw_q)[:6])
                     except Exception:
                         pass
+                    try:
+                        from smart_search_helper import generate_candidate_queries, learn_alias, log_unmatched_query
+                        for _sc in generate_candidate_queries(_raw_q, allow_online=False)[:3]:
+                            if _sc not in _alt_cands:
+                                _alt_cands.append(_sc)
+                    except Exception:
+                        learn_alias = None
+                        log_unmatched_query = None
+                    _found_alt = False
+                    for _cand in _alt_cands[:6]:
+                        if _cand.strip().lower() == _raw_q.strip().lower():
+                            continue
+                        _alt = state.secretary_search.search(
+                            query=_cand,
+                            session_key=_sess,
+                            active_input_dir=_act_dir,
+                            limit=_lim,
+                            lang=_req_lang,
+                            allow_siglip=False,
+                            allow_fs_fallback=False,
+                            source=_src,
+                            mic_lang=_mic_lang,
+                            heard_transcript=_heard,
+                        )
+                        if _alt.get("items"):
+                            if callable(learn_alias):
+                                try:
+                                    learn_alias(_raw_q, _cand)
+                                except Exception:
+                                    pass
+                            _alt["candidate_queries"] = _alt_cands[:10]
+                            res = _alt
+                            _found_alt = True
+                            break
+                    if not _found_alt and callable(log_unmatched_query):
+                        try:
+                            log_unmatched_query(_raw_q)
+                        except Exception:
+                            pass
                 self._send_json(res, status=200 if res.get("ok") else 400)
                 return
             if path == "/api/secretary/route":

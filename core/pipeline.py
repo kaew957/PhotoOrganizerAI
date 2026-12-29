@@ -219,12 +219,41 @@ class PhotoPipeline:
         )
 
         ranges = self._compute_stage_ranges(active_tasks)
+        resume_floor = 0.0
+        resume_stage_key = ""
+        resume_offset = 0
+        try:
+            cp_info = self.cache_manager.get_resume_summary(in_path)
+            if cp_info and getattr(cp_info, "is_unfinished", False):
+                st_map = {
+                    "scanning": "scan",
+                    "blur_detection": "blur",
+                    "blur": "blur",
+                    "phash_duplicates": "phash",
+                    "phash": "phash",
+                    "duplicates": "phash",
+                    "siglip_grouping": "siglip",
+                    "grouping": "siglip",
+                    "best_picking": "best_pick",
+                    "organizing": "organize",
+                }
+                resume_stage_key = st_map.get(str(getattr(cp_info, "last_stage", "") or "").lower(), "")
+                resume_offset = max(0, int(getattr(cp_info, "processed_files", 0) or 0))
+                if resume_stage_key in ranges:
+                    lo_r, hi_r = ranges[resume_stage_key]
+                    tot_cp = max(1, int(getattr(cp_info, "total_files", 0) or 0))
+                    frac_cp = min(1.0, resume_offset / tot_cp) if tot_cp > 0 else 0.0
+                    resume_floor = max(0.0, min(0.98, lo_r + (hi_r - lo_r) * frac_cp))
+        except Exception:
+            pass
         last_checkpoint_ts = time.monotonic()
 
         def emit_stage_progress(stage_key: str, i: int, n: int, msg: str) -> None:
             nonlocal last_checkpoint_ts
             lo, hi = ranges[stage_key]
             frac = max(0.0, min(1.0, lo + (hi - lo) * (i / max(1, n))))
+            if resume_floor > 0.0 and frac < resume_floor:
+                frac = resume_floor
             if stage_key == "scan" and n > 0 and self._total_files == 0:
                 self.telemetry.update(progress=frac, total_items=n)
             else:

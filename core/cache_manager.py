@@ -2056,7 +2056,7 @@ class CacheManager:
             cand_tokens = [
                 strip_thai_tone_marks(normalize_multilingual_text(t))
                 for t in re.split(r"\s+", query.strip())
-                if len(t.strip()) >= 2
+                if len(t.strip()) >= 2 or any(ord(c) > 127 for c in t.strip())
             ]
             gps_radii = match_location_gps_radii(query.strip())
 
@@ -2080,9 +2080,12 @@ class CacheManager:
                 rd = dict(pr)
                 hay_raw = " ".join([
                     str(rd.get("file_path") or ""),
+                    str(rd.get("input_dir") or ""),
                     str(rd.get("location_name") or ""),
                     str(rd.get("person_labels") or ""),
                     str(rd.get("category") or ""),
+                    str(rd.get("blur_type") or ""),
+                    str(rd.get("timestamp_source") or ""),
                     str(rd.get("captured_at") or ""),
                     str(rd.get("destination_path") or ""),
                 ])
@@ -2117,8 +2120,10 @@ class CacheManager:
                         fn = strip_thai_tone_marks(normalize_multilingual_text(fld_val))
                         if not fn:
                             continue
-                        for cn in cand_norms[:4]:
-                            if len(cn) >= 3:
+                        for cn in cand_norms[:6]:
+                            if len(cn) >= 2 and fn.startswith(cn):
+                                score = max(score, 6.0)
+                            elif len(cn) >= 3:
                                 ratio = SequenceMatcher(None, cn, fn[:len(cn) + 8]).ratio()
                                 if ratio >= 0.62:
                                     score = max(score, ratio * 5.0)

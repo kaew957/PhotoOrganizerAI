@@ -5,14 +5,14 @@
 ---
 
 ## 1. เวอร์ชันล่าสุด (Current Release)
-- **Version:** `v1.8.1.03` (`versionCode: 103`)
+- **Version:** `v1.8.1.04` (`versionCode: 104`)
 - **Repository:** `https://github.com/kaew957/PhotoOrganizerAI` (branch `main`)
 - **Supported Platforms (ครบทั้ง 5 แพลตฟอร์ม + Auto Platform & CPU Detection):**
-  1. **Windows 64-bit (`win64`)** — `PhotoOrganizerAI-v1.8.1.03-win64.zip` (Full AI Mode: SigLIP/ONNX + MUSIQ + OpenCV)
-  2. **Windows 32-bit (`win32`)** — `PhotoOrganizerAI-v1.8.1.03-win32.zip` (Lite Mode: OpenCV Fast, Windows 7/8/10/11 x86)
-  3. **Linux (`linux-x64` / `linux-arm64`)** — `PhotoOrganizerAI-v1.8.1.03-linux-x64.tar.gz` (Desktop Mode + Headless Personal Web App + Tailscale + `start_linux.sh` + `.desktop`)
+  1. **Windows 64-bit (`win64`)** — `PhotoOrganizerAI-v1.8.1.04-win64.zip` (Full AI Mode: SigLIP/ONNX + MUSIQ + OpenCV)
+  2. **Windows 32-bit (`win32`)** — `PhotoOrganizerAI-v1.8.1.04-win32.zip` (Lite Mode: OpenCV Fast, Windows 7/8/10/11 x86)
+  3. **Linux (`linux-x64` / `linux-arm64`)** — `PhotoOrganizerAI-v1.8.1.04-linux-x64.tar.gz` (Desktop Mode + Headless Personal Web App + Tailscale + `start_linux.sh` + `.desktop`)
   4. **macOS (`macos-arm64` / `macos-x64`)** — แพ็กเกจไบนารีของ macOS ยังไม่รวมใน Release รอบนี้ (`macosStatus: "unavailable_in_release"` ใน `update.json`; สามารถรันจากซอร์สโค้ดหรือ `install.sh` ได้)
-  5. **Android (`android`)** — `PhotoOrganizerAI-v1.8.1.03.apk` (Native Java `PhotoEngine` + `ScanService` + `CacheDb` v7 + WebView UI + `librclone.so`)
+  5. **Android (`android`)** — `PhotoOrganizerAI-v1.8.1.04.apk` (Native Java `PhotoEngine` + `ScanService` + `CacheDb` v7 + WebView UI + `librclone.so`)
 - **Universal Auto-Detect Installers:**
   - **Linux & macOS:** `curl -fsSL https://raw.githubusercontent.com/kaew957/PhotoOrganizerAI/main/install.sh | bash`
   - **Windows (PowerShell):** `irm https://raw.githubusercontent.com/kaew957/PhotoOrganizerAI/main/install.ps1 | iex` (คง `_app_profile` และ `cache.db` เดิมไว้ครบถ้วน)
@@ -22,7 +22,16 @@
 
 ---
 
-## 2.0 ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.1.03`
+## 2.0 ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.1.04`
+1. **Scan Reliability, Resume & Speed (`PhotoEngine.java`, `core/pipeline.py`, `core/scanner.py`):**
+   - เพิ่ม per-file timeout (`PER_FILE_TIMEOUT_MS = 12_000L` ใน Android, `_SCAN_FILE_TIMEOUT_SEC = 10.0` ใน Python) และ `Throwable` guard กันค้างที่ 42% บนภาพ 108MP/200MP หรือไฟล์เสียหาย
+   - ปรับ `startScan` / `resumeScan` / `PhotoPipeline.run` ให้ต่อจาก checkpoint stage/offset เดิมและไม่ถอยหลังกลับไป 0% หรือค้างที่ 42%
+   - ซิงก์ตัวเลข 4 การ์ด, `Load Cache`, `Latest session` กับ `cache.db` และเพิ่ม fallback/timeout 6s–8s ให้หน้า Duplicates / Best / Memories ไม่ค้าง `"Preparing real-time photos in this category..."`
+2. **Search Accuracy, Flexibility, Voice & Latency (`secretary_search.py`, `cache_manager.py`, `web_app.py`):**
+   - ใช้ `CacheManager._conn` ร่วมกันใน `_query_photo_cache_keywords` ลดการเปิด SQLite ซ้ำต่อคีย์เวิร์ด และรองรับคำสั้น/prefix/fuzzy/POI/GPS radius
+   - เชื่อม `#micLangSelect` และ `heard_transcript` เข้ากับ `candidate_queries` พร้อมแจ้งเตือน `toast(...)` ทุกครั้งที่เปลี่ยนภาษาไมค์/TTS
+
+## 2.0.1 ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.1.03`
 1. **Android Local HTTP Server Security Hardening (`ScanService.java`, `MainActivity.java`, `android-app/assets/index.html`):**
    - เพิ่ม `SecureRandom` `sessionToken` (`getOrCreateSessionToken()`) บังคับตรวจ `X-Session-Token` header / `?token=` สำหรับคำขอ `/api/*` บน `127.0.0.1` (ยกเว้น `/`, static assets และ `/api/health`) พร้อมส่ง `#token=...` เข้า WebView
    - เพิ่มการตรวจ `Host` header ป้องกัน DNS Rebinding (`403 Forbidden`) และตรวจ `Origin` header สำหรับคำขอ `POST` ป้องกัน CSRF (`403 Forbidden`)
