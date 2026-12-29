@@ -5124,7 +5124,11 @@ public class PhotoEngine {
             }
             return new JSONObject().put("ok", ok).put("poi_name", ok ? poiName.trim() : "").put("lat", lat).put("lon", lon);
         } catch (Exception e) {
-            return new JSONObject().put("ok", false).put("error", e.getMessage());
+            JSONObject err = new JSONObject();
+            try {
+                err.put("ok", false).put("error", e.getMessage() != null ? e.getMessage() : e.toString());
+            } catch (Exception ignored) {}
+            return err;
         }
     }
 
