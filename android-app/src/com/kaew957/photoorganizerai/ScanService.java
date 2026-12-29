@@ -946,6 +946,21 @@ public class ScanService extends Service {
             sendJson(out, res.optBoolean("ok", false) ? 200 : 400, res);
             return;
         }
+        if ("/api/geocode/confirm-poi".equals(path)) {
+            if (!body.has("lat") || !body.has("lon")) {
+                sendJson(out, 400, new JSONObject().put("ok", false).put("error", "Missing lat/lon"));
+                return;
+            }
+            double lat = body.optDouble("lat", 0.0);
+            double lon = body.optDouble("lon", 0.0);
+            String poi = body.optString("poi_name", "");
+            String lang = body.optString("lang", "en");
+            String inDir = body.optString("input_dir", "");
+            String fp = body.optString("file_path", "");
+            JSONObject res = engine.confirmPoiJson(lat, lon, poi, lang, inDir, fp);
+            sendJson(out, res.optBoolean("ok", false) ? 200 : 400, res);
+            return;
+        }
         if ("/api/secretary/search".equals(path) || "/api/secretary/route".equals(path)) {
             String q = body.optString("query", body.optString("command", ""));
             String lang = body.optString("lang", "en");

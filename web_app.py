@@ -5698,7 +5698,7 @@ class MobileAppState:
         lang_code = str(lang or "en").strip().lower().split("-")[0].split("_")[0] or "en"
         unknown_names = ("", DEFAULT_UNKNOWN_LOCATION.lower(), "ไม่ระบุสถานที่", "ไม่ระบุ", "unknown location", "unknown")
 
-        # 1. Enrich missing GPS or coordinate-only ("GPS ...") location_name for existing files
+        # 1. Enrich missing GPS, coordinate-only ("GPS ..."), or coarse-only location_name for existing files
         try:
             with self.cache_manager._lock:
                 gps_rows = self.cache_manager._conn.execute(
@@ -5707,8 +5707,9 @@ class MobileAppState:
                     FROM photo_cache
                     WHERE (
                         gps_lat IS NULL OR gps_lon IS NULL
-                        OR COALESCE(TRIM(location_name), '') IN ('', ?, 'Unknown Location', 'unknown', 'ไม่ระบุสถานที่')
+                        OR COALESCE(TRIM(location_name), '') IN ('', ?, 'Unknown Location', 'unknown', 'ไม่ระบุสถานที่', 'United States', 'Thailand', 'China', 'Japan', 'South Korea')
                         OR UPPER(TRIM(COALESCE(location_name, ''))) LIKE 'GPS %'
+                        OR (gps_lat IS NOT NULL AND gps_lon IS NOT NULL AND INSTR(COALESCE(location_name, ''), ',') = 0)
                     )
                       AND COALESCE(category, '') NOT IN (?, ?)
                     ORDER BY CASE WHEN gps_lat IS NOT NULL AND gps_lon IS NOT NULL THEN 0 ELSE 1 END,
@@ -5741,7 +5742,8 @@ class MobileAppState:
             if lat is None or lon is None:
                 continue
             loc = str(rd.get("location_name") or "").strip()
-            needs_resolve = (not loc) or (loc.lower() in unknown_names) or loc.upper().startswith("GPS ")
+            had_valid_loc = bool(loc) and (loc.lower() not in unknown_names) and (not loc.upper().startswith("GPS "))
+            needs_resolve = (not had_valid_loc) or ("," not in loc)
             if needs_resolve:
                 resolved = reverse_geocode_location(
                     float(lat),
@@ -5752,10 +5754,10 @@ class MobileAppState:
                 )
                 if not resolved or resolved == DEFAULT_UNKNOWN_LOCATION:
                     resolved = offline_reverse_geocode_from_places(float(lat), float(lon), lang=lang_code)
-                if resolved and resolved != DEFAULT_UNKNOWN_LOCATION:
+                if resolved and resolved != DEFAULT_UNKNOWN_LOCATION and not resolved.upper().startswith("GPS "):
                     loc = resolved
                     gps_named_count += 1
-                else:
+                elif not had_valid_loc:
                     loc = f"GPS {float(lat):.2f}, {float(lon):.2f}"
                     gps_fallback_count += 1
             self.cache_manager.save_photo_metadata_tags(
@@ -8017,6 +8019,17 @@ MOBILE_HTML = r"""<!doctype html>
         onfocus="AiSecretary.noteUserTyping()"
       >
       <button type="button" class="top-search-clear" id="btnTopSearchClear" onclick="clearTopSearch()" title="Clear search" data-i18n-title="tip_search_clear" aria-label="Clear search">✕</button>
+      <select id="micLangSelect" title="Mic language" aria-label="Mic language" style="font-size:0.72rem;border:1px solid rgba(148,163,184,0.35);border-radius:8px;padding:3px 4px;background:transparent;color:inherit;max-width:74px;cursor:pointer;">
+        <option value="auto">🎙️ Auto</option>
+        <option value="th-TH">🇹🇭 TH</option>
+        <option value="en-US">🇺🇸 EN</option>
+        <option value="zh-CN">🇨🇳 中文</option>
+        <option value="ja-JP">🇯🇵 日本語</option>
+        <option value="ko-KR">🇰🇷 한국어</option>
+        <option value="fr-FR">🇫🇷 FR</option>
+        <option value="de-DE">🇩🇪 DE</option>
+        <option value="es-ES">🇪🇸 ES</option>
+      </select>
       <button type="button" class="top-search-icon-btn" id="btnTopSearchMic" onclick="startVoiceAsk('top')" title="Voice search" data-i18n-title="tip_search_mic" aria-label="Voice Search">🎙️</button>
       <button type="button" class="top-search-submit-btn" id="btnTopSearchSubmit" onclick="submitTopSearch()" title="Search" data-i18n-title="tip_search_submit">
         <span>🔍</span><span class="sub-lbl" data-i18n="top_search_btn">Search</span>
@@ -8025,6 +8038,13 @@ MOBILE_HTML = r"""<!doctype html>
         <span class="top-sec-mini-avatar" id="topSecMiniAvatar">👩‍💼</span>
         <span class="top-sec-pill-lbl" id="topSecPillName" data-i18n="top_sec_chat">AI Secretary</span>
       </button>
+    </div>
+    <div id="voiceHeardBar" style="display:none;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:6px;padding:6px 10px;border-radius:10px;background:rgba(37,99,235,0.10);border:1px solid rgba(59,130,246,0.28);font-size:0.78rem;">
+      <span id="voiceHeardText" style="flex:1 1 auto;min-width:140px;word-break:break-word;"></span>
+      <div style="display:flex;align-items:center;gap:6px;">
+        <button type="button" id="btnVoiceFlexSearch" class="btn btn-primary" style="width:auto;padding:3px 10px;font-size:0.74rem;border-radius:999px;" onclick="runFlexibleVoiceSearch()">🔍 Flexible Search</button>
+        <button type="button" onclick="document.getElementById('voiceHeardBar').style.display='none'" style="background:none;border:none;color:inherit;cursor:pointer;font-size:0.85rem;padding:2px 4px;" aria-label="Dismiss">✕</button>
+      </div>
     </div>
   </div>
 
@@ -18674,9 +18694,76 @@ function _scheduleVoiceDispatch(q, delayMs) {
   _voiceSettleTimer = setTimeout(() => { _voiceSettleTimer = null; _dispatchVoiceQuery(q); }, delayMs == null ? 750 : delayMs);
 }
 
+function _getSelectedMicLocale() {
+  const sel = document.getElementById('micLangSelect');
+  const v = sel ? String(sel.value || 'auto').trim() : 'auto';
+  if (v && v !== 'auto') return v;
+  return SEC_LOCALE_MAP[String(currentLang || 'th').slice(0, 2).toLowerCase()] || 'en-US';
+}
+
+function _showVoiceHeardBar(transcript, locale) {
+  const bar = document.getElementById('voiceHeardBar');
+  const lbl = document.getElementById('voiceHeardText');
+  const btn = document.getElementById('btnVoiceFlexSearch');
+  if (!bar || !lbl) return;
+  const isTh = String(currentLang || 'th').toLowerCase().startsWith('th');
+  lbl.textContent = (isTh ? '🎙️ ได้ยินว่า: ' : '🎙️ Heard: ') + `"${transcript}" (${locale})`;
+  if (btn) btn.textContent = isTh ? '🔍 ค้นหาแบบยืดหยุ่น' : '🔍 Flexible Search';
+  bar.style.display = 'flex';
+}
+
+function runFlexibleVoiceSearch() {
+  const inp = document.getElementById('topSearchInput');
+  const q = inp ? String(inp.value || '').trim() : '';
+  if (q) submitTopSearch(q);
+}
+
+window.__onAndroidTtsStatus = function(st) {
+  if (!st || st.ok !== false) return;
+  const isTh = String(currentLang || 'th').toLowerCase().startsWith('th');
+  const loc = st.locale || currentLang || '';
+  const msg = isTh
+    ? `⚠️ เครื่องยังไม่มีเสียงอ่านภาษา "${loc}" กำลังใช้เสียงออนไลน์สำรองค่ะ`
+    : `⚠️ No local TTS voice installed for "${loc}". Using online voice fallback.`;
+  try { toast(msg); } catch (e) {}
+};
+
+window.openPhotoMapPicker = function(lat, lon, label, filePath) {
+  if (lat == null || lon == null) return;
+  const la = Number(lat), lo = Number(lon);
+  if (!Number.isFinite(la) || !Number.isFinite(lo)) return;
+  if (window.AndroidBridge && typeof window.AndroidBridge.openMapPicker === 'function') {
+    try { window.AndroidBridge.openMapPicker(la, lo, String(label || '')); return; } catch (e) {}
+  }
+  const inChina = (la >= 18.15 && la <= 53.56 && lo >= 73.50 && lo <= 135.09)
+    && !(la >= 22.10 && la <= 22.60 && lo >= 113.45 && lo <= 114.50)
+    && !(la >= 21.85 && la <= 25.35 && lo >= 119.95 && lo <= 122.05);
+  const url = inChina
+    ? `https://uri.amap.com/marker?position=${lo},${la}&name=${encodeURIComponent(label || '')}`
+    : `https://www.openstreetmap.org/?mlat=${la}&mlon=${lo}#map=16/${la}/${lo}`;
+  window.open(url, '_blank', 'noopener');
+};
+
+window.confirmPhotoPoi = async function(lat, lon, poiName, filePath, inputDir) {
+  const name = String(poiName || '').trim();
+  if (!name) return false;
+  try {
+    const r = await api('/api/geocode/confirm-poi', {
+      method: 'POST',
+      body: JSON.stringify({ lat, lon, poi_name: name, lang: currentLang || 'en', file_path: filePath || '', input_dir: inputDir || '' })
+    });
+    if (r && r.ok) {
+      toast((currentLang === 'th' ? 'บันทึกชื่อสถานที่แล้ว: ' : 'Saved POI: ') + name);
+      return true;
+    }
+  } catch (e) {}
+  return false;
+};
+
 window.__onAndroidVoiceResult = function(transcript) {
   const q = String(transcript || '').trim();
   if (!q) { _endVoiceSession(); return; }
+  _showVoiceHeardBar(q, _getSelectedMicLocale());
   _scheduleVoiceDispatch(q, 750);
 };
 
@@ -18686,7 +18773,7 @@ function startVoiceAsk(origin) {
   }
   _voiceOrigin = (origin === 'top' || origin === 'secretary') ? origin : 'guide';
   const p = getSecPack(currentLang);
-  const locale = SEC_LOCALE_MAP[String(currentLang || 'th').slice(0, 2).toLowerCase()] || 'en-US';
+  const locale = _getSelectedMicLocale();
 
   // Toggle off if already listening
   if (_activeRecognition) {
@@ -18734,6 +18821,7 @@ function startVoiceAsk(origin) {
     const shown = (finalText + ' ' + interimText).trim();
     const inp = _voiceInputEl(_voiceOrigin);
     if (inp && shown) inp.value = shown;
+    if (shown) _showVoiceHeardBar(shown, locale);
     if (_voiceSettleTimer) { clearTimeout(_voiceSettleTimer); _voiceSettleTimer = null; }
     if (finalText.trim() && !interimText.trim()) _scheduleVoiceDispatch(finalText.trim(), 750);
   };
@@ -21385,6 +21473,25 @@ def make_handler(state: MobileAppState):
                     )
                 res["network_enrich_started"] = bg_started
                 self._send_json(res, status=200 if res.get("ok") else 400)
+                return
+            if path == "/api/geocode/confirm-poi":
+                try:
+                    _lat = float(body.get("lat"))
+                    _lon = float(body.get("lon"))
+                except (TypeError, ValueError):
+                    self._send_json({"ok": False, "error": "Invalid lat/lon"}, status=400)
+                    return
+                _poi = str(body.get("poi_name", "") or "").strip()
+                _lang = str(body.get("lang", "en") or "en").strip()
+                _in_dir = str(body.get("input_dir", "") or "").strip()
+                _fp = str(body.get("file_path", "") or "").strip()
+                ok_saved = state.cache_manager.confirm_poi_geocode(
+                    _lat, _lon, _poi, lang=_lang, input_dir=_in_dir, file_path=_fp
+                )
+                self._send_json(
+                    {"ok": bool(ok_saved), "poi_name": _poi if ok_saved else "", "lat": _lat, "lon": _lon},
+                    status=200 if ok_saved else 400,
+                )
                 return
             if path == "/api/secretary/profile":
                 res = state.save_secretary_profile_payload(body)

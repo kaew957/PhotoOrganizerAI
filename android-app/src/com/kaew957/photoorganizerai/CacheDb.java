@@ -17,7 +17,7 @@ import java.util.Locale;
 public class CacheDb extends SQLiteOpenHelper {
 
     public static final String DB_NAME = "photo_organizer_cache.db";
-    public static final int DB_VERSION = 6;
+    public static final int DB_VERSION = 7;
 
     private final Object lock = new Object();
 
@@ -146,6 +146,17 @@ public class CacheDb extends SQLiteOpenHelper {
             ");"
         );
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_trash_status ON trash_items (status);");
+
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS geocode_cache (" +
+            "  lat_key TEXT NOT NULL," +
+            "  lon_key TEXT NOT NULL," +
+            "  lang TEXT NOT NULL DEFAULT 'en'," +
+            "  location_name TEXT NOT NULL," +
+            "  updated_at TEXT NOT NULL," +
+            "  PRIMARY KEY (lat_key, lon_key, lang)" +
+            ");"
+        );
     }
 
     @Override
@@ -208,6 +219,20 @@ public class CacheDb extends SQLiteOpenHelper {
             for (String sql : alters6) {
                 try { db.execSQL(sql); } catch (Exception ignored) {}
             }
+        }
+        if (oldVersion < 7) {
+            try {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS geocode_cache (" +
+                    "  lat_key TEXT NOT NULL," +
+                    "  lon_key TEXT NOT NULL," +
+                    "  lang TEXT NOT NULL DEFAULT 'en'," +
+                    "  location_name TEXT NOT NULL," +
+                    "  updated_at TEXT NOT NULL," +
+                    "  PRIMARY KEY (lat_key, lon_key, lang)" +
+                    ");"
+                );
+            } catch (Exception ignored) {}
         }
     }
 
@@ -1006,5 +1031,78 @@ public class CacheDb extends SQLiteOpenHelper {
             cv.put("updated_at", nowIso());
             db.update("photo_cache", cv, "input_dir=? AND file_path=?", new String[]{inputDir, filePath});
         }
+    }
+
+    private static boolean isInvalidGeocodeName(String name) {
+        if (name == null) return true;
+        String s = name.trim();
+        if (s.isEmpty()) return true;
+        String up = s.toUpperCase(Locale.US);
+        return up.startsWith("GPS ")
+            || "ไม่ระบุสถานที่".equals(s)
+            || "UNKNOWN LOCATION".equals(up)
+            || "UNKNOWN".equals(up);
+    }
+
+    public String getCachedGeocode(double lat, double lon, String lang) {
+        String latK = String.format(Locale.US, "%.3f", lat);
+        String lonK = String.format(Locale.US, "%.3f", lon);
+        String langK = (lang != null && lang.toLowerCase(Locale.US).startsWith("th")) ? "th" : "en";
+        synchronized (lock) {
+            SQLiteDatabase db = getReadableDatabase();
+            Cursor c = db.rawQuery(
+                "SELECT location_name FROM geocode_cache WHERE lat_key=? AND lon_key=? AND lang=? LIMIT 1",
+                new String[]{latK, lonK, langK}
+            );
+            try {
+                if (c.moveToFirst()) {
+                    String val = c.getString(0);
+                    if (!isInvalidGeocodeName(val)) return val.trim();
+                }
+            } finally {
+                c.close();
+            }
+        }
+        return null;
+    }
+
+    public void saveCachedGeocode(double lat, double lon, String locationName, String lang) {
+        if (isInvalidGeocodeName(locationName)) return;
+        String latK = String.format(Locale.US, "%.3f", lat);
+        String lonK = String.format(Locale.US, "%.3f", lon);
+        String langK = (lang != null && lang.toLowerCase(Locale.US).startsWith("th")) ? "th" : "en";
+        synchronized (lock) {
+            SQLiteDatabase db = getWritableDatabase();
+            ContentValues cv = new ContentValues();
+            cv.put("lat_key", latK);
+            cv.put("lon_key", lonK);
+            cv.put("lang", langK);
+            cv.put("location_name", locationName.trim());
+            cv.put("updated_at", nowIso());
+            db.insertWithOnConflict("geocode_cache", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
+        }
+    }
+
+    public boolean confirmPoiGeocode(double lat, double lon, String poiName, String lang, String inputDir, String filePath) {
+        if (isInvalidGeocodeName(poiName)) return false;
+        String clean = poiName.trim();
+        saveCachedGeocode(lat, lon, clean, lang);
+        synchronized (lock) {
+            SQLiteDatabase db = getWritableDatabase();
+            String now = nowIso();
+            ContentValues cv = new ContentValues();
+            cv.put("location_name", clean);
+            cv.put("updated_at", now);
+            if (inputDir != null && !inputDir.isEmpty() && filePath != null && !filePath.isEmpty()) {
+                db.update("photo_cache", cv, "input_dir=? AND file_path=?", new String[]{inputDir, filePath});
+            }
+            db.update(
+                "photo_cache",
+                cv,
+                "gps_lat IS NOT NULL AND gps_lon IS NOT NULL AND ABS(gps_lat - ?) <= 0.0012 AND ABS(gps_lon - ?) <= 0.0012",
+                new String[]{String.valueOf(lat), String.valueOf(lon)}
+            );
+        }
+        return true;
     }
 }

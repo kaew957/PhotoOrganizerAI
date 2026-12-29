@@ -99,18 +99,24 @@ public class MainActivity extends Activity {
             Locale requested = (localeTag != null && !localeTag.trim().isEmpty())
                 ? Locale.forLanguageTag(localeTag.trim())
                 : Locale.getDefault();
-            Locale activeLoc = requested;
             int avail = tts.isLanguageAvailable(requested);
             if (avail == TextToSpeech.LANG_MISSING_DATA || avail == TextToSpeech.LANG_NOT_SUPPORTED) {
-                // Graceful TTS Fallback when selected language pack is missing
-                if (tts.isLanguageAvailable(Locale.US) >= TextToSpeech.LANG_AVAILABLE) {
-                    activeLoc = Locale.US;
-                } else if (tts.isLanguageAvailable(Locale.ENGLISH) >= TextToSpeech.LANG_AVAILABLE) {
-                    activeLoc = Locale.ENGLISH;
-                } else {
-                    activeLoc = Locale.getDefault();
-                }
+                // Never silently fall back across languages; notify WebView so it can show status / use /api/tts
+                final String reqTag = requested.toLanguageTag();
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (webView != null) {
+                            webView.evaluateJavascript(
+                                "if(window.__onAndroidTtsStatus){window.__onAndroidTtsStatus({ok:false,reason:'missing_local_voice',locale:" + JSONObject.quote(reqTag) + "});}",
+                                null
+                            );
+                        }
+                    }
+                });
+                return;
             }
+            Locale activeLoc = requested;
             tts.setLanguage(activeLoc);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                 try {
@@ -188,7 +194,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public boolean isTtsLanguageAvailable(final String localeTag) {
-            if (tts == null || !ttsReady) return true;
+            if (tts == null || !ttsReady) return false;
             try {
                 Locale loc = (localeTag != null && !localeTag.trim().isEmpty())
                     ? Locale.forLanguageTag(localeTag.trim())
@@ -196,7 +202,24 @@ public class MainActivity extends Activity {
                 int avail = tts.isLanguageAvailable(loc);
                 return avail >= TextToSpeech.LANG_AVAILABLE;
             } catch (Exception e) {
-                return true;
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public String getTtsStatusJson(final String localeTag) {
+            try {
+                String tag = (localeTag != null && !localeTag.trim().isEmpty()) ? localeTag.trim() : Locale.getDefault().toLanguageTag();
+                boolean avail = isTtsLanguageAvailable(tag);
+                boolean male = hasMaleVoice(tag);
+                return new JSONObject()
+                    .put("ready", ttsReady)
+                    .put("available", avail)
+                    .put("hasMaleVoice", male)
+                    .put("locale", tag)
+                    .toString();
+            } catch (Exception e) {
+                return "{\"ready\":false,\"available\":false,\"hasMaleVoice\":false,\"locale\":\"\"}";
             }
         }
 
@@ -277,13 +300,78 @@ public class MainActivity extends Activity {
                         intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
                         String loc = (localeTag != null && !localeTag.trim().isEmpty()) ? localeTag.trim() : "th-TH";
                         intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, loc);
-                        intent.putExtra(RecognizerIntent.EXTRA_PROMPT, "PhotoOrganizerAI Voice Ask");
+                        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, loc);
+                        intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5);
+                        intent.putExtra(RecognizerIntent.EXTRA_PROMPT, "PhotoOrganizerAI Voice (" + loc + ")");
                         startActivityForResult(intent, REQ_VOICE_ASK);
                     } catch (Exception ignored) {
                         if (webView != null) {
                             webView.evaluateJavascript("if(window.__onAndroidVoiceResult){window.__onAndroidVoiceResult('');}", null);
                         }
                     }
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void openMapPicker(final double lat, final double lon, final String label) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        String safeLabel = (label != null && !label.trim().isEmpty())
+                            ? label.trim()
+                            : String.format(Locale.US, "%.5f,%.5f", lat, lon);
+                        String encLabel = Uri.encode(safeLabel);
+                        boolean inChina = (lat >= 18.15 && lat <= 53.56 && lon >= 73.50 && lon <= 135.09)
+                            && !(lat >= 22.10 && lat <= 22.60 && lon >= 113.45 && lon <= 114.50)
+                            && !(lat >= 21.85 && lat <= 25.35 && lon >= 119.95 && lon <= 122.05);
+                        boolean inKorea = (lat >= 33.0 && lat <= 38.7 && lon >= 124.5 && lon <= 131.9);
+
+                        List<Intent> targeted = new ArrayList<>();
+                        android.content.pm.PackageManager pm = getPackageManager();
+                        if (inChina) {
+                            // Amap (Gaode) & Baidu Maps URI schemes
+                            Intent amap = new Intent(Intent.ACTION_VIEW, Uri.parse(
+                                "androidamap://viewMap?sourceApplication=PhotoOrganizerAI&poiname=" + encLabel + "&lat=" + lat + "&lon=" + lon + "&dev=1"
+                            ));
+                            if (amap.resolveActivity(pm) != null) targeted.add(amap);
+                            Intent baidu = new Intent(Intent.ACTION_VIEW, Uri.parse(
+                                "baidumap://map/marker?location=" + lat + "," + lon + "&title=" + encLabel + "&coord_type=wgs84&src=PhotoOrganizerAI"
+                            ));
+                            if (baidu.resolveActivity(pm) != null) targeted.add(baidu);
+                        } else if (inKorea) {
+                            Intent naver = new Intent(Intent.ACTION_VIEW, Uri.parse(
+                                "nmap://place?lat=" + lat + "&lng=" + lon + "&name=" + encLabel + "&appname=com.kaew957.photoorganizerai"
+                            ));
+                            if (naver.resolveActivity(pm) != null) targeted.add(naver);
+                            Intent kakao = new Intent(Intent.ACTION_VIEW, Uri.parse(
+                                "kakaomap://look?p=" + lat + "," + lon
+                            ));
+                            if (kakao.resolveActivity(pm) != null) targeted.add(kakao);
+                        }
+
+                        Intent geoIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(
+                            "geo:" + lat + "," + lon + "?q=" + lat + "," + lon + "(" + encLabel + ")"
+                        ));
+                        if (!targeted.isEmpty()) {
+                            Intent chooser = Intent.createChooser(geoIntent, "Open Map (" + safeLabel + ")");
+                            chooser.putExtra(Intent.EXTRA_INITIAL_INTENTS, targeted.toArray(new Intent[0]));
+                            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                            startActivity(chooser);
+                        } else if (geoIntent.resolveActivity(pm) != null) {
+                            Intent chooser = Intent.createChooser(geoIntent, "Open Map (" + safeLabel + ")");
+                            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                            startActivity(chooser);
+                        } else {
+                            String webUrl = inChina
+                                ? ("https://uri.amap.com/marker?position=" + lon + "," + lat + "&name=" + encLabel)
+                                : ("https://www.openstreetmap.org/?mlat=" + lat + "&mlon=" + lon + "#map=16/" + lat + "/" + lon);
+                            Intent webIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(webUrl));
+                            webIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                            startActivity(webIntent);
+                        }
+                    } catch (Exception ignored) {}
                 }
             });
         }

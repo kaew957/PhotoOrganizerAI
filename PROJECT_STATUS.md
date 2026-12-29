@@ -5,14 +5,14 @@
 ---
 
 ## 1. เวอร์ชันล่าสุด (Current Release)
-- **Version:** `v1.8.1.01` (`versionCode: 101`)
+- **Version:** `v1.8.1.02` (`versionCode: 102`)
 - **Repository:** `https://github.com/kaew957/PhotoOrganizerAI` (branch `main`)
 - **Supported Platforms (ครบทั้ง 5 แพลตฟอร์ม + Auto Platform & CPU Detection):**
-  1. **Windows 64-bit (`win64`)** — `PhotoOrganizerAI-v1.8.1.01-win64.zip` (Full AI Mode: SigLIP/ONNX + MUSIQ + OpenCV)
-  2. **Windows 32-bit (`win32`)** — `PhotoOrganizerAI-v1.8.1.01-win32.zip` (Lite Mode: OpenCV Fast, Windows 7/8/10/11 x86)
-  3. **Linux (`linux-x64` / `linux-arm64`)** — `PhotoOrganizerAI-v1.8.1.01-linux-x64.tar.gz` (Desktop Mode + Headless Personal Web App + Tailscale + `start_linux.sh` + `.desktop`)
-  4. **macOS (`macos-arm64` / `macos-x64`)** — `PhotoOrganizerAI-v1.8.1.01-macos-arm64.zip` & `PhotoOrganizerAI-v1.8.1.01-macos.dmg` (`PhotoOrganizerAI.app` universal bundle + `.dmg` installer)
-  5. **Android (`android`)** — `PhotoOrganizerAI-v1.8.1.01.apk` (Native Java `PhotoEngine` + `ScanService` + `CacheDb` v6 + WebView UI + `librclone.so`)
+  1. **Windows 64-bit (`win64`)** — `PhotoOrganizerAI-v1.8.1.02-win64.zip` (Full AI Mode: SigLIP/ONNX + MUSIQ + OpenCV)
+  2. **Windows 32-bit (`win32`)** — `PhotoOrganizerAI-v1.8.1.02-win32.zip` (Lite Mode: OpenCV Fast, Windows 7/8/10/11 x86)
+  3. **Linux (`linux-x64` / `linux-arm64`)** — `PhotoOrganizerAI-v1.8.1.02-linux-x64.tar.gz` (Desktop Mode + Headless Personal Web App + Tailscale + `start_linux.sh` + `.desktop`)
+  4. **macOS (`macos-arm64` / `macos-x64`)** — `PhotoOrganizerAI-v1.8.1.02-macos-arm64.zip` & `PhotoOrganizerAI-v1.8.1.02-macos.dmg` (`PhotoOrganizerAI.app` universal bundle + `.dmg` installer)
+  5. **Android (`android`)** — `PhotoOrganizerAI-v1.8.1.02.apk` (Native Java `PhotoEngine` + `ScanService` + `CacheDb` v7 + WebView UI + `librclone.so`)
 - **Universal Auto-Detect Installers:**
   - **Linux & macOS:** `curl -fsSL https://raw.githubusercontent.com/kaew957/PhotoOrganizerAI/main/install.sh | bash`
   - **Windows (PowerShell):** `irm https://raw.githubusercontent.com/kaew957/PhotoOrganizerAI/main/install.ps1 | iex` (คง `_app_profile` และ `cache.db` เดิมไว้ครบถ้วน)
@@ -22,7 +22,19 @@
 
 ---
 
-## 2.0 ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.1.01`
+## 2.0 ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.1.02`
+1. **Region-Aware Global POI Mapping & Local Map Bridge (`core/smart_organizer.py`, `core/places_data.json`, `core/cache_manager.py`, `web_app.py`, `PhotoEngine.java`, `CacheDb.java`, `ScanService.java`, `MainActivity.java`):**
+   - อัปเกรด reverse geocoder ทั้ง Python และ Android ให้รองรับระดับ POI (`landmark/POI`, `city/district/state/province`, `country`) พร้อมระบบกำหนดเส้นทางตามภูมิภาค (จีนรองรับ GCJ-02/WGS84 และ provider/POI ท้องถิ่น, ญี่ปุ่น/เกาหลีใต้/ไทย/สากลรองรับชื่อท้องถิ่น + อังกฤษ + ไทย)
+   - ขยาย `core/places_data.json` (`global_pois`, `gps_landmarks_exact`, `region_bboxes`, `location_synonyms`) ทั่วโลก (รวม Zion National Park Utah, วัดใหญ่ชัยมงคล อยุธยา, จีน, ญี่ปุ่น, เกาหลีใต้, ยุโรป/เอเชีย) และปรับ Refresh Index ให้เติมชื่อ POI ให้พิกัดเก่าหรือพิกัดหยาบ
+   - เพิ่ม `CacheDb` v7 (`geocode_cache` + `confirmPoiGeocode`), endpoint `POST /api/geocode/confirm-poi` และ Android `openMapPicker()` bridge เปิดแอปแผนที่ในเครื่อง (Amap, Baidu, Naver, Kakao, Google Maps) โดยห้ามบันทึก `"GPS ..."` ลง `geocode_cache` ถาวร
+2. **Flexible AI Secretary Search (`core/cache_manager.py`, `core/search_synonyms.py`, `core/secretary_search.py`):**
+   - ค้นหาข้ามทุกฟิลด์ใน `cache.db` แบบ multi-token + substring/prefix + fuzzy fallback โดยไม่ใช้ exact/bbox match เป็นประตูกรองชั้นแรก
+   - รองรับ radius/distance GPS matching (`match_location_gps_radii` + `haversine_km`) แม้ `location_name` ยังว่าง และรองรับคำสั้น/คำเทคนิค (`RAW`, `HEIC`, `EXIF`, `DOF`, `EOS`, `ISO`) พร้อมจัดอันดับด้วย synonyms/aliases/transliteration
+3. **Android STT, Local Voice & Voice-to-Search Normalization (`MainActivity.java`, `web_app.py`, `core/secretary_search.py`, `core/search_synonyms.py`):**
+   - ส่ง locale ที่ผู้ใช้เลือกเข้า `RecognizerIntent` (`EXTRA_LANGUAGE`, `EXTRA_LANGUAGE_PREFERENCE`, `EXTRA_MAX_RESULTS`) และ `TextToSpeech` โดยตรง ไม่ fallback ข้ามภาษาโดยไม่แจ้งเตือน พร้อมแจ้งสถานะ `missing_local_voice` และ `getTtsStatusJson()`
+   - เพิ่ม `#micLangSelect` (ปุ่มเลือกภาษาไมค์ด่วน) และ `#voiceHeardBar` (แสดง heard transcript + ปุ่ม Flexible Search) พร้อม `generate_voice_search_candidates()` ตัดช่องว่าง/วรรณยุกต์ไทยและ fallback ข้าม Places/Dates/Albums/filenames ไม่จบด้วย `"No results matched"` เมื่อมีผลใกล้เคียงในแคช
+
+## 2.0a ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.1.01`
 1. **Scan 42% Stall/Crash & Checkpoint Recovery (`PhotoEngine.java`, `CacheDb.java`, `ScanService.java`, `core/cache_manager.py`, `core/pipeline.py`, `web_app.py`):**
    - แก้ `PhotoEngine.runPipelineWorker()` คำนวณ `total = records.size()` หลังกรอง Screenshot ใน Stage 0 พร้อมกัน index out of bounds / OOM สำหรับภาพ panorama และจับ `Throwable` โดยคงความคืบหน้าและ `total_files` ลง SQLite แทนการรีเซ็ตเป็น `0`
    - อัปเกรด `CacheDb` v6 ให้บันทึก/กู้คืน `dup_group_id`, `duplicate_of`, `set_id`, `set_rank`, `processed_files` และรองรับ `/api/resume/latest` + `/api/resume/dismiss` บน Android

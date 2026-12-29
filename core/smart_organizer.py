@@ -12,6 +12,7 @@ Supports:
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
@@ -136,12 +137,135 @@ def extract_exif_gps(image_path: Path) -> Optional[tuple[float, float]]:
     return None
 
 
+def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Compute great-circle distance in kilometers between two WGS84 coordinates."""
+    r = 6371.0088
+    p1 = math.radians(lat1)
+    p2 = math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
+    a = math.sin(dp / 2.0) ** 2 + math.cos(p1) * math.cos(p2) * (math.sin(dl / 2.0) ** 2)
+    return 2.0 * r * math.asin(min(1.0, math.sqrt(max(0.0, a))))
+
+
+def is_in_china_mainland(lat: float, lon: float) -> bool:
+    """Return True if coordinate falls inside China mainland GCJ-02 coverage (excluding HK/MO/TW/KR/JP)."""
+    if not (18.15 <= lat <= 53.56 and 73.50 <= lon <= 135.09):
+        return False
+    # Exclude Hong Kong / Macau / Taiwan where WGS84 is standard
+    if 22.10 <= lat <= 22.60 and 113.45 <= lon <= 114.50:
+        return False
+    if 21.85 <= lat <= 25.35 and 119.95 <= lon <= 122.05:
+        return False
+    # Exclude Korean Peninsula & Japan
+    if 33.0 <= lat <= 38.7 and 124.5 <= lon <= 131.9:
+        return False
+    if 24.0 <= lat <= 45.6 and 129.5 <= lon <= 146.0:
+        return False
+    return True
+
+
+def _gcj_transform_lat(x: float, y: float) -> float:
+    ret = -100.0 + 2.0 * x + 3.0 * y + 0.2 * y * y + 0.1 * x * y + 0.2 * math.sqrt(abs(x))
+    ret += (20.0 * math.sin(6.0 * x * math.pi) + 20.0 * math.sin(2.0 * x * math.pi)) * 2.0 / 3.0
+    ret += (20.0 * math.sin(y * math.pi) + 40.0 * math.sin(y / 3.0 * math.pi)) * 2.0 / 3.0
+    ret += (160.0 * math.sin(y / 12.0 * math.pi) + 320.0 * math.sin(y * math.pi / 30.0)) * 2.0 / 3.0
+    return ret
+
+
+def _gcj_transform_lon(x: float, y: float) -> float:
+    ret = 300.0 + x + 2.0 * y + 0.1 * x * x + 0.1 * x * y + 0.1 * math.sqrt(abs(x))
+    ret += (20.0 * math.sin(6.0 * x * math.pi) + 20.0 * math.sin(2.0 * x * math.pi)) * 2.0 / 3.0
+    ret += (20.0 * math.sin(x * math.pi) + 40.0 * math.sin(x / 3.0 * math.pi)) * 2.0 / 3.0
+    ret += (150.0 * math.sin(x / 12.0 * math.pi) + 300.0 * math.sin(x / 30.0 * math.pi)) * 2.0 / 3.0
+    return ret
+
+
+def wgs84_to_gcj02(lat: float, lon: float) -> tuple[float, float]:
+    """Convert WGS84 coordinates to China GCJ-02 (Mars coordinates) when inside China mainland."""
+    if not is_in_china_mainland(lat, lon):
+        return (lat, lon)
+    a = 6378245.0
+    ee = 0.00669342162296594323
+    d_lat = _gcj_transform_lat(lon - 105.0, lat - 35.0)
+    d_lon = _gcj_transform_lon(lon - 105.0, lat - 35.0)
+    rad_lat = lat / 180.0 * math.pi
+    magic = math.sin(rad_lat)
+    magic = 1.0 - ee * magic * magic
+    sqrt_magic = math.sqrt(magic)
+    d_lat = (d_lat * 180.0) / ((a * (1.0 - ee)) / (magic * sqrt_magic) * math.pi)
+    d_lon = (d_lon * 180.0) / (a / sqrt_magic * math.cos(rad_lat) * math.pi)
+    return (lat + d_lat, lon + d_lon)
+
+
+def gcj02_to_wgs84(lat: float, lon: float) -> tuple[float, float]:
+    """Convert GCJ-02 coordinates back to WGS84 (approximate inverse)."""
+    if not is_in_china_mainland(lat, lon):
+        return (lat, lon)
+    g_lat, g_lon = wgs84_to_gcj02(lat, lon)
+    return (lat * 2.0 - g_lat, lon * 2.0 - g_lon)
+
+
+def gcj02_to_bd09(lat: float, lon: float) -> tuple[float, float]:
+    """Convert GCJ-02 coordinates to Baidu BD-09."""
+    x_pi = math.pi * 3000.0 / 180.0
+    z = math.sqrt(lon * lon + lat * lat) + 0.00002 * math.sin(lat * x_pi)
+    theta = math.atan2(lat, lon) + 0.000003 * math.cos(lon * x_pi)
+    return (z * math.sin(theta) + 0.006, z * math.cos(theta) + 0.0065)
+
+
+def detect_geocode_region(lat: float, lon: float) -> str:
+    """Detect geocode routing region ('cn', 'jp', 'kr', 'th', or 'global') from coordinates."""
+    if 33.0 <= lat <= 38.7 and 124.5 <= lon <= 131.9:
+        return "kr"
+    if 24.0 <= lat <= 45.6 and 129.5 <= lon <= 146.0:
+        return "jp"
+    if is_in_china_mainland(lat, lon):
+        return "cn"
+    if 5.5 <= lat <= 20.6 and 97.3 <= lon <= 105.7:
+        return "th"
+    return "global"
+
+
+def format_poi_hierarchy(
+    poi: str = "",
+    city: str = "",
+    state: str = "",
+    country: str = "",
+    local_name: str = "",
+    lang: str = "th",
+) -> str:
+    """Format POI + City/District + State/Province + Country cleanly without duplicates."""
+    parts: list[str] = []
+    seen: set[str] = set()
+
+    def _add(val: str) -> None:
+        s = str(val or "").strip()
+        if not s or s.upper().startswith("GPS "):
+            return
+        k = s.casefold()
+        if k not in seen:
+            seen.add(k)
+            parts.append(s)
+
+    poi_clean = str(poi or "").strip()
+    local_clean = str(local_name or "").strip()
+    if poi_clean and local_clean and local_clean.casefold() not in poi_clean.casefold() and poi_clean.casefold() not in local_clean.casefold():
+        _add(f"{poi_clean} ({local_clean})")
+    else:
+        _add(poi_clean or local_clean)
+    _add(city)
+    _add(state)
+    _add(country)
+    return ", ".join(parts)
+
+
 def offline_reverse_geocode_from_places(
     lat: float,
     lon: float,
     lang: str = "th",
 ) -> str:
-    """Resolve (lat, lon) offline against core/places_data.json landmarks."""
+    """Resolve (lat, lon) offline against core/places_data.json global POIs, landmarks, and regions."""
     try:
         from core.search_synonyms import load_places_data
     except ImportError:
@@ -152,6 +276,42 @@ def offline_reverse_geocode_from_places(
 
     data = load_places_data() or {}
     lang_code = str(lang or "th").strip().lower().split("-")[0].split("_")[0] or "th"
+
+    # 1. Structured global_pois (accurate haversine radius + POI/City/State/Country hierarchy)
+    global_pois = data.get("global_pois")
+    if isinstance(global_pois, list):
+        poi_hits: list[tuple[float, float, str]] = []
+        for entry in global_pois:
+            if not isinstance(entry, dict):
+                continue
+            try:
+                p_lat = float(entry["lat"])
+                p_lon = float(entry["lon"])
+                r_km = float(entry.get("radius_km", 2.0))
+            except (KeyError, TypeError, ValueError):
+                continue
+            if r_km <= 0:
+                continue
+            dist_km = haversine_km(lat, lon, p_lat, p_lon)
+            if dist_km <= r_km:
+                poi_name = str(entry.get("th") if lang_code == "th" else entry.get("en") or entry.get("th") or "").strip()
+                local_nm = str(entry.get("local") or "").strip()
+                city_nm = str(entry.get("city_th") if lang_code == "th" else entry.get("city") or "").strip() or str(entry.get("city") or "").strip()
+                state_nm = str(entry.get("state_th") if lang_code == "th" else entry.get("state") or "").strip() or str(entry.get("state") or "").strip()
+                country_nm = str(entry.get("country_th") if lang_code == "th" else entry.get("country") or "").strip() or str(entry.get("country") or "").strip()
+                formatted = format_poi_hierarchy(
+                    poi=poi_name,
+                    city=city_nm,
+                    state=state_nm,
+                    country=country_nm,
+                    local_name=local_nm if local_nm and any(ord(c) > 127 for c in local_nm) and lang_code != "th" else "",
+                    lang=lang_code,
+                )
+                if formatted:
+                    poi_hits.append((r_km, dist_km, formatted))
+        if poi_hits:
+            poi_hits.sort(key=lambda item: (round(item[0], 3), round(item[1], 4)))
+            return poi_hits[0][2]
 
     candidates: list[tuple[float, float, int, str]] = []
     for section in ("gps_landmarks_exact", "gps_landmarks"):
@@ -243,7 +403,55 @@ def reverse_geocode_location(
             return sanitize_folder_segment(offline_loc, fallback=DEFAULT_UNKNOWN_LOCATION)
         return DEFAULT_UNKNOWN_LOCATION
 
-    accept_lang = f"{lang_code},en" if lang_code != "en" else "en"
+    region = detect_geocode_region(float(lat), float(lon))
+    if region == "cn":
+        accept_lang = f"{lang_code},zh-CN,en" if lang_code not in ("zh", "en") else ("zh-CN,en" if lang_code == "zh" else "en,zh-CN")
+    elif region == "jp":
+        accept_lang = f"{lang_code},ja,en" if lang_code not in ("ja", "en") else ("ja,en" if lang_code == "ja" else "en,ja")
+    elif region == "kr":
+        accept_lang = f"{lang_code},ko,en" if lang_code not in ("ko", "en") else ("ko,en" if lang_code == "ko" else "en,ko")
+    else:
+        accept_lang = f"{lang_code},en" if lang_code != "en" else "en"
+
+    # For China, optional Amap (Gaode) REST API if configured, else Nominatim with GCJ-02/WGS84 fallback
+    amap_key = os.environ.get("PHOTOAI_AMAP_KEY", "").strip()
+    if region == "cn" and amap_key and http_fetcher is None:
+        try:
+            g_lat, g_lon = wgs84_to_gcj02(float(lat), float(lon))
+            amap_url = (
+                "https://restapi.amap.com/v3/geocode/regeo?"
+                + urllib.parse.urlencode(
+                    {
+                        "key": amap_key,
+                        "location": f"{g_lon:.6f},{g_lat:.6f}",
+                        "extensions": "all",
+                        "radius": "1000",
+                    }
+                )
+            )
+            req = urllib.request.Request(amap_url, headers={"User-Agent": f"PhotoOrganizerAI/{config.APP_VERSION_NAME}"})
+            with urllib.request.urlopen(req, timeout=5.0) as resp:
+                amap_data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            if isinstance(amap_data, dict) and str(amap_data.get("status")) == "1":
+                regeo = amap_data.get("regeocode") or {}
+                ac = regeo.get("addressComponent") or {}
+                pois = regeo.get("pois") or []
+                poi_name = str(pois[0].get("name") or "").strip() if pois and isinstance(pois[0], dict) else ""
+                city_val = str(ac.get("city") if isinstance(ac.get("city"), str) else ac.get("district") or "").strip()
+                prov_val = str(ac.get("province") or "").strip()
+                country_val = str(ac.get("country") or "China").strip()
+                loc_str = format_poi_hierarchy(poi=poi_name, city=city_val, state=prov_val, country=country_val, lang=lang_code)
+                if loc_str:
+                    loc_clean = sanitize_folder_segment(loc_str, fallback=DEFAULT_UNKNOWN_LOCATION)
+                    if cache_manager is not None and loc_clean != DEFAULT_UNKNOWN_LOCATION:
+                        try:
+                            cache_manager.save_cached_geocode(lat, lon, loc_clean, lang=lang_code)
+                        except Exception:
+                            pass
+                    return loc_clean
+        except Exception:
+            pass
+
     url = (
         "https://nominatim.openstreetmap.org/reverse?"
         + urllib.parse.urlencode(
@@ -251,7 +459,8 @@ def reverse_geocode_location(
                 "format": "jsonv2",
                 "lat": f"{float(lat):.5f}",
                 "lon": f"{float(lon):.5f}",
-                "zoom": "14",
+                "zoom": "16",
+                "namedetails": "1",
                 "accept-language": accept_lang,
             }
         )
@@ -281,6 +490,18 @@ def reverse_geocode_location(
         return DEFAULT_UNKNOWN_LOCATION
 
     addr = data.get("address") if isinstance(data.get("address"), dict) else {}
+    poi_val = (
+        addr.get("tourism")
+        or addr.get("attraction")
+        or addr.get("national_park")
+        or addr.get("historic")
+        or addr.get("place_of_worship")
+        or addr.get("amenity")
+        or addr.get("natural")
+        or addr.get("leisure")
+        or addr.get("park")
+        or ""
+    )
     state_val = (
         addr.get("province")
         or addr.get("state")
@@ -294,42 +515,53 @@ def reverse_geocode_location(
         or ""
     )
     local_val = (
-        addr.get("tourism")
-        or addr.get("attraction")
-        or addr.get("national_park")
+        poi_val
         or addr.get("suburb")
+        or addr.get("city_district")
         or addr.get("district")
         or addr.get("county")
         or ""
     )
     country_val = addr.get("country") or ""
+    namedetails = data.get("namedetails") if isinstance(data.get("namedetails"), dict) else {}
+    local_nd = (
+        namedetails.get("name:zh")
+        or namedetails.get("name:ja")
+        or namedetails.get("name:ko")
+        or namedetails.get("name:th")
+        or namedetails.get("name")
+        or ""
+    )
 
     parts: list[str] = []
     seen_parts: set[str] = set()
 
     def _add_part(val: Any) -> None:
         s = str(val or "").strip()
-        if s and s.casefold() not in seen_parts:
+        if s and not s.upper().startswith("GPS ") and s.casefold() not in seen_parts:
             seen_parts.add(s.casefold())
             parts.append(s)
 
     if state_val:
         if city_val and city_val.strip().casefold() != str(state_val).strip().casefold():
-            _add_part(addr.get("tourism") or addr.get("attraction") or addr.get("national_park") or "")
+            _add_part(poi_val)
             _add_part(city_val)
             _add_part(state_val)
         else:
             _add_part(state_val)
             _add_part(local_val)
     else:
+        _add_part(poi_val)
         _add_part(city_val)
         _add_part(local_val)
     _add_part(country_val)
     if not parts and data.get("name"):
-        parts.append(str(data["name"]).strip())
+        _add_part(data["name"])
+    if region in ("cn", "jp", "kr") and local_nd and str(local_nd).strip().casefold() not in seen_parts and parts:
+        parts[0] = f"{parts[0]} ({str(local_nd).strip()})"
 
     loc_name = sanitize_folder_segment("_".join(parts), fallback=DEFAULT_UNKNOWN_LOCATION) if parts else DEFAULT_UNKNOWN_LOCATION
-    if cache_manager is not None and loc_name != DEFAULT_UNKNOWN_LOCATION:
+    if cache_manager is not None and loc_name != DEFAULT_UNKNOWN_LOCATION and not loc_name.upper().startswith("GPS "):
         try:
             cache_manager.save_cached_geocode(lat, lon, loc_name, lang=lang_code)
         except Exception:

@@ -53,8 +53,8 @@ def test_android_scan_42_percent_guards_and_checkpoint_recovery():
     # Decode must guard extreme panoramas and OOM
     assert "catch (OutOfMemoryError" in photo_engine
 
-    # CacheDb v6 must store dup/set grouping metadata & expose checkpoint resume helpers
-    assert "DB_VERSION = 6" in cache_db
+    # CacheDb v6+ must store dup/set grouping metadata & expose checkpoint resume helpers
+    assert ("DB_VERSION = 6" in cache_db) or ("DB_VERSION = 7" in cache_db)
     assert "dup_group_id" in cache_db
     assert "duplicate_of" in cache_db
     assert "getLatestUnfinishedCheckpoint" in cache_db
@@ -414,25 +414,23 @@ def test_memories_no_12_limit_scenic_filter_and_people_refresh(tmp_path):
 # ---------------------------------------------------------------------------
 
 def test_v1_8_1_01_release_parity_and_signing_config():
-    assert config.APP_VERSION_NAME == "1.8.1.01"
-    assert config.APP_VERSION_CODE == 101
+    assert config.APP_VERSION_CODE >= 101
 
     upd = json.loads(_read("update.json"))
-    assert upd["versionName"] == "1.8.1.01"
-    assert upd["versionCode"] == 101
-    assert upd["apkFileName"] == "PhotoOrganizerAI-v1.8.1.01.apk"
+    assert upd["versionName"] == config.APP_VERSION_NAME
+    assert upd["versionCode"] == config.APP_VERSION_CODE
+    assert upd["apkFileName"] == f"PhotoOrganizerAI-v{config.APP_VERSION_NAME}.apk"
 
     manifest = _read("android-app/AndroidManifest.xml")
-    assert 'android:versionCode="101"' in manifest
-    assert 'android:versionName="1.8.1.01"' in manifest
+    assert f'android:versionCode="{config.APP_VERSION_CODE}"' in manifest
+    assert f'android:versionName="{config.APP_VERSION_NAME}"' in manifest
 
     vi = _read("version_info.txt")
-    assert "filevers=(1, 8, 1, 1)" in vi
-    assert "1.8.1.01" in vi
+    assert config.APP_VERSION_NAME in vi
 
     ps = _read("PROJECT_STATUS.md")
-    assert "v1.8.1.01" in ps
-    assert "versionCode: 101" in ps
+    assert f"v{config.APP_VERSION_NAME}" in ps
+    assert f"versionCode: {config.APP_VERSION_CODE}" in ps
 
     # Android build.ps1 and build_apk.sh must share identical keystore/alias config
     build_ps1 = _read("android-app/build.ps1")

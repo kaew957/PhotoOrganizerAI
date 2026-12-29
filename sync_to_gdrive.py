@@ -51,6 +51,7 @@ SYNC_FILE_MAP: List[Tuple[str, str]] = [
     ("install.sh", "install.sh.txt"),
     ("install.ps1", "install.ps1.txt"),
     ("tests/test_v1_8_1_01_fixes_and_release.py", "test_v1_8_1_01_fixes_and_release.txt"),
+    ("tests/test_v1_8_1_02_poi_search_voice.py", "test_v1_8_1_02_poi_search_voice.txt"),
     ("android-app/src/com/kaew957/photoorganizerai/CachePrewarmer.java", "CachePrewarmer.java.txt"),
     ("android-app/src/com/kaew957/photoorganizerai/MainActivity.java", "MainActivity.java.txt"),
     ("android-app/src/com/kaew957/photoorganizerai/PhotoEngine.java", "PhotoEngine.java.txt"),

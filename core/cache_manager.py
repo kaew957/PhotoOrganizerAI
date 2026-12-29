@@ -1686,6 +1686,43 @@ class CacheManager:
             )
             self._conn.commit()
 
+    def confirm_poi_geocode(
+        self,
+        lat: float,
+        lon: float,
+        poi_name: str,
+        lang: str = "th",
+        input_dir: str = "",
+        file_path: str = "",
+    ) -> bool:
+        """Persist a user-confirmed POI name into geocode_cache and update matching photo_cache rows."""
+        loc_clean = str(poi_name or "").strip()
+        if not loc_clean or loc_clean.upper().startswith("GPS ") or loc_clean in ("ไม่ระบุสถานที่", "Unknown Location", "unknown"):
+            return False
+        self.save_cached_geocode(float(lat), float(lon), loc_clean, lang=lang)
+        now = _now_iso()
+        with self._lock:
+            if input_dir and file_path:
+                self._conn.execute(
+                    """
+                    UPDATE photo_cache
+                    SET location_name = ?, updated_at = ?
+                    WHERE input_dir = ? AND file_path = ?
+                    """,
+                    (loc_clean, now, normalize_path_key(input_dir), normalize_path_key(file_path)),
+                )
+            self._conn.execute(
+                """
+                UPDATE photo_cache
+                SET location_name = ?, updated_at = ?
+                WHERE gps_lat IS NOT NULL AND gps_lon IS NOT NULL
+                  AND ABS(gps_lat - ?) <= 0.0012 AND ABS(gps_lon - ?) <= 0.0012
+                """,
+                (loc_clean, now, float(lat), float(lon)),
+            )
+            self._conn.commit()
+        return True
+
     def save_photo_metadata_tags(
         self,
         input_dir: Path | str,
@@ -1788,11 +1825,24 @@ class CacheManager:
                     t_compact = re.sub(r"(?<=[\u0E00-\u0E7F])\s+(?=[\u0E00-\u0E7F])", "", tok_str)
                     t_gps_boxes: list[tuple[float, float, float, float]] = []
                     try:
-                        from core.search_synonyms import expand_location_terms as _exp, match_location_gps_boxes as _gps_match
+                        from core.search_synonyms import (
+                            TECHNICAL_SEARCH_SYNONYMS as _TECH_SYN,
+                            expand_location_terms as _exp,
+                            match_location_gps_boxes as _gps_match,
+                            match_location_gps_radii as _gps_radii,
+                            strip_thai_tone_marks as _strip_tones,
+                        )
                         t_syns = _exp(tok_str)
-                        t_gps_boxes = _gps_match(tok_str)
+                        t_gps_boxes = list(_gps_match(tok_str) or [])
+                        for r_lat, r_lon, r_km, _r_lbl in (_gps_radii(tok_str) or []):
+                            d_lat = r_km / 111.0
+                            d_lon = r_km / max(20.0, 111.0 * abs(__import__("math").cos(__import__("math").radians(r_lat))))
+                            t_gps_boxes.append((r_lat - d_lat, r_lat + d_lat, r_lon - d_lon, r_lon + d_lon))
+                        t_tech = list(_TECH_SYN.get(tok_str.lower(), []))
                     except Exception:
                         t_syns = [tok_str]
+                        t_tech = []
+                        _strip_tones = lambda s: s
                     t_pets = _pet_map.get(tok_str.lower(), [])
                     t_dates: list[str] = []
                     m_d8 = re.search(r"(?<!\d)(20\d{2}|19\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?!\d)", tok_str)
@@ -1801,20 +1851,26 @@ class CacheManager:
                     m_d6 = re.search(r"(?<!\d)(20\d{2}|19\d{2})(0[1-9]|1[0-2])(?!\d)", tok_str)
                     if m_d6:
                         t_dates.append(f"{m_d6.group(1)}-{m_d6.group(2)}")
+                    t_notone = _strip_tones(t_compact)
                     terms: list[str] = []
-                    for cand in [tok_str, t_compact] + list(t_syns or []) + t_pets + t_dates:
+                    for cand in [tok_str, t_compact, t_notone] + list(t_syns or []) + t_tech + t_pets + t_dates:
                         c_str = str(cand or "").strip()
                         if c_str and c_str.lower() not in {s.lower() for s in terms}:
                             terms.append(c_str)
                     t_clauses: list[str] = []
                     t_params: list[object] = []
-                    for min_lat, max_lat, min_lon, max_lon in t_gps_boxes[:6]:
+                    tok_low = tok_str.lower()
+                    if tok_low == "exif":
+                        t_clauses.append("(LOWER(COALESCE(timestamp_source, '')) = 'exif' OR (gps_lat IS NOT NULL AND gps_lon IS NOT NULL))")
+                    elif tok_low == "dof":
+                        t_clauses.append("(COALESCE(has_bokeh_subject, 0) = 1 OR COALESCE(bokeh_score, 0.0) >= 0.25)")
+                    for min_lat, max_lat, min_lon, max_lon in t_gps_boxes[:8]:
                         t_clauses.append(
                             "(gps_lat IS NOT NULL AND gps_lon IS NOT NULL "
                             "AND gps_lat BETWEEN ? AND ? AND gps_lon BETWEEN ? AND ?)"
                         )
                         t_params.extend([min_lat, max_lat, min_lon, max_lon])
-                    for term in terms[:16]:
+                    for term in terms[:24]:
                         pat = f"%{term}%"
                         t_clauses.append(
                             "(file_path LIKE ? COLLATE NOCASE "
@@ -1824,9 +1880,10 @@ class CacheManager:
                             "OR COALESCE(person_labels, '') LIKE ? COLLATE NOCASE "
                             "OR COALESCE(category, '') LIKE ? COLLATE NOCASE "
                             "OR COALESCE(blur_type, '') LIKE ? COLLATE NOCASE "
+                            "OR COALESCE(timestamp_source, '') LIKE ? COLLATE NOCASE "
                             "OR COALESCE(captured_at, '') LIKE ? COLLATE NOCASE)"
                         )
-                        t_params.extend([pat, pat, pat, pat, pat, pat, pat, pat])
+                        t_params.extend([pat, pat, pat, pat, pat, pat, pat, pat, pat])
                     return f"({' OR '.join(t_clauses)})", t_params
 
                 is_pure_loc = False
@@ -1979,7 +2036,98 @@ class CacheManager:
                 """,
                 tuple(params),
             ).fetchall()
-        return [dict(r) for r in rows]
+        result_rows = [dict(r) for r in rows]
+        if not result_rows and query.strip():
+            # Flexible multi-token OR + tone-stripped + GPS radius + fuzzy fallback
+            try:
+                from difflib import SequenceMatcher
+                from core.search_synonyms import (
+                    generate_voice_search_candidates,
+                    match_location_gps_radii,
+                    normalize_multilingual_text,
+                    strip_thai_tone_marks,
+                )
+                from core.smart_organizer import haversine_km
+            except Exception:
+                return result_rows
+
+            cands = generate_voice_search_candidates(query.strip())
+            cand_norms = [strip_thai_tone_marks(normalize_multilingual_text(c)) for c in cands if c]
+            cand_tokens = [
+                strip_thai_tone_marks(normalize_multilingual_text(t))
+                for t in re.split(r"\s+", query.strip())
+                if len(t.strip()) >= 2
+            ]
+            gps_radii = match_location_gps_radii(query.strip())
+
+            with self._lock:
+                pool = self._conn.execute(
+                    """
+                    SELECT input_dir, file_path, file_size, captured_at, width, height,
+                           laplacian_var, center_sharpness, border_sharpness, max_patch_lap,
+                           motion_ratio, edge_sharpness, effective_sharpness,
+                           blur_type, subject_zone_source, faces_detected, eyes_closed,
+                           category, reject_reason, destination_path,
+                           gps_lat, gps_lon, location_name, person_labels, updated_at
+                    FROM photo_cache
+                    ORDER BY captured_at DESC, updated_at DESC
+                    LIMIT 1500
+                    """
+                ).fetchall()
+
+            scored: list[tuple[float, dict]] = []
+            for pr in pool:
+                rd = dict(pr)
+                hay_raw = " ".join([
+                    str(rd.get("file_path") or ""),
+                    str(rd.get("location_name") or ""),
+                    str(rd.get("person_labels") or ""),
+                    str(rd.get("category") or ""),
+                    str(rd.get("captured_at") or ""),
+                    str(rd.get("destination_path") or ""),
+                ])
+                hay_norm = strip_thai_tone_marks(normalize_multilingual_text(hay_raw))
+                hay_compact = hay_norm.replace(" ", "")
+                score = 0.0
+
+                for cn in cand_norms:
+                    cn_c = cn.replace(" ", "")
+                    if cn and cn in hay_norm:
+                        score += 10.0
+                    elif cn_c and cn_c in hay_compact:
+                        score += 8.0
+
+                for tok in cand_tokens:
+                    if tok in hay_norm or tok.replace(" ", "") in hay_compact:
+                        score += 4.5
+
+                r_lat = rd.get("gps_lat")
+                r_lon = rd.get("gps_lon")
+                if r_lat is not None and r_lon is not None and gps_radii:
+                    for t_lat, t_lon, r_km, _ in gps_radii:
+                        dkm = haversine_km(float(r_lat), float(r_lon), t_lat, t_lon)
+                        if dkm <= max(r_km, 25.0):
+                            score += max(2.0, 12.0 - (dkm / max(1.0, r_km)) * 4.0)
+                            break
+
+                if score == 0.0:
+                    fname = Path(str(rd.get("file_path") or "")).stem
+                    loc_s = str(rd.get("location_name") or "")
+                    for fld_val in (fname, loc_s, str(rd.get("person_labels") or "")):
+                        fn = strip_thai_tone_marks(normalize_multilingual_text(fld_val))
+                        if not fn:
+                            continue
+                        for cn in cand_norms[:4]:
+                            if len(cn) >= 3:
+                                ratio = SequenceMatcher(None, cn, fn[:len(cn) + 8]).ratio()
+                                if ratio >= 0.62:
+                                    score = max(score, ratio * 5.0)
+                if score > 0.0:
+                    scored.append((score, rd))
+
+            scored.sort(key=lambda item: (-item[0], str(item[1].get("captured_at") or "")), reverse=False)
+            result_rows = [item[1] for item in scored[:max(1, min(int(limit), 10000))]]
+        return result_rows
 
     def get_folder_blur_stats(self, limit: int = 20) -> list[dict]:
         """Aggregate per-folder total, blurry, bokeh, and sharp counts from photo_cache."""

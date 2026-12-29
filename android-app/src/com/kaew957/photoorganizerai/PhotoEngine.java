@@ -4900,9 +4900,105 @@ public class PhotoEngine {
         return hits;
     }
 
+    private static final class OfflinePoi {
+        final double lat, lon, radiusKm;
+        final String en, th, local;
+        OfflinePoi(double lat, double lon, double radiusKm, String en, String th, String local) {
+            this.lat = lat;
+            this.lon = lon;
+            this.radiusKm = radiusKm;
+            this.en = en;
+            this.th = th;
+            this.local = local;
+        }
+    }
+
+    private static final List<OfflinePoi> OFFLINE_POIS = Arrays.asList(
+        new OfflinePoi(14.3458, 100.5920, 1.5, "Wat Yai Chai Mongkhon, Phra Nakhon Si Ayutthaya, Thailand", "วัดใหญ่ชัยมงคล, พระนครศรีอยุธยา, ประเทศไทย", "วัดใหญ่ชัยมงคล"),
+        new OfflinePoi(13.7515, 100.4927, 1.2, "Wat Phra Kaew, Bangkok, Thailand", "วัดพระแก้ว, กรุงเทพมหานคร, ประเทศไทย", "วัดพระแก้ว"),
+        new OfflinePoi(13.7437, 100.4889, 1.0, "Wat Arun, Bangkok, Thailand", "วัดอรุณราชวราราม, กรุงเทพมหานคร, ประเทศไทย", "วัดอรุณ"),
+        new OfflinePoi(13.7466, 100.5393, 0.8, "centralwOrld, Pathum Wan, Bangkok, Thailand", "เซ็นทรัลเวิลด์, ปทุมวัน, กรุงเทพมหานคร, ประเทศไทย", "เซ็นทรัลเวิลด์"),
+        new OfflinePoi(13.6873, 100.6637, 1.8, "Suan Luang Rama IX Park, Bangkok, Thailand", "สวนหลวง ร.9, กรุงเทพมหานคร, ประเทศไทย", "สวนหลวง ร.9"),
+        new OfflinePoi(13.5169, 100.6544, 2.0, "Bangpu Recreation Center, Samut Prakan, Thailand", "สถานตากอากาศบางปู, สมุทรปราการ, ประเทศไทย", "บางปู"),
+        new OfflinePoi(18.5883, 98.4867, 12.0, "Doi Inthanon National Park, Chiang Mai, Thailand", "อุทยานแห่งชาติดอยอินทนนท์, เชียงใหม่, ประเทศไทย", "ดอยอินทนนท์"),
+        new OfflinePoi(37.2982, -113.0263, 22.0, "Zion National Park, Springdale, Utah, United States", "อุทยานแห่งชาติไซออน, สปริงเดล, ยูทาห์, สหรัฐอเมริกา", "Zion National Park"),
+        new OfflinePoi(37.5930, -112.1871, 18.0, "Bryce Canyon National Park, Utah, United States", "อุทยานแห่งชาติไบรซ์แคนยอน, ยูทาห์, สหรัฐอเมริกา", "Bryce Canyon"),
+        new OfflinePoi(36.1069, -112.1129, 25.0, "Grand Canyon National Park, Arizona, United States", "แกรนด์แคนยอน, แอริโซนา, สหรัฐอเมริกา", "Grand Canyon"),
+        new OfflinePoi(37.8651, -119.5383, 25.0, "Yosemite National Park, California, United States", "อุทยานแห่งชาติโยเซมิตี, แคลิฟอร์เนีย, สหรัฐอเมริกา", "Yosemite"),
+        new OfflinePoi(37.8199, -122.4783, 2.0, "Golden Gate Bridge, San Francisco, California, United States", "สะพานโกลเดนเกต, ซานฟรานซิสโก, แคลิฟอร์เนีย, สหรัฐอเมริกา", "Golden Gate Bridge"),
+        new OfflinePoi(39.9163, 116.3972, 1.8, "Forbidden City (故宫博物院), Beijing, China", "พระราชวังต้องห้าม (กู้กง), ปักกิ่ง, จีน", "故宫博物院"),
+        new OfflinePoi(40.3598, 116.0170, 4.0, "Great Wall Badaling (八达岭长城), Beijing, China", "กำแพงเมืองจีน (ปาต๋าหลิ่ง), ปักกิ่ง, จีน", "八达岭长城"),
+        new OfflinePoi(31.2400, 121.4900, 2.0, "The Bund (外滩), Shanghai, China", "เดอะบันด์ (ไว่ทาน), เซี่ยงไฮ้, จีน", "外滩"),
+        new OfflinePoi(30.2431, 120.1400, 4.5, "West Lake (西湖), Hangzhou, Zhejiang, China", "ทะเลสาบซีหู, หางโจว, เจ้อเจียง, จีน", "西湖"),
+        new OfflinePoi(29.3250, 110.4340, 15.0, "Zhangjiajie National Forest Park (张家界), Hunan, China", "อุทยานแห่งชาติจางเจียเจี้ย, หูหนาน, จีน", "张家界"),
+        new OfflinePoi(35.7148, 139.7967, 1.2, "Senso-ji Temple (浅草寺), Tokyo, Japan", "วัดอาซากุสะ (เซ็นโซจิ), โตเกียว, ญี่ปุ่น", "浅草寺"),
+        new OfflinePoi(35.3606, 138.7274, 18.0, "Mount Fuji (富士山), Japan", "ภูเขาไฟฟูจิ, ญี่ปุ่น", "富士山"),
+        new OfflinePoi(34.9671, 135.7727, 1.5, "Fushimi Inari Taisha (伏見稲荷大社), Kyoto, Japan", "ศาลเจ้าฟูชิมิอินาริ, เกียวโต, ญี่ปุ่น", "伏見稲荷大社"),
+        new OfflinePoi(37.5796, 126.9770, 1.2, "Gyeongbokgung Palace (경복궁), Seoul, South Korea", "พระราชวังเคียงบกกุง, โซล, เกาหลีใต้", "경복궁"),
+        new OfflinePoi(37.5512, 126.9882, 1.2, "N Seoul Tower (N서울타워), Seoul, South Korea", "เอ็นโซลทาวเวอร์, โซล, เกาหลีใต้", "N서울타워"),
+        new OfflinePoi(35.1587, 129.1604, 2.0, "Haeundae Beach (해운대), Busan, South Korea", "หาดแฮอุนแด, ปูซาน, เกาหลีใต้", "해운대"),
+        new OfflinePoi(48.8584, 2.2945, 1.2, "Eiffel Tower (Tour Eiffel), Paris, France", "หอไอเฟล, ปารีส, ฝรั่งเศส", "Tour Eiffel"),
+        new OfflinePoi(1.2834, 103.8607, 1.2, "Marina Bay Sands, Singapore", "มารีน่าเบย์แซนด์ส, สิงคโปร์", "Marina Bay Sands"),
+        new OfflinePoi(13.4125, 103.8670, 4.0, "Angkor Wat, Siem Reap, Cambodia", "นครวัด, เสียมราฐ, กัมพูชา", "អង្គរវត្ត")
+    );
+
+    private static double haversineKm(double lat1, double lon1, double lat2, double lon2) {
+        double r = 6371.0088;
+        double p1 = Math.toRadians(lat1);
+        double p2 = Math.toRadians(lat2);
+        double dp = Math.toRadians(lat2 - lat1);
+        double dl = Math.toRadians(lon2 - lon1);
+        double a = Math.sin(dp / 2.0) * Math.sin(dp / 2.0)
+            + Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2.0) * Math.sin(dl / 2.0);
+        return 2.0 * r * Math.asin(Math.min(1.0, Math.sqrt(Math.max(0.0, a))));
+    }
+
+    private static boolean isInChinaMainland(double lat, double lon) {
+        if (lat < 18.15 || lat > 53.56 || lon < 73.50 || lon > 135.09) return false;
+        if (lat >= 22.10 && lat <= 22.60 && lon >= 113.45 && lon <= 114.50) return false; // HK/MO
+        if (lat >= 21.85 && lat <= 25.35 && lon >= 119.95 && lon <= 122.05) return false; // TW
+        return true;
+    }
+
+    private static double[] wgs84ToGcj02(double lat, double lon) {
+        if (!isInChinaMainland(lat, lon)) return new double[]{lat, lon};
+        double a = 6378245.0;
+        double ee = 0.00669342162296594323;
+        double x = lon - 105.0, y = lat - 35.0;
+        double dLat = -100.0 + 2.0 * x + 3.0 * y + 0.2 * y * y + 0.1 * x * y + 0.2 * Math.sqrt(Math.abs(x))
+            + (20.0 * Math.sin(6.0 * x * Math.PI) + 20.0 * Math.sin(2.0 * x * Math.PI)) * 2.0 / 3.0
+            + (20.0 * Math.sin(y * Math.PI) + 40.0 * Math.sin(y / 3.0 * Math.PI)) * 2.0 / 3.0
+            + (160.0 * Math.sin(y / 12.0 * Math.PI) + 320.0 * Math.sin(y * Math.PI / 30.0)) * 2.0 / 3.0;
+        double dLon = 300.0 + x + 2.0 * y + 0.1 * x * x + 0.1 * x * y + 0.1 * Math.sqrt(Math.abs(x))
+            + (20.0 * Math.sin(6.0 * x * Math.PI) + 20.0 * Math.sin(2.0 * x * Math.PI)) * 2.0 / 3.0
+            + (20.0 * Math.sin(x * Math.PI) + 40.0 * Math.sin(x / 3.0 * Math.PI)) * 2.0 / 3.0
+            + (150.0 * Math.sin(x / 12.0 * Math.PI) + 300.0 * Math.sin(x / 30.0 * Math.PI)) * 2.0 / 3.0;
+        double radLat = lat / 180.0 * Math.PI;
+        double magic = Math.sin(radLat);
+        magic = 1.0 - ee * magic * magic;
+        double sqrtMagic = Math.sqrt(magic);
+        dLat = (dLat * 180.0) / ((a * (1.0 - ee)) / (magic * sqrtMagic) * Math.PI);
+        dLon = (dLon * 180.0) / (a / sqrtMagic * Math.cos(radLat) * Math.PI);
+        return new double[]{lat + dLat, lon + dLon};
+    }
+
     private static String offlineResolveAddress(Double lat, Double lon, String lang) {
         if (lat == null || lon == null || (lat == 0.0 && lon == 0.0)) return "";
         boolean isTh = lang != null && lang.toLowerCase(Locale.US).startsWith("th");
+        OfflinePoi bestPoi = null;
+        double bestDist = Double.MAX_VALUE;
+        for (OfflinePoi p : OFFLINE_POIS) {
+            double d = haversineKm(lat, lon, p.lat, p.lon);
+            if (d <= p.radiusKm) {
+                if (bestPoi == null || p.radiusKm < bestPoi.radiusKm || (Math.abs(p.radiusKm - bestPoi.radiusKm) < 1e-6 && d < bestDist)) {
+                    bestPoi = p;
+                    bestDist = d;
+                }
+            }
+        }
+        if (bestPoi != null) {
+            return isTh ? bestPoi.th : bestPoi.en;
+        }
         RegionBox best = null;
         for (RegionBox rb : OFFLINE_REGION_BOXES) {
             if (rb.contains(lat, lon)) {
@@ -4960,20 +5056,37 @@ public class PhotoEngine {
         if (cached != null && !cached.isEmpty() && !cached.toUpperCase(Locale.US).startsWith("GPS ")) {
             return cached;
         }
+        String dbCached = db.getCachedGeocode(lat, lon, langKey);
+        if (dbCached != null && !dbCached.isEmpty() && !dbCached.toUpperCase(Locale.US).startsWith("GPS ")) {
+            GEOCODE_MEM_CACHE.put(cacheKey, dbCached);
+            return dbCached;
+        }
+        String offlineFirst = offlineResolveAddress(lat, lon, langKey);
         try {
-            Locale loc = "th".equals(langKey) ? new Locale("th", "TH") : Locale.ENGLISH;
+            Locale loc;
+            if (isInChinaMainland(lat, lon) && !"th".equals(langKey) && !"en".equals(langKey)) {
+                loc = Locale.SIMPLIFIED_CHINESE;
+            } else {
+                loc = "th".equals(langKey) ? new Locale("th", "TH") : Locale.ENGLISH;
+            }
             Geocoder geo = new Geocoder(appContext, loc);
             List<Address> list = geo.getFromLocation(lat, lon, 1);
             if (list != null && !list.isEmpty()) {
                 Address a = list.get(0);
+                String feature = a.getFeatureName();
                 String sub = a.getSubAdminArea();
                 String admin = a.getAdminArea();
                 String locality = a.getLocality();
                 String country = a.getCountryName();
                 List<String> parts = new ArrayList<>();
-                if (locality != null && !locality.trim().isEmpty()) {
+                if (feature != null && !feature.trim().isEmpty()
+                        && !feature.trim().matches("^\\d+[\\d\\-/]*$")
+                        && (locality == null || !feature.trim().equalsIgnoreCase(locality.trim()))) {
+                    parts.add(feature.trim());
+                }
+                if (locality != null && !locality.trim().isEmpty() && !parts.contains(locality.trim())) {
                     parts.add(locality.trim());
-                } else if (sub != null && !sub.trim().isEmpty()) {
+                } else if (sub != null && !sub.trim().isEmpty() && !parts.contains(sub.trim())) {
                     parts.add(sub.trim());
                 }
                 if (admin != null && !admin.trim().isEmpty() && !parts.contains(admin.trim())) {
@@ -4986,17 +5099,33 @@ public class PhotoEngine {
                     String resolved = joinStrings(parts, ", ");
                     if (!resolved.toUpperCase(Locale.US).startsWith("GPS ")) {
                         GEOCODE_MEM_CACHE.put(cacheKey, resolved);
+                        db.saveCachedGeocode(lat, lon, resolved, langKey);
                     }
                     return resolved;
                 }
             }
         } catch (Exception ignored) {}
-        String offline = offlineResolveAddress(lat, lon, langKey);
-        if (!offline.isEmpty()) {
-            GEOCODE_MEM_CACHE.put(cacheKey, offline);
-            return offline;
+        if (!offlineFirst.isEmpty() && !offlineFirst.toUpperCase(Locale.US).startsWith("GPS ")) {
+            GEOCODE_MEM_CACHE.put(cacheKey, offlineFirst);
+            db.saveCachedGeocode(lat, lon, offlineFirst, langKey);
+            return offlineFirst;
         }
         return String.format(Locale.US, "GPS %.2f, %.2f", lat, lon);
+    }
+
+    public JSONObject confirmPoiJson(double lat, double lon, String poiName, String lang, String inputDir, String filePath) {
+        try {
+            boolean ok = db.confirmPoiGeocode(lat, lon, poiName, lang, inputDir, filePath);
+            if (ok) {
+                String langKey = (lang != null && lang.toLowerCase(Locale.US).startsWith("th")) ? "th" : "en";
+                String cacheKey = String.format(Locale.US, "%.3f,%.3f,%s", lat, lon, langKey);
+                GEOCODE_MEM_CACHE.put(cacheKey, poiName.trim());
+                bumpSyncVersion();
+            }
+            return new JSONObject().put("ok", ok).put("poi_name", ok ? poiName.trim() : "").put("lat", lat).put("lon", lon);
+        } catch (Exception e) {
+            return new JSONObject().put("ok", false).put("error", e.getMessage());
+        }
     }
 
     private boolean isDocumentOrScreenshotPhoto(File f, CacheDb.CachedPhoto cp) {
@@ -5092,7 +5221,8 @@ public class PhotoEngine {
                 boolean needLoc = (locTrim.isEmpty()
                     || "ไม่ระบุสถานที่".equals(locTrim)
                     || "Unknown Location".equalsIgnoreCase(locTrim)
-                    || locTrim.toUpperCase(Locale.US).startsWith("GPS "));
+                    || locTrim.toUpperCase(Locale.US).startsWith("GPS ")
+                    || !locTrim.contains(","));
                 if (cp.gpsLat == null || cp.gpsLon == null || needLoc) {
                     gpsChecked++;
                     Double lat = cp.gpsLat;

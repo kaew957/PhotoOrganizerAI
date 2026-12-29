@@ -1683,12 +1683,69 @@ class SecretarySearchEngine:
             ]
             extra_roots = ([Path(active_input_dir)] if active_input_dir else []) + [r for r in default_roots if r.exists()]
             hint = parsed["location_filter"] or parsed["person_filter"] or parsed["text_query"] or query.strip()
+            # Try candidate normalization (tone-stripped / transliteration / synonyms) across cache.db
+            fallback_used = False
+            if not rows and query.strip():
+                try:
+                    from core.search_synonyms import generate_voice_search_candidates
+                    _cands = generate_voice_search_candidates(query.strip())
+                except Exception:
+                    _cands = []
+                for _cand in _cands[:8]:
+                    if _cand.lower() == (parsed.get("text_query") or "").lower():
+                        continue
+                    _cand_rows = self.cache_manager.search_indexed_photos(query=_cand, limit=limit)
+                    if _cand_rows:
+                        rows = _cand_rows
+                        items = [_row_to_search_item(r) for r in rows]
+                        fallback_used = True
+                        break
             # Try smart photo_cache lookup first when cache.db has indexed rows
             if not rows:
                 _kw_rows = _query_photo_cache_keywords(self.cache_manager, hint or query, limit=limit, allow_siglip=allow_siglip)
                 if _kw_rows:
                     rows = _kw_rows
                     items = [_row_to_search_item(r) for r in rows]
+                    fallback_used = True
+            # Anti-dead-end fallback across Places, Dates & Trips, Albums, and filenames in cache.db
+            if not rows and query.strip():
+                try:
+                    from core.search_synonyms import normalize_multilingual_text, strip_thai_tone_marks
+                    _q_nt = strip_thai_tone_marks(normalize_multilingual_text(query.strip()))
+                    _q_toks = [t for t in re.split(r"\s+", _q_nt) if len(t) >= 2]
+                    with self.cache_manager._lock:
+                        _pool = self.cache_manager._conn.execute(
+                            """
+                            SELECT input_dir, file_path, file_size, captured_at, width, height,
+                                   laplacian_var, center_sharpness, border_sharpness, max_patch_lap,
+                                   motion_ratio, edge_sharpness, effective_sharpness,
+                                   blur_type, subject_zone_source, faces_detected, eyes_closed,
+                                   category, reject_reason, destination_path,
+                                   gps_lat, gps_lon, location_name, person_labels, updated_at
+                            FROM photo_cache
+                            WHERE COALESCE(location_name, '') != ''
+                               OR COALESCE(captured_at, '') != ''
+                               OR COALESCE(category, '') != ''
+                            ORDER BY captured_at DESC, updated_at DESC
+                            LIMIT 400
+                            """
+                        ).fetchall()
+                    _close_hits: list[tuple[int, dict]] = []
+                    for _pr in _pool:
+                        _rd = dict(_pr)
+                        _hay = strip_thai_tone_marks(normalize_multilingual_text(
+                            f"{_rd.get('location_name', '')} {_rd.get('captured_at', '')} {_rd.get('category', '')} {_rd.get('file_path', '')} {_rd.get('person_labels', '')}"
+                        ))
+                        _hits = sum(1 for _tk in _q_toks if _tk in _hay)
+                        if _hits > 0:
+                            _close_hits.append((_hits, _rd))
+                    if _close_hits:
+                        _close_hits.sort(key=lambda x: -x[0])
+                        rows = [x[1] for x in _close_hits[:min(limit, 48)]]
+                        items = [_row_to_search_item(r) for r in rows]
+                        fallback_used = True
+                except Exception:
+                    pass
             if not rows and allow_fs_fallback and (parsed["folder_filter"] or parsed["text_query"] or parsed["location_filter"] or parsed["person_filter"]):
                 items = _scan_local_folder_fallback(
                 folder_hint=parsed["folder_filter"],
@@ -1698,6 +1755,8 @@ class SecretarySearchEngine:
                 extra_roots=extra_roots,
                 limit=limit,
             )
+        else:
+            fallback_used = False
 
         sess["last_results"] = items
         sess["last_query"] = query
@@ -1720,7 +1779,15 @@ class SecretarySearchEngine:
                 {"id": "move_to_new_folder", "label": t("sec_act_move_to_new_folder", lang=lang)},
                 {"id": "return_to_source", "label": t("sec_act_return_to_source", lang=lang)},
             ]
-            reply = t("sec_reply_found_photos", lang=lang, count=f"{len(items):,}", folders=f"{len(found_folders):,}")
+            if fallback_used:
+                _is_th = str(lang or "th").lower().startswith("th")
+                reply = (
+                    f"ไม่พบตรงตัวสำหรับ \"{query}\" แต่พบผลใกล้เคียง {len(items):,} รูปจากคลังของคุณค่ะ"
+                    if _is_th
+                    else f"No exact match for \"{query}\", showing {len(items):,} close match(es) from your library."
+                )
+            else:
+                reply = t("sec_reply_found_photos", lang=lang, count=f"{len(items):,}", folders=f"{len(found_folders):,}")
         else:
             reply = t("sec_reply_not_found", lang=lang, query=query)
 
@@ -1728,6 +1795,7 @@ class SecretarySearchEngine:
             "ok": True,
             "session_key": session_key,
             "result_type": "photos",
+            "fallback_used": fallback_used,
             "reply": reply,
             "parsed": parsed,
             "items": items[:limit],

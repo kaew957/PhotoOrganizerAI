@@ -59,6 +59,17 @@ def _is_pure_location_query(q_norm: str) -> bool:
             kn = normalize_multilingual_text(k)
             if kn and (kn == q_norm or kn.replace(" ", "") == q_compact):
                 return True
+    for entry in data.get("global_pois") or []:
+        if not isinstance(entry, dict):
+            continue
+        for fld in ("en", "th", "local"):
+            vn = normalize_multilingual_text(str(entry.get(fld) or ""))
+            if vn and (vn == q_norm or vn.replace(" ", "") == q_compact):
+                return True
+        for al in entry.get("aliases") or []:
+            aln = normalize_multilingual_text(str(al))
+            if aln and (aln == q_norm or aln.replace(" ", "") == q_compact):
+                return True
     return False
 
 
@@ -271,6 +282,122 @@ def expand_location_terms(query: str) -> list[str]:
                             terms.add(s_str.lower())
                             terms.add(normalize_multilingual_text(s_str))
     return sorted(t for t in terms if t)
+
+
+def strip_thai_tone_marks(text: str) -> str:
+    """Strip Thai tone marks and diacritics (่ ้ ๊ ๋ ์ ็) for tolerant voice-to-search matching."""
+    return re.sub(r"[\u0E47-\u0E4E]", "", text or "")
+
+
+TECHNICAL_SEARCH_SYNONYMS: dict[str, list[str]] = {
+    "raw": [".raw", ".cr2", ".cr3", ".nef", ".arw", ".dng", ".orf", ".rw2", ".raf", ".srw"],
+    "heic": [".heic", ".heif"],
+    "heif": [".heic", ".heif"],
+    "exif": ["exif"],
+    "dof": ["bokeh", "dof", "portrait"],
+    "eos": ["eos", "canon", ".cr2", ".cr3", "img_"],
+    "iso": ["iso"],
+}
+
+
+def match_location_gps_radii(query: str) -> list[tuple[float, float, float, str]]:
+    """Return matching (lat, lon, radius_km, label) tuples from global_pois and landmarks."""
+    q_norm = normalize_multilingual_text(query)
+    if not q_norm:
+        return []
+    q_compact = q_norm.replace(" ", "")
+    q_notone = strip_thai_tone_marks(q_compact)
+    data = load_places_data() or {}
+    hits: list[tuple[float, float, float, str]] = []
+    seen_coords: set[tuple[int, int]] = set()
+
+    for entry in data.get("global_pois") or []:
+        if not isinstance(entry, dict):
+            continue
+        try:
+            lat = float(entry["lat"])
+            lon = float(entry["lon"])
+            r_km = float(entry.get("radius_km", 2.0))
+        except (KeyError, TypeError, ValueError):
+            continue
+        cand_names = [entry.get("en", ""), entry.get("th", ""), entry.get("local", ""), entry.get("city", ""), entry.get("state", "")] + list(entry.get("aliases") or [])
+        matched = False
+        for nm in cand_names:
+            nn = normalize_multilingual_text(str(nm))
+            if not nn:
+                continue
+            nn_c = nn.replace(" ", "")
+            if _term_in_query(q_norm, nn) or nn_c == q_compact or (q_notone and strip_thai_tone_marks(nn_c) == q_notone):
+                matched = True
+                break
+        if matched:
+            key = (round(lat * 1000), round(lon * 1000))
+            if key not in seen_coords:
+                seen_coords.add(key)
+                hits.append((lat, lon, max(0.5, r_km), str(entry.get("en") or entry.get("th") or "")))
+
+    for section in ("gps_landmarks_exact", "gps_landmarks"):
+        lm_map = data.get(section) or {}
+        if not isinstance(lm_map, dict):
+            continue
+        for k, v in lm_map.items():
+            if not isinstance(v, (list, tuple)) or len(v) < 3:
+                continue
+            kn = normalize_multilingual_text(str(k))
+            if not kn:
+                continue
+            kn_c = kn.replace(" ", "")
+            if _term_in_query(q_norm, kn) or kn_c == q_compact or (q_notone and strip_thai_tone_marks(kn_c) == q_notone):
+                lat, lon, r_deg = float(v[0]), float(v[1]), float(v[2])
+                r_km = max(0.8, min(25.0, r_deg * 111.0))
+                key = (round(lat * 1000), round(lon * 1000))
+                if key not in seen_coords:
+                    seen_coords.add(key)
+                    hits.append((lat, lon, r_km, str(k)))
+
+    hits.sort(key=lambda item: item[2])
+    return hits
+
+
+def generate_voice_search_candidates(query: str) -> list[str]:
+    """Generate ordered candidate queries for STT/voice-to-search normalization."""
+    raw = str(query or "").strip()
+    if not raw:
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+
+    def _push(val: str) -> None:
+        s = re.sub(r"\s+", " ", str(val or "")).strip()
+        if s and s.lower() not in seen:
+            seen.add(s.lower())
+            out.append(s)
+
+    _push(raw)
+    compacted = re.sub(r"(?<=[\u0E00-\u0E7F])\s+(?=[\u0E00-\u0E7F])", "", raw)
+    compacted = re.sub(r"(?<=[\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF])\s+(?=[\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF])", "", compacted)
+    _push(compacted)
+    norm_multi = normalize_multilingual_text(raw)
+    _push(norm_multi)
+    no_tone = strip_thai_tone_marks(compacted)
+    _push(no_tone)
+    no_tone_compact = no_tone.replace(" ", "")
+    if no_tone_compact and len(no_tone_compact) >= 2:
+        _push(no_tone_compact)
+
+    # Expand with multilingual place synonyms/aliases
+    for base in (raw, compacted, no_tone):
+        if base:
+            for syn in expand_location_terms(base):
+                _push(syn)
+
+    # Expand technical terms
+    for tok in re.split(r"\s+", norm_multi):
+        if tok in TECHNICAL_SEARCH_SYNONYMS:
+            for alt in TECHNICAL_SEARCH_SYNONYMS[tok]:
+                _push(alt)
+
+    return out[:24]
 
 def _match_intent_keys(query: str) -> list[str]:
     q_norm = normalize_multilingual_text(query)
