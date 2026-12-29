@@ -213,20 +213,18 @@ def _parse_hybrid_intent(q: str):
     return intent
 
 def _run_hybrid_query(cur, q: str, limit: int):
-    # Hybrid-level Thai -> English landmark alias normalization
-    _TH_ALIAS_H = {
-        "เซ็นทรัลเวิลด์": "centralworld",
-        "เซ็นทรัลเวิล": "centralworld",
-    }
-    if isinstance(q, str):
-        for _th, _en in _TH_ALIAS_H.items():
-            if _th in q:
-                q = q.replace(_th, _en)
-    q = q.replace('เซ็นทรัลเวิลด์', 'centralworld')
-    q = q.replace('เซ็นทรัล เวิลด์', 'centralworld')
-    q = q.replace('โคราช', 'นครราชสีมา')
-    q = str(q or '').replace('จิม ทอมป์สัน ฟาร์ม', 'jim thompson farm').replace('จิมทอมป์สันฟาร์ม', 'jim thompson farm').replace('จิม ทอมป์สัน', 'jim thompson').replace('จิมทอมป์สัน', 'jim thompson')
-    q = q.replace('bang poo', 'bamgpoo').replace('bangpoo', 'bamgpoo').replace('bamg poo', 'bamgpoo').replace('ko rat', 'นครราชสีมา').replace('korat', 'นครราชสีมา')
+    # Hybrid-level alias normalization loaded from places_data.json (Single Source of Truth)
+    try:
+        from core.search_synonyms import load_places_data
+        _places = load_places_data()
+    except ImportError:
+        from search_synonyms import load_places_data
+        _places = load_places_data()
+
+    q = str(q or "")
+    for _src, _dst in sorted(_places.get("hybrid_query_replacements", {}).items(), key=lambda kv: len(kv[0]), reverse=True):
+        if _src in q:
+            q = q.replace(_src, _dst)
     intent = _parse_hybrid_intent(q)
     has_any = any([intent["gps"], intent["gps_boxes"], intent["district_kw"], intent["years"], intent["month"], intent["bokeh"], intent["sharp"], intent["person"]])
     if not has_any:
@@ -813,26 +811,8 @@ def _query_photo_cache_keywords(cache_manager, query_text: str, limit: int = 500
             except Exception:
                 pass
 
-    # 0c. Popular Thai Landmarks & Location Aliases (district/subdistrict fallback)
-    landmark_aliases = {
-        "สวนหลวงร.9": ["สวนหลวง", "ประเวศ", "หนองบอน", "suan luang", "rama ix", "prawet"],
-        "สวนหลวง ร.9": ["สวนหลวง", "ประเวศ", "หนองบอน", "suan luang", "rama ix", "prawet"],
-        "อิมแพ็ค": ["อิมแพ็ค", "อิมแพค", "เมืองทอง", "ปากเกร็ด", "บ้านใหม่", "นนทบุรี", "impact", "muang thong", "pak kret", "nonthaburi"],
-        "เมืองทอง": ["อิมแพ็ค", "อิมแพค", "ปากเกร็ด", "บ้านใหม่", "muang thong", "impact", "pak kret"],
-        "สยามพารากอน": ["พารากอน", "ปทุมวัน", "สยาม", "siam paragon", "paragon", "pathum wan"],
-        "พารากอน": ["สยามพารากอน", "ปทุมวัน", "สยาม", "paragon", "pathum wan"],
-        "สยาม": ["ปทุมวัน", "siam", "pathum wan"],
-        "บางปู": ["bangpu", "bamgpoo", "สมุทรปราการ", "บางปูใหม่", "samut prakan"],
-        "เซ็นทรัลเวิลด์": ["ปทุมวัน", "ราชดำริ", "centralworld", "pathum wan"],
-        "ไอคอนสยาม": ["คลองสาน", "เจริญนคร", "iconsiam", "khlong san"],
-        "จตุจักร": ["chatuchak", "จตุจักร"],
-        "ดอนเมือง": ["don mueang", "ดอนเมือง"],
-        "สุวรรณภูมิ": ["บางพลี", "หนองปรือ", "suvarnabhumi", "bang phli"],
-        "เขาใหญ่": ["ปากช่อง", "นครราชสีมา", "หมูสี", "khao yai", "pak chong"],
-        "พัทยา": ["บางละมุง", "ชลบุรี", "pattaya", "bang lamung", "chonburi"],
-        "หัวหิน": ["ประจวบ", "hua hin"],
-        "เชียงใหม่": ["chiang mai", "เชียงใหม่"],
-    }
+    # 0c. Popular Thai Landmarks & Location Aliases (loaded from places_data.json)
+    landmark_aliases = _places.get("landmark_aliases", {})
     q_norm = q.replace(" ", "").lower()
     for landmark, aliases in landmark_aliases.items():
         if landmark.replace(" ", "").lower() in q_norm:
@@ -873,8 +853,9 @@ def _query_photo_cache_keywords(cache_manager, query_text: str, limit: int = 500
             return rows
         except Exception:
             try:
-                c2 = [f"file_path LIKE '%{yr}%'" for yr in range(y_start, y_end + 1)]
-                rows = [dict(r) for r in cur.execute(f"SELECT * FROM photo_cache WHERE {' OR '.join(c2)} ORDER BY quality_score DESC LIMIT ?", (limit,)).fetchall()]
+                c2 = ["file_path LIKE ?" for _ in range(y_start, y_end + 1)]
+                p2 = [f"%{yr}%" for yr in range(y_start, y_end + 1)] + [limit]
+                rows = [dict(r) for r in cur.execute(f"SELECT * FROM photo_cache WHERE {' OR '.join(c2)} ORDER BY quality_score DESC LIMIT ?", p2).fetchall()]
                 con.close()
                 return rows
             except Exception:

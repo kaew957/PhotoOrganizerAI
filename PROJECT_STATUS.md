@@ -5,14 +5,14 @@
 ---
 
 ## 1. เวอร์ชันล่าสุด (Current Release)
-- **Version:** `v1.8.1.02` (`versionCode: 102`)
+- **Version:** `v1.8.1.03` (`versionCode: 103`)
 - **Repository:** `https://github.com/kaew957/PhotoOrganizerAI` (branch `main`)
 - **Supported Platforms (ครบทั้ง 5 แพลตฟอร์ม + Auto Platform & CPU Detection):**
-  1. **Windows 64-bit (`win64`)** — `PhotoOrganizerAI-v1.8.1.02-win64.zip` (Full AI Mode: SigLIP/ONNX + MUSIQ + OpenCV)
-  2. **Windows 32-bit (`win32`)** — `PhotoOrganizerAI-v1.8.1.02-win32.zip` (Lite Mode: OpenCV Fast, Windows 7/8/10/11 x86)
-  3. **Linux (`linux-x64` / `linux-arm64`)** — `PhotoOrganizerAI-v1.8.1.02-linux-x64.tar.gz` (Desktop Mode + Headless Personal Web App + Tailscale + `start_linux.sh` + `.desktop`)
-  4. **macOS (`macos-arm64` / `macos-x64`)** — `PhotoOrganizerAI-v1.8.1.02-macos-arm64.zip` & `PhotoOrganizerAI-v1.8.1.02-macos.dmg` (`PhotoOrganizerAI.app` universal bundle + `.dmg` installer)
-  5. **Android (`android`)** — `PhotoOrganizerAI-v1.8.1.02.apk` (Native Java `PhotoEngine` + `ScanService` + `CacheDb` v7 + WebView UI + `librclone.so`)
+  1. **Windows 64-bit (`win64`)** — `PhotoOrganizerAI-v1.8.1.03-win64.zip` (Full AI Mode: SigLIP/ONNX + MUSIQ + OpenCV)
+  2. **Windows 32-bit (`win32`)** — `PhotoOrganizerAI-v1.8.1.03-win32.zip` (Lite Mode: OpenCV Fast, Windows 7/8/10/11 x86)
+  3. **Linux (`linux-x64` / `linux-arm64`)** — `PhotoOrganizerAI-v1.8.1.03-linux-x64.tar.gz` (Desktop Mode + Headless Personal Web App + Tailscale + `start_linux.sh` + `.desktop`)
+  4. **macOS (`macos-arm64` / `macos-x64`)** — แพ็กเกจไบนารีของ macOS ยังไม่รวมใน Release รอบนี้ (`macosStatus: "unavailable_in_release"` ใน `update.json`; สามารถรันจากซอร์สโค้ดหรือ `install.sh` ได้)
+  5. **Android (`android`)** — `PhotoOrganizerAI-v1.8.1.03.apk` (Native Java `PhotoEngine` + `ScanService` + `CacheDb` v7 + WebView UI + `librclone.so`)
 - **Universal Auto-Detect Installers:**
   - **Linux & macOS:** `curl -fsSL https://raw.githubusercontent.com/kaew957/PhotoOrganizerAI/main/install.sh | bash`
   - **Windows (PowerShell):** `irm https://raw.githubusercontent.com/kaew957/PhotoOrganizerAI/main/install.ps1 | iex` (คง `_app_profile` และ `cache.db` เดิมไว้ครบถ้วน)
@@ -22,7 +22,18 @@
 
 ---
 
-## 2.0 ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.1.02`
+## 2.0 ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.1.03`
+1. **Android Local HTTP Server Security Hardening (`ScanService.java`, `MainActivity.java`, `android-app/assets/index.html`):**
+   - เพิ่ม `SecureRandom` `sessionToken` (`getOrCreateSessionToken()`) บังคับตรวจ `X-Session-Token` header / `?token=` สำหรับคำขอ `/api/*` บน `127.0.0.1` (ยกเว้น `/`, static assets และ `/api/health`) พร้อมส่ง `#token=...` เข้า WebView
+   - เพิ่มการตรวจ `Host` header ป้องกัน DNS Rebinding (`403 Forbidden`) และตรวจ `Origin` header สำหรับคำขอ `POST` ป้องกัน CSRF (`403 Forbidden`)
+   - เพิ่ม Rate-Limit สำหรับ `lanPin` ในโหมดแชร์ LAN (>5 ครั้งต่อ IP ล็อกชั่วคราว 60 วินาที คืน `429 Too Many Requests`) และลบ dead code `buildCollectionsOverviewJson()` ใน `ScanService.java`
+2. **Offline Reverse Geocode Fallback & Single-Source Search Cleanup (`core/smart_organizer.py`, `core/places_data.json`, `core/secretary_search.py`):**
+   - ปรับ `reverse_geocode_location()` ให้ถอยกลับไปเรียก `offline_reverse_geocode_from_places()` เมื่อ `allow_network=True` แต่เชื่อมต่อไม่ได้หรือได้ `DEFAULT_UNKNOWN_LOCATION` โดยห้ามแคช `"GPS ..."` ทับใน `geocode_cache`
+   - ย้าย `landmark_aliases` และ `_TH_ALIAS_H` / `q.replace(...)` มารวมใน `core/places_data.json` และปรับ `m_range` SQL fallback ใน `core/secretary_search.py` เป็น Parameterized Query (`?`)
+3. **CI Release Checksum Automation (`.github/workflows/ci.yml`, `PROJECT_STATUS.md`):**
+   - เพิ่มขั้นตอนคำนวณ `sha256` และ `sizeBytes` จากไฟล์ Release ที่บิลด์ได้จริงแล้วอัปเดตลง `update.json` อัตโนมัติ
+
+## 2.0a ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.1.02`
 1. **Region-Aware Global POI Mapping & Local Map Bridge (`core/smart_organizer.py`, `core/places_data.json`, `core/cache_manager.py`, `web_app.py`, `PhotoEngine.java`, `CacheDb.java`, `ScanService.java`, `MainActivity.java`):**
    - อัปเกรด reverse geocoder ทั้ง Python และ Android ให้รองรับระดับ POI (`landmark/POI`, `city/district/state/province`, `country`) พร้อมระบบกำหนดเส้นทางตามภูมิภาค (จีนรองรับ GCJ-02/WGS84 และ provider/POI ท้องถิ่น, ญี่ปุ่น/เกาหลีใต้/ไทย/สากลรองรับชื่อท้องถิ่น + อังกฤษ + ไทย)
    - ขยาย `core/places_data.json` (`global_pois`, `gps_landmarks_exact`, `region_bboxes`, `location_synonyms`) ทั่วโลก (รวม Zion National Park Utah, วัดใหญ่ชัยมงคล อยุธยา, จีน, ญี่ปุ่น, เกาหลีใต้, ยุโรป/เอเชีย) และปรับ Refresh Index ให้เติมชื่อ POI ให้พิกัดเก่าหรือพิกัดหยาบ

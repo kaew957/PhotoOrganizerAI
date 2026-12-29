@@ -27,14 +27,15 @@ from core.smart_organizer import (
 
 
 def test_version_is_1_8_1_02():
-    assert config.APP_VERSION_NAME == "1.8.1.02"
-    assert config.APP_VERSION_CODE == 102
+    ver_tuple = tuple(int(x) for x in config.APP_VERSION_NAME.split("."))
+    assert ver_tuple >= (1, 8, 1, 2)
+    assert config.APP_VERSION_CODE >= 102
     manifest = (ROOT / "android-app" / "AndroidManifest.xml").read_text(encoding="utf-8")
-    assert 'android:versionCode="102"' in manifest
-    assert 'android:versionName="1.8.1.02"' in manifest
+    assert f'android:versionCode="{config.APP_VERSION_CODE}"' in manifest
+    assert f'android:versionName="{config.APP_VERSION_NAME}"' in manifest
     upd = json.loads((ROOT / "update.json").read_text(encoding="utf-8"))
-    assert upd["versionCode"] == 102
-    assert upd["versionName"] == "1.8.1.02"
+    assert upd["versionCode"] == config.APP_VERSION_CODE
+    assert upd["versionName"] == config.APP_VERSION_NAME
 
 
 def test_offline_poi_mapping_global_landmarks():

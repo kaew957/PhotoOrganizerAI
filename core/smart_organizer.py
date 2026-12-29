@@ -370,6 +370,25 @@ def offline_reverse_geocode_from_places(
     return best_name or DEFAULT_UNKNOWN_LOCATION
 
 
+def _offline_geocode_fallback(
+    lat: float,
+    lon: float,
+    lang_code: str,
+    cache_manager: Optional["CacheManager"] = None,
+) -> str:
+    """Resolve (lat, lon) via offline places_data.json and cache only non-GPS, non-unknown names."""
+    offline_loc = offline_reverse_geocode_from_places(float(lat), float(lon), lang=lang_code)
+    if offline_loc and offline_loc != DEFAULT_UNKNOWN_LOCATION and not offline_loc.upper().startswith("GPS "):
+        clean = sanitize_folder_segment(offline_loc, fallback=DEFAULT_UNKNOWN_LOCATION)
+        if cache_manager is not None and clean != DEFAULT_UNKNOWN_LOCATION and not clean.upper().startswith("GPS "):
+            try:
+                cache_manager.save_cached_geocode(lat, lon, clean, lang=lang_code)
+            except Exception:
+                pass
+        return clean
+    return DEFAULT_UNKNOWN_LOCATION
+
+
 def reverse_geocode_location(
     lat: Optional[float],
     lon: Optional[float],
@@ -387,21 +406,13 @@ def reverse_geocode_location(
     if cache_manager is not None:
         try:
             cached = cache_manager.get_cached_geocode(lat, lon, lang=lang_code)
-            if cached:
+            if cached and not str(cached).strip().upper().startswith("GPS "):
                 return sanitize_folder_segment(cached, fallback=DEFAULT_UNKNOWN_LOCATION)
         except Exception:
             pass
 
     if not allow_network and http_fetcher is None:
-        offline_loc = offline_reverse_geocode_from_places(float(lat), float(lon), lang=lang_code)
-        if offline_loc and offline_loc != DEFAULT_UNKNOWN_LOCATION:
-            if cache_manager is not None:
-                try:
-                    cache_manager.save_cached_geocode(lat, lon, offline_loc, lang=lang_code)
-                except Exception:
-                    pass
-            return sanitize_folder_segment(offline_loc, fallback=DEFAULT_UNKNOWN_LOCATION)
-        return DEFAULT_UNKNOWN_LOCATION
+        return _offline_geocode_fallback(float(lat), float(lon), lang_code, cache_manager=cache_manager)
 
     region = detect_geocode_region(float(lat), float(lon))
     if region == "cn":
@@ -487,7 +498,7 @@ def reverse_geocode_location(
                     time.sleep(0.25)
 
     if not isinstance(data, dict):
-        return DEFAULT_UNKNOWN_LOCATION
+        return _offline_geocode_fallback(float(lat), float(lon), lang_code, cache_manager=cache_manager)
 
     addr = data.get("address") if isinstance(data.get("address"), dict) else {}
     poi_val = (
@@ -561,7 +572,9 @@ def reverse_geocode_location(
         parts[0] = f"{parts[0]} ({str(local_nd).strip()})"
 
     loc_name = sanitize_folder_segment("_".join(parts), fallback=DEFAULT_UNKNOWN_LOCATION) if parts else DEFAULT_UNKNOWN_LOCATION
-    if cache_manager is not None and loc_name != DEFAULT_UNKNOWN_LOCATION and not loc_name.upper().startswith("GPS "):
+    if loc_name == DEFAULT_UNKNOWN_LOCATION or loc_name.upper().startswith("GPS "):
+        return _offline_geocode_fallback(float(lat), float(lon), lang_code, cache_manager=cache_manager)
+    if cache_manager is not None:
         try:
             cache_manager.save_cached_geocode(lat, lon, loc_name, lang=lang_code)
         except Exception:

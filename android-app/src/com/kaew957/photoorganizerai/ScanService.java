@@ -11,6 +11,8 @@ import android.os.Build;
 import android.os.IBinder;
 import android.os.PowerManager;
 
+import android.util.Base64;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -26,13 +28,18 @@ import java.net.InetAddress;
 import java.net.NetworkInterface;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Enumeration;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -43,6 +50,18 @@ public class ScanService extends Service {
     private static final String CHANNEL_ID = "photo_organizer_scan";
     private static final int NOTIF_ID = 1001;
     private static final int MAX_SSE_CLIENTS = 8;
+    private static final int PIN_MAX_FAILURES = 5;
+    private static final long PIN_LOCKOUT_MS = 60_000L;
+    private static volatile String sessionToken = "";
+
+    public static synchronized String getOrCreateSessionToken() {
+        if (sessionToken == null || sessionToken.isEmpty()) {
+            byte[] buf = new byte[24];
+            new SecureRandom().nextBytes(buf);
+            sessionToken = Base64.encodeToString(buf, Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING);
+        }
+        return sessionToken;
+    }
 
     private PhotoEngine engine;
     private CachePrewarmer cachePrewarmer;
@@ -58,6 +77,7 @@ public class ScanService extends Service {
     private volatile boolean lanEnabled = false;
     private final AtomicInteger activeSseClients = new AtomicInteger(0);
     private final String lanPin = String.format(Locale.US, "%06d", new SecureRandom().nextInt(1000000));
+    private final ConcurrentHashMap<String, long[]> pinFailures = new ConcurrentHashMap<>();
     private PowerManager.WakeLock wakeLock;
     private byte[] cachedIndexHtml;
     private byte[] cachedAppleIcon;
@@ -66,6 +86,7 @@ public class ScanService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        getOrCreateSessionToken();
         createNotificationChannel();
         cachedIndexHtml = readAssetBytes("index.html");
         cachedAppleIcon = readAssetBytes("apple-touch-icon.png");
@@ -296,6 +317,9 @@ public class ScanService extends Service {
             boolean expectContinue = false;
             String reqPin = "";
             String cookiePin = "";
+            String reqSessionToken = "";
+            String hostHeader = "";
+            String originHeader = "";
             String headerLine;
             while ((headerLine = readLine(in)) != null && !headerLine.isEmpty()) {
                 int colon = headerLine.indexOf(':');
@@ -310,6 +334,12 @@ public class ScanService extends Service {
                         if (v.toLowerCase(Locale.US).contains("100-continue")) expectContinue = true;
                     } else if ("x-app-pin".equals(k)) {
                         reqPin = v;
+                    } else if ("x-session-token".equals(k)) {
+                        reqSessionToken = v;
+                    } else if ("host".equals(k)) {
+                        hostHeader = v;
+                    } else if ("origin".equals(k)) {
+                        originHeader = v;
                     } else if ("cookie".equals(k)) {
                         for (String part : v.split(";")) {
                             String kv = part.trim();
@@ -319,6 +349,15 @@ public class ScanService extends Service {
                         }
                     }
                 }
+            }
+
+            if (hostHeader.isEmpty() || !isAllowedHost(hostHeader)) {
+                sendJson(out, 403, new JSONObject().put("ok", false).put("error", "forbidden host"));
+                return;
+            }
+            if ("POST".equals(method) && !originHeader.isEmpty() && !isAllowedOrigin(originHeader)) {
+                sendJson(out, 403, new JSONObject().put("ok", false).put("error", "forbidden origin"));
+                return;
             }
 
             String path = fullTarget;
@@ -335,14 +374,36 @@ public class ScanService extends Service {
             if (reqPin.isEmpty() && !cookiePin.isEmpty()) {
                 reqPin = cookiePin;
             }
+            if (reqSessionToken.isEmpty() && qs.containsKey("token")) {
+                reqSessionToken = qs.get("token");
+            }
 
-            // Require 6-digit PIN for remote devices (iPhone/iPad/PC/Mac) on /api/* endpoints; local WebView (127.0.0.1) bypasses PIN
+            // Loopback (127.0.0.1) API requests require per-process Session Token; remote LAN devices require 6-digit PIN with rate limiting
             InetAddress remoteAddr = s.getInetAddress();
             boolean isLocal = remoteAddr != null && remoteAddr.isLoopbackAddress();
-            if (!isLocal && path.startsWith("/api/") && !"/api/health".equals(path)) {
-                if (!lanPin.equals(reqPin)) {
-                    sendJson(out, 401, new JSONObject().put("ok", false).put("pin_required", true));
-                    return;
+            if (path.startsWith("/api/") && !"/api/health".equals(path)) {
+                if (isLocal) {
+                    if (!constantTimeEquals(getOrCreateSessionToken(), reqSessionToken)) {
+                        sendJson(out, 401, new JSONObject().put("ok", false).put("error", "unauthorized"));
+                        return;
+                    }
+                } else {
+                    String clientIp = remoteAddr != null ? remoteAddr.getHostAddress() : "unknown";
+                    long nowMs = System.currentTimeMillis();
+                    if (isPinRateLimited(clientIp, nowMs)) {
+                        sendJson(out, 429, new JSONObject().put("ok", false).put("error", "too many failed PIN attempts, try again later"));
+                        return;
+                    }
+                    if (!constantTimeEquals(lanPin, reqPin)) {
+                        boolean lockedNow = recordPinFailure(clientIp, reqPin, nowMs);
+                        if (lockedNow) {
+                            sendJson(out, 429, new JSONObject().put("ok", false).put("error", "too many failed PIN attempts, try again later"));
+                        } else {
+                            sendJson(out, 401, new JSONObject().put("ok", false).put("pin_required", true));
+                        }
+                        return;
+                    }
+                    pinFailures.remove(clientIp);
                 }
             }
 
@@ -1135,78 +1196,117 @@ public class ScanService extends Service {
         return getSecretaryProfileJson().put("message", "บันทึกการตั้งค่าตัวตนเลขา AI เรียบร้อยแล้ว");
     }
 
-    private JSONObject buildCollectionsOverviewJson() throws Exception {
-        JSONObject status = engine.getStatusJson();
-        JSONObject counts = status.optJSONObject("counts");
-        int bestCnt = counts != null ? counts.optInt("best", 0) : 0;
-        JSONObject qfObj = engine.getQuickFoldersJson();
-        JSONArray folders = qfObj != null ? qfObj.optJSONArray("folders") : null;
-        if (folders == null) folders = new JSONArray();
-        JSONObject histObj = engine.getHistoryJson("");
-        JSONArray sessions = histObj != null ? histObj.optJSONArray("sessions") : null;
-        if (sessions == null) sessions = new JSONArray();
+    private static boolean constantTimeEquals(String a, String b) {
+        if (a == null || b == null) return false;
+        return MessageDigest.isEqual(a.getBytes(StandardCharsets.UTF_8), b.getBytes(StandardCharsets.UTF_8));
+    }
 
-        JSONObject bestGal = engine.getGalleryJson(PhotoEngine.CAT_BEST, 1, 12, "all");
-        JSONArray rawBestItems = bestGal != null ? bestGal.optJSONArray("items") : null;
-        JSONArray bestItems = new JSONArray();
-        String bestCover = "";
-        if (rawBestItems != null) {
-            for (int i = 0; i < rawBestItems.length(); i++) {
-                JSONObject it = rawBestItems.optJSONObject(i);
-                if (it == null) continue;
-                String p = it.optString("active_path", it.optString("path", ""));
-                if (p.isEmpty()) continue;
-                if (bestCover.isEmpty()) bestCover = p;
-                bestItems.put(new JSONObject()
-                    .put("filename", it.optString("filename", ""))
-                    .put("path", p)
-                    .put("category", PhotoEngine.CAT_BEST));
+    private static String extractHostname(String hostVal) {
+        if (hostVal == null) return "";
+        String h = hostVal.trim().toLowerCase(Locale.US);
+        if (h.startsWith("[")) {
+            int end = h.indexOf(']');
+            if (end > 1) {
+                return h.substring(1, end);
             }
+            return "";
         }
-
-        JSONArray memories = new JSONArray();
-        memories.put(new JSONObject().put("id", "best_picks").put("title_th", "Best Picks คัดพิเศษ").put("title_en", "Best Picks")
-            .put("subtitle_th", "ภาพคมชัดที่สุดที่ AI คัดให้").put("subtitle_en", "Sharpest AI-curated shots")
-            .put("count", Math.max(bestCnt, bestItems.length())).put("gradient", "linear-gradient(135deg, #2563EB, #38BDF8)")
-            .put("cover_path", bestCover).put("items", bestItems));
-        memories.put(new JSONObject().put("id", "golden_hour").put("title_th", "แสงสีทอง (Golden Hour)").put("title_en", "Golden Hour")
-            .put("subtitle_th", "ช่วงเช้าตรู่และยามเย็นแสนอบอุ่น").put("subtitle_en", "Warm sunrise & sunset moments")
-            .put("count", 0).put("gradient", "linear-gradient(135deg, #F59E0B, #EF4444)").put("cover_path", "").put("items", new JSONArray()));
-        memories.put(new JSONObject().put("id", "selfies").put("title_th", "เซลฟี่ & รอยยิ้ม").put("title_en", "Selfies & Faces")
-            .put("subtitle_th", "ภาพบุคคลตาเปิดคมชัด").put("subtitle_en", "Crisp portraits with open eyes")
-            .put("count", 0).put("gradient", "linear-gradient(135deg, #F43F5E, #FB7185)").put("cover_path", "").put("items", new JSONArray()));
-        memories.put(new JSONObject().put("id", "bokeh").put("title_th", "หน้าชัดหลังเบลอ (Bokeh)").put("title_en", "Bokeh & Portrait DOF")
-            .put("subtitle_th", "โบเก้ละลายหลังสวยงาม").put("subtitle_en", "Artistic shallow depth of field")
-            .put("count", 0).put("gradient", "linear-gradient(135deg, #7C3AED, #EC4899)").put("cover_path", "").put("items", new JSONArray()));
-        memories.put(new JSONObject().put("id", "recent_places").put("title_th", "สถานที่ล่าสุด").put("title_en", "Recent Places")
-            .put("subtitle_th", "พิกัดทริปและสถานที่").put("subtitle_en", "Mapped locations")
-            .put("count", 0).put("gradient", "linear-gradient(135deg, #10B981, #06B6D4)").put("cover_path", "").put("items", new JSONArray()));
-
-        String curIn = status.optString("input_dir", "");
-        JSONArray albumSessions = new JSONArray();
-        for (int i = 0; i < Math.min(12, sessions.length()); i++) {
-            JSONObject s = sessions.optJSONObject(i);
-            if (s == null) continue;
-            String inFolder = s.optString("input_folder", "");
-            String title = new File(inFolder).getName();
-            albumSessions.put(new JSONObject()
-                .put("session_id", s.optLong("session_id", 0L))
-                .put("title", title.isEmpty() ? inFolder : title)
-                .put("input_folder", inFolder)
-                .put("total_files", s.optInt("total_files", 0))
-                .put("best_count", s.optInt("best_count", 0))
-                .put("timestamp", s.optString("timestamp", "")));
+        int colon = h.indexOf(':');
+        if (colon > 0) {
+            return h.substring(0, colon);
         }
+        return h;
+    }
 
-        JSONObject cols = new JSONObject();
-        cols.put("pinned", new JSONObject().put("count", bestItems.length() + (curIn.isEmpty() ? 0 : 1)).put("items", bestItems).put("pinned_folder", curIn));
-        cols.put("on_device", new JSONObject().put("count", folders.length()).put("folders", folders));
-        cols.put("places", new JSONObject().put("count", 0).put("photo_count", 0).put("groups", new JSONArray()));
-        cols.put("albums", new JSONObject().put("count", albumSessions.length()).put("sessions", albumSessions));
-        cols.put("people_pets", new JSONObject().put("count", 0).put("photo_count", 0).put("groups", new JSONArray()));
-        cols.put("documents", new JSONObject().put("count", 0).put("items", new JSONArray()));
+    private boolean isAllowedHost(String hostHeader) {
+        String host = extractHostname(hostHeader);
+        if (host.isEmpty()) return false;
+        if ("127.0.0.1".equals(host) || "localhost".equals(host) || "::1".equals(host)) {
+            return true;
+        }
+        if (!lanEnabled) {
+            return false;
+        }
+        return getActiveLocalIpSet().contains(host);
+    }
 
-        return new JSONObject().put("ok", true).put("memories", memories).put("collections", cols);
+    private boolean isAllowedOrigin(String originHeader) {
+        try {
+            URI uri = new URI(originHeader.trim());
+            String scheme = uri.getScheme();
+            if (scheme == null) return false;
+            String lowScheme = scheme.toLowerCase(Locale.US);
+            if (!"http".equals(lowScheme) && !"https".equals(lowScheme)) return false;
+            String host = uri.getHost();
+            if (host == null || host.isEmpty()) return false;
+            int port = uri.getPort();
+            if (port != -1 && port != PORT) return false;
+            return isAllowedHost(host);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static Set<String> getActiveLocalIpSet() {
+        Set<String> ips = new HashSet<>();
+        try {
+            Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
+            while (ifaces != null && ifaces.hasMoreElements()) {
+                NetworkInterface nif = ifaces.nextElement();
+                if (!nif.isUp() || nif.isLoopback()) continue;
+                Enumeration<InetAddress> addrs = nif.getInetAddresses();
+                while (addrs.hasMoreElements()) {
+                    InetAddress addr = addrs.nextElement();
+                    String ip = addr.getHostAddress();
+                    if (ip == null || ip.isEmpty()) continue;
+                    int pct = ip.indexOf('%');
+                    if (pct > 0) ip = ip.substring(0, pct);
+                    ips.add(ip.toLowerCase(Locale.US));
+                }
+            }
+        } catch (Exception ignored) {}
+        return ips;
+    }
+
+    private boolean isPinRateLimited(String clientIp, long nowMs) {
+        long[] state = pinFailures.get(clientIp);
+        if (state == null) return false;
+        synchronized (state) {
+            if (state[1] > nowMs) return true;
+            if (state[1] > 0 && state[1] <= nowMs) {
+                state[0] = 0;
+                state[1] = 0;
+            }
+            return false;
+        }
+    }
+
+    private boolean recordPinFailure(String clientIp, String reqPin, long nowMs) {
+        if (reqPin == null || reqPin.trim().isEmpty()) {
+            return false;
+        }
+        if (pinFailures.size() > 512) {
+            pinFailures.clear();
+        }
+        long[] state = pinFailures.get(clientIp);
+        if (state == null) {
+            long[] fresh = new long[]{0L, 0L};
+            long[] prev = pinFailures.putIfAbsent(clientIp, fresh);
+            state = (prev != null) ? prev : fresh;
+        }
+        synchronized (state) {
+            if (state[1] > nowMs) return true;
+            if (state[1] > 0 && state[1] <= nowMs) {
+                state[0] = 0;
+                state[1] = 0;
+            }
+            state[0] += 1;
+            if (state[0] > PIN_MAX_FAILURES) {
+                state[1] = nowMs + PIN_LOCKOUT_MS;
+                return true;
+            }
+            return false;
+        }
     }
 
     private static int parseInt(String s, int def) {

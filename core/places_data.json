@@ -1078,5 +1078,39 @@
       "country_th": "กัมพูชา",
       "aliases": ["angkor wat", "นครวัด", "siem reap", "เสียมราฐ"]
     }
-  ]
+  ],
+  "hybrid_query_replacements": {
+    "เซ็นทรัลเวิลด์": "centralworld",
+    "เซ็นทรัลเวิล": "centralworld",
+    "เซ็นทรัล เวิลด์": "centralworld",
+    "โคราช": "นครราชสีมา",
+    "จิม ทอมป์สัน ฟาร์ม": "jim thompson farm",
+    "จิมทอมป์สันฟาร์ม": "jim thompson farm",
+    "จิม ทอมป์สัน": "jim thompson",
+    "จิมทอมป์สัน": "jim thompson",
+    "bang poo": "bamgpoo",
+    "bangpoo": "bamgpoo",
+    "bamg poo": "bamgpoo",
+    "ko rat": "นครราชสีมา",
+    "korat": "นครราชสีมา"
+  },
+  "landmark_aliases": {
+    "สวนหลวงร.9": ["สวนหลวง", "ประเวศ", "หนองบอน", "suan luang", "rama ix", "prawet"],
+    "สวนหลวง ร.9": ["สวนหลวง", "ประเวศ", "หนองบอน", "suan luang", "rama ix", "prawet"],
+    "อิมแพ็ค": ["อิมแพ็ค", "อิมแพค", "เมืองทอง", "ปากเกร็ด", "บ้านใหม่", "นนทบุรี", "impact", "muang thong", "pak kret", "nonthaburi"],
+    "เมืองทอง": ["อิมแพ็ค", "อิมแพค", "ปากเกร็ด", "บ้านใหม่", "muang thong", "impact", "pak kret"],
+    "สยามพารากอน": ["พารากอน", "ปทุมวัน", "สยาม", "siam paragon", "paragon", "pathum wan"],
+    "พารากอน": ["สยามพารากอน", "ปทุมวัน", "สยาม", "paragon", "pathum wan"],
+    "สยาม": ["ปทุมวัน", "siam", "pathum wan"],
+    "บางปู": ["bangpu", "bamgpoo", "สมุทรปราการ", "บางปูใหม่", "samut prakan"],
+    "เซ็นทรัลเวิลด์": ["ปทุมวัน", "ราชดำริ", "centralworld", "pathum wan"],
+    "ไอคอนสยาม": ["คลองสาน", "เจริญนคร", "iconsiam", "khlong san"],
+    "จตุจักร": ["chatuchak", "จตุจักร"],
+    "ดอนเมือง": ["don mueang", "ดอนเมือง"],
+    "สุวรรณภูมิ": ["บางพลี", "หนองปรือ", "suvarnabhumi", "bang phli"],
+    "เขาใหญ่": ["ปากช่อง", "นครราชสีมา", "หมูสี", "khao yai", "pak chong"],
+    "พัทยา": ["บางละมุง", "ชลบุรี", "pattaya", "bang lamung", "chonburi"],
+    "หัวหิน": ["ประจวบ", "hua hin"],
+    "เชียงใหม่": ["chiang mai", "เชียงใหม่"]
+  }
 }

@@ -108,9 +108,12 @@ class TestPhase1NetworkTimeouts(unittest.TestCase):
         with patch("core.smart_organizer.urllib.request.urlopen", side_effect=fake_urlopen), \
              patch("core.smart_organizer.time.sleep"):
             loc = smart_organizer.reverse_geocode_location(13.7563, 100.5018, allow_network=True)
+            loc_ocean = smart_organizer.reverse_geocode_location(0.0, 0.0, allow_network=True)
 
-        self.assertEqual(loc, smart_organizer.DEFAULT_UNKNOWN_LOCATION)
-        self.assertEqual(seen_timeouts, [6.0, 6.0])
+        self.assertNotEqual(loc, smart_organizer.DEFAULT_UNKNOWN_LOCATION)
+        self.assertFalse(loc.upper().startswith("GPS "))
+        self.assertEqual(loc_ocean, smart_organizer.DEFAULT_UNKNOWN_LOCATION)
+        self.assertEqual(seen_timeouts, [6.0, 6.0, 6.0, 6.0])
 
     def test_online_translate_fallback_timeout_and_silent_failure(self) -> None:
         seen_timeouts = []

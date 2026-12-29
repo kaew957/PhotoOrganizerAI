@@ -854,7 +854,8 @@ public class MainActivity extends Activity {
             public void run() {
                 if (pageLoaded) return;
                 pageLoaded = true;
-                webView.loadUrl("http://127.0.0.1:" + ScanService.PORT + "/");
+                String tok = ScanService.getOrCreateSessionToken();
+                webView.loadUrl("http://127.0.0.1:" + ScanService.PORT + "/#token=" + Uri.encode(tok));
             }
         }, attempt == 0 ? 350 : 600);
     }

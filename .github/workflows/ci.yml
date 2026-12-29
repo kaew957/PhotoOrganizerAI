@@ -846,13 +846,89 @@ jobs:
           path: release-artifacts
           merge-multiple: true
 
+      - name: Compute release checksums and update update.json
+        run: |
+          python3 - << 'PY'
+          import hashlib, json, shutil
+          from pathlib import Path
+
+          artifacts_dir = Path("release-artifacts")
+          files = [p for p in artifacts_dir.rglob("*") if p.is_file() and p.suffix in (".apk", ".zip", ".gz", ".dmg")]
+
+          def sha256_and_size(path: Path):
+              h = hashlib.sha256()
+              with path.open("rb") as f:
+                  for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                      h.update(chunk)
+              return h.hexdigest(), path.stat().st_size
+
+          by_role = {}
+          for p in sorted(files):
+              name = p.name.lower()
+              digest, size = sha256_and_size(p)
+              if name.endswith(".apk"):
+                  by_role["apk"] = (p.name, digest, size)
+              elif name.endswith("-win64.zip"):
+                  by_role["win64"] = (p.name, digest, size)
+              elif name.endswith("-win32.zip"):
+                  by_role["win32"] = (p.name, digest, size)
+              elif name.endswith("-linux-x64.tar.gz"):
+                  by_role["linux"] = (p.name, digest, size)
+              elif name.endswith(".dmg"):
+                  by_role["macos_dmg"] = (p.name, digest, size)
+              elif "macos" in name and name.endswith(".zip"):
+                  by_role["macos_zip"] = (p.name, digest, size)
+
+          manifest_path = Path("update.json")
+          data = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+          if "apk" in by_role:
+              _, d, s = by_role["apk"]
+              data["sha256"] = d
+              data["sizeBytes"] = s
+          if "win64" in by_role:
+              _, d, s = by_role["win64"]
+              data["windowsSha256"] = d
+              data["windowsSizeBytes"] = s
+              for k in ("windows", "win64", "windows_64bit"):
+                  if isinstance(data.get("platforms", {}).get(k), dict):
+                      data["platforms"][k]["sha256"] = d
+                      data["platforms"][k]["sizeBytes"] = s
+          if "win32" in by_role:
+              _, d, s = by_role["win32"]
+              data["win32Sha256"] = d
+              data["win32SizeBytes"] = s
+              for k in ("win32", "windows_32bit"):
+                  if isinstance(data.get("platforms", {}).get(k), dict):
+                      data["platforms"][k]["sha256"] = d
+                      data["platforms"][k]["sizeBytes"] = s
+          if "linux" in by_role:
+              _, d, s = by_role["linux"]
+              data["linuxSha256"] = d
+              data["linuxSizeBytes"] = s
+              for k in ("linux", "linux-x64"):
+                  if isinstance(data.get("platforms", {}).get(k), dict):
+                      data["platforms"][k]["sha256"] = d
+                      data["platforms"][k]["sizeBytes"] = s
+
+          for k in ("android",):
+              if "apk" in by_role and isinstance(data.get("platforms", {}).get(k), dict):
+                  _, d, s = by_role["apk"]
+                  data["platforms"][k]["sha256"] = d
+                  data["platforms"][k]["sizeBytes"] = s
+
+          manifest_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+          shutil.copy2(manifest_path, artifacts_dir / "update.json")
+          print("Updated update.json checksums:", {k: (v[0], v[2], v[1][:12]) for k, v in by_role.items()})
+          PY
+
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          mapfile -t ASSETS < <(find release-artifacts -type f \( -name '*.zip' -o -name '*.tar.gz' -o -name '*.apk' -o -name '*.dmg' \) | sort)
+          mapfile -t ASSETS < <(find release-artifacts -type f \( -name '*.zip' -o -name '*.tar.gz' -o -name '*.apk' -o -name '*.dmg' -o -name 'update.json' \) | sort)
           if [ "${#ASSETS[@]}" -eq 0 ]; then
             echo "No release asset files found under release-artifacts/"
             exit 1
@@ -862,4 +938,19 @@ jobs:
             gh release upload "$TAG_NAME" "${ASSETS[@]}" --clobber
           else
             gh release create "$TAG_NAME" "${ASSETS[@]}" --title "PhotoOrganizerAI $TAG_NAME" --generate-notes
+          fi
+
+      - name: Commit updated update.json checksums to main
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if ! git diff --quiet -- update.json; then
+            git add update.json
+            git commit -m "chore(release): update sha256 and sizeBytes in update.json for ${TAG_NAME} [skip ci]"
+            git fetch origin main
+            git pull --rebase origin main || true
+            git push origin HEAD:main || true
           fi
