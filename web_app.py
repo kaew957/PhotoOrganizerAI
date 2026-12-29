@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import math
 import random
 import tempfile
 from collections import OrderedDict as _OrderedDict
@@ -222,11 +223,13 @@ from core.security import (
     SECURITY_HTTP_HEADERS,
     SecurityPolicyError,
     build_strict_ssl_context,
+    is_safe_local_browse_path,
     redact_secrets,
     safe_join_within,
     sanitize_filename,
     secure_urlopen,
     validate_image_bytes,
+    validate_remote_pull_url,
     verify_sha256,
 )
 from core.set_grouper import SigLIPSetGrouper
@@ -907,20 +910,35 @@ _SOURCE_UPDATE_PROTECTED_PREFIXES = (
 )
 
 
-def _apply_source_zip_update(zip_bytes: bytes, target_dir: Path) -> dict[str, Any]:
-    """Safely extract GitHub main ZIP archive over target_dir without requiring git.exe."""
+def _apply_source_zip_update(
+    zip_bytes: bytes,
+    target_dir: Path,
+    expected_sha256: str = "",
+    release_mode: bool = True,
+) -> dict[str, Any]:
+    """Verify SHA-256 (mandatory in release mode), stage archive, and atomically update target_dir with rollback."""
+    sha_expected = str(expected_sha256 or "").strip().lower()
+    if release_mode:
+        sha_ok, _, sha_msg = verify_sha256(zip_bytes, sha_expected, require_expected=True)
+        if not sha_ok:
+            raise SecurityPolicyError(sha_msg)
+    elif sha_expected:
+        sha_ok, _, sha_msg = verify_sha256(zip_bytes, sha_expected, require_expected=True)
+        if not sha_ok:
+            raise SecurityPolicyError(sha_msg)
+
     target_root = target_dir.resolve()
     target_root_norm = os.path.normcase(str(target_root))
     updated_files: list[str] = []
     skipped_files: list[str] = []
     errors: list[str] = []
 
+    staged_entries: list[tuple[str, Path, bytes]] = []
     with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
         infos = [info for info in zf.infolist() if not info.is_dir()]
         if not infos:
             raise ValueError("ZIP archive is empty")
 
-        # Determine common single top-level directory prefix (e.g. PhotoOrganizerAI-main/)
         top_names = {
             info.filename.replace("\\", "/").split("/", 1)[0]
             for info in infos
@@ -943,6 +961,11 @@ def _apply_source_zip_update(zip_bytes: bytes, target_dir: Path) -> dict[str, An
                 skipped_files.append(rel_posix)
                 continue
 
+            # Reject symlinks inside ZIP (Unix external_attr S_IFLNK = 0o120000)
+            if ((info.external_attr >> 16) & 0o170000) == 0o120000:
+                skipped_files.append(rel_posix)
+                continue
+
             rel_lower = rel_posix.lower()
             top_lower = parts[0].lower()
             if (
@@ -953,22 +976,61 @@ def _apply_source_zip_update(zip_bytes: bytes, target_dir: Path) -> dict[str, An
                 skipped_files.append(rel_posix)
                 continue
 
-            dest_path = (target_root / Path(*parts)).resolve()
+            dest_path = (target_root / Path(*parts)).resolve(strict=False)
             dest_norm = os.path.normcase(str(dest_path))
             if dest_norm != target_root_norm and not dest_norm.startswith(target_root_norm + os.sep):
                 skipped_files.append(rel_posix)
                 continue
 
+            data = zf.read(info)
+            if dest_path.suffix.lower() in (".bat", ".cmd"):
+                data = data.replace(b"\r\n", b"\n").replace(b"\r", b"\n").replace(b"\n", b"\r\n")
+            staged_entries.append((rel_posix, dest_path, data))
+
+    # Stage all files in temp dir first, snapshot existing targets, then apply atomically with rollback
+    staging_root = Path(tempfile.mkdtemp(prefix="poai_src_stage_"))
+    backup_root = Path(tempfile.mkdtemp(prefix="poai_src_bak_"))
+    written_new: list[Path] = []
+    backed_up: list[tuple[Path, Path]] = []
+    try:
+        staged_pairs: list[tuple[str, Path, Path]] = []
+        for rel_posix, dest_path, data in staged_entries:
+            stage_file = (staging_root / rel_posix).resolve(strict=False)
+            stage_file.parent.mkdir(parents=True, exist_ok=True)
+            stage_file.write_bytes(data)
+            staged_pairs.append((rel_posix, stage_file, dest_path))
+
+        for rel_posix, stage_file, dest_path in staged_pairs:
+            if dest_path.exists() and dest_path.is_file():
+                bak_file = (backup_root / rel_posix).resolve(strict=False)
+                bak_file.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(str(dest_path), str(bak_file))
+                backed_up.append((dest_path, bak_file))
+            else:
+                written_new.append(dest_path)
+            dest_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_dest = dest_path.with_name(f".{dest_path.name}.poai_tmp")
+            shutil.copy2(str(stage_file), str(tmp_dest))
+            os.replace(str(tmp_dest), str(dest_path))
+            updated_files.append(rel_posix)
+    except Exception as exc:
+        # Roll back every modified or newly created file while preserving _app_profile & cache.db*
+        for new_p in reversed(written_new):
             try:
-                data = zf.read(info)
-                # Ensure Windows batch scripts always have CRLF line endings
-                if dest_path.suffix.lower() in (".bat", ".cmd"):
-                    data = data.replace(b"\r\n", b"\n").replace(b"\r", b"\n").replace(b"\n", b"\r\n")
-                dest_path.parent.mkdir(parents=True, exist_ok=True)
-                dest_path.write_bytes(data)
-                updated_files.append(rel_posix)
-            except Exception as exc:
-                errors.append(f"{rel_posix}: {exc}")
+                if new_p.exists() and new_p.is_file():
+                    new_p.unlink()
+            except OSError:
+                pass
+        for orig_p, bak_p in reversed(backed_up):
+            try:
+                orig_p.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(str(bak_p), str(orig_p))
+            except OSError:
+                pass
+        raise RuntimeError(f"Source update rolled back safely after error: {exc}") from exc
+    finally:
+        shutil.rmtree(staging_root, ignore_errors=True)
+        shutil.rmtree(backup_root, ignore_errors=True)
 
     # Detect newly extracted version from config.py or update.json
     new_version = config.APP_VERSION_NAME
@@ -996,6 +1058,7 @@ def _apply_source_zip_update(zip_bytes: bytes, target_dir: Path) -> dict[str, An
         "updated_sample": updated_files[:20],
         "errors": errors[:15],
         "new_version": new_version,
+        "atomic_rollback_ready": True,
     }
 
 
@@ -2251,8 +2314,10 @@ class MobileAppState:
         self,
         source_zip_url: str = "",
         target_dir: Optional[Path] = None,
+        expected_sha256: Optional[str] = None,
+        release_mode: Optional[bool] = None,
     ) -> dict[str, Any]:
-        """Download latest GitHub main branch ZIP and overwrite project source without git.exe."""
+        """Download latest GitHub main branch ZIP and atomically update project source with SHA-256 verification."""
         resolved_target = target_dir.resolve() if target_dir is not None else _resolve_source_project_dir()
         win_build = _windows_build_instructions()
         if resolved_target is None or not resolved_target.is_dir():
@@ -2271,10 +2336,36 @@ class MobileAppState:
 
         with self.lock:
             token = self.update_auth_token
+            latest_meta = dict(self.update_latest) if self.update_latest else {}
 
         zip_url = (source_zip_url or "").strip()
         if not zip_url:
             zip_url = config.UPDATE_GITHUB_API_ZIPBALL_URL if token else config.UPDATE_GITHUB_SOURCE_ZIP_URL
+
+        parsed_u = urllib.parse.urlparse(zip_url)
+        is_local_test_url = parsed_u.scheme == "http" and (parsed_u.hostname or "").lower() in ("127.0.0.1", "localhost")
+        eff_release_mode = (not is_local_test_url) if release_mode is None else bool(release_mode)
+
+        eff_sha = str(expected_sha256 or "").strip().lower()
+        if not eff_sha and latest_meta:
+            eff_sha = str(
+                latest_meta.get("sourceSha256")
+                or latest_meta.get("sourceZipSha256")
+                or ""
+            ).strip().lower()
+
+        if eff_release_mode and not eff_sha:
+            msg = "ไม่พบค่า SHA-256 สำหรับ source archive ในโหมดปล่อย (ไม่อนุญาต null) — บล็อกการอัปเดตเพื่อความปลอดภัย"
+            with self.lock:
+                self.update_last_message = msg
+            return {
+                "ok": False,
+                "security_alert": True,
+                "message": msg,
+                "source_zip_url": zip_url,
+                "project_dir": str(resolved_target),
+                **win_build,
+            }
 
         headers = {
             "User-Agent": f"PhotoOrganizerAI/{config.APP_VERSION_NAME}",
@@ -2312,7 +2403,24 @@ class MobileAppState:
             }
 
         try:
-            apply_res = _apply_source_zip_update(zip_bytes, resolved_target)
+            apply_res = _apply_source_zip_update(
+                zip_bytes,
+                resolved_target,
+                expected_sha256=eff_sha,
+                release_mode=eff_release_mode,
+            )
+        except SecurityPolicyError as exc:
+            msg = f"ตรวจสอบ SHA-256 ไม่ผ่านสำหรับซอร์สอัปเดต: {redact_secrets(exc)}"
+            with self.lock:
+                self.update_last_message = msg
+            return {
+                "ok": False,
+                "security_alert": True,
+                "message": msg,
+                "source_zip_url": zip_url,
+                "project_dir": str(resolved_target),
+                **win_build,
+            }
         except Exception as exc:
             msg = f"แตกไฟล์อัปเดตซอร์สโค้ดไม่สำเร็จ: {exc}"
             with self.lock:
@@ -2413,17 +2521,16 @@ class MobileAppState:
                         break
                     out_f.write(chunk)
 
-            if expected_sha:
-                sha_ok, _, sha_msg = verify_sha256(tmp_zip, expected_sha, require_expected=True)
-                if not sha_ok:
-                    tmp_zip.unlink(missing_ok=True)
-                    return {
-                        "ok": False,
-                        "security_alert": True,
-                        "platform": "windows",
-                        "platform_key": plat_key,
-                        "message": f"ตรวจสอบ SHA-256 ไม่ผ่านสำหรับแพ็กเกจ {plat_key}: {sha_msg}",
-                    }
+            sha_ok, _, sha_msg = verify_sha256(tmp_zip, expected_sha, require_expected=True)
+            if not sha_ok:
+                tmp_zip.unlink(missing_ok=True)
+                return {
+                    "ok": False,
+                    "security_alert": True,
+                    "platform": "windows",
+                    "platform_key": plat_key,
+                    "message": f"ตรวจสอบ SHA-256 ไม่ผ่านสำหรับแพ็กเกจ {plat_key}: {sha_msg}",
+                }
         except SecurityPolicyError as exc:
             tmp_zip.unlink(missing_ok=True)
             return {
@@ -5055,8 +5162,169 @@ class MobileAppState:
         }
 
     @staticmethod
+    def _has_document_text_signal(path: str) -> bool:
+        """Return True when an image visually resembles a text document/receipt/chat UI rather than a scenic photo."""
+        try:
+            p = Path(path)
+            if not p.is_file():
+                return False
+            st = p.stat()
+            cache = getattr(MobileAppState, "_doc_text_cache", None)
+            if cache is None:
+                cache = {}
+                MobileAppState._doc_text_cache = cache
+            key = (str(p), int(getattr(st, "st_mtime_ns", 0)))
+            if key in cache:
+                return cache[key]
+            from PIL import Image
+            with Image.open(p) as im:
+                try:
+                    im.draft("RGB", (128, 128))
+                except Exception:
+                    pass
+                rgb = im.convert("RGB").resize((96, 96))
+                raw = rgb.tobytes()
+            if not raw:
+                cache[key] = False
+                return False
+            w = h = 96
+            n = w * h
+            neutral_cnt = 0
+            light_cnt = 0
+            dark_cnt = 0
+            sat_sum = 0.0
+            lumas = [0] * n
+            for idx in range(n):
+                r = raw[idx * 3]
+                g = raw[idx * 3 + 1]
+                b = raw[idx * 3 + 2]
+                mx = max(r, g, b)
+                mn = min(r, g, b)
+                luma = (299 * r + 587 * g + 114 * b) // 1000
+                lumas[idx] = luma
+                if mx - mn <= 26:
+                    neutral_cnt += 1
+                if mx > 0:
+                    sat_sum += (mx - mn) / float(mx)
+                if luma >= 210:
+                    light_cnt += 1
+                elif luma <= 95:
+                    dark_cnt += 1
+            mean_sat = sat_sum / n
+            neutral_ratio = neutral_cnt / n
+            light_ratio = light_cnt / n
+            dark_ratio = dark_cnt / n
+
+            row_edges = 0
+            active_text_rows = 0
+            for y in range(h):
+                row_off = y * w
+                r_trans = 0
+                for x in range(1, w):
+                    if abs(lumas[row_off + x] - lumas[row_off + x - 1]) >= 55:
+                        r_trans += 1
+                row_edges += r_trans
+                if r_trans >= 4:
+                    active_text_rows += 1
+
+            is_doc_like = (
+                mean_sat <= 0.24
+                and neutral_ratio >= 0.55
+                and (
+                    (light_ratio >= 0.45 and dark_ratio >= 0.015 and active_text_rows >= 6)
+                    or (dark_ratio >= 0.45 and light_ratio >= 0.015 and active_text_rows >= 6)
+                    or (light_ratio >= 0.85 and row_edges >= 20)
+                )
+            )
+            if len(cache) > 2048:
+                cache.clear()
+            cache[key] = is_doc_like
+            return is_doc_like
+        except Exception:
+            return False
+
+    @staticmethod
+    def _is_food_photo(rd_or_entry: dict[str, Any], path: str = "") -> bool:
+        """Detect food/drink photos so category covers for Places/People/Memories avoid food plates."""
+        combined = " ".join(
+            str(rd_or_entry.get(k) or "")
+            for k in ("filename", "path", "location_name", "category", "person_labels")
+        ) + " " + str(path or "")
+        low = combined.lower()
+        food_kws = (
+            "food", "meal", "dish", "lunch", "dinner", "breakfast", "brunch",
+            "cafe", "coffee", "espresso", "latte", "dessert", "cake", "bakery",
+            "ramen", "sushi", "pizza", "burger", "noodle", "steak", "salad",
+            "อาหาร", "กับข้าว", "ก๋วยเตี๋ยว", "ข้าวผัด", "ส้มตำ", "ชาบู", "หมูกระทะ",
+            "กาแฟ", "ขนม", "ของหวาน", "ของกิน", "มื้อ", "คาเฟ่",
+        )
+        return any(re.search(rf"(?<![A-Za-z0-9]){re.escape(k)}(?![A-Za-z0-9])" if k.isascii() else re.escape(k), low) for k in food_kws)
+
+    @staticmethod
+    def _select_category_cover(
+        items: list[dict[str, Any]],
+        category_kind: str,
+        row_meta_by_path: Optional[dict[str, dict[str, Any]]] = None,
+        person_name: str = "",
+    ) -> str:
+        """Select a clean, category-consistent cover image avoiding food and wrong-category faces."""
+        if not items:
+            return ""
+        meta_map = row_meta_by_path or {}
+        is_people_cat = category_kind in ("people_pets", "selfies")
+        is_pet_group = any(k in str(person_name or "").lower() for k in ("pet", "สัตว์เลี้ยง", "dog", "cat", "หมา", "แมว"))
+
+        def _score_cover(it: dict[str, Any]) -> tuple[int, float]:
+            p = str(it.get("path") or "")
+            rd = meta_map.get(p) or {}
+            faces = int(it.get("faces_detected") or rd.get("faces_detected") or 0)
+            eyes_closed = int(rd.get("eyes_closed") or 0)
+            is_landscape = bool(rd.get("is_landscape_scene"))
+            has_bokeh = bool(rd.get("has_bokeh_subject")) or str(it.get("blur_type") or "") in ("bokeh", "portrait_dof")
+            sharp = float(rd.get("effective_sharpness") or 0.0)
+            is_food = MobileAppState._is_food_photo(it, p) or MobileAppState._is_food_photo(rd, p)
+
+            tier = 0
+            if is_people_cat:
+                if is_food:
+                    tier -= 100
+                if is_pet_group:
+                    tier += 30 if not is_food else 0
+                else:
+                    if faces > 0 and eyes_closed == 0:
+                        tier += 50
+                        if faces == 1 and person_name and person_name not in ("กลุ่มครอบครัว", "เพื่อนและครอบครัว", "Group & Family"):
+                            tier += 20
+                    elif faces > 0:
+                        tier += 15
+                    else:
+                        tier -= 40
+            elif category_kind == "bokeh":
+                if is_food:
+                    tier -= 40
+                if has_bokeh:
+                    tier += 30
+                if faces == 0:
+                    tier += 5
+            else:
+                if is_food:
+                    tier -= 80
+                if faces == 0:
+                    tier += 30
+                else:
+                    tier -= 20
+                if is_landscape:
+                    tier += 20
+                if str(rd.get("timestamp_source") or "").lower() == "exif":
+                    tier += 5
+            return (tier, sharp)
+
+        best_item = max(items[:80], key=_score_cover)
+        return str(best_item.get("path") or items[0].get("path") or "")
+
+    @staticmethod
     def _is_document_or_screenshot_row(rd: dict[str, Any], fname: str = "", path: str = "") -> bool:
-        """Return True if a cached row looks like a screenshot, screen recording, document, receipt, or flat graphic."""
+        """Return True ONLY for screenshots, screen recordings, documents/receipts, or text-bearing pages (never landscapes/general photos)."""
         flat_r = float(rd.get("border_flat_ratio") or 0.0)
         white_r = float(rd.get("border_white_ratio") or 0.0)
         border_std = rd.get("border_std")
@@ -5075,40 +5343,45 @@ class MobileAppState:
                 if parts_low & {
                     "screenshots", "screenshot", "screen_shot", "screenrecord",
                     "screen captures", "documents", "receipts", "slips", "scans",
-                    "ภาพหน้าจอ", "สกรีนช็อต",
+                    "ภาพหน้าจอ", "สกรีนช็อต", "เอกสาร", "สลิป", "ใบเสร็จ",
                 }:
                     return True
             except Exception:
                 pass
-        if is_screenshot_by_metadata(
-            path or fname,
-            width=int(rd.get("width") or 0),
-            height=int(rd.get("height") or 0),
-            timestamp_source=str(rd.get("timestamp_source") or ""),
-        ):
-            return True
         if re.search(
-            r"(?:^|[_\-\s])(document|receipt|slip|invoice|scanned|pdf|ppt|slide|flyer|poster|banner|meme|qr)(?:[_\-\s.]|$)",
+            r"(?:^|[_\-\s])(document|doc|receipt|slip|invoice|scanned|scan|pdf|ppt|slide|qr)(?:[_\-\s.]|$)",
             low_fn,
-        ):
+        ) or any(k in low_fn for k in ("ใบเสร็จ", "สลิป", "เอกสาร", "บัตรประชาชน", "พาสปอร์ต")):
             return True
 
-        # Never classify real scenic / portrait / GPS / camera-EXIF photos as documents solely
-        # due to uniform sky/wall/snow borders.
         glat = rd.get("gps_lat")
         glon = rd.get("gps_lon")
         has_gps = glat is not None and glon is not None and (float(glat or 0.0) != 0.0 or float(glon or 0.0) != 0.0)
         has_camera_photo_signal = (
             int(rd.get("faces_detected") or 0) > 0
             or bool(rd.get("is_landscape_scene"))
+            or bool(rd.get("has_bokeh_subject"))
+            or str(rd.get("blur_type") or "").lower() in ("bokeh", "portrait_dof")
             or has_gps
             or str(rd.get("timestamp_source") or "").lower() == "exif"
         )
-        if not has_camera_photo_signal:
-            if flat_r >= 0.48 or white_r >= 0.38:
+        if has_camera_photo_signal:
+            return False
+
+        if is_screenshot_by_metadata(
+            path or fname,
+            width=int(rd.get("width") or 0),
+            height=int(rd.get("height") or 0),
+            timestamp_source=str(rd.get("timestamp_source") or ""),
+        ):
+            if low_fn.endswith(".png") or not (path and Path(path).is_file()):
                 return True
-            if border_std is not None and float(border_std) < 7.0 and flat_r >= 0.25:
-                return True
+            return MobileAppState._has_document_text_signal(path)
+
+        if flat_r >= 0.48 or white_r >= 0.38 or (border_std is not None and float(border_std) < 7.0 and flat_r >= 0.25):
+            if path and Path(path).is_file():
+                return MobileAppState._has_document_text_signal(path)
+            return white_r >= 0.65 and flat_r >= 0.60
         return False
 
     @staticmethod
@@ -5162,7 +5435,13 @@ class MobileAppState:
 
     def get_collections_overview_payload(self, lang: str = "en") -> dict[str, Any]:
         """Build Google-Photos-style Memories Carousel & Collections counts/previews from cache.db and local folders."""
-        from core.smart_organizer import offline_reverse_geocode_from_places, DEFAULT_UNKNOWN_LOCATION
+        from core.smart_organizer import (
+            DEFAULT_FAMILY_GROUP_FOLDER,
+            DEFAULT_SCENERY_FOLDER,
+            DEFAULT_UNKNOWN_LOCATION,
+            canonical_place_group_name,
+            offline_reverse_geocode_from_places,
+        )
         lang_code = str(lang or "en").strip().lower().split("-")[0].split("_")[0] or "en"
         quick_folders = _discover_quick_folders()
         try:
@@ -5208,7 +5487,7 @@ class MobileAppState:
                            border_flat_ratio, border_white_ratio, border_std,
                            location_name, person_labels, effective_sharpness,
                            gps_lat, gps_lon, has_bokeh_subject, night_bokeh_orbs,
-                           is_landscape_scene
+                           is_landscape_scene, face_embeddings
                     FROM photo_cache
                 """
                 not_screenshot_sql = """
@@ -5284,7 +5563,17 @@ class MobileAppState:
                 ).fetchall()
                 person_rows = self.cache_manager._conn.execute(
                     cols_sql + f"""
-                    WHERE (COALESCE(person_labels, '') != '' OR COALESCE(faces_detected, 0) > 0)
+                    WHERE (
+                        COALESCE(TRIM(person_labels), '') != ''
+                        OR COALESCE(faces_detected, 0) > 0
+                        OR COALESCE(TRIM(face_embeddings), '') NOT IN ('', '[]')
+                        OR LOWER(COALESCE(file_path, '') || ' ' || COALESCE(destination_path, '')) LIKE '%dog%'
+                        OR LOWER(COALESCE(file_path, '') || ' ' || COALESCE(destination_path, '')) LIKE '%cat%'
+                        OR LOWER(COALESCE(file_path, '') || ' ' || COALESCE(destination_path, '')) LIKE '%pet%'
+                        OR COALESCE(file_path, '') LIKE '%หมา%'
+                        OR COALESCE(file_path, '') LIKE '%แมว%'
+                        OR COALESCE(file_path, '') LIKE '%สุนัข%'
+                    )
                       AND COALESCE(category, '') NOT IN (?, ?)
                       {not_screenshot_sql}
                     ORDER BY COALESCE(effective_sharpness, 0) DESC, updated_at DESC
@@ -5337,6 +5626,8 @@ class MobileAppState:
                     pass
             return loc_str
 
+        row_meta_by_path: dict[str, dict[str, Any]] = {}
+
         def _row_to_entry(r: Any) -> tuple[dict[str, Any], dict[str, Any], str, str] | None:
             rd = dict(r)
             fp = str(rd.get("destination_path") or rd.get("file_path") or "").strip()
@@ -5344,14 +5635,23 @@ class MobileAppState:
             active_p = fp if (fp and Path(fp).is_file()) else (orig_fp if (orig_fp and Path(orig_fp).is_file()) else "")
             if not active_p:
                 return None
+            row_meta_by_path[active_p] = rd
             fname = Path(active_p).name
             loc_str = _resolve_display_loc(str(rd.get("location_name") or ""), rd.get("gps_lat"), rd.get("gps_lon"))
+            faces_val = int(rd.get("faces_detected") or 0)
+            if faces_val == 0 and rd.get("face_embeddings"):
+                try:
+                    fe_parsed = json.loads(str(rd["face_embeddings"]))
+                    if isinstance(fe_parsed, list) and fe_parsed:
+                        faces_val = len(fe_parsed)
+                except Exception:
+                    pass
             entry = {
                 "filename": fname,
                 "path": active_p,
                 "category": str(rd.get("category") or ""),
                 "blur_type": str(rd.get("blur_type") or "sharp"),
-                "faces_detected": int(rd.get("faces_detected") or 0),
+                "faces_detected": faces_val,
                 "location_name": loc_str,
                 "captured_at": str(rd.get("captured_at") or ""),
             }
@@ -5453,10 +5753,34 @@ class MobileAppState:
             else:
                 fallback_place_rows.append((rd, entry))
         for _rd, entry in (exif_place_rows + fallback_place_rows):
-            place_groups.setdefault(entry["location_name"], []).append(entry)
+            place_key = canonical_place_group_name(entry["location_name"], lang=lang_code) or entry["location_name"]
+            place_groups.setdefault(place_key, []).append(entry)
 
         portrait_fallback_lbl = "ภาพบุคคล (Portraits)" if lang_code == "th" else "Portraits"
-        group_fallback_lbl = "ภาพกลุ่ม / ครอบครัว" if lang_code == "th" else "Group & Family"
+        group_fallback_lbl = "เพื่อนและครอบครัว" if lang_code == "th" else "Group & Family"
+        pets_lbl = "สัตว์เลี้ยง (Pets)" if lang_code == "th" else "Pets"
+
+        def _normalize_person_label(raw_lbl: str) -> str:
+            lbl = str(raw_lbl or "").strip()
+            if not lbl or lbl == DEFAULT_SCENERY_FOLDER:
+                return ""
+            low = lbl.lower()
+            if low in (DEFAULT_FAMILY_GROUP_FOLDER.lower(), "เพื่อนและครอบครัว", "เพื่อน & ครอบครัว", "group & family", "friends & family", "family"):
+                return group_fallback_lbl
+            return lbl
+
+        emb_centroids: list[list[float]] = []
+        emb_counts: list[int] = []
+        seen_person_in_group: dict[str, set[str]] = {}
+
+        def _add_person_item(grp_lbl: str, item_entry: dict[str, Any]) -> None:
+            if not grp_lbl:
+                return
+            seen_set = seen_person_in_group.setdefault(grp_lbl, set())
+            if item_entry["path"] not in seen_set:
+                seen_set.add(item_entry["path"])
+                person_groups.setdefault(grp_lbl, []).append(item_entry)
+
         for r in person_rows:
             parsed = _row_to_entry(r)
             if not parsed:
@@ -5464,14 +5788,70 @@ class MobileAppState:
             rd, entry, fname, active_p = parsed
             if self._is_document_or_screenshot_row(rd, fname, active_p):
                 continue
+            low_p = (fname + " " + active_p).lower()
+            is_pet = any(
+                re.search(rf"(?<![A-Za-z0-9]){re.escape(pk)}(?![A-Za-z0-9])", low_p)
+                for pk in ("dog", "cat", "pet", "pets", "puppy", "kitten")
+            ) or any(pk in low_p for pk in ("หมา", "สุนัข", "แมว", "สัตว์เลี้ยง"))
+
             persons_raw = str(rd.get("person_labels") or "").strip()
-            faces = entry["faces_detected"]
+            assigned_labels: list[str] = []
             if persons_raw:
                 for pl in [x.strip() for x in persons_raw.split(",") if x.strip()]:
-                    person_groups.setdefault(pl, []).append(entry)
+                    nl = _normalize_person_label(pl)
+                    if nl and nl not in assigned_labels:
+                        assigned_labels.append(nl)
+
+            if not assigned_labels and rd.get("face_embeddings"):
+                try:
+                    raw_vecs = json.loads(str(rd["face_embeddings"]))
+                    if isinstance(raw_vecs, list) and raw_vecs:
+                        matched_lbls: list[str] = []
+                        for vec in raw_vecs:
+                            if not isinstance(vec, list) or not vec:
+                                continue
+                            fvec = [float(x) for x in vec]
+                            nrm = math.sqrt(sum(x * x for x in fvec))
+                            if nrm <= 1e-6:
+                                continue
+                            uvec = [x / nrm for x in fvec]
+                            best_idx = -1
+                            best_sim = -1.0
+                            for c_idx, c_vec in enumerate(emb_centroids):
+                                if len(c_vec) == len(uvec):
+                                    sim = sum(a * b for a, b in zip(c_vec, uvec))
+                                    if sim > best_sim:
+                                        best_sim = sim
+                                        best_idx = c_idx
+                            if best_idx >= 0 and best_sim >= 0.82:
+                                cnt = emb_counts[best_idx]
+                                updated = [(emb_centroids[best_idx][i] * cnt + uvec[i]) / float(cnt + 1) for i in range(len(uvec))]
+                                un = math.sqrt(sum(x * x for x in updated))
+                                emb_centroids[best_idx] = [x / un for x in updated] if un > 1e-6 else updated
+                                emb_counts[best_idx] = cnt + 1
+                                p_lbl = f"Person_{best_idx + 1:02d}"
+                            else:
+                                emb_centroids.append(uvec)
+                                emb_counts.append(1)
+                                p_lbl = f"Person_{len(emb_centroids):02d}"
+                            if p_lbl not in matched_lbls:
+                                matched_lbls.append(p_lbl)
+                        if len(matched_lbls) >= 2:
+                            assigned_labels = [group_fallback_lbl]
+                        elif matched_lbls:
+                            assigned_labels = matched_lbls
+                except Exception:
+                    pass
+
+            faces = entry["faces_detected"]
+            if assigned_labels:
+                for lbl in assigned_labels:
+                    _add_person_item(lbl, entry)
             elif faces > 0:
                 lbl = portrait_fallback_lbl if faces == 1 else group_fallback_lbl
-                person_groups.setdefault(lbl, []).append(entry)
+                _add_person_item(lbl, entry)
+            if is_pet:
+                _add_person_item(pets_lbl, entry)
 
         seen_docs: set[str] = set()
         for r in recent_rows:
@@ -5534,7 +5914,7 @@ class MobileAppState:
                 "subtitle_en": "Sharpest AI-curated shots",
                 "count": len(best_items) or int(self.counts.get("best", 0)),
                 "gradient": "linear-gradient(135deg, #2563EB, #38BDF8)",
-                "cover_path": best_items[0]["path"] if best_items else "",
+                "cover_path": self._select_category_cover(best_items, "best_picks", row_meta_by_path),
                 "items": best_items,
             },
             {
@@ -5545,7 +5925,7 @@ class MobileAppState:
                 "subtitle_en": "Warm sunrise & sunset moments",
                 "count": len(golden_items),
                 "gradient": "linear-gradient(135deg, #F59E0B, #EF4444)",
-                "cover_path": golden_items[0]["path"] if golden_items else "",
+                "cover_path": self._select_category_cover(golden_items, "golden_hour", row_meta_by_path),
                 "items": golden_items,
             },
             {
@@ -5556,7 +5936,7 @@ class MobileAppState:
                 "subtitle_en": "Crisp portraits with open eyes",
                 "count": len(selfie_items),
                 "gradient": "linear-gradient(135deg, #F43F5E, #FB7185)",
-                "cover_path": selfie_items[0]["path"] if selfie_items else "",
+                "cover_path": self._select_category_cover(selfie_items, "selfies", row_meta_by_path),
                 "items": selfie_items,
             },
             {
@@ -5567,7 +5947,7 @@ class MobileAppState:
                 "subtitle_en": "Artistic shallow depth of field",
                 "count": len(bokeh_items),
                 "gradient": "linear-gradient(135deg, #7C3AED, #EC4899)",
-                "cover_path": bokeh_items[0]["path"] if bokeh_items else "",
+                "cover_path": self._select_category_cover(bokeh_items, "bokeh", row_meta_by_path),
                 "items": bokeh_items,
             },
             {
@@ -5578,7 +5958,7 @@ class MobileAppState:
                 "subtitle_en": f"{len(place_groups)} mapped locations",
                 "count": sum(len(v) for v in place_groups.values()),
                 "gradient": "linear-gradient(135deg, #10B981, #06B6D4)",
-                "cover_path": recent_place_items[0]["path"] if recent_place_items else "",
+                "cover_path": self._select_category_cover(recent_place_items, "recent_places", row_meta_by_path),
                 "items": recent_place_items,
             },
             {
@@ -5589,7 +5969,7 @@ class MobileAppState:
                 "subtitle_en": f"{len(sorted_date_groups)} memory days & trips",
                 "count": sum(len(v) for v in date_groups.values()),
                 "gradient": "linear-gradient(135deg, #0EA5E9, #6366F1)",
-                "cover_path": recent_date_items[0]["path"] if recent_date_items else "",
+                "cover_path": self._select_category_cover(recent_date_items, "dates_trips", row_meta_by_path),
                 "items": recent_date_items,
             },
             {
@@ -5600,17 +5980,52 @@ class MobileAppState:
                 "subtitle_en": f"{len(sorted_year_groups)} years of memories",
                 "count": sum(len(v) for v in year_groups.values()),
                 "gradient": "linear-gradient(135deg, #8B5CF6, #3B82F6)",
-                "cover_path": recent_year_items[0]["path"] if recent_year_items else "",
+                "cover_path": self._select_category_cover(recent_year_items, "years", row_meta_by_path),
                 "items": recent_year_items,
             },
         ]
 
         def _date_group_label(dk: str, items_in_day: list[dict[str, Any]]) -> str:
-            locs = [str(it.get("location_name") or "").strip() for it in items_in_day if str(it.get("location_name") or "").strip()]
+            locs = [
+                canonical_place_group_name(str(it.get("location_name") or "").strip(), lang=lang_code)
+                for it in items_in_day
+                if str(it.get("location_name") or "").strip()
+            ]
             if locs:
                 top_loc = max(set(locs), key=locs.count)
                 return f"{dk} • {top_loc}"
             return dk
+
+        # Merge duplicate-named albums (e.g. multiple scans of "เพื่อนและครอบครัว")
+        merged_albums: dict[str, dict[str, Any]] = {}
+        seen_folder_per_album: dict[str, set[str]] = {}
+        for s in sessions[:64]:
+            raw_title = (Path(s.input_folder).name or s.input_folder or "").strip()
+            title_key = re.sub(r"\s+", " ", raw_title).casefold()
+            if not title_key:
+                continue
+            folder_key = os.path.normcase(str(s.input_folder or "").strip())
+            if title_key not in merged_albums:
+                merged_albums[title_key] = {
+                    "session_id": s.session_id,
+                    "session_ids": [s.session_id],
+                    "title": raw_title,
+                    "input_folder": s.input_folder,
+                    "input_folders": [s.input_folder],
+                    "total_files": int(s.total_files or 0),
+                    "best_count": int(s.best_count or 0),
+                    "timestamp": s.timestamp,
+                }
+                seen_folder_per_album[title_key] = {folder_key}
+            else:
+                entry_alb = merged_albums[title_key]
+                entry_alb["session_ids"].append(s.session_id)
+                if folder_key not in seen_folder_per_album[title_key]:
+                    seen_folder_per_album[title_key].add(folder_key)
+                    entry_alb["input_folders"].append(s.input_folder)
+                    entry_alb["total_files"] += int(s.total_files or 0)
+                    entry_alb["best_count"] += int(s.best_count or 0)
+        album_list = list(merged_albums.values())[:32]
 
         collections = {
             "pinned": {
@@ -5626,7 +6041,12 @@ class MobileAppState:
                 "count": len(place_groups),
                 "photo_count": sum(len(v) for v in place_groups.values()),
                 "groups": [
-                    {"name": k, "count": len(v), "cover_path": v[0]["path"], "items": v}
+                    {
+                        "name": k,
+                        "count": len(v),
+                        "cover_path": self._select_category_cover(v, "places", row_meta_by_path),
+                        "items": v,
+                    }
                     for k, v in sorted(place_groups.items(), key=lambda kv: (-len(kv[1]), kv[0]))[:200]
                 ],
             },
@@ -5634,7 +6054,13 @@ class MobileAppState:
                 "count": len(sorted_date_groups),
                 "photo_count": sum(len(v) for v in date_groups.values()),
                 "groups": [
-                    {"name": _date_group_label(k, v), "date": k, "count": len(v), "cover_path": v[0]["path"], "items": v}
+                    {
+                        "name": _date_group_label(k, v),
+                        "date": k,
+                        "count": len(v),
+                        "cover_path": self._select_category_cover(v, "dates_trips", row_meta_by_path),
+                        "items": v,
+                    }
                     for k, v in sorted_date_groups[:200]
                 ],
             },
@@ -5642,29 +6068,30 @@ class MobileAppState:
                 "count": len(sorted_year_groups),
                 "photo_count": sum(len(v) for v in year_groups.values()),
                 "groups": [
-                    {"name": k, "year": k, "count": len(v), "cover_path": v[0]["path"], "items": v}
+                    {
+                        "name": k,
+                        "year": k,
+                        "count": len(v),
+                        "cover_path": self._select_category_cover(v, "years", row_meta_by_path),
+                        "items": v,
+                    }
                     for k, v in sorted_year_groups[:100]
                 ],
             },
             "albums": {
-                "count": len(sessions),
-                "sessions": [
-                    {
-                        "session_id": s.session_id,
-                        "title": Path(s.input_folder).name or s.input_folder,
-                        "input_folder": s.input_folder,
-                        "total_files": s.total_files,
-                        "best_count": s.best_count,
-                        "timestamp": s.timestamp,
-                    }
-                    for s in sessions[:32]
-                ],
+                "count": len(album_list),
+                "sessions": album_list,
             },
             "people_pets": {
                 "count": len(person_groups),
                 "photo_count": sum(len(v) for v in person_groups.values()),
                 "groups": [
-                    {"name": k, "count": len(v), "cover_path": v[0]["path"], "items": v}
+                    {
+                        "name": k,
+                        "count": len(v),
+                        "cover_path": self._select_category_cover(v, "people_pets", row_meta_by_path, person_name=k),
+                        "items": v,
+                    }
                     for k, v in sorted(person_groups.items(), key=lambda kv: (-len(kv[1]), kv[0]))[:200]
                 ],
             },
@@ -5881,7 +6308,20 @@ class MobileAppState:
 
         if face_items and time.monotonic() < deadline:
             try:
-                labels_map = cluster_face_labels(face_items, multi_face_mode="family_group")
+                import numpy as _np
+
+                def _emb_desc_extractor(img_p: Path) -> list:
+                    kp = os.path.normcase(os.path.abspath(str(img_p)))
+                    in_d = (key_to_orig.get(kp) or (str(img_p.parent), ""))[0]
+                    vecs, _bk = extract_face_embeddings(img_p, cache_manager=self.cache_manager, input_dir=in_d)
+                    return [_np.asarray(v, dtype=_np.float32) for v in vecs]
+
+                labels_map = cluster_face_labels(
+                    face_items,
+                    multi_face_mode="family_group",
+                    similarity_threshold=0.82,
+                    descriptor_extractor=_emb_desc_extractor,
+                )
                 for k, lbls in labels_map.items():
                     orig_pair = key_to_orig.get(k)
                     if orig_pair and lbls:
@@ -14021,6 +14461,21 @@ async function pullFromRemote() {
   const username = document.getElementById('remoteUser').value.trim();
   const password = document.getElementById('remotePass').value;
   if (!url) { toast('กรุณาใส่ URL ของ PC / Mac / NAS'); return; }
+  try {
+    const u = new URL(url);
+    const h = (u.hostname || '').toLowerCase();
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+      toast('รองรับเฉพาะ http:// หรือ https:// เท่านั้น');
+      return;
+    }
+    if (u.username || u.password || h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '0.0.0.0' || h.startsWith('169.254.') || h === '100.100.100.200' || h.endsWith('.internal')) {
+      toast('บล็อก URL ภายใน/metadata เพื่อป้องกัน SSRF');
+      return;
+    }
+  } catch (e) {
+    toast('รูปแบบ URL ไม่ถูกต้อง');
+    return;
+  }
   const btn = document.getElementById('btnPullRemote');
   btn.disabled = true;
   btn.textContent = '⏳ กำลังดึงรูป...';
@@ -20054,7 +20509,8 @@ function openCollectionCategory(key) {
       _photoGrid(bd, c.items);
     }
   };
-  if (!Object.keys(C).length) {
+  if (!Object.keys(C).length || (key === 'people_pets' && !((C.people_pets && C.people_pets.groups && C.people_pets.groups.length)) && !openCollectionCategory._retriedPeople)) {
+    if (key === 'people_pets' && Object.keys(C).length) openCollectionCategory._retriedPeople = true;
     loadCollectionsView().then(() => openCollectionCategory(key));
     return;
   }
@@ -20801,13 +21257,13 @@ def _pick_folder_native(
 
 
 def _open_folder_native(folder_path: str) -> tuple[bool, str]:
-    """Open a folder in Windows Explorer / macOS Finder."""
-    p = Path(folder_path) if folder_path else Path.home()
-    if not p.exists():
-        try:
-            p.mkdir(parents=True, exist_ok=True)
-        except OSError as exc:
-            return False, f"ไม่พบโฟลเดอร์: {exc}"
+    """Open a validated local folder in Windows Explorer / macOS Finder."""
+    raw = str(folder_path or "").strip()
+    if raw and not is_safe_local_browse_path(raw):
+        return False, "ไม่อนุญาตให้เปิดเส้นทางระบบหรือเส้นทางที่ไม่ปลอดภัย"
+    p = Path(raw).resolve(strict=False) if raw else Path.home()
+    if not p.exists() or not p.is_dir():
+        return False, "ไม่พบโฟลเดอร์ที่ระบุ"
     try:
         if os.name == "nt":
             os.startfile(str(p))  # type: ignore[attr-defined]
@@ -21007,8 +21463,11 @@ def make_handler(state: MobileAppState):
                 return
             if path == "/api/folder/full-count":
                 req_path = unquote(qs.get("path", [""])[0]).strip()
-                p = Path(req_path) if req_path else None
-                if p is None or not p.exists() or not p.is_dir():
+                if not req_path or not is_safe_local_browse_path(req_path):
+                    self._send_json({"ok": False, "error": "forbidden_path", "message": "เส้นทางไม่ได้รับอนุญาต"}, status=403)
+                    return
+                p = Path(req_path).resolve(strict=False)
+                if not p.exists() or not p.is_dir():
                     self._send_json({"ok": False, "error": "ไม่พบโฟลเดอร์ที่ระบุ"}, status=404)
                     return
                 t0 = time.monotonic()
@@ -21074,7 +21533,10 @@ def make_handler(state: MobileAppState):
                             "is_desktop": False,
                         })
                         return
-                p = Path(req_path)
+                if not is_safe_local_browse_path(req_path):
+                    self._send_json({"ok": False, "error": "forbidden_path", "message": "เส้นทางไม่ได้รับอนุญาต"}, status=403)
+                    return
+                p = Path(req_path).resolve(strict=False)
                 if not p.exists() or not p.is_dir():
                     if os.name == "nt":
                         subdirs = _list_windows_drives_and_standard_folders()

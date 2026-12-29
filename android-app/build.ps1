@@ -1,4 +1,4 @@
-﻿# Build & sign PhotoOrganizerAI Android APK on Windows
+# Build & sign PhotoOrganizerAI Android APK on Windows
 # Uses the SAME unified project keystore and auto-incrementing versionCode as build_apk.sh
 $ErrorActionPreference = "Stop"
 
@@ -245,7 +245,10 @@ elif git_count > 0:
 else:
     new_code = cur_code + 1
 
-new_name = f"{base_semver}.{new_code}"
+if (len(parts) >= 4 and new_code == cfg_code and base_ver):
+    new_name = base_ver
+else:
+    new_name = f"{base_semver}.{new_code}"
 
 updated_xml = re.sub(
     r'android:versionCode="\d+"',

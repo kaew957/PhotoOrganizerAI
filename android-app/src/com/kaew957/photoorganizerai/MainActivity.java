@@ -52,6 +52,7 @@ public class MainActivity extends Activity {
 
     private WebView webView;
     private boolean pageLoaded = false;
+    private volatile String currentLoadedUrl = "";
     private final Handler handler = new Handler(Looper.getMainLooper());
     private ValueCallback<Uri[]> fileChooserCallback;
     private TextToSpeech tts;
@@ -167,13 +168,41 @@ public class MainActivity extends Activity {
     }
 
     public class AndroidJsBridge {
+        private boolean isTrustedBridgeOrigin() {
+            String cur = currentLoadedUrl;
+            if (cur == null || cur.isEmpty()) return false;
+            String low = cur.toLowerCase(Locale.US);
+            return low.startsWith("http://127.0.0.1:" + ScanService.PORT + "/")
+                || low.equals("http://127.0.0.1:" + ScanService.PORT)
+                || low.startsWith("http://localhost:" + ScanService.PORT + "/")
+                || low.equals("http://localhost:" + ScanService.PORT);
+        }
+
+        private boolean isValidLocaleTag(String tag) {
+            if (tag == null || tag.trim().isEmpty()) return true;
+            return tag.trim().matches("^[A-Za-z]{2,3}([-_][A-Za-z0-9]{2,8}){0,2}$");
+        }
+
+        private boolean isAllowedExternalBrowserUrl(String rawUrl) {
+            if (rawUrl == null || rawUrl.trim().isEmpty()) return false;
+            String trimmed = rawUrl.trim();
+            if (trimmed.length() > 2048) return false;
+            String low = trimmed.toLowerCase(Locale.US);
+            // Allow local rclone OAuth callback page only
+            if (low.startsWith("http://127.0.0.1:53682/") || low.equals("http://127.0.0.1:53682")) {
+                return true;
+            }
+            return SecurityHelper.isAllowedCloudUrl(trimmed);
+        }
+
         @JavascriptInterface
         public boolean isAndroidApp() {
-            return true;
+            return isTrustedBridgeOrigin();
         }
 
         @JavascriptInterface
         public void clearWebCache() {
+            if (!isTrustedBridgeOrigin()) return;
             runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
@@ -189,11 +218,12 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public boolean isTtsReady() {
-            return ttsReady;
+            return isTrustedBridgeOrigin() && ttsReady;
         }
 
         @JavascriptInterface
         public boolean isTtsLanguageAvailable(final String localeTag) {
+            if (!isTrustedBridgeOrigin() || !isValidLocaleTag(localeTag)) return false;
             if (tts == null || !ttsReady) return false;
             try {
                 Locale loc = (localeTag != null && !localeTag.trim().isEmpty())
@@ -208,6 +238,9 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String getTtsStatusJson(final String localeTag) {
+            if (!isTrustedBridgeOrigin() || !isValidLocaleTag(localeTag)) {
+                return "{\"ready\":false,\"available\":false,\"hasMaleVoice\":false,\"locale\":\"\"}";
+            }
             try {
                 String tag = (localeTag != null && !localeTag.trim().isEmpty()) ? localeTag.trim() : Locale.getDefault().toLanguageTag();
                 boolean avail = isTtsLanguageAvailable(tag);
@@ -225,6 +258,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void openTtsSettings() {
+            if (!isTrustedBridgeOrigin()) return;
             runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
@@ -245,6 +279,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public boolean hasMaleVoice(final String localeTag) {
+            if (!isTrustedBridgeOrigin() || !isValidLocaleTag(localeTag)) return false;
             if (tts == null || !ttsReady || Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return false;
             try {
                 Locale loc = (localeTag != null && !localeTag.trim().isEmpty())
@@ -268,17 +303,22 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void speakText(final String text, final String localeTag, final float pitch, final float rate, final String gender) {
-            if (text == null || text.trim().isEmpty()) return;
+            if (!isTrustedBridgeOrigin() || text == null || text.trim().isEmpty() || !isValidLocaleTag(localeTag)) return;
+            final String safeText = text.trim().length() > 4000 ? text.trim().substring(0, 4000) : text.trim();
+            final float safePitch = (Float.isFinite(pitch) ? Math.max(0.5f, Math.min(2.0f, pitch)) : 1.0f);
+            final float safeRate = (Float.isFinite(rate) ? Math.max(0.5f, Math.min(2.0f, rate)) : 1.0f);
+            final String safeGender = "male".equalsIgnoreCase(gender) ? "male" : "female";
             runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
-                    speakInternal(text, localeTag, pitch, rate, gender);
+                    speakInternal(safeText, localeTag, safePitch, safeRate, safeGender);
                 }
             });
         }
 
         @JavascriptInterface
         public void stopSpeaking() {
+            if (!isTrustedBridgeOrigin()) return;
             pendingSpeechText = null;
             runOnUiThread(new Runnable() {
                 @Override
@@ -292,6 +332,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void startVoiceInput(final String localeTag) {
+            if (!isTrustedBridgeOrigin() || !isValidLocaleTag(localeTag)) return;
             runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
@@ -315,12 +356,18 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void openMapPicker(final double lat, final double lon, final String label) {
+            if (!isTrustedBridgeOrigin()) return;
+            if (!Double.isFinite(lat) || !Double.isFinite(lon) || lat < -90.0 || lat > 90.0 || lon < -180.0 || lon > 180.0) {
+                return;
+            }
+            final String cleanLabel = (label == null ? "" : label.replaceAll("[\\p{Cntrl}]", " ").trim());
+            final String cappedLabel = cleanLabel.length() > 120 ? cleanLabel.substring(0, 120) : cleanLabel;
             runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
                     try {
-                        String safeLabel = (label != null && !label.trim().isEmpty())
-                            ? label.trim()
+                        String safeLabel = !cappedLabel.isEmpty()
+                            ? cappedLabel
                             : String.format(Locale.US, "%.5f,%.5f", lat, lon);
                         String encLabel = Uri.encode(safeLabel);
                         boolean inChina = (lat >= 18.15 && lat <= 53.56 && lon >= 73.50 && lon <= 135.09)
@@ -378,6 +425,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void pickExternalFolder() {
+            if (!isTrustedBridgeOrigin()) return;
             runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
@@ -397,6 +445,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void requestBluetoothPermissions() {
+            if (!isTrustedBridgeOrigin()) return;
             runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
@@ -413,6 +462,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void makeBluetoothDiscoverable() {
+            if (!isTrustedBridgeOrigin()) return;
             runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
@@ -436,6 +486,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void requestInstallPermission() {
+            if (!isTrustedBridgeOrigin()) return;
             runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
@@ -452,6 +503,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void openAppInfoSettings() {
+            if (!isTrustedBridgeOrigin()) return;
             runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
@@ -462,7 +514,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void openExternalUrl(final String url) {
-            if (url == null || url.trim().isEmpty()) return;
+            if (!isTrustedBridgeOrigin() || !isAllowedExternalBrowserUrl(url)) return;
             runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
@@ -477,17 +529,29 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void showReinstallDialog(final String versionName, final String savedPath, final String notice) {
+            if (!isTrustedBridgeOrigin()) return;
+            final String cleanVer = versionName == null ? "" : versionName.replaceAll("[^0-9A-Za-z._-]", "");
+            final String cappedVer = cleanVer.length() > 32 ? cleanVer.substring(0, 32) : cleanVer;
+            final String cleanNotice = notice == null ? "" : notice.replaceAll("[\\p{Cntrl}&&[^\n]]", "").trim();
+            final String cappedNotice = cleanNotice.length() > 1000 ? cleanNotice.substring(0, 1000) : cleanNotice;
             runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
                     if (isFinishing()) return;
-                    String verLabel = (versionName != null && !versionName.trim().isEmpty()) ? ("v" + versionName.trim()) : "เวอร์ชันใหม่";
-                    String defaultApkName = UpdateManager.buildVersionedApkName(versionName);
-                    String apkLocation = (savedPath != null && !savedPath.trim().isEmpty())
-                        ? savedPath.trim()
+                    String verLabel = !cappedVer.isEmpty() ? ("v" + cappedVer) : "เวอร์ชันใหม่";
+                    String defaultApkName = UpdateManager.buildVersionedApkName(cappedVer);
+                    String safePath = "";
+                    if (savedPath != null && !savedPath.trim().isEmpty()) {
+                        String cand = savedPath.trim();
+                        if (cand.endsWith(".apk") && (cand.startsWith("/storage/") || cand.startsWith("/sdcard/"))) {
+                            safePath = cand;
+                        }
+                    }
+                    String apkLocation = !safePath.isEmpty()
+                        ? safePath
                         : ("/storage/emulated/0/Download/" + defaultApkName);
-                    String extraNotice = (notice != null && !notice.trim().isEmpty())
-                        ? ("\n\n" + notice.trim())
+                    String extraNotice = !cappedNotice.isEmpty()
+                        ? ("\n\n" + cappedNotice)
                         : "";
                     String msg = "ดาวน์โหลดไฟล์ APK (" + verLabel + ") เรียบร้อยแล้ว\n"
                         + "ตำแหน่งไฟล์: " + apkLocation + "\n\n"
@@ -664,8 +728,8 @@ public class MainActivity extends Activity {
             private boolean handleCustomUrlScheme(String url) {
                 if (url == null) return false;
                 String lower = url.toLowerCase(Locale.US);
-                if (lower.startsWith("shortcuts://")) {
-                    // Guard against iOS Apple Shortcuts links in Android WebView to prevent net::ERR_UNKNOWN_URL_SCHEME
+                if (lower.startsWith("shortcuts://") || lower.startsWith("javascript:") || lower.startsWith("file:") || lower.startsWith("content:") || lower.startsWith("intent:")) {
+                    // Guard against untrusted or iOS schemes in Android WebView
                     return true;
                 }
                 if ((lower.startsWith("http://") || lower.startsWith("https://"))
@@ -673,14 +737,28 @@ public class MainActivity extends Activity {
                     && !lower.startsWith("http://localhost:" + ScanService.PORT)) {
                     // Open OAuth login pages (rclone 127.0.0.1:53682, Google/Microsoft/Dropbox OAuth),
                     // Google Photos Web, and Google Takeout in the real Android browser.
-                    try {
-                        Intent browserIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
-                        browserIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                        startActivity(browserIntent);
-                        return true;
-                    } catch (Exception ignored) {}
+                    if (lower.startsWith("http://127.0.0.1:53682") || SecurityHelper.isAllowedCloudUrl(url)) {
+                        try {
+                            Intent browserIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                            browserIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                            startActivity(browserIntent);
+                        } catch (Exception ignored) {}
+                    }
+                    return true;
                 }
                 return false;
+            }
+
+            @Override
+            public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                super.onPageStarted(view, url, favicon);
+                currentLoadedUrl = url != null ? url : "";
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                super.onPageFinished(view, url);
+                currentLoadedUrl = url != null ? url : "";
             }
 
             @Override

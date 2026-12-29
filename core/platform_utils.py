@@ -10,9 +10,28 @@ from pathlib import Path
 from typing import Any, Mapping, Optional
 
 
-def open_path(path: str | Path) -> None:
-    """Open a file or folder with the default OS application (Windows, macOS, Linux)."""
-    target = str(Path(path).resolve())
+_FORBIDDEN_OPEN_EXTS = frozenset({
+    ".exe", ".bat", ".cmd", ".ps1", ".vbs", ".vbe", ".js", ".jse",
+    ".wsf", ".wsh", ".msi", ".msp", ".scr", ".pif", ".com", ".reg",
+    ".hta", ".lnk", ".cpl", ".sh", ".command",
+})
+
+
+def open_path(path: str | Path, allowed_roots: Optional[list[Path | str]] = None) -> None:
+    """Open a validated local file or folder with the default OS application (never executes scripts/URLs)."""
+    from core.security import SecurityPolicyError, is_safe_local_browse_path
+
+    raw = str(path or "").strip()
+    if not is_safe_local_browse_path(raw, extra_allowed_roots=allowed_roots):
+        raise SecurityPolicyError(f"Blocked unsafe or restricted path for open_path: {raw!r}")
+
+    target_p = Path(raw).resolve(strict=False)
+    if not target_p.exists():
+        raise FileNotFoundError(f"Target path does not exist: {target_p}")
+    if target_p.is_file() and target_p.suffix.lower() in _FORBIDDEN_OPEN_EXTS:
+        raise SecurityPolicyError(f"Blocked opening executable/script file: {target_p.name}")
+
+    target = str(target_p)
     if sys.platform.startswith("win"):
         os.startfile(target)  # type: ignore[attr-defined]
     elif sys.platform == "darwin":
@@ -21,15 +40,23 @@ def open_path(path: str | Path) -> None:
         subprocess.Popen(["xdg-open", target])
 
 
-def reveal_in_file_manager(path: str | Path) -> None:
-    """Reveal/select a file in the OS file manager, or open the folder on Linux."""
-    target = Path(path).resolve()
+def reveal_in_file_manager(path: str | Path, allowed_roots: Optional[list[Path | str]] = None) -> None:
+    """Reveal/select a validated local file in the OS file manager, or open the folder on Linux."""
+    from core.security import SecurityPolicyError, is_safe_local_browse_path
+
+    raw = str(path or "").strip()
+    if not is_safe_local_browse_path(raw, extra_allowed_roots=allowed_roots):
+        raise SecurityPolicyError(f"Blocked unsafe or restricted path for reveal_in_file_manager: {raw!r}")
+
+    target = Path(raw).resolve(strict=False)
+    if not target.exists():
+        raise FileNotFoundError(f"Target path does not exist: {target}")
     if sys.platform.startswith("win"):
         subprocess.Popen(["explorer", "/select,", str(target)])
     elif sys.platform == "darwin":
         subprocess.Popen(["open", "-R", str(target)])
     else:
-        open_path(target.parent if target.is_file() else target)
+        open_path(target.parent if target.is_file() else target, allowed_roots=allowed_roots)
 
 
 def normalize_os(raw: str = "") -> str:

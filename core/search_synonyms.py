@@ -289,6 +289,383 @@ def strip_thai_tone_marks(text: str) -> str:
     return re.sub(r"[\u0E47-\u0E4E]", "", text or "")
 
 
+_THAI_PHONETIC_TRANS = str.maketrans({
+    "ศ": "ส", "ษ": "ส",
+    "ธ": "ท", "ฑ": "ท", "ฒ": "ท", "ถ": "ท", "ฐ": "ท",
+    "ภ": "พ", "ผ": "พ", "ฝ": "ฟ",
+    "ข": "ค", "ฆ": "ค", "ฃ": "ค", "ฅ": "ค",
+    "ฉ": "ช", "ฌ": "ช",
+    "ณ": "น", "ญ": "ย",
+    "ฬ": "ร", "ล": "ร",
+    "ฎ": "ด", "ฏ": "ต",
+    "ซ": "ส",
+})
+
+
+def phonetic_skeleton(text: str) -> str:
+    """Compute a cross-script phonetic/transliteration skeleton for fuzzy STT & transliteration matching."""
+    s = normalize_multilingual_text(text or "")
+    if not s:
+        return ""
+    # Drop silent Thai trailing consonant + karan (์) sequences (e.g. เวิลด์ -> เวิล, อินทนนท์ -> อินทนน)
+    s = re.sub(r"[\u0E01-\u0E2E]\u0E4C", "", s)
+    s = strip_thai_tone_marks(s)
+    s = s.translate(_THAI_PHONETIC_TRANS)
+    # Collapse common Thai vowel-length / silent-h variations
+    s = s.replace("ะ", "า").replace("ิ", "ี").replace("ึ", "ือ").replace("ุ", "ู")
+    # Romanization / English phonetic normalization
+    s = re.sub(r"ph", "p", s)
+    s = re.sub(r"th", "t", s)
+    s = re.sub(r"kh", "k", s)
+    s = re.sub(r"ch", "c", s)
+    s = re.sub(r"oo", "u", s)
+    s = re.sub(r"ee", "i", s)
+    s = re.sub(r"ae", "a", s)
+    s = re.sub(r"ck", "k", s)
+    s = re.sub(r"qu", "k", s)
+    s = s.replace("v", "w").replace("z", "s")
+    s = re.sub(r"([a-z\u0E00-\u0E7F])\1+", r"\1", s)
+    s = re.sub(r"[\s\-_.,'\"()]+", "", s)
+    return s
+
+
+_POI_CATEGORY_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "temple": ("วัด", "ศาลเจ้า", "โบสถ์", "temple", "shrine", "wat", "pagoda", "神社", "寺"),
+    "mall": ("ห้าง", "ศูนย์การค้า", "ช้อปปิ้ง", "mall", "shopping", "plaza", "department store"),
+    "park": ("สวน", "อุทยาน", "ป่า", "ภูเขา", "ดอย", "น้ำตก", "park", "garden", "national park", "mountain"),
+    "airport": ("สนามบิน", "ท่าอากาศยาน", "airport", "terminal"),
+    "market": ("ตลาด", "ตลาดนัด", "market", "bazaar"),
+    "landmark": ("พระราชวัง", "วัง", "สะพาน", "หอคอย", "ทาวเวอร์", "พิพิธภัณฑ์", "palace", "bridge", "tower", "museum", "landmark"),
+    "beach": ("ทะเล", "หาด", "ชายหาด", "เกาะ", "อ่าว", "beach", "sea", "island", "bay"),
+    "cafe": ("คาเฟ่", "ร้านกาแฟ", "กาแฟ", "ร้านอาหาร", "อาหาร", "cafe", "coffee", "restaurant", "food"),
+}
+
+_POI_CLUSTERS_CACHE: Optional[list[dict[str, Any]]] = None
+_AREA_CANDIDATES_CACHE: Optional[list[str]] = None
+_AREA_SET_CACHE: Optional[set[str]] = None
+
+
+def _get_area_candidates() -> tuple[list[str], set[str]]:
+    global _AREA_CANDIDATES_CACHE, _AREA_SET_CACHE
+    if _AREA_CANDIDATES_CACHE is not None and _AREA_SET_CACHE is not None:
+        return _AREA_CANDIDATES_CACHE, _AREA_SET_CACHE
+    data = load_places_data() or {}
+    raw_areas: list[str] = []
+    reg_map = data.get("region_bboxes") or {}
+    if isinstance(reg_map, dict):
+        for rk, spec in reg_map.items():
+            raw_areas.append(rk)
+            if isinstance(spec, dict):
+                for fld in ("en", "th", "local"):
+                    if spec.get(fld):
+                        raw_areas.append(str(spec[fld]))
+                raw_areas.extend(str(a) for a in (spec.get("aliases") or []))
+    for dk in (data.get("district_aliases") or {}).keys():
+        raw_areas.append(str(dk))
+    dedup = sorted({normalize_multilingual_text(a) for a in raw_areas if len(normalize_multilingual_text(a)) >= 2}, key=len, reverse=True)
+    _AREA_CANDIDATES_CACHE = dedup
+    _AREA_SET_CACHE = {a.replace(" ", "") for a in dedup} | set(dedup)
+    return _AREA_CANDIDATES_CACHE, _AREA_SET_CACHE
+
+
+def build_poi_alias_clusters() -> list[dict[str, Any]]:
+    """Build unified POI alias clusters keyed by place_id from places_data.json."""
+    global _POI_CLUSTERS_CACHE
+    if _POI_CLUSTERS_CACHE is not None:
+        return _POI_CLUSTERS_CACHE
+    data = load_places_data() or {}
+    _, broad_area_set = _get_area_candidates()
+    clusters: list[dict[str, Any]] = []
+    by_id: dict[str, dict[str, Any]] = {}
+
+    def _collect_names(raw_names: list[Any], exclude_areas: Optional[set[str]] = None) -> tuple[list[str], list[str], list[str]]:
+        names: list[str] = []
+        norm_names: list[str] = []
+        phonetics: list[str] = []
+        seen_n: set[str] = set()
+        seen_p: set[str] = set()
+        excl = exclude_areas or set()
+        for rn in raw_names:
+            s = str(rn or "").strip()
+            if not s:
+                continue
+            sn = normalize_multilingual_text(s)
+            if not sn or sn in excl or sn.replace(" ", "") in excl:
+                continue
+            if sn not in seen_n:
+                seen_n.add(sn)
+                names.append(s)
+                norm_names.append(sn)
+            pk = phonetic_skeleton(s)
+            if pk and len(pk) >= 2 and pk not in seen_p:
+                seen_p.add(pk)
+                phonetics.append(pk)
+        return names, norm_names, phonetics
+
+    for entry in data.get("global_pois") or []:
+        if not isinstance(entry, dict):
+            continue
+        pid = str(entry.get("id") or "").strip()
+        if not pid:
+            continue
+        try:
+            lat = float(entry["lat"])
+            lon = float(entry["lon"])
+            radius_km = max(0.5, float(entry.get("radius_km", 2.0)))
+        except (KeyError, TypeError, ValueError):
+            continue
+        kind_val = str(entry.get("kind") or "landmark").strip().lower()
+        area_vals = [
+            entry.get("city"), entry.get("city_th"),
+            entry.get("state"), entry.get("state_th"),
+            entry.get("country"), entry.get("country_th"),
+        ]
+        _, area_norms, _ = _collect_names(area_vals)
+        area_excl = set(area_norms) | {a.replace(" ", "") for a in area_norms} | broad_area_set
+        if kind_val in ("city", "region", "country"):
+            area_excl = set()
+        raw_names = [entry.get("en"), entry.get("th"), entry.get("local")] + list(entry.get("aliases") or [])
+        names, norm_names, phonetics = _collect_names(raw_names, exclude_areas=area_excl)
+        if not norm_names:
+            continue
+        cl = {
+            "place_id": pid,
+            "lat": lat,
+            "lon": lon,
+            "radius_km": radius_km,
+            "kind": kind_val,
+            "areas": area_norms,
+            "names": names,
+            "norm_names": norm_names,
+            "phonetic_keys": phonetics,
+            "en": str(entry.get("en") or ""),
+            "th": str(entry.get("th") or ""),
+        }
+        by_id[pid] = cl
+        clusters.append(cl)
+
+    # Also merge gps_landmarks entries that are not already covered by a close global_poi
+    for section in ("gps_landmarks_exact", "gps_landmarks"):
+        lm_map = data.get(section) or {}
+        if not isinstance(lm_map, dict):
+            continue
+        for k, v in lm_map.items():
+            if not isinstance(v, (list, tuple)) or len(v) < 3:
+                continue
+            lat, lon, r_deg = float(v[0]), float(v[1]), float(v[2])
+            r_km = max(0.8, min(50.0, r_deg * 111.0))
+            kn = normalize_multilingual_text(str(k))
+            if kn in broad_area_set or kn.replace(" ", "") in broad_area_set:
+                continue
+            extra_kw = list(v[3]) if len(v) > 3 and isinstance(v[3], list) else []
+            matched_cl = None
+            for cl in clusters:
+                if abs(cl["lat"] - lat) <= 0.025 and abs(cl["lon"] - lon) <= 0.025:
+                    if kn in cl["norm_names"] or any(kn in nn or nn in kn for nn in cl["norm_names"]):
+                        matched_cl = cl
+                        break
+            if matched_cl is not None:
+                names, norm_names, phonetics = _collect_names([k] + extra_kw, exclude_areas=broad_area_set)
+                for n, nn in zip(names, norm_names):
+                    if nn not in matched_cl["norm_names"]:
+                        matched_cl["names"].append(n)
+                        matched_cl["norm_names"].append(nn)
+                for pk in phonetics:
+                    if pk not in matched_cl["phonetic_keys"]:
+                        matched_cl["phonetic_keys"].append(pk)
+            else:
+                pid = "lm_" + re.sub(r"[^a-z0-9]+", "_", kn).strip("_")
+                if not pid or pid == "lm_":
+                    pid = f"lm_{round(lat * 1000)}_{round(lon * 1000)}"
+                if pid not in by_id:
+                    names, norm_names, phonetics = _collect_names([k] + extra_kw, exclude_areas=broad_area_set)
+                    if not norm_names:
+                        continue
+                    cl = {
+                        "place_id": pid,
+                        "lat": lat,
+                        "lon": lon,
+                        "radius_km": r_km,
+                        "kind": "landmark",
+                        "areas": [],
+                        "names": names,
+                        "norm_names": norm_names,
+                        "phonetic_keys": phonetics,
+                        "en": str(k),
+                        "th": str(k),
+                    }
+                    by_id[pid] = cl
+                    clusters.append(cl)
+
+    _POI_CLUSTERS_CACHE = clusters
+    return _POI_CLUSTERS_CACHE
+
+
+def parse_core_area_category_query(query: str) -> dict[str, Any]:
+    """Split a query into Core POI name + Area(s) + Category/Kind (แกนชื่อ + พื้นที่/หมวด)."""
+    raw = str(query or "").strip()
+    q_norm = normalize_multilingual_text(raw)
+    if not q_norm:
+        return {"raw": raw, "core": "", "areas": [], "categories": [], "category_terms": []}
+
+    area_candidates, _ = _get_area_candidates()
+    matched_areas: list[str] = []
+    rem = q_norm
+    for area in area_candidates:
+        if _term_in_query(rem, area):
+            if area not in matched_areas:
+                matched_areas.append(area)
+            rem_candidate = re.sub(re.escape(area), " ", rem).strip()
+            if len(rem_candidate.replace(" ", "")) >= 2:
+                rem = rem_candidate
+
+    matched_cats: list[str] = []
+    matched_cat_terms: list[str] = []
+    clusters = build_poi_alias_clusters()
+    for cat_kind, kws in _POI_CATEGORY_KEYWORDS.items():
+        for kw in sorted(kws, key=len, reverse=True):
+            kn = normalize_multilingual_text(kw)
+            if kn and _term_in_query(q_norm, kn):
+                if cat_kind not in matched_cats:
+                    matched_cats.append(cat_kind)
+                if kn not in matched_cat_terms:
+                    matched_cat_terms.append(kn)
+                stripped = re.sub(re.escape(kn), " ", rem).strip()
+                if len(stripped.replace(" ", "")) >= 3 and not any(
+                    _term_in_query(q_norm, cl_n)
+                    for cl in clusters
+                    for cl_n in cl["norm_names"]
+                    if kn in cl_n
+                ):
+                    rem = stripped
+
+    core = re.sub(r"\s+", " ", rem).strip() or q_norm
+    return {
+        "raw": raw,
+        "core": core,
+        "areas": matched_areas,
+        "categories": matched_cats,
+        "category_terms": matched_cat_terms,
+    }
+
+
+def match_poi_clusters(
+    query: str,
+    heard_transcript: str = "",
+) -> list[dict[str, Any]]:
+    """Match query & optional voice heard_transcript against POI Alias Clusters with phonetic & fuzzy scoring."""
+    from difflib import SequenceMatcher
+
+    clusters = build_poi_alias_clusters()
+    _, broad_area_set = _get_area_candidates()
+    parts = parse_core_area_category_query(query)
+    core_q = (parts.get("core") or "").strip()
+    # Do not match a specific landmark POI when query is purely a broad region/area or a bare year/number
+    if not core_q or core_q.isdigit() or core_q in broad_area_set or core_q.replace(" ", "") in broad_area_set:
+        if not heard_transcript.strip():
+            return []
+
+    probes_raw = []
+    if core_q and not core_q.isdigit() and core_q not in broad_area_set:
+        probes_raw.append(core_q)
+    q_norm_full = normalize_multilingual_text(query)
+    if q_norm_full and q_norm_full not in broad_area_set and not q_norm_full.isdigit() and q_norm_full not in probes_raw:
+        probes_raw.append(q_norm_full)
+    if heard_transcript and heard_transcript.strip():
+        ht_parts = parse_core_area_category_query(heard_transcript.strip())
+        ht_core = (ht_parts.get("core") or "").strip()
+        if ht_core and not ht_core.isdigit() and ht_core not in broad_area_set:
+            probes_raw.append(ht_core)
+
+    probes: list[tuple[str, str, str]] = []
+    seen_probe: set[str] = set()
+    for p in probes_raw:
+        pn = normalize_multilingual_text(str(p or ""))
+        if not pn or pn in seen_probe:
+            continue
+        seen_probe.add(pn)
+        probes.append((pn, pn.replace(" ", ""), phonetic_skeleton(pn)))
+
+    if not probes:
+        return []
+
+    matches: list[dict[str, Any]] = []
+    for cl in clusters:
+        best_score = 0.0
+        best_tier = ""
+        for pn, pn_c, pn_ph in probes:
+            len_pn = len(pn_c)
+            for nn in cl["norm_names"]:
+                nn_c = nn.replace(" ", "")
+                len_nn = len(nn_c)
+                if not nn_c:
+                    continue
+                if pn == nn or pn_c == nn_c:
+                    sc = 100.0 + min(20.0, float(len_nn))
+                    if sc > best_score:
+                        best_score = sc
+                        best_tier = "exact"
+                elif len_pn >= 3 and (pn_c in nn_c or nn_c in pn_c) and nn_c not in cl["areas"]:
+                    ratio = min(len_pn, len_nn) / float(max(len_pn, len_nn))
+                    if ratio >= 0.45:
+                        sc = 72.0 + 18.0 * ratio
+                        if sc > best_score:
+                            best_score = sc
+                            best_tier = "alias"
+                elif len_pn >= 3 and len_nn >= 3 and nn_c not in cl["areas"]:
+                    if abs(len_pn - len_nn) <= int(max(len_pn, len_nn) * 0.30) + 1:
+                        sim = SequenceMatcher(None, pn_c, nn_c).ratio()
+                        if sim >= 0.72:
+                            sc = 50.0 + 25.0 * sim
+                            if sc > best_score:
+                                best_score = sc
+                                best_tier = "fuzzy"
+
+            if pn_ph and len(pn_ph) >= 3:
+                len_pph = len(pn_ph)
+                for pk in cl["phonetic_keys"]:
+                    len_pk = len(pk)
+                    if pn_ph == pk:
+                        sc = 82.0 + min(12.0, float(len_pk))
+                        if sc > best_score:
+                            best_score = sc
+                            best_tier = best_tier or "phonetic"
+                    elif len_pk >= 3 and abs(len_pph - len_pk) <= int(max(len_pph, len_pk) * 0.28) + 1:
+                        psim = SequenceMatcher(None, pn_ph, pk).ratio()
+                        if psim >= 0.76:
+                            sc = 58.0 + 22.0 * psim
+                            if sc > best_score:
+                                best_score = sc
+                                best_tier = best_tier or "phonetic"
+
+        if best_score > 0.0:
+            area_bonus = 0.0
+            for ar in parts.get("areas") or []:
+                if any(ar in ca or ca in ar for ca in cl["areas"]) or any(ar in nn for nn in cl["norm_names"]):
+                    area_bonus += 14.0
+            cat_bonus = 0.0
+            if cl["kind"] in (parts.get("categories") or []):
+                cat_bonus += 10.0
+            matches.append({
+                "place_id": cl["place_id"],
+                "lat": cl["lat"],
+                "lon": cl["lon"],
+                "radius_km": cl["radius_km"],
+                "kind": cl["kind"],
+                "areas": cl["areas"],
+                "aliases": cl["names"],
+                "norm_names": cl["norm_names"],
+                "match_tier": best_tier,
+                "score": round(best_score + area_bonus + cat_bonus, 2),
+                "core_query": parts.get("core", ""),
+                "query_areas": parts.get("areas", []),
+                "query_categories": parts.get("categories", []),
+            })
+
+    matches.sort(key=lambda m: (-m["score"], m["radius_km"]))
+    return matches
+
+
 TECHNICAL_SEARCH_SYNONYMS: dict[str, list[str]] = {
     "raw": [".raw", ".cr2", ".cr3", ".nef", ".arw", ".dng", ".orf", ".rw2", ".raf", ".srw"],
     "heic": [".heic", ".heif"],
@@ -355,14 +732,21 @@ def match_location_gps_radii(query: str) -> list[tuple[float, float, float, str]
                     seen_coords.add(key)
                     hits.append((lat, lon, r_km, str(k)))
 
+    for m_cl in match_poi_clusters(query):
+        key = (round(m_cl["lat"] * 1000), round(m_cl["lon"] * 1000))
+        if key not in seen_coords:
+            seen_coords.add(key)
+            hits.append((m_cl["lat"], m_cl["lon"], m_cl["radius_km"], m_cl["place_id"]))
+
     hits.sort(key=lambda item: item[2])
     return hits
 
 
-def generate_voice_search_candidates(query: str) -> list[str]:
-    """Generate ordered candidate queries for STT/voice-to-search normalization."""
+def generate_voice_search_candidates(query: str, heard_transcript: str = "") -> list[str]:
+    """Generate ordered candidate queries for STT/voice-to-search normalization + POI/phonetic expansion."""
     raw = str(query or "").strip()
-    if not raw:
+    ht = str(heard_transcript or "").strip()
+    if not raw and not ht:
         return []
     out: list[str] = []
     seen: set[str] = set()
@@ -373,31 +757,41 @@ def generate_voice_search_candidates(query: str) -> list[str]:
             seen.add(s.lower())
             out.append(s)
 
-    _push(raw)
-    compacted = re.sub(r"(?<=[\u0E00-\u0E7F])\s+(?=[\u0E00-\u0E7F])", "", raw)
-    compacted = re.sub(r"(?<=[\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF])\s+(?=[\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF])", "", compacted)
-    _push(compacted)
-    norm_multi = normalize_multilingual_text(raw)
-    _push(norm_multi)
-    no_tone = strip_thai_tone_marks(compacted)
-    _push(no_tone)
-    no_tone_compact = no_tone.replace(" ", "")
-    if no_tone_compact and len(no_tone_compact) >= 2:
-        _push(no_tone_compact)
+    for seed in (raw, ht):
+        if not seed:
+            continue
+        _push(seed)
+        compacted = re.sub(r"(?<=[\u0E00-\u0E7F])\s+(?=[\u0E00-\u0E7F])", "", seed)
+        compacted = re.sub(r"(?<=[\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF])\s+(?=[\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF])", "", compacted)
+        _push(compacted)
+        norm_multi = normalize_multilingual_text(seed)
+        _push(norm_multi)
+        no_tone = strip_thai_tone_marks(compacted)
+        _push(no_tone)
+        no_tone_compact = no_tone.replace(" ", "")
+        if no_tone_compact and len(no_tone_compact) >= 2:
+            _push(no_tone_compact)
 
-    # Expand with multilingual place synonyms/aliases
-    for base in (raw, compacted, no_tone):
-        if base:
-            for syn in expand_location_terms(base):
-                _push(syn)
+        parts = parse_core_area_category_query(seed)
+        if parts.get("core") and parts["core"] != norm_multi:
+            _push(parts["core"])
 
-    # Expand technical terms
-    for tok in re.split(r"\s+", norm_multi):
-        if tok in TECHNICAL_SEARCH_SYNONYMS:
-            for alt in TECHNICAL_SEARCH_SYNONYMS[tok]:
-                _push(alt)
+        for base in (seed, compacted, no_tone, parts.get("core", "")):
+            if base:
+                for syn in expand_location_terms(base):
+                    _push(syn)
 
-    return out[:24]
+        for tok in re.split(r"\s+", norm_multi):
+            if tok in TECHNICAL_SEARCH_SYNONYMS:
+                for alt in TECHNICAL_SEARCH_SYNONYMS[tok]:
+                    _push(alt)
+
+    # Expand with matched POI Alias Clusters (local transliterations, old names, cross-lingual)
+    for cl in match_poi_clusters(raw or ht, heard_transcript=ht)[:3]:
+        for al in cl.get("aliases") or []:
+            _push(al)
+
+    return out[:32]
 
 def _match_intent_keys(query: str) -> list[str]:
     q_norm = normalize_multilingual_text(query)

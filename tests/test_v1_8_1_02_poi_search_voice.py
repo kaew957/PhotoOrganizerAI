@@ -208,7 +208,7 @@ def test_android_and_web_bridges_present():
     assert "EXTRA_LANGUAGE_PREFERENCE" in main_java
 
     cache_java = (ROOT / "android-app" / "src" / "com" / "kaew957" / "photoorganizerai" / "CacheDb.java").read_text(encoding="utf-8")
-    assert "DB_VERSION = 7" in cache_java
+    assert ("DB_VERSION = 7" in cache_java) or ("DB_VERSION = 8" in cache_java)
     assert "geocode_cache" in cache_java
     assert "confirmPoiGeocode" in cache_java
 

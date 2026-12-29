@@ -513,13 +513,16 @@ public class ScanService extends Service {
         }
         if ("/api/folder/full-count".equals(path)) {
             JSONObject res = engine.getFullFolderCountJson(qs.get("path"));
-            sendJson(out, res.optBoolean("ok", false) ? 200 : 404, res);
+            int st = res.optBoolean("ok", false) ? 200 : ("forbidden_path".equals(res.optString("error")) ? 403 : 404);
+            sendJson(out, st, res);
             return;
         }
         if ("/api/browse".equals(path)) {
             String fc = qs.get("full_count");
             boolean fullCount = "1".equals(fc) || "true".equalsIgnoreCase(fc) || "yes".equalsIgnoreCase(fc);
-            sendJson(out, 200, engine.browseJson(qs.get("path"), fullCount));
+            JSONObject res = engine.browseJson(qs.get("path"), fullCount);
+            int st = "forbidden_path".equals(res.optString("error")) ? 403 : 200;
+            sendJson(out, st, res);
             return;
         }
         if ("/api/status".equals(path)) {

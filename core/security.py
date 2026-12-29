@@ -564,6 +564,170 @@ def verify_sha256(
     return True, actual, "SHA-256 verified"
 
 
+# ---------------------------------------------------------------------------
+# 6. SSRF Guard for Remote Pull & Local Path Browse/Open Restrictions
+# ---------------------------------------------------------------------------
+
+_BLOCKED_METADATA_HOSTS: frozenset[str] = frozenset({
+    "localhost",
+    "localhost.localdomain",
+    "metadata",
+    "metadata.google.internal",
+    "metadata.goog",
+    "169.254.169.254",
+    "169.254.170.2",
+    "100.100.100.200",
+    "fd00:ec2::254",
+})
+
+
+def _is_ssrf_blocked_ip(ip_str: str) -> bool:
+    import ipaddress
+
+    try:
+        ip = ipaddress.ip_address(ip_str.split("%", 1)[0])
+    except ValueError:
+        return True
+    if ip.is_loopback or ip.is_unspecified or ip.is_link_local or ip.is_multicast:
+        return True
+    if ip_str in ("169.254.169.254", "169.254.170.2", "100.100.100.200"):
+        return True
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return _is_ssrf_blocked_ip(str(ip.ipv4_mapped))
+    return False
+
+
+def validate_remote_pull_url(url: str, *, resolve_dns: bool = True) -> str:
+    """Validate a PC/Mac/NAS WebDAV/HTTP pull URL against SSRF (blocks loopback, link-local, cloud metadata)."""
+    import socket
+
+    raw = str(url or "").strip()
+    if not raw:
+        raise SecurityPolicyError("URL ว่างเปล่า (Empty URL blocked)")
+    parsed = urllib.parse.urlparse(raw)
+    if parsed.scheme.lower() not in ("http", "https"):
+        raise SecurityPolicyError(f"รองรับเฉพาะ http:// หรือ https:// เท่านั้น: {parsed.scheme or 'none'}")
+    if parsed.username or parsed.password:
+        raise SecurityPolicyError("บล็อก URL ที่มีข้อมูลรับรองฝังอยู่เพื่อความปลอดภัย (embedded credentials blocked)")
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        raise SecurityPolicyError("ไม่พบชื่อโฮสต์ใน URL (Missing host)")
+    if host in _BLOCKED_METADATA_HOSTS or host.endswith(".internal") or host.endswith(".localhost"):
+        raise SecurityPolicyError(f"บล็อกโฮสต์ภายใน/metadata เพื่อป้องกัน SSRF: {host}")
+
+    import ipaddress
+    try:
+        ip_obj = ipaddress.ip_address(host)
+    except ValueError:
+        ip_obj = None
+    if ip_obj is not None:
+        if _is_ssrf_blocked_ip(host):
+            raise SecurityPolicyError(f"บล็อก IP ที่ไม่อนุญาต (loopback/link-local/metadata) เพื่อป้องกัน SSRF: {host}")
+        return raw
+
+    if resolve_dns:
+        try:
+            infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme.lower() == "https" else 80), type=socket.SOCK_STREAM)
+        except socket.gaierror as exc:
+            raise SecurityPolicyError(f"ไม่สามารถระบุที่อยู่โฮสต์ {host}: {exc}") from exc
+        for info in infos:
+            ip_cand = info[4][0]
+            if _is_ssrf_blocked_ip(ip_cand):
+                raise SecurityPolicyError(f"บล็อกโฮสต์ {host} ที่ชี้ไปยัง IP ภายใน/metadata ({ip_cand}) เพื่อป้องกัน SSRF")
+    return raw
+
+
+_SYSTEM_PATH_PREFIXES_WIN = (
+    "c:\\windows",
+    "c:\\program files",
+    "c:\\program files (x86)",
+    "c:\\programdata",
+    "c:\\recovery",
+    "c:\\system volume information",
+)
+_SYSTEM_PATH_PREFIXES_POSIX = (
+    "/etc",
+    "/proc",
+    "/sys",
+    "/dev",
+    "/bin",
+    "/sbin",
+    "/usr/bin",
+    "/usr/sbin",
+    "/boot",
+    "/root",
+    "/var/run",
+    "/private/etc",
+    "/private/var",
+    "/system",
+    "/data/system",
+    "/data/data",
+    "/vendor",
+)
+_SENSITIVE_DIR_SEGMENTS: frozenset[str] = frozenset({
+    ".ssh",
+    ".gnupg",
+    ".aws",
+    ".kube",
+    ".docker",
+    ".git",
+})
+
+
+def is_safe_local_browse_path(path: Union[Path, str], extra_allowed_roots: Optional[Iterable[Union[Path, str]]] = None) -> bool:
+    """Return True if path is a safe non-system, non-symlink-escape local filesystem path."""
+    raw = str(path or "").strip()
+    if not raw or "\x00" in raw:
+        return False
+    if raw.startswith("\\\\") or re.match(r"^[a-zA-Z]{2,}:", raw):
+        # Reject UNC network paths and URI schemes (allow single-letter Windows drive like C:\)
+        return False
+    p = Path(raw)
+    try:
+        if p.is_symlink():
+            return False
+        for parent in p.parents:
+            if parent.is_symlink():
+                return False
+    except OSError:
+        return False
+
+    try:
+        resolved = p.resolve(strict=False)
+    except OSError:
+        return False
+
+    parts_low = {seg.lower() for seg in resolved.parts}
+    if parts_low & _SENSITIVE_DIR_SEGMENTS:
+        return False
+    if resolved.name.lower() == ".poai_vault.key":
+        return False
+
+    res_str = str(resolved)
+    res_low = res_str.lower()
+    if os.name == "nt":
+        norm_win = res_low.replace("/", "\\")
+        for pref in _SYSTEM_PATH_PREFIXES_WIN:
+            if norm_win == pref or norm_win.startswith(pref + "\\"):
+                return False
+    else:
+        for pref in _SYSTEM_PATH_PREFIXES_POSIX:
+            if res_low == pref or res_low.startswith(pref + "/"):
+                return False
+
+    if extra_allowed_roots is not None:
+        for root in extra_allowed_roots:
+            try:
+                r_res = Path(root).resolve(strict=False)
+                if resolved == r_res or str(resolved).startswith(str(r_res) + os.sep):
+                    return True
+            except OSError:
+                continue
+        return False
+
+    return True
+
+
 SECURITY_HTTP_HEADERS: dict[str, str] = {
     "Content-Security-Policy": (
         "default-src 'self'; "

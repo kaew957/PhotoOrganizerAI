@@ -54,7 +54,7 @@ def test_android_scan_42_percent_guards_and_checkpoint_recovery():
     assert "catch (OutOfMemoryError" in photo_engine
 
     # CacheDb v6+ must store dup/set grouping metadata & expose checkpoint resume helpers
-    assert ("DB_VERSION = 6" in cache_db) or ("DB_VERSION = 7" in cache_db)
+    assert any(f"DB_VERSION = {v}" in cache_db for v in (6, 7, 8, 9))
     assert "dup_group_id" in cache_db
     assert "duplicate_of" in cache_db
     assert "getLatestUnfinishedCheckpoint" in cache_db

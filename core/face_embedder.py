@@ -248,6 +248,8 @@ def extract_face_embeddings(
                 input_dir,
                 image_path,
                 [vec.tolist() for vec in embeddings],
+                tier=backend,
+                version=1,
             )
         except Exception:
             pass

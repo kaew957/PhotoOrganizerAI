@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import sqlite3
@@ -82,10 +83,13 @@ def _now_iso() -> str:
 class CacheManager:
     """Thread-safe SQLite cache storing per-photo analysis, SigLIP embeddings, and job checkpoints."""
 
+    SCHEMA_VERSION = 2
+
     def __init__(self, db_path: Path | str = config.CACHE_DB_PATH) -> None:
         self.db_path = Path(db_path).resolve()
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        self.last_migration_backup_path: Optional[Path] = None
         self._conn = sqlite3.connect(
             str(self.db_path),
             timeout=30.0,
@@ -93,6 +97,65 @@ class CacheManager:
         )
         self._conn.row_factory = sqlite3.Row
         self._init_db()
+
+    def _backup_before_migration(self, old_version: int) -> Optional[Path]:
+        """Create an atomic SQLite online backup before running schema migrations on an existing DB."""
+        if not self.db_path.is_file() or self.db_path.stat().st_size <= 0:
+            return None
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        bak_path = self.db_path.with_name(f"{self.db_path.name}.pre_migrate_v{old_version}_{ts}.bak")
+        tmp_bak = bak_path.with_suffix(".bak.tmp")
+        bak_conn: Optional[sqlite3.Connection] = None
+        try:
+            bak_conn = sqlite3.connect(str(tmp_bak), timeout=15.0)
+            self._conn.backup(bak_conn)
+            bak_conn.commit()
+            bak_conn.close()
+            bak_conn = None
+            os.replace(str(tmp_bak), str(bak_path))
+            # Retain only the 2 newest pre-migration backups
+            pattern = f"{self.db_path.name}.pre_migrate_*.bak"
+            existing = sorted(self.db_path.parent.glob(pattern), key=lambda p: p.stat().st_mtime, reverse=True)
+            for stale in existing[2:]:
+                try:
+                    stale.unlink()
+                except OSError:
+                    pass
+            self.last_migration_backup_path = bak_path
+            return bak_path
+        except Exception:
+            if bak_conn is not None:
+                try:
+                    bak_conn.close()
+                except Exception:
+                    pass
+            try:
+                if tmp_bak.exists():
+                    tmp_bak.unlink()
+            except OSError:
+                pass
+            return None
+
+    def _needs_schema_migration(self, cur: sqlite3.Cursor) -> tuple[bool, int]:
+        """Detect whether an existing DB requires table creation, column alters, or v2 normalization."""
+        tables = {
+            r[0]
+            for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        cur_ver = int(cur.execute("PRAGMA user_version").fetchone()[0] or 0)
+        if not tables:
+            return False, cur_ver
+        if cur_ver < self.SCHEMA_VERSION:
+            return True, cur_ver
+        if "geocode_cache" in tables:
+            geo_cols = {row[1] for row in cur.execute("PRAGMA table_info(geocode_cache)").fetchall()}
+            if not {"lang", "tier", "version"} <= geo_cols:
+                return True, cur_ver
+        if "photo_cache" in tables:
+            pc_cols = {row[1] for row in cur.execute("PRAGMA table_info(photo_cache)").fetchall()}
+            if not {"face_embedding_tier", "face_embedding_version"} <= pc_cols:
+                return True, cur_ver
+        return False, cur_ver
 
     def _init_db(self) -> None:
         with self._lock:
@@ -102,264 +165,393 @@ class CacheManager:
             cur.execute("PRAGMA temp_store=MEMORY;")
             cur.execute("PRAGMA foreign_keys=ON;")
 
+            needs_migrate, old_ver = self._needs_schema_migration(cur)
+            if needs_migrate:
+                self._backup_before_migration(old_ver)
+
+            # Execute entire schema creation & migration inside one true atomic transaction
+            prev_iso = self._conn.isolation_level
+            self._conn.isolation_level = None
+            try:
+                cur.execute("BEGIN IMMEDIATE;")
+                self._apply_schema_and_migrations_tx(cur)
+                cur.execute(f"PRAGMA user_version = {int(self.SCHEMA_VERSION)};")
+                cur.execute("COMMIT;")
+            except Exception:
+                try:
+                    cur.execute("ROLLBACK;")
+                except Exception:
+                    pass
+                raise
+            finally:
+                self._conn.isolation_level = prev_iso
+
+    def _apply_schema_and_migrations_tx(self, cur: sqlite3.Cursor) -> None:
+        """Apply all schema DDL and data-consistency migrations inside the caller's single transaction."""
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS photo_cache (
+                input_dir TEXT NOT NULL,
+                file_path TEXT NOT NULL,
+                file_size INTEGER NOT NULL,
+                mtime_ns INTEGER NOT NULL,
+                captured_at TEXT,
+                timestamp_source TEXT,
+                width INTEGER DEFAULT 0,
+                height INTEGER DEFAULT 0,
+                blur_done INTEGER DEFAULT 0,
+                laplacian_var REAL,
+                face_laplacian_var REAL,
+                effective_sharpness REAL,
+                faces_detected INTEGER DEFAULT 0,
+                eyes_closed INTEGER DEFAULT 0,
+                eye_blink_score REAL,
+                phash TEXT,
+                siglip_embedding BLOB,
+                embedding_dim INTEGER,
+                embedding_model TEXT,
+                musiq_score REAL,
+                quality_score REAL,
+                exposure_score REAL,
+                contrast_score REAL,
+                category TEXT,
+                reject_reason TEXT,
+                destination_path TEXT,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (input_dir, file_path)
+            );
+            """
+        )
+        cur.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_photo_cache_input_dir
+            ON photo_cache (input_dir);
+            """
+        )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS job_checkpoints (
+                input_dir TEXT PRIMARY KEY,
+                output_dir TEXT,
+                blur_threshold REAL,
+                mode TEXT,
+                status TEXT NOT NULL,
+                last_stage TEXT,
+                total_files INTEGER DEFAULT 0,
+                processed_files INTEGER DEFAULT 0,
+                updated_at TEXT NOT NULL
+            );
+            """
+        )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS scan_sessions (
+                session_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                timestamp TEXT NOT NULL,
+                input_folder TEXT NOT NULL,
+                output_folder TEXT NOT NULL,
+                tasks_run TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                total_files INTEGER DEFAULT 0,
+                best_count INTEGER DEFAULT 0,
+                set_count INTEGER DEFAULT 0,
+                duplicate_count INTEGER DEFAULT 0,
+                blurry_count INTEGER DEFAULT 0,
+                status TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            """
+        )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS scan_session_files (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id INTEGER NOT NULL,
+                original_filename TEXT NOT NULL,
+                original_path TEXT NOT NULL,
+                destination_path TEXT DEFAULT '',
+                category TEXT NOT NULL,
+                blur_score REAL DEFAULT 0.0,
+                set_group_id INTEGER,
+                scanned_at TEXT NOT NULL,
+                UNIQUE(session_id, original_path),
+                FOREIGN KEY (session_id) REFERENCES scan_sessions(session_id) ON DELETE CASCADE
+            );
+            """
+        )
+        cur.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_scan_session_files_session
+            ON scan_session_files (session_id);
+            """
+        )
+        cur.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_scan_session_files_filename
+            ON scan_session_files (original_filename);
+            """
+        )
+        cur.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_scan_session_files_category
+            ON scan_session_files (category);
+            """
+        )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS trash_items (
+                trash_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                original_filename TEXT NOT NULL,
+                original_path TEXT NOT NULL,
+                trash_path TEXT NOT NULL,
+                category TEXT NOT NULL,
+                file_size INTEGER DEFAULT 0,
+                trashed_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'trashed'
+            );
+            """
+        )
+        cur.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_trash_items_status
+            ON trash_items (status);
+            """
+        )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS feature_wishlist (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                query TEXT NOT NULL,
+                lang TEXT NOT NULL DEFAULT 'th',
+                created_at TEXT NOT NULL
+            );
+            """
+        )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS geocode_cache (
+                lat_key TEXT NOT NULL,
+                lon_key TEXT NOT NULL,
+                lang TEXT NOT NULL DEFAULT 'th',
+                location_name TEXT NOT NULL,
+                tier TEXT NOT NULL DEFAULT 'standard',
+                version INTEGER NOT NULL DEFAULT 1,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (lat_key, lon_key, lang)
+            );
+            """
+        )
+        geo_cols = {
+            row[1]
+            for row in cur.execute("PRAGMA table_info(geocode_cache)").fetchall()
+        }
+        if "lang" not in geo_cols:
+            cur.execute("ALTER TABLE geocode_cache RENAME TO geocode_cache_legacy;")
             cur.execute(
                 """
-                CREATE TABLE IF NOT EXISTS photo_cache (
-                    input_dir TEXT NOT NULL,
-                    file_path TEXT NOT NULL,
-                    file_size INTEGER NOT NULL,
-                    mtime_ns INTEGER NOT NULL,
-                    captured_at TEXT,
-                    timestamp_source TEXT,
-                    width INTEGER DEFAULT 0,
-                    height INTEGER DEFAULT 0,
-                    blur_done INTEGER DEFAULT 0,
-                    laplacian_var REAL,
-                    face_laplacian_var REAL,
-                    effective_sharpness REAL,
-                    faces_detected INTEGER DEFAULT 0,
-                    eyes_closed INTEGER DEFAULT 0,
-                    eye_blink_score REAL,
-                    phash TEXT,
-                    siglip_embedding BLOB,
-                    embedding_dim INTEGER,
-                    embedding_model TEXT,
-                    musiq_score REAL,
-                    quality_score REAL,
-                    exposure_score REAL,
-                    contrast_score REAL,
-                    category TEXT,
-                    reject_reason TEXT,
-                    destination_path TEXT,
-                    updated_at TEXT NOT NULL,
-                    PRIMARY KEY (input_dir, file_path)
-                );
-                """
-            )
-            cur.execute(
-                """
-                CREATE INDEX IF NOT EXISTS idx_photo_cache_input_dir
-                ON photo_cache (input_dir);
-                """
-            )
-            cur.execute(
-                """
-                CREATE TABLE IF NOT EXISTS job_checkpoints (
-                    input_dir TEXT PRIMARY KEY,
-                    output_dir TEXT,
-                    blur_threshold REAL,
-                    mode TEXT,
-                    status TEXT NOT NULL,
-                    last_stage TEXT,
-                    total_files INTEGER DEFAULT 0,
-                    processed_files INTEGER DEFAULT 0,
-                    updated_at TEXT NOT NULL
-                );
-                """
-            )
-            cur.execute(
-                """
-                CREATE TABLE IF NOT EXISTS scan_sessions (
-                    session_id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    timestamp TEXT NOT NULL,
-                    input_folder TEXT NOT NULL,
-                    output_folder TEXT NOT NULL,
-                    tasks_run TEXT NOT NULL,
-                    mode TEXT NOT NULL,
-                    total_files INTEGER DEFAULT 0,
-                    best_count INTEGER DEFAULT 0,
-                    set_count INTEGER DEFAULT 0,
-                    duplicate_count INTEGER DEFAULT 0,
-                    blurry_count INTEGER DEFAULT 0,
-                    status TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-                """
-            )
-            cur.execute(
-                """
-                CREATE TABLE IF NOT EXISTS scan_session_files (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    session_id INTEGER NOT NULL,
-                    original_filename TEXT NOT NULL,
-                    original_path TEXT NOT NULL,
-                    destination_path TEXT DEFAULT '',
-                    category TEXT NOT NULL,
-                    blur_score REAL DEFAULT 0.0,
-                    set_group_id INTEGER,
-                    scanned_at TEXT NOT NULL,
-                    UNIQUE(session_id, original_path),
-                    FOREIGN KEY (session_id) REFERENCES scan_sessions(session_id) ON DELETE CASCADE
-                );
-                """
-            )
-            cur.execute(
-                """
-                CREATE INDEX IF NOT EXISTS idx_scan_session_files_session
-                ON scan_session_files (session_id);
-                """
-            )
-            cur.execute(
-                """
-                CREATE INDEX IF NOT EXISTS idx_scan_session_files_filename
-                ON scan_session_files (original_filename);
-                """
-            )
-            cur.execute(
-                """
-                CREATE INDEX IF NOT EXISTS idx_scan_session_files_category
-                ON scan_session_files (category);
-                """
-            )
-            cur.execute(
-                """
-                CREATE TABLE IF NOT EXISTS trash_items (
-                    trash_id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    original_filename TEXT NOT NULL,
-                    original_path TEXT NOT NULL,
-                    trash_path TEXT NOT NULL,
-                    category TEXT NOT NULL,
-                    file_size INTEGER DEFAULT 0,
-                    trashed_at TEXT NOT NULL,
-                    expires_at TEXT NOT NULL,
-                    status TEXT NOT NULL DEFAULT 'trashed'
-                );
-                """
-            )
-            cur.execute(
-                """
-                CREATE INDEX IF NOT EXISTS idx_trash_items_status
-                ON trash_items (status);
-                """
-            )
-            cur.execute(
-                """
-                CREATE TABLE IF NOT EXISTS feature_wishlist (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    query TEXT NOT NULL,
-                    lang TEXT NOT NULL DEFAULT 'th',
-                    created_at TEXT NOT NULL
-                );
-                """
-            )
-            cur.execute(
-                """
-                CREATE TABLE IF NOT EXISTS geocode_cache (
+                CREATE TABLE geocode_cache (
                     lat_key TEXT NOT NULL,
                     lon_key TEXT NOT NULL,
                     lang TEXT NOT NULL DEFAULT 'th',
                     location_name TEXT NOT NULL,
+                    tier TEXT NOT NULL DEFAULT 'standard',
+                    version INTEGER NOT NULL DEFAULT 1,
                     updated_at TEXT NOT NULL,
                     PRIMARY KEY (lat_key, lon_key, lang)
                 );
                 """
             )
-            geo_cols = {
-                row[1]
-                for row in cur.execute("PRAGMA table_info(geocode_cache)").fetchall()
-            }
-            if "lang" not in geo_cols:
-                cur.execute("ALTER TABLE geocode_cache RENAME TO geocode_cache_legacy;")
-                cur.execute(
-                    """
-                    CREATE TABLE geocode_cache (
-                        lat_key TEXT NOT NULL,
-                        lon_key TEXT NOT NULL,
-                        lang TEXT NOT NULL DEFAULT 'th',
-                        location_name TEXT NOT NULL,
-                        updated_at TEXT NOT NULL,
-                        PRIMARY KEY (lat_key, lon_key, lang)
-                    );
-                    """
-                )
-                cur.execute(
-                    """
-                    INSERT OR IGNORE INTO geocode_cache (lat_key, lon_key, lang, location_name, updated_at)
-                    SELECT lat_key, lon_key, 'th', location_name, updated_at FROM geocode_cache_legacy;
-                    """
-                )
-                cur.execute("DROP TABLE geocode_cache_legacy;")
             cur.execute(
                 """
-                CREATE TABLE IF NOT EXISTS app_settings (
-                    key TEXT PRIMARY KEY,
-                    value TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
+                INSERT OR IGNORE INTO geocode_cache (lat_key, lon_key, lang, location_name, tier, version, updated_at)
+                SELECT lat_key, lon_key, 'th', location_name, 'legacy', 1, updated_at FROM geocode_cache_legacy;
                 """
             )
-            # Safe schema migration for existing cache.db files (v1.8.0: musiq_score)
-            existing_cols = {
-                row[1]
-                for row in cur.execute("PRAGMA table_info(photo_cache)").fetchall()
-            }
-            if "musiq_score" not in existing_cols:
-                cur.execute("ALTER TABLE photo_cache ADD COLUMN musiq_score REAL;")
-            # v1.8.0.76: persist blur-type measurements (safe, idempotent migration)
-            for col in (
-                "center_sharpness",
-                "border_sharpness",
-                "motion_ratio",
-                "bokeh_score",
-                "border_flat_ratio",
-                "border_white_ratio",
-                "border_std",
-            ):
-                if col not in existing_cols:
-                    try:
-                        cur.execute(f"ALTER TABLE photo_cache ADD COLUMN {col} REAL;")
-                    except sqlite3.OperationalError:
-                        pass  # column already exists (concurrent/older DB)
-            # v1.8.0.83: persist strict bokeh & edge/landscape metrics (safe, idempotent migration)
-            for col, col_type in (
-                ("edge_sharpness", "REAL"),
-                ("has_bokeh_subject", "INTEGER"),
-                ("night_bokeh_orbs", "INTEGER"),
-                ("is_landscape_scene", "INTEGER"),
-                # v1.8.0.88: Face BBox subject zone, max_patch_lap, blur_type, GPS/Location & Person tags
-                ("max_patch_lap", "REAL"),
-                ("subject_zone_source", "TEXT"),
-                ("blur_type", "TEXT"),
-                ("gps_lat", "REAL"),
-                ("gps_lon", "REAL"),
-                ("location_name", "TEXT"),
-                ("person_labels", "TEXT"),
-                # Phase 2A: Smile & Smiling-Squint persistence
-                ("smile_score", "REAL"),
-                ("is_smiling_squint", "INTEGER"),
-                # Phase 2B: Face Embedding vectors (JSON list of float vectors)
-                ("face_embeddings", "TEXT"),
-                # v1.8.1.01: Persist dup/set assignment for Load Cache recovery
-                ("dup_group_id", "INTEGER"),
-                ("duplicate_of", "TEXT"),
-                ("set_id", "INTEGER"),
-                ("set_rank", "INTEGER"),
-            ):
-                if col not in existing_cols:
-                    try:
-                        cur.execute(f"ALTER TABLE photo_cache ADD COLUMN {col} {col_type};")
-                    except sqlite3.OperationalError:
-                        pass  # column already exists (concurrent/older DB)
-            self._conn.commit()
+            cur.execute("DROP TABLE geocode_cache_legacy;")
+        else:
+            if "tier" not in geo_cols:
+                cur.execute("ALTER TABLE geocode_cache ADD COLUMN tier TEXT NOT NULL DEFAULT 'standard';")
+            if "version" not in geo_cols:
+                cur.execute("ALTER TABLE geocode_cache ADD COLUMN version INTEGER NOT NULL DEFAULT 1;")
+
+        # Validate & clean geocode_cache consistency (lang normalization, tier/version non-null, purge invalid GPS placeholders)
+        cur.execute(
+            """
+            DELETE FROM geocode_cache
+            WHERE TRIM(COALESCE(location_name, '')) = ''
+               OR UPPER(TRIM(location_name)) LIKE 'GPS %'
+               OR LOWER(TRIM(location_name)) IN ('ไม่ระบุสถานที่', 'unknown location', 'unknown')
+            """
+        )
+        geo_rows = cur.execute("SELECT rowid, lat_key, lon_key, lang, tier, version FROM geocode_cache").fetchall()
+        for gr in geo_rows:
+            norm_lang = self._normalize_geocode_lang(gr["lang"])
+            norm_tier = str(gr["tier"] or "standard").strip().lower() or "standard"
+            try:
+                norm_ver = max(1, int(gr["version"] or 1))
+            except (TypeError, ValueError):
+                norm_ver = 1
+            if norm_lang != gr["lang"] or norm_tier != gr["tier"] or norm_ver != gr["version"]:
+                # Avoid PK collision if normalized lang already exists
+                conflict = cur.execute(
+                    "SELECT 1 FROM geocode_cache WHERE lat_key = ? AND lon_key = ? AND lang = ? AND rowid != ?",
+                    (gr["lat_key"], gr["lon_key"], norm_lang, gr["rowid"]),
+                ).fetchone()
+                if conflict:
+                    cur.execute("DELETE FROM geocode_cache WHERE rowid = ?", (gr["rowid"],))
+                else:
+                    cur.execute(
+                        "UPDATE geocode_cache SET lang = ?, tier = ?, version = ? WHERE rowid = ?",
+                        (norm_lang, norm_tier, norm_ver, gr["rowid"]),
+                    )
+
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS app_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            """
+        )
+        # Safe schema migration for existing cache.db files (backfill base + v1.8.x columns)
+        existing_cols = {
+            row[1]
+            for row in cur.execute("PRAGMA table_info(photo_cache)").fetchall()
+        }
+        for col, col_type in (
+            ("captured_at", "TEXT"),
+            ("timestamp_source", "TEXT"),
+            ("width", "INTEGER DEFAULT 0"),
+            ("height", "INTEGER DEFAULT 0"),
+            ("blur_done", "INTEGER DEFAULT 0"),
+            ("laplacian_var", "REAL"),
+            ("face_laplacian_var", "REAL"),
+            ("effective_sharpness", "REAL"),
+            ("faces_detected", "INTEGER DEFAULT 0"),
+            ("eyes_closed", "INTEGER DEFAULT 0"),
+            ("eye_blink_score", "REAL"),
+            ("phash", "TEXT"),
+            ("siglip_embedding", "BLOB"),
+            ("embedding_dim", "INTEGER"),
+            ("embedding_model", "TEXT"),
+            ("musiq_score", "REAL"),
+            ("quality_score", "REAL"),
+            ("exposure_score", "REAL"),
+            ("contrast_score", "REAL"),
+            ("category", "TEXT"),
+            ("reject_reason", "TEXT"),
+            ("destination_path", "TEXT"),
+            ("center_sharpness", "REAL"),
+            ("border_sharpness", "REAL"),
+            ("motion_ratio", "REAL"),
+            ("bokeh_score", "REAL"),
+            ("border_flat_ratio", "REAL"),
+            ("border_white_ratio", "REAL"),
+            ("border_std", "REAL"),
+            ("edge_sharpness", "REAL"),
+            ("has_bokeh_subject", "INTEGER"),
+            ("night_bokeh_orbs", "INTEGER"),
+            ("is_landscape_scene", "INTEGER"),
+            ("max_patch_lap", "REAL"),
+            ("subject_zone_source", "TEXT"),
+            ("blur_type", "TEXT"),
+            ("gps_lat", "REAL"),
+            ("gps_lon", "REAL"),
+            ("location_name", "TEXT"),
+            ("person_labels", "TEXT"),
+            ("smile_score", "REAL"),
+            ("is_smiling_squint", "INTEGER"),
+            ("face_embeddings", "TEXT"),
+            ("face_embedding_tier", "TEXT"),
+            ("face_embedding_version", "INTEGER"),
+            ("dup_group_id", "INTEGER"),
+            ("duplicate_of", "TEXT"),
+            ("set_id", "INTEGER"),
+            ("set_rank", "INTEGER"),
+        ):
+            if col not in existing_cols:
+                cur.execute(f"ALTER TABLE photo_cache ADD COLUMN {col} {col_type};")
+
+        # Validate existing face_embeddings consistency (uniform finite vectors + tier/version backfill)
+        fe_rows = cur.execute(
+            """
+            SELECT rowid, face_embeddings, face_embedding_tier, face_embedding_version
+            FROM photo_cache
+            WHERE face_embeddings IS NOT NULL AND TRIM(face_embeddings) != ''
+            """
+        ).fetchall()
+        for fr in fe_rows:
+            cleaned_vecs = self._validate_face_embeddings_payload(fr["face_embeddings"])
+            if cleaned_vecs is None:
+                cur.execute(
+                    "UPDATE photo_cache SET face_embeddings = NULL, face_embedding_tier = NULL, face_embedding_version = NULL WHERE rowid = ?",
+                    (fr["rowid"],),
+                )
+                continue
+            dim = len(cleaned_vecs[0])
+            default_tier = "sface_or_mp_128d" if dim == 128 else f"emb_{dim}d"
+            tier_val = str(fr["face_embedding_tier"] or "").strip() or default_tier
+            try:
+                ver_val = max(1, int(fr["face_embedding_version"] or 1))
+            except (TypeError, ValueError):
+                ver_val = 1
+            if fr["face_embedding_tier"] != tier_val or fr["face_embedding_version"] != ver_val:
+                cur.execute(
+                    "UPDATE photo_cache SET face_embedding_tier = ?, face_embedding_version = ? WHERE rowid = ?",
+                    (tier_val, ver_val, fr["rowid"]),
+                )
+
+    @staticmethod
+    def _validate_face_embeddings_payload(raw_or_list: object) -> Optional[list[list[float]]]:
+        """Validate face embedding vectors are non-empty, uniform-dimension, finite float lists."""
+        try:
+            parsed = json.loads(raw_or_list) if isinstance(raw_or_list, str) else raw_or_list
+            if not isinstance(parsed, list) or not parsed:
+                return None
+            out: list[list[float]] = []
+            expected_dim: Optional[int] = None
+            for vec in parsed:
+                if not isinstance(vec, list) or not vec:
+                    return None
+                fvec = [float(x) for x in vec]
+                if not all(math.isfinite(x) for x in fvec):
+                    return None
+                if expected_dim is None:
+                    expected_dim = len(fvec)
+                elif len(fvec) != expected_dim:
+                    return None
+                out.append(fvec)
+            return out
+        except Exception:
+            return None
 
     def save_face_embeddings(
         self,
         input_dir: Path | str,
         image_path: Path | str,
         embeddings: list[list[float]],
+        tier: str = "mediapipe_128d",
+        version: int = 1,
     ) -> None:
-        """Persist extracted 128D/512D face embedding vectors for a photo in photo_cache."""
+        """Persist extracted 128D/512D face embedding vectors with tier & version metadata."""
         in_key = normalize_path_key(input_dir)
         file_key = normalize_path_key(image_path)
-        payload = json.dumps([[round(float(x), 5) for x in vec] for vec in (embeddings or [])])
+        cleaned = self._validate_face_embeddings_payload(embeddings)
+        if cleaned is None:
+            return
+        payload = json.dumps([[round(float(x), 5) for x in vec] for vec in cleaned])
+        tier_clean = str(tier or "mediapipe_128d").strip() or "mediapipe_128d"
+        ver_clean = max(1, int(version or 1))
         with self._lock:
             self._conn.execute(
                 """
                 UPDATE photo_cache
-                SET face_embeddings = ?, updated_at = ?
+                SET face_embeddings = ?, face_embedding_tier = ?, face_embedding_version = ?, updated_at = ?
                 WHERE input_dir = ? AND file_path = ?
                 """,
-                (payload, _now_iso(), in_key, file_key),
+                (payload, tier_clean, ver_clean, _now_iso(), in_key, file_key),
             )
             self._conn.commit()
 
@@ -367,27 +559,35 @@ class CacheManager:
         self,
         input_dir: Path | str,
         image_path: Path | str,
+        expected_tier: Optional[str] = None,
+        expected_version: Optional[int] = None,
     ) -> Optional[list[list[float]]]:
-        """Load cached face embedding vectors for a photo if previously computed."""
+        """Load cached face embedding vectors if valid and consistent with tier/version."""
         in_key = normalize_path_key(input_dir)
         file_key = normalize_path_key(image_path)
         with self._lock:
             row = self._conn.execute(
-                "SELECT face_embeddings FROM photo_cache WHERE input_dir = ? AND file_path = ?",
+                """
+                SELECT face_embeddings, face_embedding_tier, face_embedding_version
+                FROM photo_cache
+                WHERE input_dir = ? AND file_path = ?
+                """,
                 (in_key, file_key),
             ).fetchone()
         if not row:
             return None
+        if expected_tier is not None:
+            row_tier = str(row["face_embedding_tier"] or "").strip()
+            if row_tier and row_tier != str(expected_tier).strip():
+                return None
+        if expected_version is not None:
+            row_ver = int(row["face_embedding_version"] or 1)
+            if row_ver != int(expected_version):
+                return None
         raw = row["face_embeddings"] if isinstance(row, sqlite3.Row) else row[0]
         if not raw:
             return None
-        try:
-            parsed = json.loads(raw)
-            if isinstance(parsed, list) and parsed:
-                return [[float(x) for x in vec] for vec in parsed if isinstance(vec, list) and vec]
-        except Exception:
-            pass
-        return None
+        return self._validate_face_embeddings_payload(raw)
 
     def is_closed(self) -> bool:
         return bool(getattr(self, "_closed", False))
@@ -1647,42 +1847,67 @@ class CacheManager:
         code = str(lang or "th").strip().lower().split("-")[0].split("_")[0]
         return code or "th"
 
-    def get_cached_geocode(self, lat: float, lon: float, lang: str = "th") -> Optional[str]:
-        """Look up a cached reverse-geocoded location name (rounded to ~110m grid, keyed by language)."""
+    def get_cached_geocode(
+        self,
+        lat: float,
+        lon: float,
+        lang: str = "th",
+        expected_tier: Optional[str] = None,
+        min_version: int = 1,
+    ) -> Optional[str]:
+        """Look up a cached reverse-geocoded location name (rounded to ~110m grid, keyed by language/tier/version)."""
         lat_k = f"{float(lat):.3f}"
         lon_k = f"{float(lon):.3f}"
         lang_k = self._normalize_geocode_lang(lang)
         with self._lock:
             row = self._conn.execute(
-                "SELECT location_name FROM geocode_cache WHERE lat_key = ? AND lon_key = ? AND lang = ?",
+                "SELECT location_name, tier, version FROM geocode_cache WHERE lat_key = ? AND lon_key = ? AND lang = ?",
                 (lat_k, lon_k, lang_k),
             ).fetchone()
             if not row:
+                return None
+            if expected_tier is not None:
+                row_tier = str(row["tier"] or "standard").strip().lower()
+                if row_tier != str(expected_tier).strip().lower():
+                    return None
+            if int(row["version"] or 1) < int(min_version or 1):
                 return None
             val = str(row["location_name"] or "").strip()
             if not val or val.upper().startswith("GPS ") or val in ("ไม่ระบุสถานที่", "Unknown Location", "unknown"):
                 return None
             return val
 
-    def save_cached_geocode(self, lat: float, lon: float, location_name: str, lang: str = "th") -> None:
-        """Persist a reverse-geocoded location name into SQLite cache keyed by (lat, lon, lang)."""
+    def save_cached_geocode(
+        self,
+        lat: float,
+        lon: float,
+        location_name: str,
+        lang: str = "th",
+        tier: str = "standard",
+        version: int = 1,
+    ) -> None:
+        """Persist a reverse-geocoded location name into SQLite cache keyed by (lat, lon, lang) with tier & version."""
         loc_clean = str(location_name or "").strip()
         if not loc_clean or loc_clean.upper().startswith("GPS ") or loc_clean in ("ไม่ระบุสถานที่", "Unknown Location", "unknown"):
             return
         lat_k = f"{float(lat):.3f}"
         lon_k = f"{float(lon):.3f}"
         lang_k = self._normalize_geocode_lang(lang)
+        tier_k = str(tier or "standard").strip().lower() or "standard"
+        ver_k = max(1, int(version or 1))
         now = _now_iso()
         with self._lock:
             self._conn.execute(
                 """
-                INSERT INTO geocode_cache (lat_key, lon_key, lang, location_name, updated_at)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO geocode_cache (lat_key, lon_key, lang, location_name, tier, version, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(lat_key, lon_key, lang) DO UPDATE SET
                     location_name = excluded.location_name,
+                    tier = excluded.tier,
+                    version = excluded.version,
                     updated_at = excluded.updated_at
                 """,
-                (lat_k, lon_k, lang_k, loc_clean, now),
+                (lat_k, lon_k, lang_k, loc_clean, tier_k, ver_k, now),
             )
             self._conn.commit()
 

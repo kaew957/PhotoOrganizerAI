@@ -29,6 +29,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
+import java.net.InetAddress;
 import java.net.URL;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -668,13 +669,71 @@ public class PhotoEngine {
         return name + ext;
     }
 
+    private static boolean isSsrfBlockedAddress(InetAddress addr) {
+        if (addr == null) return true;
+        if (addr.isLoopbackAddress() || addr.isAnyLocalAddress() || addr.isLinkLocalAddress() || addr.isMulticastAddress()) {
+            return true;
+        }
+        String ip = addr.getHostAddress();
+        if (ip != null) {
+            int pct = ip.indexOf('%');
+            if (pct >= 0) ip = ip.substring(0, pct);
+            if ("169.254.169.254".equals(ip) || "169.254.170.2".equals(ip) || "100.100.100.200".equals(ip)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static String validateRemotePullUrl(String rawUrl) throws Exception {
+        if (rawUrl == null || rawUrl.trim().isEmpty()) {
+            throw new SecurityException("URL ว่างเปล่า");
+        }
+        String trimmed = rawUrl.trim();
+        URL u = new URL(trimmed);
+        String scheme = u.getProtocol() != null ? u.getProtocol().toLowerCase(Locale.US) : "";
+        if (!"http".equals(scheme) && !"https".equals(scheme)) {
+            throw new SecurityException("URL ต้องขึ้นต้นด้วย http:// หรือ https://");
+        }
+        if (u.getUserInfo() != null && !u.getUserInfo().isEmpty()) {
+            throw new SecurityException("บล็อก URL ที่มีข้อมูลรับรองฝังอยู่");
+        }
+        String host = u.getHost() != null ? u.getHost().trim().toLowerCase(Locale.US) : "";
+        if (host.isEmpty() || "localhost".equals(host) || host.endsWith(".localhost") || host.endsWith(".internal")
+                || "metadata.google.internal".equals(host) || "metadata".equals(host)) {
+            throw new SecurityException("บล็อกโฮสต์ภายใน/metadata เพื่อป้องกัน SSRF: " + host);
+        }
+        InetAddress[] addrs = InetAddress.getAllByName(host);
+        if (addrs == null || addrs.length == 0) {
+            throw new SecurityException("ไม่พบ IP ของโฮสต์: " + host);
+        }
+        for (InetAddress addr : addrs) {
+            if (isSsrfBlockedAddress(addr)) {
+                throw new SecurityException("บล็อก IP ภายใน/metadata เพื่อป้องกัน SSRF: " + addr.getHostAddress());
+            }
+        }
+        return trimmed;
+    }
+
+    private static boolean isSameOriginUrl(URL baseObj, URL cand) {
+        if (baseObj == null || cand == null) return false;
+        String s1 = baseObj.getProtocol() != null ? baseObj.getProtocol().toLowerCase(Locale.US) : "";
+        String s2 = cand.getProtocol() != null ? cand.getProtocol().toLowerCase(Locale.US) : "";
+        String h1 = baseObj.getHost() != null ? baseObj.getHost().toLowerCase(Locale.US) : "";
+        String h2 = cand.getHost() != null ? cand.getHost().toLowerCase(Locale.US) : "";
+        int p1 = baseObj.getPort() > 0 ? baseObj.getPort() : baseObj.getDefaultPort();
+        int p2 = cand.getPort() > 0 ? cand.getPort() : cand.getDefaultPort();
+        return s1.equals(s2) && h1.equals(h2) && p1 == p2;
+    }
+
     public JSONObject pullFromRemoteHttp(String baseUrl, String username, String password, String deviceName) throws Exception {
         JSONObject resp = new JSONObject();
-        if (baseUrl == null) baseUrl = "";
-        baseUrl = baseUrl.trim();
-        if (!baseUrl.startsWith("http://") && !baseUrl.startsWith("https://")) {
+        try {
+            baseUrl = validateRemotePullUrl(baseUrl);
+        } catch (Exception secExc) {
             resp.put("ok", false);
-            resp.put("message", "URL ต้องขึ้นต้นด้วย http:// หรือ https://");
+            resp.put("security_alert", true);
+            resp.put("message", secExc.getMessage() != null ? secExc.getMessage() : "Blocked unsafe URL");
             return resp;
         }
         if (!baseUrl.endsWith("/")) baseUrl = baseUrl + "/";
@@ -688,10 +747,11 @@ public class PhotoEngine {
         List<String[]> imageUrls = new ArrayList<>();
         URL baseObj = new URL(baseUrl);
 
-        // Try WebDAV PROPFIND first, then fallback to standard HTTP GET HTML index
+        // Try WebDAV PROPFIND first, then fallback to standard HTTP GET HTML index (redirects disabled for SSRF defense)
         boolean listed = false;
         try {
             HttpURLConnection conn = (HttpURLConnection) baseObj.openConnection();
+            conn.setInstanceFollowRedirects(false);
             conn.setRequestMethod("PROPFIND");
             conn.setRequestProperty("Depth", "1");
             conn.setRequestProperty("User-Agent", "PhotoOrganizerAI/1.1");
@@ -713,6 +773,7 @@ public class PhotoEngine {
         if (!listed) {
             try {
                 HttpURLConnection conn = (HttpURLConnection) baseObj.openConnection();
+                conn.setInstanceFollowRedirects(false);
                 conn.setRequestMethod("GET");
                 conn.setRequestProperty("User-Agent", "PhotoOrganizerAI/1.1");
                 if (authHeader != null) conn.setRequestProperty("Authorization", authHeader);
@@ -744,7 +805,7 @@ public class PhotoEngine {
             return resp;
         }
 
-        String safeDev = sanitizeName(deviceName == null || deviceName.trim().isEmpty() ? "PC_Mac" : deviceName.trim());
+        String safeDev = SecurityHelper.sanitizeFilename(deviceName == null || deviceName.trim().isEmpty() ? "PC_Mac" : deviceName.trim(), "PC_Mac");
         File targetDir = new File(externalImportRoot(), safeDev);
         if (!targetDir.exists()) targetDir.mkdirs();
         markSessionImport(targetDir);
@@ -754,19 +815,52 @@ public class PhotoEngine {
         for (int i = 0; i < limit; i++) {
             String[] pair = imageUrls.get(i);
             try {
-                HttpURLConnection c = (HttpURLConnection) new URL(pair[0]).openConnection();
+                URL itemUrl = new URL(pair[0]);
+                if (!isSameOriginUrl(baseObj, itemUrl)) continue;
+                HttpURLConnection c = (HttpURLConnection) itemUrl.openConnection();
+                c.setInstanceFollowRedirects(false);
                 c.setRequestProperty("User-Agent", "PhotoOrganizerAI/1.1");
                 if (authHeader != null) c.setRequestProperty("Authorization", authHeader);
                 c.setConnectTimeout(10000);
                 c.setReadTimeout(20000);
                 if (c.getResponseCode() == 200) {
-                    File dest = new File(targetDir, sanitizeName(pair[1]));
+                    long contentLen = c.getContentLengthLong();
+                    if (contentLen > SecurityHelper.MAX_IMAGE_FILE_BYTES) {
+                        c.disconnect();
+                        continue;
+                    }
+                    String cleanFile = SecurityHelper.sanitizeFilename(pair[1], "remote_" + i + ".jpg");
+                    File dest = new File(targetDir, cleanFile);
+                    byte[] header = new byte[32];
+                    int hdrRead = 0;
+                    long totalBytes = 0L;
+                    boolean validImg = false;
                     try (InputStream in = c.getInputStream(); FileOutputStream out = new FileOutputStream(dest)) {
                         byte[] buf = new byte[65536];
                         int n;
-                        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                        while ((n = in.read(buf)) > 0) {
+                            if (hdrRead < header.length) {
+                                int cpLen = Math.min(n, header.length - hdrRead);
+                                System.arraycopy(buf, 0, header, hdrRead, cpLen);
+                                hdrRead += cpLen;
+                                if (hdrRead >= 12) {
+                                    validImg = SecurityHelper.isValidImageMagicBytes(header);
+                                    if (!validImg) break;
+                                }
+                            }
+                            totalBytes += n;
+                            if (totalBytes > SecurityHelper.MAX_IMAGE_FILE_BYTES) {
+                                validImg = false;
+                                break;
+                            }
+                            out.write(buf, 0, n);
+                        }
                     }
-                    downloaded++;
+                    if (!validImg || totalBytes <= 0) {
+                        dest.delete();
+                    } else {
+                        downloaded++;
+                    }
                 }
                 c.disconnect();
             } catch (Exception ignored) {}
@@ -782,6 +876,7 @@ public class PhotoEngine {
     private static void addRemoteImageCandidate(URL baseUrl, String href, List<String[]> out) {
         try {
             URL full = new URL(baseUrl, href);
+            if (!isSameOriginUrl(baseUrl, full)) return;
             String path = URLDecoder.decode(full.getPath(), "UTF-8");
             String name = new File(path).getName();
             if (CloudManager.isSupportedImageName(name)) {
@@ -1079,6 +1174,45 @@ public class PhotoEngine {
         return 4;
     }
 
+    private boolean isAllowedBrowsePath(File dir) {
+        if (dir == null) return false;
+        try {
+            String canon = dir.getCanonicalPath();
+            String low = canon.toLowerCase(Locale.US);
+            String[] blockedPrefixes = new String[]{
+                "/system", "/data/data", "/data/system", "/data/user", "/proc", "/sys", "/etc", "/dev", "/root", "/vendor", "/sbin", "/bin", "/acct"
+            };
+            for (String bp : blockedPrefixes) {
+                if (low.equals(bp) || low.startsWith(bp + "/")) {
+                    return false;
+                }
+            }
+            if (low.contains("/.ssh") || low.contains("/.gnupg") || low.contains("/.aws")) {
+                return false;
+            }
+            List<String> allowedRoots = new ArrayList<>();
+            File ext = Environment.getExternalStorageDirectory();
+            if (ext != null) allowedRoots.add(ext.getCanonicalPath());
+            allowedRoots.add("/storage/emulated/0");
+            allowedRoots.add("/sdcard");
+            allowedRoots.add("/storage");
+            if (appContext != null) {
+                File extApp = appContext.getExternalFilesDir(null);
+                if (extApp != null) allowedRoots.add(extApp.getCanonicalPath());
+            }
+            allowedRoots.add(externalImportRoot().getCanonicalPath());
+            for (String root : allowedRoots) {
+                if (root == null || root.isEmpty()) continue;
+                if (canon.equals(root) || canon.startsWith(root + File.separator) || ("/storage".equals(root) && canon.startsWith("/storage/"))) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     public JSONObject getFullFolderCountJson(String reqPath) throws Exception {
         JSONObject out = new JSONObject();
         if (reqPath == null || reqPath.trim().isEmpty()) {
@@ -1087,6 +1221,12 @@ public class PhotoEngine {
             return out;
         }
         File dir = new File(reqPath.trim());
+        if (!isAllowedBrowsePath(dir)) {
+            out.put("ok", false);
+            out.put("error", "forbidden_path");
+            out.put("message", "เส้นทางไม่ได้รับอนุญาต");
+            return out;
+        }
         if (!dir.isDirectory()) {
             out.put("ok", false);
             out.put("error", "ไม่พบโฟลเดอร์ที่ระบุ");
@@ -1152,6 +1292,13 @@ public class PhotoEngine {
             return out;
         }
         File dir = new File(reqPath);
+        if (!isAllowedBrowsePath(dir)) {
+            JSONObject err = new JSONObject();
+            err.put("ok", false);
+            err.put("error", "forbidden_path");
+            err.put("message", "เส้นทางไม่ได้รับอนุญาต");
+            return err;
+        }
         if (!dir.isDirectory()) dir = Environment.getExternalStorageDirectory();
         File[] children = dir.listFiles();
         List<File> subdirs = new ArrayList<>();
@@ -1948,6 +2095,11 @@ public class PhotoEngine {
                         }, PER_FILE_TIMEOUT_MS, Boolean.FALSE);
                         it.blurDone = true;
                         classifyBlurType(it, blurThreshold, blurMode);
+                        if (!CAT_BLUR.equals(it.category) && it.facesDetected <= 0 && !isDocumentOrScreenshotPhoto(new File(it.path), null)) {
+                            try {
+                                it.facesDetected = detectFacesInFile(new File(it.path));
+                            } catch (Throwable ignored) {}
+                        }
                         db.upsertPhotoCache(inputDir, it);
                     }
                     boolean rejectedBlur = classifyBlurType(it, blurThreshold, blurMode);
@@ -5263,28 +5415,87 @@ public class PhotoEngine {
         }
     }
 
+    private static boolean hasDocumentTextSignal(File f) {
+        if (f == null || !f.isFile()) return false;
+        try {
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(f.getAbsolutePath(), opts);
+            if (opts.outWidth <= 0 || opts.outHeight <= 0) return false;
+            int sample = 1;
+            while (Math.max(opts.outWidth / sample, opts.outHeight / sample) > 128) sample *= 2;
+            BitmapFactory.Options dec = new BitmapFactory.Options();
+            dec.inSampleSize = sample;
+            dec.inPreferredConfig = Bitmap.Config.RGB_565;
+            Bitmap raw = BitmapFactory.decodeFile(f.getAbsolutePath(), dec);
+            if (raw == null) return false;
+            Bitmap scaled = Bitmap.createScaledBitmap(raw, 64, 64, true);
+            if (scaled != raw) raw.recycle();
+            int[] px = new int[64 * 64];
+            scaled.getPixels(px, 0, 64, 0, 0, 64, 64);
+            scaled.recycle();
+            int neutral = 0, light = 0, dark = 0, activeRows = 0, rowEdges = 0;
+            double satSum = 0.0;
+            int[] lumas = new int[64 * 64];
+            for (int i = 0; i < px.length; i++) {
+                int c = px[i];
+                int r = (c >> 16) & 0xFF, g = (c >> 8) & 0xFF, b = c & 0xFF;
+                int mx = Math.max(r, Math.max(g, b));
+                int mn = Math.min(r, Math.min(g, b));
+                int luma = (299 * r + 587 * g + 114 * b) / 1000;
+                lumas[i] = luma;
+                if (mx - mn <= 26) neutral++;
+                if (mx > 0) satSum += (mx - mn) / (double) mx;
+                if (luma >= 210) light++;
+                else if (luma <= 95) dark++;
+            }
+            for (int y = 0; y < 64; y++) {
+                int off = y * 64, rTrans = 0;
+                for (int x = 1; x < 64; x++) {
+                    if (Math.abs(lumas[off + x] - lumas[off + x - 1]) >= 55) rTrans++;
+                }
+                rowEdges += rTrans;
+                if (rTrans >= 3) activeRows++;
+            }
+            double n = px.length;
+            return (satSum / n) <= 0.24 && (neutral / n) >= 0.55
+                && ((light / n >= 0.45 && dark / n >= 0.015 && activeRows >= 4)
+                    || (dark / n >= 0.45 && light / n >= 0.015 && activeRows >= 4)
+                    || (light / n >= 0.85 && rowEdges >= 14));
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     private boolean isDocumentOrScreenshotPhoto(File f, CacheDb.CachedPhoto cp) {
         String nameLow = f.getName().toLowerCase(Locale.US);
         String fullLow = f.getAbsolutePath().toLowerCase(Locale.US);
         if (fullLow.contains("screenshot") || fullLow.contains("screen_shot")
                 || fullLow.contains("screenrecord") || fullLow.contains("screen_record")
-                || fullLow.contains("screencap") || fullLow.contains("ภาพหน้าจอ") || fullLow.contains("สกรีนช็อต")) {
+                || fullLow.contains("screencap") || fullLow.contains("ภาพหน้าจอ") || fullLow.contains("สกรีนช็อต")
+                || fullLow.contains("/documents/") || fullLow.contains("/receipts/") || fullLow.contains("/slips/") || fullLow.contains("/scans/")) {
             return true;
         }
-        if (isLikelyScreenshotByMetadata(f, cp.width, cp.height)) {
+        if (nameLow.matches(".*(?:^|[_\\-\\s])(document|doc|receipt|slip|invoice|scanned|scan|pdf|ppt|slide|qr)(?:[_\\-\\s.]|$).*")
+                || nameLow.contains("ใบเสร็จ") || nameLow.contains("สลิป") || nameLow.contains("เอกสาร")
+                || nameLow.contains("บัตรประชาชน") || nameLow.contains("พาสปอร์ต")) {
             return true;
         }
-        if (nameLow.matches(".*(?:^|[_\\-\\s])(document|receipt|slip|invoice|scanned|pdf|ppt|slide|flyer|poster|banner|meme|qr)(?:[_\\-\\s.]|$).*")) {
-            return true;
-        }
-        boolean hasGps = cp.gpsLat != null && cp.gpsLon != null && (cp.gpsLat != 0.0 || cp.gpsLon != 0.0);
-        boolean hasCameraSignal = cp.facesDetected > 0
+        boolean hasGps = cp != null && cp.gpsLat != null && cp.gpsLon != null && (cp.gpsLat != 0.0 || cp.gpsLon != 0.0);
+        boolean hasCameraSignal = cp != null && (cp.facesDetected > 0
             || cp.isLandscapeScene
+            || cp.hasBokehSubject
+            || "bokeh".equalsIgnoreCase(cp.blurType)
+            || "portrait_dof".equalsIgnoreCase(cp.blurType)
             || hasGps
-            || "exif".equalsIgnoreCase(cp.timestampSource);
-        if (!hasCameraSignal) {
-            if (cp.borderFlatRatio >= 0.48 || cp.borderWhiteRatio >= 0.38) return true;
-            if (cp.borderStd < 7.0 && cp.borderFlatRatio >= 0.25) return true;
+            || "exif".equalsIgnoreCase(cp.timestampSource));
+        if (hasCameraSignal) return false;
+        if (isLikelyScreenshotByMetadata(f, cp != null ? cp.width : 0, cp != null ? cp.height : 0)) {
+            if (nameLow.endsWith(".png")) return true;
+            return hasDocumentTextSignal(f);
+        }
+        if (cp != null && (cp.borderFlatRatio >= 0.48 || cp.borderWhiteRatio >= 0.38 || (cp.borderStd < 7.0 && cp.borderFlatRatio >= 0.25))) {
+            return hasDocumentTextSignal(f);
         }
         return false;
     }
@@ -5298,7 +5509,7 @@ public class PhotoEngine {
             int h = opts.outHeight;
             if (w <= 0 || h <= 0) return 0;
             int sample = 1;
-            while (Math.max(w / sample, h / sample) > 480) sample *= 2;
+            while (Math.max(w / sample, h / sample) > 360) sample *= 2;
             BitmapFactory.Options dec = new BitmapFactory.Options();
             dec.inSampleSize = sample;
             dec.inPreferredConfig = Bitmap.Config.RGB_565;
@@ -5325,7 +5536,7 @@ public class PhotoEngine {
             bmp.recycle();
             int valid = 0;
             for (int i = 0; i < count; i++) {
-                if (faces[i] != null && faces[i].confidence() >= 0.45f) valid++;
+                if (faces[i] != null && faces[i].confidence() >= 0.30f) valid++;
             }
             return valid;
         } catch (Exception ignored) {
@@ -5341,7 +5552,7 @@ public class PhotoEngine {
         boolean isTh = "th".equals(langNorm);
         long start = System.currentTimeMillis();
         long gpsDeadline = start + 2500L;
-        long faceDeadline = start + 5500L;
+        long faceDeadline = System.currentTimeMillis() + 5500L;
         try {
             List<CacheDb.CachedPhoto> rows = db.queryAllCachedPhotos(2500);
             int gpsChecked = 0;
@@ -5379,6 +5590,7 @@ public class PhotoEngine {
                     }
                 }
             }
+            faceDeadline = System.currentTimeMillis() + 5000L;
             int faceChecked = 0;
             for (CacheDb.CachedPhoto cp : rows) {
                 if (faceChecked >= maxFaces || System.currentTimeMillis() > faceDeadline) break;
@@ -5387,14 +5599,14 @@ public class PhotoEngine {
                     ? cp.destinationPath : cp.filePath;
                 File f = new File(activeP);
                 if (!f.isFile() || isDocumentOrScreenshotPhoto(f, cp)) continue;
-                if (cp.personLabels == null || cp.personLabels.trim().isEmpty()) {
+                if (cp.personLabels == null || cp.personLabels.trim().isEmpty() || "วิวและสิ่งของ".equals(cp.personLabels.trim())) {
                     faceChecked++;
                     facesScanned++;
                     int faces = cp.facesDetected > 0 ? cp.facesDetected : detectFacesInFile(f);
                     if (faces > 0) {
                         String lbl = (faces == 1)
                             ? (isTh ? "ภาพบุคคล (Portraits)" : "Portraits")
-                            : (isTh ? "ภาพกลุ่ม / ครอบครัว" : "Group & Family");
+                            : (isTh ? "เพื่อนและครอบครัว" : "Group & Family");
                         db.updatePhotoMetadataTags(cp.inputDir, cp.filePath, null, null, null, faces, lbl);
                         peopleUpdated++;
                     }
@@ -5479,6 +5691,8 @@ public class PhotoEngine {
                 .put("category", cp.category == null ? "" : cp.category)
                 .put("blur_type", cp.blurType == null || cp.blurType.isEmpty() ? "sharp" : cp.blurType)
                 .put("faces_detected", cp.facesDetected)
+                .put("is_landscape_scene", cp.isLandscapeScene)
+                .put("has_bokeh_subject", cp.hasBokehSubject)
                 .put("location_name", locStr)
                 .put("captured_at", dateStr);
 
@@ -5499,22 +5713,36 @@ public class PhotoEngine {
                 if ((mins >= 330 && mins <= 480) || (mins >= 990 && mins <= 1155)) goldenList.add(entry);
             }
             if (!locStr.isEmpty() && !"ไม่ระบุสถานที่".equals(locStr) && !"Unknown Location".equalsIgnoreCase(locStr)) {
-                placeGroups.computeIfAbsent(locStr, k -> new ArrayList<>()).add(entry);
+                String placeKey = canonicalPlaceGroupName(locStr);
+                placeGroups.computeIfAbsent(placeKey.isEmpty() ? locStr : placeKey, k -> new ArrayList<>()).add(entry);
             }
             if (dateStr.length() >= 10) {
                 dateGroups.computeIfAbsent(dateStr, k -> new ArrayList<>()).add(entry);
                 yearGroups.computeIfAbsent(dateStr.substring(0, 4), k -> new ArrayList<>()).add(entry);
             }
+            String familyLbl = isTh ? "เพื่อนและครอบครัว" : "Group & Family";
+            boolean addedPerson = false;
             if (cp.personLabels != null && !cp.personLabels.trim().isEmpty()) {
                 for (String pl : cp.personLabels.split(",")) {
                     String pTrim = pl.trim();
-                    if (!pTrim.isEmpty()) personGroups.computeIfAbsent(pTrim, k -> new ArrayList<>()).add(entry);
+                    if (pTrim.isEmpty() || "วิวและสิ่งของ".equals(pTrim)) continue;
+                    String normLbl = ("กลุ่มครอบครัว".equals(pTrim) || "เพื่อนและครอบครัว".equals(pTrim)
+                        || "เพื่อน & ครอบครัว".equals(pTrim) || "group & family".equalsIgnoreCase(pTrim)
+                        || "friends & family".equalsIgnoreCase(pTrim)) ? familyLbl : pTrim;
+                    personGroups.computeIfAbsent(normLbl, k -> new ArrayList<>()).add(entry);
+                    addedPerson = true;
                 }
-            } else if (cp.facesDetected > 0) {
+            }
+            if (!addedPerson && cp.facesDetected > 0) {
                 String lbl = (cp.facesDetected == 1)
                     ? (isTh ? "ภาพบุคคล (Portraits)" : "Portraits")
-                    : (isTh ? "ภาพกลุ่ม / ครอบครัว" : "Group & Family");
+                    : familyLbl;
                 personGroups.computeIfAbsent(lbl, k -> new ArrayList<>()).add(entry);
+            }
+            String lowPet = (fname + " " + activeP).toLowerCase(Locale.US);
+            if (lowPet.matches(".*(?<![a-z0-9])(dog|cat|pet|pets|puppy|kitten)(?![a-z0-9]).*")
+                    || lowPet.contains("หมา") || lowPet.contains("สุนัข") || lowPet.contains("แมว") || lowPet.contains("สัตว์เลี้ยง")) {
+                personGroups.computeIfAbsent(isTh ? "สัตว์เลี้ยง (Pets)" : "Pets", k -> new ArrayList<>()).add(entry);
             }
         }
 
@@ -5572,35 +5800,149 @@ public class PhotoEngine {
 
         String curIn = status.optString("input_dir", "");
         JSONArray albumSessions = new JSONArray();
-        for (int i = 0; i < Math.min(32, sessions.length()); i++) {
+        LinkedHashMap<String, JSONObject> mergedAlbumMap = new LinkedHashMap<>();
+        LinkedHashMap<String, Set<String>> albumFoldersSeen = new LinkedHashMap<>();
+        for (int i = 0; i < Math.min(64, sessions.length()); i++) {
             JSONObject s = sessions.optJSONObject(i);
             if (s == null) continue;
             String inFolder = s.optString("input_folder", "");
             String title = new File(inFolder).getName();
-            albumSessions.put(new JSONObject()
-                .put("session_id", s.optLong("session_id", 0L))
-                .put("title", title.isEmpty() ? inFolder : title)
-                .put("input_folder", inFolder)
-                .put("total_files", s.optInt("total_files", 0))
-                .put("best_count", s.optInt("best_count", 0))
-                .put("timestamp", s.optString("timestamp", "")));
+            if (title.isEmpty()) title = inFolder;
+            String key = title.trim().replaceAll("\\s+", " ").toLowerCase(Locale.US);
+            if (key.isEmpty()) continue;
+            String folderNorm = inFolder.trim().toLowerCase(Locale.US);
+            if (!mergedAlbumMap.containsKey(key)) {
+                JSONObject alb = new JSONObject()
+                    .put("session_id", s.optLong("session_id", 0L))
+                    .put("title", title)
+                    .put("input_folder", inFolder)
+                    .put("total_files", s.optInt("total_files", 0))
+                    .put("best_count", s.optInt("best_count", 0))
+                    .put("timestamp", s.optString("timestamp", ""));
+                mergedAlbumMap.put(key, alb);
+                Set<String> fset = new HashSet<>();
+                fset.add(folderNorm);
+                albumFoldersSeen.put(key, fset);
+            } else {
+                Set<String> fset = albumFoldersSeen.get(key);
+                if (fset != null && !fset.contains(folderNorm)) {
+                    fset.add(folderNorm);
+                    JSONObject existing = mergedAlbumMap.get(key);
+                    existing.put("total_files", existing.optInt("total_files", 0) + s.optInt("total_files", 0));
+                    existing.put("best_count", existing.optInt("best_count", 0) + s.optInt("best_count", 0));
+                }
+            }
+        }
+        for (JSONObject alb : mergedAlbumMap.values()) {
+            if (albumSessions.length() >= 32) break;
+            albumSessions.put(alb);
         }
 
         JSONObject cols = new JSONObject();
         cols.put("pinned", new JSONObject().put("count", bestList.size() + (curIn.isEmpty() ? 0 : 1)).put("items", toJsonArraySlice(bestList, 2000)).put("pinned_folder", curIn));
         cols.put("on_device", new JSONObject().put("count", folders.length()).put("folders", folders));
-        cols.put("places", buildGroupCollectionJson(sortGroupsByCount(placeGroups), 200));
+        cols.put("places", buildGroupCollectionJson(sortGroupsByCount(placeGroups), 200, "places"));
         cols.put("dates", buildDateCollectionJson(sortedDates, 200));
         cols.put("years", buildYearCollectionJson(sortedYears, 100));
         cols.put("albums", new JSONObject().put("count", albumSessions.length()).put("sessions", albumSessions));
-        cols.put("people_pets", buildGroupCollectionJson(sortGroupsByCount(personGroups), 200));
+        cols.put("people_pets", buildGroupCollectionJson(sortGroupsByCount(personGroups), 200, "people_pets"));
         cols.put("documents", new JSONObject().put("count", docList.size()).put("items", toJsonArraySlice(docList, 500)));
 
         return new JSONObject().put("ok", true).put("memories", memories).put("collections", cols);
     }
 
+    private static final Pattern PLACE_SUBADMIN_RE = Pattern.compile(
+        "^(?:แขวง|ตำบล|ต\\.|เทศบาลนคร|เทศบาลเมือง|เทศบาลตำบล|เทศบาล|องค์การบริหารส่วนตำบล|อบต\\.|khwaeng|tambon|sub-?district|municipality)\\s*",
+        Pattern.CASE_INSENSITIVE
+    );
+    private static final Pattern PLACE_ADMIN_PREFIX_RE = Pattern.compile(
+        "^(?:เขต|อำเภอ|อ\\.|จังหวัด|จ\\.|amphoe|district|khet|province|city of)\\s+",
+        Pattern.CASE_INSENSITIVE
+    );
+
+    private static String canonicalPlaceGroupName(String rawLoc) {
+        if (rawLoc == null) return "";
+        String raw = rawLoc.trim();
+        if (raw.isEmpty() || "ไม่ระบุสถานที่".equals(raw) || raw.toUpperCase(Locale.US).startsWith("GPS ")) {
+            return raw;
+        }
+        String[] parts = raw.split("\\s*,\\s*");
+        if (parts.length <= 1 && raw.contains("_")) {
+            String[] u = raw.split("_");
+            if (u.length >= 2) parts = u;
+        }
+        if (parts.length <= 1) {
+            String cleaned = PLACE_SUBADMIN_RE.matcher(raw).replaceFirst("").trim();
+            return cleaned.isEmpty() ? raw : cleaned;
+        }
+        List<String> kept = new ArrayList<>();
+        Set<String> seenCore = new HashSet<>();
+        for (int i = 0; i < parts.length; i++) {
+            String p = parts[i].trim();
+            if (p.isEmpty()) continue;
+            boolean isSub = PLACE_SUBADMIN_RE.matcher(p).find();
+            if (isSub && i < parts.length - 1) {
+                String stripped = PLACE_SUBADMIN_RE.matcher(p).replaceFirst("").trim();
+                StringBuilder rest = new StringBuilder();
+                for (int j = i + 1; j < parts.length; j++) rest.append(parts[j]).append(' ');
+                if (stripped.isEmpty() || rest.toString().toLowerCase(Locale.US).contains(stripped.toLowerCase(Locale.US)) || parts.length >= 3) {
+                    continue;
+                }
+            }
+            String cleaned = isSub ? PLACE_SUBADMIN_RE.matcher(p).replaceFirst("").trim() : p;
+            String core = PLACE_ADMIN_PREFIX_RE.matcher(cleaned).replaceFirst("").trim().toLowerCase(Locale.US);
+            if (core.isEmpty() || seenCore.contains(core)) continue;
+            seenCore.add(core);
+            kept.add(cleaned);
+        }
+        if (kept.isEmpty()) return raw;
+        if (kept.size() > 3) {
+            return kept.get(0) + ", " + kept.get(kept.size() - 2) + ", " + kept.get(kept.size() - 1);
+        }
+        return joinStrings(kept, ", ");
+    }
+
+    private static boolean isFoodEntry(JSONObject it) {
+        if (it == null) return false;
+        String joined = (it.optString("filename", "") + " " + it.optString("path", "") + " " + it.optString("location_name", "")).toLowerCase(Locale.US);
+        return joined.matches(".*(?:(?<![a-z0-9])(?:food|meal|dish|lunch|dinner|breakfast|brunch|cafe|coffee|espresso|latte|dessert|cake|bakery|ramen|sushi|pizza|burger|noodle|steak|salad)(?![a-z0-9])|อาหาร|กับข้าว|ก๋วยเตี๋ยว|ข้าวผัด|ส้มตำ|ชาบู|หมูกระทะ|กาแฟ|ขนม|ของหวาน|ของกิน|คาเฟ่).*");
+    }
+
+    private static String selectCategoryCover(List<JSONObject> items, String categoryKind) {
+        if (items == null || items.isEmpty()) return "";
+        boolean isPeople = "people_pets".equals(categoryKind) || "selfies".equals(categoryKind);
+        JSONObject best = items.get(0);
+        int bestScore = Integer.MIN_VALUE;
+        for (int i = 0; i < Math.min(80, items.size()); i++) {
+            JSONObject it = items.get(i);
+            int faces = it.optInt("faces_detected", 0);
+            boolean landscape = it.optBoolean("is_landscape_scene", false);
+            boolean bokeh = it.optBoolean("has_bokeh_subject", false);
+            boolean food = isFoodEntry(it);
+            int sc = 0;
+            if (isPeople) {
+                if (food) sc -= 100;
+                sc += (faces > 0 ? 50 : -30);
+                if (faces == 1) sc += 15;
+            } else if ("bokeh".equals(categoryKind)) {
+                if (food) sc -= 40;
+                if (bokeh) sc += 30;
+                if (faces == 0) sc += 5;
+            } else {
+                if (food) sc -= 80;
+                sc += (faces == 0 ? 30 : -20);
+                if (landscape) sc += 20;
+            }
+            if (sc > bestScore) {
+                bestScore = sc;
+                best = it;
+            }
+        }
+        return best.optString("path", "");
+    }
+
     private static JSONObject makeMemoryCard(String id, String th, String en, String subTh, String subEn, int count, String grad, List<JSONObject> items) throws Exception {
-        String cover = items.isEmpty() ? "" : items.get(0).optString("path", "");
+        String cover = selectCategoryCover(items, id);
         return new JSONObject()
             .put("id", id).put("title_th", th).put("title_en", en)
             .put("subtitle_th", subTh).put("subtitle_en", subEn)
@@ -5626,7 +5968,7 @@ public class PhotoEngine {
         return list;
     }
 
-    private static JSONObject buildGroupCollectionJson(List<Map.Entry<String, List<JSONObject>>> sorted, int maxGroups) throws Exception {
+    private static JSONObject buildGroupCollectionJson(List<Map.Entry<String, List<JSONObject>>> sorted, int maxGroups, String kind) throws Exception {
         JSONArray arr = new JSONArray();
         int photoTotal = 0;
         for (Map.Entry<String, List<JSONObject>> e : sorted) photoTotal += e.getValue().size();
@@ -5636,7 +5978,7 @@ public class PhotoEngine {
             arr.put(new JSONObject()
                 .put("name", e.getKey())
                 .put("count", v.size())
-                .put("cover_path", v.isEmpty() ? "" : v.get(0).optString("path", ""))
+                .put("cover_path", selectCategoryCover(v, kind))
                 .put("items", toJsonArraySlice(v, 500)));
         }
         return new JSONObject().put("count", sorted.size()).put("photo_count", photoTotal).put("groups", arr);
@@ -5651,14 +5993,14 @@ public class PhotoEngine {
             List<JSONObject> v = e.getValue();
             String label = e.getKey();
             for (JSONObject it : v) {
-                String loc = it.optString("location_name", "").trim();
+                String loc = canonicalPlaceGroupName(it.optString("location_name", "").trim());
                 if (!loc.isEmpty()) { label = e.getKey() + " • " + loc; break; }
             }
             arr.put(new JSONObject()
                 .put("name", label)
                 .put("date", e.getKey())
                 .put("count", v.size())
-                .put("cover_path", v.isEmpty() ? "" : v.get(0).optString("path", ""))
+                .put("cover_path", selectCategoryCover(v, "dates_trips"))
                 .put("items", toJsonArraySlice(v, 500)));
         }
         return new JSONObject().put("count", sorted.size()).put("photo_count", photoTotal).put("groups", arr);
@@ -5675,7 +6017,7 @@ public class PhotoEngine {
                 .put("name", e.getKey())
                 .put("year", e.getKey())
                 .put("count", v.size())
-                .put("cover_path", v.isEmpty() ? "" : v.get(0).optString("path", ""))
+                .put("cover_path", selectCategoryCover(v, "years"))
                 .put("items", toJsonArraySlice(v, 500)));
         }
         return new JSONObject().put("count", sorted.size()).put("photo_count", photoTotal).put("groups", arr);

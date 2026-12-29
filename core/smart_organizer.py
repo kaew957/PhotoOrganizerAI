@@ -11,6 +11,8 @@ Supports:
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import math
 import os
@@ -225,6 +227,66 @@ def detect_geocode_region(lat: float, lon: float) -> str:
     if 5.5 <= lat <= 20.6 and 97.3 <= lon <= 105.7:
         return "th"
     return "global"
+
+
+_PLACE_SUBADMIN_RE = re.compile(
+    r"^(?:แขวง|ตำบล|ต\.|เทศบาลนคร|เทศบาลเมือง|เทศบาลตำบล|เทศบาล|องค์การบริหารส่วนตำบล|อบต\.|"
+    r"khwaeng|tambon|sub-?district|municipality)\s*",
+    flags=re.IGNORECASE,
+)
+_PLACE_ADMIN_PREFIX_RE = re.compile(
+    r"^(?:เขต|อำเภอ|อ\.|จังหวัด|จ\.|amphoe|district|khet|province|city of)\s+",
+    flags=re.IGNORECASE,
+)
+
+
+def canonical_place_group_name(location_name: str, lang: str = "th") -> str:
+    """Collapse redundant Thai/EN sub-district/municipality prefixes (แขวง/ตำบล/เทศบาล) for Places grouping."""
+    raw = str(location_name or "").strip()
+    if not raw or raw == DEFAULT_UNKNOWN_LOCATION or raw.upper().startswith("GPS "):
+        return raw
+
+    # Support both comma-separated and underscore-joined hierarchy strings
+    raw_parts = [p.strip() for p in re.split(r"\s*,\s*", raw) if p.strip()]
+    if len(raw_parts) == 1 and "_" in raw_parts[0] and not raw_parts[0].startswith("GPS "):
+        cand_u = [p.strip() for p in raw_parts[0].split("_") if p.strip()]
+        if len(cand_u) >= 2:
+            raw_parts = cand_u
+
+    if len(raw_parts) <= 1:
+        cleaned = _PLACE_SUBADMIN_RE.sub("", raw).strip()
+        return cleaned or raw
+
+    kept: list[str] = []
+    seen_core: set[str] = set()
+    has_higher_admin = len(raw_parts) >= 2
+
+    for idx, part in enumerate(raw_parts):
+        is_subadmin = bool(_PLACE_SUBADMIN_RE.match(part))
+        # Drop pure sub-district/municipality tier when a broader district/city/province exists
+        if is_subadmin and has_higher_admin and idx < len(raw_parts) - 1:
+            stripped_sub = _PLACE_SUBADMIN_RE.sub("", part).strip()
+            # Also skip if its stem duplicates the following district/city part (e.g. แขวงปทุมวัน, เขตปทุมวัน)
+            rest_joined = " ".join(raw_parts[idx + 1 :]).casefold()
+            if not stripped_sub or stripped_sub.casefold() in rest_joined or len(raw_parts) >= 3:
+                continue
+        cleaned = _PLACE_SUBADMIN_RE.sub("", part).strip() if is_subadmin else part
+        # Normalize "เมืองสมุทรปราการ" vs "สมุทรปราการ" / "กรุงเทพมหานคร" vs "กรุงเทพ"
+        core = _PLACE_ADMIN_PREFIX_RE.sub("", cleaned).strip()
+        core_cf = core.casefold()
+        if not core_cf:
+            continue
+        if core_cf in seen_core or any(core_cf in prev or prev in core_cf for prev in seen_core if len(prev) >= 4 and len(core_cf) >= 4):
+            continue
+        seen_core.add(core_cf)
+        kept.append(cleaned)
+
+    if not kept:
+        return raw
+    # Keep at most 3 clean tiers (e.g. POI / District / Province or City / Province)
+    if len(kept) > 3:
+        kept = [kept[0], kept[-2], kept[-1]]
+    return ", ".join(kept)
 
 
 def format_poi_hierarchy(
@@ -1011,12 +1073,24 @@ def build_finalize_plan(
     }
 
 
+def _file_sha256_hex(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        while True:
+            chunk = fh.read(262144)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest().lower()
+
+
 def safe_move_file(src: Path | str, dst: Path | str) -> Path:
     """Move a file safely, supporting cross-filesystem/cross-drive moves.
 
     Attempts ``shutil.move`` first. If that fails (e.g. EXDEV / cross-drive error),
-    falls back to ``shutil.copy2``, verifies destination file existence and byte size,
-    and only then removes the source file.
+    computes source SHA-256, falls back to ``shutil.copy2``, verifies destination
+    existence, byte size, and constant-time SHA-256 digest, and only then removes
+    the source file.
     """
     src_p = Path(src)
     dst_p = Path(dst)
@@ -1026,14 +1100,19 @@ def safe_move_file(src: Path | str, dst: Path | str) -> Path:
         return dst_p
     except (OSError, shutil.Error):
         src_size = src_p.stat().st_size
+        src_sha = _file_sha256_hex(src_p)
         shutil.copy2(str(src_p), str(dst_p))
-        if not dst_p.is_file() or dst_p.stat().st_size != src_size:
+        dst_ok = dst_p.is_file() and dst_p.stat().st_size == src_size
+        if dst_ok:
+            dst_sha = _file_sha256_hex(dst_p)
+            dst_ok = hmac.compare_digest(src_sha, dst_sha)
+        if not dst_ok:
             try:
                 if dst_p.exists():
                     dst_p.unlink()
             except OSError:
                 pass
-            raise OSError(f"Cross-filesystem copy verification failed for {src_p.name}")
+            raise OSError(f"Cross-filesystem copy SHA-256/size verification failed for {src_p.name}")
         os.remove(str(src_p))
         return dst_p
 

@@ -1181,6 +1181,204 @@ def _query_photo_cache_keywords_inner(con, query_text: str, q: str, limit: int =
     return rows
 
 
+def _score_and_rank_poi_rows(
+    rows: list[dict[str, Any]],
+    query: str,
+    heard_transcript: str = "",
+) -> tuple[list[dict[str, Any]], str]:
+    """Rank candidate rows using additive POI Alias Cluster, GPS place_id, phonetic, and core+area/category bonuses.
+
+    Never drops candidates prematurely; returns (ranked_rows, best_match_tier).
+    """
+    if not rows:
+        return [], "none"
+    try:
+        from difflib import SequenceMatcher
+        from core.search_synonyms import (
+            _POI_CATEGORY_KEYWORDS,
+            match_poi_clusters,
+            normalize_multilingual_text,
+            parse_core_area_category_query,
+            phonetic_skeleton,
+            strip_thai_tone_marks,
+        )
+    except Exception:
+        return rows, "exact"
+
+    q_norm = normalize_multilingual_text(query)
+    q_compact = q_norm.replace(" ", "")
+    q_notone = strip_thai_tone_marks(q_compact)
+    q_phon = phonetic_skeleton(query)
+    ht_norm = normalize_multilingual_text(heard_transcript or "")
+    ht_phon = phonetic_skeleton(heard_transcript or "")
+
+    parts = parse_core_area_category_query(query)
+    core_norm = parts.get("core") or q_norm
+    core_compact = core_norm.replace(" ", "")
+    core_phon = phonetic_skeleton(core_norm)
+    areas = parts.get("areas") or []
+    cat_terms = parts.get("category_terms") or []
+    cat_kinds = parts.get("categories") or []
+    extra_cat_kws: list[str] = list(cat_terms)
+    for ck in cat_kinds:
+        extra_cat_kws.extend(_POI_CATEGORY_KEYWORDS.get(ck, ()))
+
+    clusters = match_poi_clusters(query, heard_transcript=heard_transcript)[:5]
+
+    scored: list[tuple[float, str, int, dict[str, Any]]] = []
+    best_overall_tier = "close"
+
+    for idx, rd in enumerate(rows):
+        loc_raw = str(rd.get("location_name") or "")
+        fp_raw = str(rd.get("file_path") or "")
+        dst_raw = str(rd.get("destination_path") or "")
+        cat_raw = str(rd.get("category") or "")
+        pers_raw = str(rd.get("person_labels") or "")
+        hay_norm = normalize_multilingual_text(f"{loc_raw} {fp_raw} {dst_raw} {cat_raw} {pers_raw}")
+        hay_compact = hay_norm.replace(" ", "")
+        hay_notone = strip_thai_tone_marks(hay_compact)
+        loc_norm = normalize_multilingual_text(loc_raw)
+        loc_phon = phonetic_skeleton(loc_raw)
+        fname_stem = normalize_multilingual_text(Path(fp_raw).stem) if fp_raw else ""
+        fname_phon = phonetic_skeleton(fname_stem)
+
+        score = 0.0
+        row_tier = "close"
+
+        # 1. Direct query / core-name match
+        if q_compact and q_compact in hay_compact:
+            score += 50.0
+            row_tier = "exact"
+        elif q_notone and q_notone in hay_notone:
+            score += 42.0
+            row_tier = "exact"
+        elif core_compact and len(core_compact) >= 2 and core_compact in hay_compact:
+            score += 36.0
+            row_tier = "exact"
+
+        # 2. POI Alias Cluster & same place_id / GPS coordinate bonus (additive, never drops!)
+        glat = rd.get("gps_lat")
+        glon = rd.get("gps_lon")
+        has_gps = glat is not None and glon is not None and (float(glat or 0.0) != 0.0 or float(glon or 0.0) != 0.0)
+        for cl in clusters:
+            cl_bonus = 0.0
+            if has_gps:
+                try:
+                    from core.smart_organizer import haversine_km
+                    dist_km = haversine_km(float(glat), float(glon), float(cl["lat"]), float(cl["lon"]))
+                    r_km = float(cl["radius_km"])
+                    if dist_km <= r_km:
+                        cl_bonus += 45.0
+                        if cl.get("match_tier") in ("exact", "alias"):
+                            row_tier = "exact"
+                    elif dist_km <= r_km * 2.5:
+                        cl_bonus += 22.0
+                except Exception:
+                    pass
+            for al_norm in cl.get("norm_names") or []:
+                al_c = al_norm.replace(" ", "")
+                if al_c and len(al_c) >= 2 and al_c in hay_compact:
+                    cl_bonus += 35.0 if cl.get("match_tier") in ("exact", "alias") else 24.0
+                    if cl.get("match_tier") in ("exact", "alias"):
+                        row_tier = "exact"
+                    break
+            if cl_bonus > 0.0:
+                score += cl_bonus
+                break
+
+        # 3. Phonetic / heard_transcript similarity bonus
+        for p_sk in (q_phon, core_phon, ht_phon):
+            if not p_sk or len(p_sk) < 3:
+                continue
+            if p_sk in loc_phon or p_sk in fname_phon:
+                score += 24.0
+                break
+            if loc_phon:
+                sim = SequenceMatcher(None, p_sk, loc_phon[: len(p_sk) + 6]).ratio()
+                if sim >= 0.72:
+                    score += 18.0 * sim
+                    break
+            if fname_phon:
+                sim = SequenceMatcher(None, p_sk, fname_phon[: len(p_sk) + 6]).ratio()
+                if sim >= 0.72:
+                    score += 14.0 * sim
+                    break
+
+        if ht_norm and ht_norm != q_norm and ht_norm.replace(" ", "") in hay_compact:
+            score += 20.0
+
+        # 4. Core + Area / Category additive bonuses
+        if areas:
+            for ar in areas:
+                if ar.replace(" ", "") in hay_compact:
+                    score += 14.0
+                    break
+        if extra_cat_kws:
+            for kw in extra_cat_kws:
+                k_c = normalize_multilingual_text(kw).replace(" ", "")
+                if k_c and k_c in hay_compact:
+                    score += 10.0
+                    break
+
+        # 5. Small quality tie-breaker
+        q_val = float(rd.get("quality_score") or rd.get("effective_sharpness") or 0.0)
+        score += min(5.0, max(0.0, q_val / 50.0))
+
+        if row_tier == "exact":
+            best_overall_tier = "exact"
+        scored.append((score, row_tier, -idx, rd))
+
+    scored.sort(key=lambda item: (item[0], 1 if item[1] == "exact" else 0, item[2]), reverse=True)
+    return [item[3] for item in scored], best_overall_tier
+
+
+def _gather_poi_cluster_rows(
+    cache_manager: "CacheManager",
+    query: str,
+    heard_transcript: str = "",
+    limit: int = 500,
+) -> list[dict[str, Any]]:
+    """Collect candidate rows from photo_cache matching any resolved POI cluster (GPS or aliases)."""
+    try:
+        from core.search_synonyms import match_poi_clusters
+    except Exception:
+        return []
+    clusters = match_poi_clusters(query, heard_transcript=heard_transcript)[:3]
+    if not clusters:
+        return []
+
+    clauses: list[str] = []
+    params: list[object] = []
+    for cl in clusters:
+        r_deg = max(0.01, float(cl["radius_km"]) / 111.0)
+        lat = float(cl["lat"])
+        lon = float(cl["lon"])
+        clauses.append(
+            "(gps_lat IS NOT NULL AND gps_lon IS NOT NULL "
+            "AND gps_lat BETWEEN ? AND ? AND gps_lon BETWEEN ? AND ?)"
+        )
+        params.extend([lat - r_deg, lat + r_deg, lon - r_deg, lon + r_deg])
+        for al in (cl.get("aliases") or [])[:8]:
+            al_s = str(al or "").strip()
+            if len(al_s) >= 2:
+                pat = f"%{al_s}%"
+                clauses.append(
+                    "(COALESCE(location_name, '') LIKE ? COLLATE NOCASE "
+                    "OR file_path LIKE ? COLLATE NOCASE "
+                    "OR COALESCE(destination_path, '') LIKE ? COLLATE NOCASE)"
+                )
+                params.extend([pat, pat, pat])
+    if not clauses:
+        return []
+    sql = f"SELECT * FROM photo_cache WHERE ({' OR '.join(clauses)}) ORDER BY COALESCE(quality_score, effective_sharpness, 0) DESC LIMIT ?"
+    params.append(int(limit))
+    try:
+        with cache_manager._lock:
+            return [dict(r) for r in cache_manager._conn.execute(sql, tuple(params)).fetchall()]
+    except Exception:
+        return []
+
+
 def _scan_local_folder_fallback(
     folder_hint: str,
     text_hint: str = "",
@@ -1341,18 +1539,33 @@ class SecretarySearchEngine:
                     _add_cand(a)
             except Exception:
                 pass
-            if source == "voice":
+            if source == "voice" or (heard_transcript and str(heard_transcript).strip()):
                 try:
                     from core.search_synonyms import generate_voice_search_candidates
-                    for vc in generate_voice_search_candidates(heard_transcript or q_str)[:6]:
+                    for vc in generate_voice_search_candidates(q_str, heard_transcript=str(heard_transcript or ""))[:10]:
                         _add_cand(vc)
+                except Exception:
+                    pass
+            has_date_constraint = bool(parsed_probe.get("date_from") or parsed_probe.get("month_filter"))
+            if not has_date_constraint:
+                try:
+                    from core.search_synonyms import match_poi_clusters, parse_core_area_category_query
+                    _parts = parse_core_area_category_query(q_str)
+                    _poi_hits = match_poi_clusters(q_str, heard_transcript=str(heard_transcript or ""))[:2]
+                    if _poi_hits:
+                        if _parts.get("core") and _parts["core"] != q_str.lower() and not _parts["core"].isdigit():
+                            _add_cand(_parts["core"])
+                        for _cl in _poi_hits:
+                            for _al in (_cl.get("aliases") or [])[:6]:
+                                _add_cand(_al)
                 except Exception:
                     pass
             if len(alias_candidates) > 1:
                 seen_paths: set[str] = set()
                 merged_items: list[dict[str, Any]] = []
+                raw_rows_by_path: dict[str, dict[str, Any]] = {}
                 last_res: dict[str, Any] | None = None
-                for idx, cand_q in enumerate(alias_candidates[:8]):
+                for idx, cand_q in enumerate(alias_candidates[:10]):
                     sub_res = self._search_single(
                         cand_q,
                         session_key=f"__union_{session_key}_{idx}",
@@ -1362,6 +1575,7 @@ class SecretarySearchEngine:
                         allow_siglip=False,
                         lang=lang,
                         allow_fs_fallback=(allow_fs_fallback if idx == 0 else False),
+                        heard_transcript=str(heard_transcript or ""),
                     )
                     if last_res is None:
                         last_res = sub_res
@@ -1370,8 +1584,46 @@ class SecretarySearchEngine:
                         if dedup_key and dedup_key not in seen_paths:
                             seen_paths.add(dedup_key)
                             merged_items.append(it)
+                            raw_rows_by_path[dedup_key] = {
+                                "file_path": it.get("path", ""),
+                                "destination_path": it.get("destination_path", ""),
+                                "location_name": it.get("location_name", ""),
+                                "category": it.get("category", ""),
+                                "person_labels": ",".join(it.get("person_labels") or []),
+                                "effective_sharpness": it.get("sharpness", 0.0),
+                                "gps_lat": it.get("gps_lat"),
+                                "gps_lon": it.get("gps_lon"),
+                            }
                     if idx >= 1 and len(merged_items) >= limit:
                         break
+                # Additive POI cluster & phonetic ranking (never drops candidates)
+                match_tier = "exact"
+                if merged_items:
+                    for extra_r in _gather_poi_cluster_rows(
+                        self.cache_manager,
+                        q_str,
+                        heard_transcript=str(heard_transcript or ""),
+                        limit=min(limit, 250),
+                    ):
+                        ep = str(extra_r.get("file_path") or "")
+                        if ep and ep not in seen_paths:
+                            seen_paths.add(ep)
+                            it_extra = _row_to_search_item(extra_r)
+                            it_extra["gps_lat"] = extra_r.get("gps_lat")
+                            it_extra["gps_lon"] = extra_r.get("gps_lon")
+                            merged_items.append(it_extra)
+                            raw_rows_by_path[ep] = extra_r
+                    ranked_raw, match_tier = _score_and_rank_poi_rows(
+                        list(raw_rows_by_path.values()),
+                        q_str,
+                        heard_transcript=str(heard_transcript or ""),
+                    )
+                    item_by_p = {str(it.get("path") or it.get("active_path") or ""): it for it in merged_items}
+                    merged_items = [
+                        item_by_p[str(rr.get("file_path") or "")]
+                        for rr in ranked_raw
+                        if str(rr.get("file_path") or "") in item_by_p
+                    ]
                 sess = self._get_session(session_key)
                 sess["last_results"] = merged_items
                 sess["last_query"] = query
@@ -1384,6 +1636,7 @@ class SecretarySearchEngine:
                     for fk, cnt in sorted(folder_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:10]
                 ]
                 quick_actions = []
+                is_close_only = bool(merged_items) and (match_tier != "exact") and bool(last_res and last_res.get("fallback_used"))
                 if merged_items:
                     quick_actions = [
                         {"id": "open_folder", "label": t("sec_act_open_folder", lang=lang), "folder": merged_items[0]["folder"]},
@@ -1391,13 +1644,23 @@ class SecretarySearchEngine:
                         {"id": "move_to_new_folder", "label": t("sec_act_move_to_new_folder", lang=lang)},
                         {"id": "return_to_source", "label": t("sec_act_return_to_source", lang=lang)},
                     ]
-                    reply = t("sec_reply_found_photos", lang=lang, count=f"{len(merged_items):,}", folders=f"{len(found_folders):,}")
+                    if is_close_only:
+                        _is_th = str(lang or "th").lower().startswith("th")
+                        reply = (
+                            f"ไม่พบตรงตัว 100% สำหรับ \"{query}\" แต่พบผลใกล้เคียง {len(merged_items):,} รูปจากคลังของคุณค่ะ"
+                            if _is_th
+                            else f"No 100% exact match for \"{query}\", showing {len(merged_items):,} close match(es) from your library."
+                        )
+                    else:
+                        reply = t("sec_reply_found_photos", lang=lang, count=f"{len(merged_items):,}", folders=f"{len(found_folders):,}")
                 else:
                     reply = t("sec_reply_not_found", lang=lang, query=query)
                 return {
                     "ok": True,
                     "session_key": session_key,
                     "result_type": "photos",
+                    "fallback_used": is_close_only,
+                    "match_tier": match_tier if merged_items else "none",
                     "reply": reply,
                     "parsed": parsed_probe,
                     "items": merged_items[:limit],
@@ -1417,6 +1680,7 @@ class SecretarySearchEngine:
             allow_siglip=allow_siglip,
             lang=lang,
             allow_fs_fallback=allow_fs_fallback,
+            heard_transcript=str(heard_transcript or ""),
         )
         single_res["candidate_queries"] = candidate_queries or [q_str] if q_str else []
         single_res["heard_transcript"] = heard_transcript or (q_str if source == "voice" else "")
@@ -1554,6 +1818,7 @@ class SecretarySearchEngine:
         allow_siglip: bool = True,
         lang: Optional[str] = None,
         allow_fs_fallback: bool = True,
+        heard_transcript: str = "",
     ) -> dict[str, Any]:
         # Top-level Thai -> English landmark alias normalization
         _TH_ALIAS_TOP = {
@@ -1712,6 +1977,24 @@ class SecretarySearchEngine:
                 rows = _hrows
         except Exception as _he:
             logger.warning("HYBRID query failed: %s", _he, exc_info=True)
+        # Merge in POI cluster matches (place_id / coordinates / aliases) as additive candidates when not date/folder scoped
+        if query.strip() and not parsed.get("folder_filter") and not parsed.get("date_from") and not parsed.get("month_filter"):
+            _poi_extra = _gather_poi_cluster_rows(
+                self.cache_manager,
+                query,
+                heard_transcript=heard_transcript,
+                limit=min(limit, 250),
+            )
+            if _poi_extra:
+                _seen_fp = {str(r.get("file_path") or "") for r in rows}
+                for _pr in _poi_extra:
+                    _fp = str(_pr.get("file_path") or "")
+                    if _fp and _fp not in _seen_fp:
+                        _seen_fp.add(_fp)
+                        rows.append(_pr)
+        match_tier = "exact"
+        if rows and query.strip():
+            rows, match_tier = _score_and_rank_poi_rows(rows, query, heard_transcript=heard_transcript)
         items = [_row_to_search_item(r) for r in rows]
 
         # Local filesystem fallback when cache.db has no matches and user specified a folder/text query
@@ -1749,16 +2032,27 @@ class SecretarySearchEngine:
                     rows = _kw_rows
                     items = [_row_to_search_item(r) for r in rows]
                     fallback_used = True
-            # Anti-dead-end fallback across Places, Dates & Trips, Albums, and filenames in cache.db
+            # Anti-dead-end fallback across Places, Dates & Trips, Albums, POI phonetics, and filenames in cache.db
             if not rows and query.strip():
                 try:
                     from difflib import SequenceMatcher
-                    from core.search_synonyms import normalize_multilingual_text, strip_thai_tone_marks
+                    from core.search_synonyms import (
+                        normalize_multilingual_text,
+                        parse_core_area_category_query,
+                        phonetic_skeleton,
+                        strip_thai_tone_marks,
+                    )
                     _q_nt = strip_thai_tone_marks(normalize_multilingual_text(query.strip()))
+                    _parts_fb = parse_core_area_category_query(query.strip())
+                    _core_fb = strip_thai_tone_marks(normalize_multilingual_text(_parts_fb.get("core") or ""))
+                    _q_ph = phonetic_skeleton(heard_transcript or query.strip())
+                    _core_ph = phonetic_skeleton(_parts_fb.get("core") or "")
                     _q_toks = [
                         t for t in re.split(r"\s+", _q_nt)
                         if len(t) >= 2 or any(ord(c) > 127 for c in t)
                     ]
+                    if _core_fb and _core_fb not in _q_toks:
+                        _q_toks.append(_core_fb)
                     with self.cache_manager._lock:
                         _pool = self.cache_manager._conn.execute(
                             """
@@ -1772,27 +2066,52 @@ class SecretarySearchEngine:
                             WHERE COALESCE(location_name, '') != ''
                                OR COALESCE(captured_at, '') != ''
                                OR COALESCE(category, '') != ''
+                               OR COALESCE(file_path, '') != ''
                             ORDER BY captured_at DESC, updated_at DESC
-                            LIMIT 400
+                            LIMIT 500
                             """
                         ).fetchall()
-                    _close_hits: list[tuple[int, dict]] = []
+                    _close_hits: list[tuple[float, dict]] = []
                     for _pr in _pool:
                         _rd = dict(_pr)
                         _hay = strip_thai_tone_marks(normalize_multilingual_text(
                             f"{_rd.get('location_name', '')} {_rd.get('captured_at', '')} {_rd.get('category', '')} {_rd.get('file_path', '')} {_rd.get('person_labels', '')}"
                         ))
-                        _hits = sum(1 for _tk in _q_toks if _tk in _hay)
+                        _hits = float(sum(2 for _tk in _q_toks if _tk in _hay))
+                        _fname = strip_thai_tone_marks(normalize_multilingual_text(Path(str(_rd.get("file_path") or "")).stem))
+                        _loc_n = strip_thai_tone_marks(normalize_multilingual_text(str(_rd.get("location_name") or "")))
+                        _loc_ph = phonetic_skeleton(str(_rd.get("location_name") or ""))
+                        _fn_ph = phonetic_skeleton(Path(str(_rd.get("file_path") or "")).stem)
                         if _hits == 0 and len(_q_nt) >= 3:
-                            _fname = strip_thai_tone_marks(normalize_multilingual_text(Path(str(_rd.get("file_path") or "")).stem))
-                            _loc_n = strip_thai_tone_marks(normalize_multilingual_text(str(_rd.get("location_name") or "")))
-                            if SequenceMatcher(None, _q_nt, _fname[:len(_q_nt) + 6]).ratio() >= 0.68 or SequenceMatcher(None, _q_nt, _loc_n[:len(_q_nt) + 6]).ratio() >= 0.68:
-                                _hits = 1
+                            for probe_s in (_q_nt, _core_fb):
+                                if not probe_s or len(probe_s) < 3:
+                                    continue
+                                if (
+                                    SequenceMatcher(None, probe_s, _fname[:len(probe_s) + 6]).ratio() >= 0.68
+                                    or SequenceMatcher(None, probe_s, _loc_n[:len(probe_s) + 6]).ratio() >= 0.68
+                                ):
+                                    _hits += 1.5
+                        for p_sk in (_q_ph, _core_ph):
+                            if not p_sk or len(p_sk) < 3:
+                                continue
+                            if p_sk in _loc_ph or p_sk in _fn_ph:
+                                _hits += 2.5
+                                break
+                            if _loc_ph and SequenceMatcher(None, p_sk, _loc_ph[:len(p_sk) + 6]).ratio() >= 0.72:
+                                _hits += 1.8
+                                break
+                            if _fn_ph and SequenceMatcher(None, p_sk, _fn_ph[:len(p_sk) + 6]).ratio() >= 0.72:
+                                _hits += 1.5
+                                break
                         if _hits > 0:
                             _close_hits.append((_hits, _rd))
                     if _close_hits:
                         _close_hits.sort(key=lambda x: -x[0])
-                        rows = [x[1] for x in _close_hits[:min(limit, 48)]]
+                        rows, match_tier = _score_and_rank_poi_rows(
+                            [x[1] for x in _close_hits[:min(limit, 48)]],
+                            query,
+                            heard_transcript=heard_transcript,
+                        )
                         items = [_row_to_search_item(r) for r in rows]
                         fallback_used = True
                 except Exception:
@@ -1847,6 +2166,7 @@ class SecretarySearchEngine:
             "session_key": session_key,
             "result_type": "photos",
             "fallback_used": fallback_used,
+            "match_tier": match_tier if items else "none",
             "reply": reply,
             "parsed": parsed,
             "items": items[:limit],

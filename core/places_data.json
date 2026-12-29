@@ -651,7 +651,7 @@
       "state_th": "พระนครศรีอยุธยา",
       "country": "Thailand",
       "country_th": "ประเทศไทย",
-      "aliases": ["วัดใหญ่ชัยมงคล", "วัดใหญ่", "wat yai chai mongkhon", "wat yai chaimongkhon", "ayutthaya", "อยุธยา", "崖差蒙空寺", "ワットヤイチャイモンコン", "왓야이차이몽콘"]
+      "aliases": ["วัดใหญ่ชัยมงคล", "วัดใหญ่", "อโยธยา", "กรุงเก่า", "wat yai chai mongkhon", "wat yai chaimongkhon", "ayutthaya", "ayuthaya", "อยุธยา", "พระนครศรีอยุธยา", "崖差蒙空寺", "ワットヤイチャイモンコン", "왓야이차이몽콘"]
     },
     {
       "id": "wat_phra_kaew",
@@ -668,7 +668,7 @@
       "state_th": "กรุงเทพมหานคร",
       "country": "Thailand",
       "country_th": "ประเทศไทย",
-      "aliases": ["วัดพระแก้ว", "พระบรมมหาราชวัง", "wat phra kaew", "grand palace", "玉佛寺", "エメラルド寺院", "왓프라깨우"]
+      "aliases": ["วัดพระแก้ว", "วัดพระศรีรัตนศาสดาราม", "พระบรมมหาราชวัง", "วัดพะแก้ว", "wat phra kaew", "wat phrakaew", "emerald buddha", "grand palace", "krung thep", "bangkok", "กรุงเทพ", "บางกอก", "玉佛寺", "エメラルド寺院", "왓프라깨우"]
     },
     {
       "id": "wat_arun",
@@ -685,14 +685,14 @@
       "state_th": "กรุงเทพมหานคร",
       "country": "Thailand",
       "country_th": "ประเทศไทย",
-      "aliases": ["วัดอรุณ", "wat arun", "temple of dawn", "郑王庙", "ワットアルン", "왓아룬"]
+      "aliases": ["วัดอรุณ", "วัดอรุณราชวราราม", "วัดแจ้ง", "wat arun", "temple of dawn", "bangkok", "กรุงเทพ", "郑王庙", "ワットアルン", "왓아룬"]
     },
     {
       "id": "centralworld",
       "lat": 13.7466,
       "lon": 100.5393,
       "radius_km": 0.8,
-      "kind": "landmark",
+      "kind": "mall",
       "en": "centralwOrld",
       "th": "เซ็นทรัลเวิลด์",
       "local": "เซ็นทรัลเวิลด์",
@@ -702,7 +702,109 @@
       "state_th": "กรุงเทพมหานคร",
       "country": "Thailand",
       "country_th": "ประเทศไทย",
-      "aliases": ["เซ็นทรัลเวิลด์", "centralworld", "ctw", "中央世界", "セントラルワールド", "센트럴월드"]
+      "aliases": ["เซ็นทรัลเวิลด์", "เซ็นทรัลเวิล", "เซ็นทรัล เวิลด์", "เซ็นทรัลเวิร์ด", "เวิลด์เทรดเซ็นเตอร์", "world trade center", "centralworld", "central world", "ctw", "ปทุมวัน", "ราชประสงค์", "中央世界", "セントラルワールド", "센트럴월드"]
+    },
+    {
+      "id": "siam_paragon",
+      "lat": 13.7461,
+      "lon": 100.5347,
+      "radius_km": 0.8,
+      "kind": "mall",
+      "en": "Siam Paragon",
+      "th": "สยามพารากอน",
+      "local": "สยามพารากอน",
+      "city": "Pathum Wan",
+      "city_th": "ปทุมวัน",
+      "state": "Bangkok",
+      "state_th": "กรุงเทพมหานคร",
+      "country": "Thailand",
+      "country_th": "ประเทศไทย",
+      "aliases": ["สยามพารากอน", "พารากอน", "สยามพรากอน", "พาราก้อน", "siam paragon", "paragon", "siam", "สยาม", "ปทุมวัน", "暹罗百丽宫", "サイアムパラゴン", "시암파라곤"]
+    },
+    {
+      "id": "iconsiam",
+      "lat": 13.7267,
+      "lon": 100.5104,
+      "radius_km": 0.9,
+      "kind": "mall",
+      "en": "ICONSIAM",
+      "th": "ไอคอนสยาม",
+      "local": "ไอคอนสยาม",
+      "city": "Khlong San",
+      "city_th": "คลองสาน",
+      "state": "Bangkok",
+      "state_th": "กรุงเทพมหานคร",
+      "country": "Thailand",
+      "country_th": "ประเทศไทย",
+      "aliases": ["ไอคอนสยาม", "ไอคอน สยาม", "ไอค่อนสยาม", "iconsiam", "icon siam", "คลองสาน", "เจริญนคร", "เจ้าพระยา"]
+    },
+    {
+      "id": "impact_muang_thong",
+      "lat": 13.9116,
+      "lon": 100.5480,
+      "radius_km": 1.5,
+      "kind": "landmark",
+      "en": "IMPACT Muang Thong Thani",
+      "th": "อิมแพ็ค เมืองทองธานี",
+      "local": "อิมแพ็ค เมืองทองธานี",
+      "city": "Pak Kret",
+      "city_th": "ปากเกร็ด",
+      "state": "Nonthaburi",
+      "state_th": "นนทบุรี",
+      "country": "Thailand",
+      "country_th": "ประเทศไทย",
+      "aliases": ["อิมแพ็ค", "อิมแพค", "เมืองทอง", "เมืองทองธานี", "impact", "muang thong", "muang thong thani", "ปากเกร็ด", "นนทบุรี"]
+    },
+    {
+      "id": "suvarnabhumi_airport",
+      "lat": 13.6900,
+      "lon": 100.7501,
+      "radius_km": 3.5,
+      "kind": "airport",
+      "en": "Suvarnabhumi Airport",
+      "th": "สนามบินสุวรรณภูมิ",
+      "local": "ท่าอากาศยานสุวรรณภูมิ",
+      "city": "Bang Phli",
+      "city_th": "บางพลี",
+      "state": "Samut Prakan",
+      "state_th": "สมุทรปราการ",
+      "country": "Thailand",
+      "country_th": "ประเทศไทย",
+      "aliases": ["สุวรรณภูมิ", "สนามบินสุวรรณภูมิ", "ท่าอากาศยานสุวรรณภูมิ", "หนองงูเห่า", "suvarnabhumi", "suwannaphum", "bkk airport", "bkk", "บางพลี", "สมุทรปราการ"]
+    },
+    {
+      "id": "chatuchak_market",
+      "lat": 13.7999,
+      "lon": 100.5509,
+      "radius_km": 1.2,
+      "kind": "market",
+      "en": "Chatuchak Weekend Market",
+      "th": "ตลาดนัดจตุจักร",
+      "local": "ตลาดนัดจตุจักร",
+      "city": "Chatuchak",
+      "city_th": "จตุจักร",
+      "state": "Bangkok",
+      "state_th": "กรุงเทพมหานคร",
+      "country": "Thailand",
+      "country_th": "ประเทศไทย",
+      "aliases": ["จตุจักร", "ตลาดนัดจตุจักร", "สวนจตุจักร", "เจเจ", "chatuchak", "jatujak", "jj market"]
+    },
+    {
+      "id": "khao_yai",
+      "lat": 14.4392,
+      "lon": 101.3725,
+      "radius_km": 18.0,
+      "kind": "park",
+      "en": "Khao Yai National Park",
+      "th": "อุทยานแห่งชาติเขาใหญ่",
+      "local": "เขาใหญ่",
+      "city": "Pak Chong",
+      "city_th": "ปากช่อง",
+      "state": "Nakhon Ratchasima",
+      "state_th": "นครราชสีมา",
+      "country": "Thailand",
+      "country_th": "ประเทศไทย",
+      "aliases": ["เขาใหญ่", "ปากช่อง", "โคราช", "นครราชสีมา", "khao yai", "khaoyai", "pak chong", "korat", "nakhon ratchasima"]
     },
     {
       "id": "suan_luang_rama_ix",
@@ -736,7 +838,7 @@
       "state_th": "สมุทรปราการ",
       "country": "Thailand",
       "country_th": "ประเทศไทย",
-      "aliases": ["บางปู", "bangpu", "bangpoo", "bamgpoo", "สถานตากอากาศบางปู"]
+      "aliases": ["บางปู", "บาง ปู", "bangpu", "bangpoo", "bamgpoo", "bang poo", "bamg poo", "สถานตากอากาศบางปู", "สมุทรปราการ", "samut prakan", "ปากน้ำ"]
     },
     {
       "id": "doi_inthanon",
@@ -753,7 +855,58 @@
       "state_th": "เชียงใหม่",
       "country": "Thailand",
       "country_th": "ประเทศไทย",
-      "aliases": ["ดอยอินทนนท์", "doi inthanon", "เชียงใหม่", "chiang mai"]
+      "aliases": ["ดอยอินทนนท์", "อินทนนท์", "doi inthanon", "เชียงใหม่", "chiang mai", "นพบุรีศรีนครพิงค์", "เจียงใหม่"]
+    },
+    {
+      "id": "tsim_sha_tsui",
+      "lat": 22.2988,
+      "lon": 114.1722,
+      "radius_km": 1.8,
+      "kind": "landmark",
+      "en": "Tsim Sha Tsui",
+      "th": "จิมซาจุ่ย",
+      "local": "尖沙咀",
+      "city": "Yau Tsim Mong",
+      "city_th": "เหยาจิมมง",
+      "state": "Kowloon",
+      "state_th": "เกาลูน",
+      "country": "Hong Kong",
+      "country_th": "ฮ่องกง",
+      "aliases": ["จิมซาจุ่ย", "จิม ซา จุ่ย", "จิมซาจุย", "ซิมซาจุ่ย", "tsim sha tsui", "tsimshatsui", "tst", "yau tsim mong", "kowloon", "เกาลูน", "ฮ่องกง", "hong kong", "尖沙咀", "침사추이"]
+    },
+    {
+      "id": "victoria_peak",
+      "lat": 22.2759,
+      "lon": 114.1455,
+      "radius_km": 1.8,
+      "kind": "landmark",
+      "en": "Victoria Peak",
+      "th": "วิคตอเรียพีค",
+      "local": "太平山頂",
+      "city": "Central and Western",
+      "city_th": "เซ็นทรัลแอนด์เวสเทิร์น",
+      "state": "Hong Kong",
+      "state_th": "ฮ่องกง",
+      "country": "Hong Kong",
+      "country_th": "ฮ่องกง",
+      "aliases": ["วิคตอเรียพีค", "วิกตอเรียพีค", "เดอะพีค", "victoria peak", "the peak", "太平山", "太平山頂", "ฮ่องกง", "hong kong"]
+    },
+    {
+      "id": "ho_chi_minh_city",
+      "lat": 10.7769,
+      "lon": 106.7009,
+      "radius_km": 15.0,
+      "kind": "city",
+      "en": "Ho Chi Minh City",
+      "th": "โฮจิมินห์",
+      "local": "Thành phố Hồ Chí Minh",
+      "city": "Ho Chi Minh City",
+      "city_th": "โฮจิมินห์",
+      "state": "Ho Chi Minh City",
+      "state_th": "โฮจิมินห์",
+      "country": "Vietnam",
+      "country_th": "เวียดนาม",
+      "aliases": ["โฮจิมินห์", "ไซ่ง่อน", "ho chi minh", "ho chi minh city", "hcmc", "saigon", "sài gòn", "胡志明市", "เวียดนาม", "vietnam"]
     },
     {
       "id": "zion_national_park",
@@ -855,7 +1008,7 @@
       "state_th": "ปักกิ่ง",
       "country": "China",
       "country_th": "จีน",
-      "aliases": ["故宫", "故宫博物院", "forbidden city", "กู้กง", "พระราชวังต้องห้าม", "beijing", "ปักกิ่ง", "北京"]
+      "aliases": ["故宫", "故宫博物院", "紫禁城", "forbidden city", "กู้กง", "จื่อจิ้นเฉิง", "พระราชวังต้องห้าม", "beijing", "peking", "ปักกิ่ง", "北京"]
     },
     {
       "id": "great_wall_badaling",
@@ -940,7 +1093,7 @@
       "state_th": "โตเกียว",
       "country": "Japan",
       "country_th": "ญี่ปุ่น",
-      "aliases": ["浅草寺", "senso-ji", "sensoji", "asakusa", "อาซากุสะ", "วัดอาซากุสะ", "โตเกียว", "tokyo", "東京"]
+      "aliases": ["浅草寺", "senso-ji", "sensoji", "asakusa", "อาซากุสะ", "วัดอาซากุสะ", "เซ็นโซจิ", "โตเกียว", "tokyo", "東京"]
     },
     {
       "id": "mount_fuji",
@@ -957,7 +1110,7 @@
       "state_th": "ชิซุโอกะ / ยามานาชิ",
       "country": "Japan",
       "country_th": "ญี่ปุ่น",
-      "aliases": ["富士山", "mount fuji", "mt fuji", "fuji", "ฟูจิ", "ภูเขาไฟฟูจิ"]
+      "aliases": ["富士山", "mount fuji", "mt fuji", "fuji", "fujisan", "fuji-san", "ฟูจิ", "ฟูจิซัง", "ภูเขาไฟฟูจิ", "kawaguchiko", "คาวากุจิโกะ"]
     },
     {
       "id": "fushimi_inari",
@@ -974,7 +1127,7 @@
       "state_th": "เกียวโต",
       "country": "Japan",
       "country_th": "ญี่ปุ่น",
-      "aliases": ["伏見稲荷大社", "伏見稲荷", "fushimi inari", "ฟูชิมิอินาริ", "kyoto", "เกียวโต", "京都"]
+      "aliases": ["伏見稲荷大社", "伏見稲荷", "fushimi inari", "fushimi", "ฟูชิมิอินาริ", "ฟุชิมิอินาริ", "ศาลเจ้าฟูชิมิอินาริ", "ศาลเจ้าจิ้งจอก", "kyoto", "เกียวโต", "京都"]
     },
     {
       "id": "gyeongbokgung",
@@ -991,7 +1144,7 @@
       "state_th": "โซล",
       "country": "South Korea",
       "country_th": "เกาหลีใต้",
-      "aliases": ["경복궁", "gyeongbokgung", "เคียงบกกุง", "seoul", "โซล", "서울"]
+      "aliases": ["경복궁", "gyeongbokgung", "kyongbokkung", "เคียงบกกุง", "คยองบกกุง", "พระราชวังเคียงบกกุง", "seoul", "โซล", "서울"]
     },
     {
       "id": "n_seoul_tower",

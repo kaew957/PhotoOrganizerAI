@@ -5,22 +5,34 @@
 ---
 
 ## 1. เวอร์ชันล่าสุด (Current Release)
-- **Version:** `v1.8.1.04` (`versionCode: 104`)
+- **Version:** `v1.8.1.05` (`versionCode: 105`)
 - **Repository:** `https://github.com/kaew957/PhotoOrganizerAI` (branch `main`)
 - **Supported Platforms (ครบทั้ง 5 แพลตฟอร์ม + Auto Platform & CPU Detection):**
-  1. **Windows 64-bit (`win64`)** — `PhotoOrganizerAI-v1.8.1.04-win64.zip` (Full AI Mode: SigLIP/ONNX + MUSIQ + OpenCV)
-  2. **Windows 32-bit (`win32`)** — `PhotoOrganizerAI-v1.8.1.04-win32.zip` (Lite Mode: OpenCV Fast, Windows 7/8/10/11 x86)
-  3. **Linux (`linux-x64` / `linux-arm64`)** — `PhotoOrganizerAI-v1.8.1.04-linux-x64.tar.gz` (Desktop Mode + Headless Personal Web App + Tailscale + `start_linux.sh` + `.desktop`)
+  1. **Windows 64-bit (`win64`)** — `PhotoOrganizerAI-v1.8.1.05-win64.zip` (Full AI Mode: SigLIP/ONNX + MUSIQ + OpenCV)
+  2. **Windows 32-bit (`win32`)** — `PhotoOrganizerAI-v1.8.1.05-win32.zip` (Lite Mode: OpenCV Fast, Windows 7/8/10/11 x86)
+  3. **Linux (`linux-x64` / `linux-arm64`)** — `PhotoOrganizerAI-v1.8.1.05-linux-x64.tar.gz` (Desktop Mode + Headless Personal Web App + Tailscale + `start_linux.sh` + `.desktop`)
   4. **macOS (`macos-arm64` / `macos-x64`)** — แพ็กเกจไบนารีของ macOS ยังไม่รวมใน Release รอบนี้ (`macosStatus: "unavailable_in_release"` ใน `update.json`; สามารถรันจากซอร์สโค้ดหรือ `install.sh` ได้)
-  5. **Android (`android`)** — `PhotoOrganizerAI-v1.8.1.04.apk` (Native Java `PhotoEngine` + `ScanService` + `CacheDb` v7 + WebView UI + `librclone.so`)
+  5. **Android (`android`)** — `PhotoOrganizerAI-v1.8.1.05.apk` (Native Java `PhotoEngine` + `ScanService` + `CacheDb` v8 + WebView UI + `librclone.so`)
 - **Universal Auto-Detect Installers:**
   - **Linux & macOS:** `curl -fsSL https://raw.githubusercontent.com/kaew957/PhotoOrganizerAI/main/install.sh | bash`
-  - **Windows (PowerShell):** `irm https://raw.githubusercontent.com/kaew957/PhotoOrganizerAI/main/install.ps1 | iex` (คง `_app_profile` และ `cache.db` เดิมไว้ครบถ้วน)
+  - **Windows (PowerShell):** `irm https://raw.githubusercontent.com/kaew957/PhotoOrganizerAI/main/install.ps1 | iex` (คง `_app_profile` และ `cache.db` เดิมไว้ครบถ้วน พร้อมตรวจ SHA-256 และ atomic rollback)
 - **Automated Google Drive AI Sync:**
   - สคริปต์ `sync_to_gdrive.py` คัดลอก `PROJECT_STATUS.md` และไฟล์โค้ดหลัก (รวมถึง `MainActivity.java`, `PhotoEngine.java`, `ScanService.java`, `CacheDb.java`, `pipeline.py`, `scanner.py`, `styles.xml`, `AndroidManifest.xml`) เป็น `.txt` ไปยัง `G:\ไดรฟ์ของฉัน\PhotoOrganizerAI_Code` และอัปเดต `PhotoOrganizerAI_Audit_Share` (`audit_bundle.txt` + `audit_full_part*.txt`)
   - **ขั้นตอนมาตรฐานหลัง push ขึ้น GitHub ทุกครั้ง:** รัน `.\venv\Scripts\python.exe sync_to_gdrive.py` เพื่ออัปเดตทับไฟล์เดิมบน Google Drive ทันที
 
 ---
+
+## 2.0a-prev ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.1.05`
+1. **Memories, People & Pets, Strict Documents & Places (`web_app.py`, `PhotoEngine.java`, `smart_organizer.py`):**
+   - เชื่อมการ์ด `People & Pets` กับ `face_embeddings` และเพิ่มตรวจจับใบหน้าใน Stage 1 บน Android ตัด `"วิวและสิ่งของ"` ออก และรองรับกลุ่มสัตว์เลี้ยง (`Pets`)
+   - เข้มงวดตัวกรอง `Documents` ด้วย `_has_document_text_signal` / `hasDocumentTextSignal` ตัดทิวทัศน์/รูปทั่วไปออก
+   - รวมอัลบั้มชื่อซ้ำ (เช่น `เพื่อนและครอบครัว`), ลดความซ้ำซ้อน `แขวง`/`ตำบล`/`เทศบาล` ในหน้า Places และตรวจภาพปกหมวดไม่ให้ปนรูปอาหารหรือใบหน้าผิดหมวด
+2. **Cross-lingual POI Alias Cluster & Voice Ranking (`places_data.json`, `search_synonyms.py`, `secretary_search.py`):**
+   - เพิ่ม POI Alias Cluster, `phonetic_skeleton`, `"แกนชื่อ + พื้นที่/หมวด"` และคะแนนเสริมจาก `place_id`/พิกัด GPS/คำพ้องเสียงจาก `heard_transcript` โดยไม่ตัดผลลัพธ์ทิ้งก่อน พร้อมแสดงผลใกล้เคียงเมื่อไม่ตรง 100%
+3. **Database Migration, Update Integrity & Security Hardening (`cache_manager.py`, `CacheDb.java`, `install.ps1`, `install.sh`, `web_app.py`, `MainActivity.java`, `PhotoEngine.java`, `ScanService.java`, `security.py`, `platform_utils.py`):**
+   - สำรอง `cache.db` ก่อน migrate และรันในทรานแซกชันเดียว พร้อมตรวจความสอดคล้องของ `lang`/`tier`/`version` ใน `geocode_cache` และ `face_embeddings`
+   - บังคับตรวจ SHA-256 (ไม่รับ `null` ในโหมดปล่อย) + ติดตั้งแบบ atomic & rollback โดยคง `_app_profile`
+   - ตรวจต้นทาง/พารามิเตอร์ใน `AndroidBridge`, จำกัดเส้นทาง `open_path` / `/api/browse`, กัน SSRF ใน `pullFromRemote` และยืนยัน SHA-256 ข้ามไดรฟ์ใน `safe_move_file`
 
 ## 2.0 ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.1.04`
 1. **Scan Reliability, Resume & Speed (`PhotoEngine.java`, `core/pipeline.py`, `core/scanner.py`):**

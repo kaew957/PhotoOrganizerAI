@@ -17,12 +17,34 @@ import java.util.Locale;
 public class CacheDb extends SQLiteOpenHelper {
 
     public static final String DB_NAME = "photo_organizer_cache.db";
-    public static final int DB_VERSION = 7;
+    public static final int DB_VERSION = 8;
 
     private final Object lock = new Object();
 
     public CacheDb(Context context) {
         super(context, DB_NAME, null, DB_VERSION);
+        backupDbBeforeUpgradeIfNeeded(context);
+    }
+
+    private static void backupDbBeforeUpgradeIfNeeded(Context context) {
+        try {
+            java.io.File dbFile = context.getDatabasePath(DB_NAME);
+            if (dbFile == null || !dbFile.isFile() || dbFile.length() <= 0L) return;
+            android.database.sqlite.SQLiteDatabase ro = android.database.sqlite.SQLiteDatabase.openDatabase(
+                dbFile.getAbsolutePath(), null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY
+            );
+            int curVer = ro.getVersion();
+            ro.close();
+            if (curVer > 0 && curVer < DB_VERSION) {
+                java.io.File bak = new java.io.File(dbFile.getParentFile(), DB_NAME + ".pre_migrate_v" + curVer + ".bak");
+                try (java.io.FileInputStream in = new java.io.FileInputStream(dbFile);
+                     java.io.FileOutputStream out = new java.io.FileOutputStream(bak)) {
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                }
+            }
+        } catch (Exception ignored) {}
     }
 
     public static String nowIso() {
@@ -77,6 +99,8 @@ public class CacheDb extends SQLiteOpenHelper {
             "  duplicate_of TEXT DEFAULT ''," +
             "  set_id INTEGER," +
             "  set_rank INTEGER DEFAULT 0," +
+            "  face_embedding_tier TEXT DEFAULT 'android_fd'," +
+            "  face_embedding_version INTEGER DEFAULT 1," +
             "  updated_at TEXT NOT NULL," +
             "  PRIMARY KEY (input_dir, file_path)" +
             ");"
@@ -153,6 +177,8 @@ public class CacheDb extends SQLiteOpenHelper {
             "  lon_key TEXT NOT NULL," +
             "  lang TEXT NOT NULL DEFAULT 'en'," +
             "  location_name TEXT NOT NULL," +
+            "  tier TEXT NOT NULL DEFAULT 'standard'," +
+            "  version INTEGER NOT NULL DEFAULT 1," +
             "  updated_at TEXT NOT NULL," +
             "  PRIMARY KEY (lat_key, lon_key, lang)" +
             ");"
@@ -161,78 +187,102 @@ public class CacheDb extends SQLiteOpenHelper {
 
     @Override
     public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-        if (oldVersion < 2) {
-            String[] alters = new String[]{
-                "ALTER TABLE photo_cache ADD COLUMN center_sharpness REAL DEFAULT 0",
-                "ALTER TABLE photo_cache ADD COLUMN border_sharpness REAL DEFAULT 0",
-                "ALTER TABLE photo_cache ADD COLUMN motion_ratio REAL DEFAULT 1",
-                "ALTER TABLE photo_cache ADD COLUMN bokeh_score REAL DEFAULT 0",
-                "ALTER TABLE photo_cache ADD COLUMN blur_type TEXT DEFAULT ''"
-            };
-            for (String sql : alters) {
-                try { db.execSQL(sql); } catch (Exception ignored) {}
+        db.beginTransaction();
+        try {
+            if (oldVersion < 2) {
+                String[] alters = new String[]{
+                    "ALTER TABLE photo_cache ADD COLUMN center_sharpness REAL DEFAULT 0",
+                    "ALTER TABLE photo_cache ADD COLUMN border_sharpness REAL DEFAULT 0",
+                    "ALTER TABLE photo_cache ADD COLUMN motion_ratio REAL DEFAULT 1",
+                    "ALTER TABLE photo_cache ADD COLUMN bokeh_score REAL DEFAULT 0",
+                    "ALTER TABLE photo_cache ADD COLUMN blur_type TEXT DEFAULT ''"
+                };
+                for (String sql : alters) {
+                    try { db.execSQL(sql); } catch (Exception ignored) {}
+                }
             }
-        }
-        if (oldVersion < 3) {
-            String[] alters3 = new String[]{
-                "ALTER TABLE photo_cache ADD COLUMN border_flat_ratio REAL DEFAULT 0",
-                "ALTER TABLE photo_cache ADD COLUMN border_white_ratio REAL DEFAULT 0",
-                "ALTER TABLE photo_cache ADD COLUMN border_std REAL DEFAULT 25",
-                "UPDATE photo_cache SET blur_type=''"
-            };
-            for (String sql : alters3) {
-                try { db.execSQL(sql); } catch (Exception ignored) {}
+            if (oldVersion < 3) {
+                String[] alters3 = new String[]{
+                    "ALTER TABLE photo_cache ADD COLUMN border_flat_ratio REAL DEFAULT 0",
+                    "ALTER TABLE photo_cache ADD COLUMN border_white_ratio REAL DEFAULT 0",
+                    "ALTER TABLE photo_cache ADD COLUMN border_std REAL DEFAULT 25",
+                    "UPDATE photo_cache SET blur_type=''"
+                };
+                for (String sql : alters3) {
+                    try { db.execSQL(sql); } catch (Exception ignored) {}
+                }
             }
-        }
-        if (oldVersion < 4) {
-            String[] alters4 = new String[]{
-                "ALTER TABLE photo_cache ADD COLUMN edge_sharpness REAL DEFAULT 0",
-                "ALTER TABLE photo_cache ADD COLUMN has_bokeh_subject INTEGER DEFAULT 0",
-                "ALTER TABLE photo_cache ADD COLUMN night_bokeh_orbs INTEGER DEFAULT 0",
-                "ALTER TABLE photo_cache ADD COLUMN is_landscape_scene INTEGER DEFAULT 0",
-                "UPDATE photo_cache SET blur_type=''"
-            };
-            for (String sql : alters4) {
-                try { db.execSQL(sql); } catch (Exception ignored) {}
+            if (oldVersion < 4) {
+                String[] alters4 = new String[]{
+                    "ALTER TABLE photo_cache ADD COLUMN edge_sharpness REAL DEFAULT 0",
+                    "ALTER TABLE photo_cache ADD COLUMN has_bokeh_subject INTEGER DEFAULT 0",
+                    "ALTER TABLE photo_cache ADD COLUMN night_bokeh_orbs INTEGER DEFAULT 0",
+                    "ALTER TABLE photo_cache ADD COLUMN is_landscape_scene INTEGER DEFAULT 0",
+                    "UPDATE photo_cache SET blur_type=''"
+                };
+                for (String sql : alters4) {
+                    try { db.execSQL(sql); } catch (Exception ignored) {}
+                }
             }
-        }
-        if (oldVersion < 5) {
-            String[] alters5 = new String[]{
-                "ALTER TABLE photo_cache ADD COLUMN gps_lat REAL",
-                "ALTER TABLE photo_cache ADD COLUMN gps_lon REAL",
-                "ALTER TABLE photo_cache ADD COLUMN location_name TEXT DEFAULT ''",
-                "ALTER TABLE photo_cache ADD COLUMN faces_detected INTEGER DEFAULT 0",
-                "ALTER TABLE photo_cache ADD COLUMN person_labels TEXT DEFAULT ''",
-                "ALTER TABLE photo_cache ADD COLUMN timestamp_source TEXT DEFAULT ''"
-            };
-            for (String sql : alters5) {
-                try { db.execSQL(sql); } catch (Exception ignored) {}
+            if (oldVersion < 5) {
+                String[] alters5 = new String[]{
+                    "ALTER TABLE photo_cache ADD COLUMN gps_lat REAL",
+                    "ALTER TABLE photo_cache ADD COLUMN gps_lon REAL",
+                    "ALTER TABLE photo_cache ADD COLUMN location_name TEXT DEFAULT ''",
+                    "ALTER TABLE photo_cache ADD COLUMN faces_detected INTEGER DEFAULT 0",
+                    "ALTER TABLE photo_cache ADD COLUMN person_labels TEXT DEFAULT ''",
+                    "ALTER TABLE photo_cache ADD COLUMN timestamp_source TEXT DEFAULT ''"
+                };
+                for (String sql : alters5) {
+                    try { db.execSQL(sql); } catch (Exception ignored) {}
+                }
             }
-        }
-        if (oldVersion < 6) {
-            String[] alters6 = new String[]{
-                "ALTER TABLE photo_cache ADD COLUMN dup_group_id INTEGER",
-                "ALTER TABLE photo_cache ADD COLUMN duplicate_of TEXT DEFAULT ''",
-                "ALTER TABLE photo_cache ADD COLUMN set_id INTEGER",
-                "ALTER TABLE photo_cache ADD COLUMN set_rank INTEGER DEFAULT 0"
-            };
-            for (String sql : alters6) {
-                try { db.execSQL(sql); } catch (Exception ignored) {}
+            if (oldVersion < 6) {
+                String[] alters6 = new String[]{
+                    "ALTER TABLE photo_cache ADD COLUMN dup_group_id INTEGER",
+                    "ALTER TABLE photo_cache ADD COLUMN duplicate_of TEXT DEFAULT ''",
+                    "ALTER TABLE photo_cache ADD COLUMN set_id INTEGER",
+                    "ALTER TABLE photo_cache ADD COLUMN set_rank INTEGER DEFAULT 0"
+                };
+                for (String sql : alters6) {
+                    try { db.execSQL(sql); } catch (Exception ignored) {}
+                }
             }
-        }
-        if (oldVersion < 7) {
-            try {
+            if (oldVersion < 7) {
                 db.execSQL(
                     "CREATE TABLE IF NOT EXISTS geocode_cache (" +
                     "  lat_key TEXT NOT NULL," +
                     "  lon_key TEXT NOT NULL," +
                     "  lang TEXT NOT NULL DEFAULT 'en'," +
                     "  location_name TEXT NOT NULL," +
+                    "  tier TEXT NOT NULL DEFAULT 'standard'," +
+                    "  version INTEGER NOT NULL DEFAULT 1," +
                     "  updated_at TEXT NOT NULL," +
                     "  PRIMARY KEY (lat_key, lon_key, lang)" +
                     ");"
                 );
-            } catch (Exception ignored) {}
+            }
+            if (oldVersion < 8) {
+                String[] alters8 = new String[]{
+                    "ALTER TABLE geocode_cache ADD COLUMN tier TEXT NOT NULL DEFAULT 'standard'",
+                    "ALTER TABLE geocode_cache ADD COLUMN version INTEGER NOT NULL DEFAULT 1",
+                    "ALTER TABLE photo_cache ADD COLUMN face_embedding_tier TEXT DEFAULT 'android_fd'",
+                    "ALTER TABLE photo_cache ADD COLUMN face_embedding_version INTEGER DEFAULT 1"
+                };
+                for (String sql : alters8) {
+                    try { db.execSQL(sql); } catch (Exception ignored) {}
+                }
+                try {
+                    db.execSQL(
+                        "DELETE FROM geocode_cache WHERE TRIM(COALESCE(location_name,''))='' " +
+                        "OR UPPER(TRIM(location_name)) LIKE 'GPS %' " +
+                        "OR LOWER(TRIM(location_name)) IN ('ไม่ระบุสถานที่','unknown location','unknown')"
+                    );
+                } catch (Exception ignored) {}
+            }
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
         }
     }
 
@@ -1078,6 +1128,8 @@ public class CacheDb extends SQLiteOpenHelper {
             cv.put("lon_key", lonK);
             cv.put("lang", langK);
             cv.put("location_name", locationName.trim());
+            cv.put("tier", "standard");
+            cv.put("version", 1);
             cv.put("updated_at", nowIso());
             db.insertWithOnConflict("geocode_cache", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
         }
