@@ -41,9 +41,9 @@ jobs:
             requirements: requirements.txt
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
           architecture: ${{ matrix.python-architecture }}
@@ -125,7 +125,7 @@ jobs:
 
       - name: Upload failure log
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ci-error-${{ matrix.os }}-${{ matrix.arch }}
           path: |
@@ -139,10 +139,10 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
@@ -196,7 +196,7 @@ jobs:
 
       - name: Set up Python for Android asset sync (SDK CLI mode)
         if: ${{ hashFiles('android-app/gradlew') == '' }}
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
           cache: pip
@@ -225,7 +225,7 @@ jobs:
 
       - name: Upload built APK artifact
         if: success()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: PhotoOrganizerAI-debug-apk
           path: |
@@ -242,7 +242,7 @@ jobs:
 
       - name: Upload Android failure log
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ci-error-ubuntu-latest-android
           path: |
@@ -256,7 +256,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Package PhotoOrganizerAI Linux tarball (.tar.gz + start_linux.sh + .desktop)
         shell: bash
@@ -286,7 +286,7 @@ jobs:
 
       - name: Upload Linux package artifact
         if: success()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: PhotoOrganizerAI-linux-x64
           path: dist_linux_out/PhotoOrganizerAI-v*-linux-x64.tar.gz
@@ -301,7 +301,7 @@ jobs:
 
       - name: Upload Linux build failure log
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ci-error-ubuntu-latest-linux-pkg
           path: |
@@ -317,9 +317,9 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
           architecture: x64
@@ -409,7 +409,7 @@ jobs:
 
       - name: Upload macOS package artifacts
         if: success()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: PhotoOrganizerAI-macos
           path: |
@@ -426,7 +426,7 @@ jobs:
 
       - name: Upload macOS build failure log
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ci-error-macos-latest-macos-pkg
           path: |
@@ -448,7 +448,7 @@ jobs:
       cancel-in-progress: false
     steps:
       - name: Download CI failure logs
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         continue-on-error: true
         with:
           pattern: ci-error-*
@@ -779,9 +779,9 @@ jobs:
             dist_dir: PhotoOrganizerAI_32bit
             no_deps: "true"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
           architecture: ${{ matrix.python-architecture }}
@@ -829,7 +829,7 @@ jobs:
           PY
 
       - name: Upload Windows package artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: PhotoOrganizerAI-${{ matrix.label }}
           path: dist_win_out/PhotoOrganizerAI-v*-${{ matrix.label }}.zip
@@ -844,10 +844,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Download release artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: PhotoOrganizerAI-*
           path: release-artifacts
