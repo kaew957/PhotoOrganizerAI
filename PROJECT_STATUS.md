@@ -5,14 +5,14 @@
 ---
 
 ## 1. เวอร์ชันล่าสุด (Current Release)
-- **Version:** `v1.8.1.05` (`versionCode: 105`)
+- **Version:** `v1.8.1.06` (`versionCode: 106`)
 - **Repository:** `https://github.com/kaew957/PhotoOrganizerAI` (branch `main`)
 - **Supported Platforms (ครบทั้ง 5 แพลตฟอร์ม + Auto Platform & CPU Detection):**
-  1. **Windows 64-bit (`win64`)** — `PhotoOrganizerAI-v1.8.1.05-win64.zip` (Full AI Mode: SigLIP/ONNX + MUSIQ + OpenCV)
-  2. **Windows 32-bit (`win32`)** — `PhotoOrganizerAI-v1.8.1.05-win32.zip` (Lite Mode: OpenCV Fast, Windows 7/8/10/11 x86)
-  3. **Linux (`linux-x64` / `linux-arm64`)** — `PhotoOrganizerAI-v1.8.1.05-linux-x64.tar.gz` (Desktop Mode + Headless Personal Web App + Tailscale + `start_linux.sh` + `.desktop`)
+  1. **Windows 64-bit (`win64`)** — `PhotoOrganizerAI-v1.8.1.06-win64.zip` (Full AI Mode: SigLIP/ONNX + MUSIQ + OpenCV)
+  2. **Windows 32-bit (`win32`)** — `PhotoOrganizerAI-v1.8.1.06-win32.zip` (Lite Mode: OpenCV Fast, Windows 7/8/10/11 x86)
+  3. **Linux (`linux-x64` / `linux-arm64`)** — `PhotoOrganizerAI-v1.8.1.06-linux-x64.tar.gz` (Desktop Mode + Headless Personal Web App + Tailscale + `start_linux.sh` + `.desktop`)
   4. **macOS (`macos-arm64` / `macos-x64`)** — แพ็กเกจไบนารีของ macOS ยังไม่รวมใน Release รอบนี้ (`macosStatus: "unavailable_in_release"` ใน `update.json`; สามารถรันจากซอร์สโค้ดหรือ `install.sh` ได้)
-  5. **Android (`android`)** — `PhotoOrganizerAI-v1.8.1.05.apk` (Native Java `PhotoEngine` + `ScanService` + `CacheDb` v8 + WebView UI + `librclone.so`)
+  5. **Android (`android`)** — `PhotoOrganizerAI-v1.8.1.06.apk` (Native Java `PhotoEngine` + `ScanService` + `CacheDb` v8 + WebView UI + `librclone.so`)
 - **Universal Auto-Detect Installers:**
   - **Linux & macOS:** `curl -fsSL https://raw.githubusercontent.com/kaew957/PhotoOrganizerAI/main/install.sh | bash`
   - **Windows (PowerShell):** `irm https://raw.githubusercontent.com/kaew957/PhotoOrganizerAI/main/install.ps1 | iex` (คง `_app_profile` และ `cache.db` เดิมไว้ครบถ้วน พร้อมตรวจ SHA-256 และ atomic rollback)
@@ -21,6 +21,17 @@
   - **ขั้นตอนมาตรฐานหลัง push ขึ้น GitHub ทุกครั้ง:** รัน `.\venv\Scripts\python.exe sync_to_gdrive.py` เพื่ออัปเดตทับไฟล์เดิมบน Google Drive ทันที
 
 ---
+
+## 2.0a ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.1.06`
+1. **Deduplication, Grouping & Memories (`web_app.py`, `core/secretary_search.py`):**
+   - ยุบไฟล์สำเนา (`path`, `phash`, `filename + file_size`) และภาพถ่ายต่อเนื่อง (`dup_group_id` / `set_id` พร้อมป้าย `×N`) ใน Portraits, People, Places, Pinned และผลค้นหา รวมถึง deduplicate แถววันที่ซ้ำใน Memories
+2. **Offline Geocode Fallback & Cover/People/Docs Filters (`places_data.json`, `web_app.py`):**
+   - เพิ่ม fallback จังหวัดใน `region_bboxes` (เช่น ระยอง, นครราชสีมา, กรุงเทพฯ ฯลฯ) สำหรับพิกัดที่ค้างเป็น GPS ดิบเมื่อออฟไลน์
+   - กันรูปถ่ายจอโค้ด/บิล/สกรีนช็อตออกจาก Places และภาพปกไฮไลต์, คัดกรองเหรียญ/พัสดุ/จอโค้ดออกจาก People & Pets, และผูกตัวนับ Documents ให้ตรงกับแคชจริง
+3. **Storage Scope, Pinned Filters, Search Bar & Live Previews (`web_app.py`, `search_synonyms.py`, `cache_manager.py`):**
+   - ล็อกขอบเขต `Storage Saved` คงที่ข้ามแท็บ, แยก Pin โฟลเดอร์เครื่องออกจาก Pin ทริป/สถานที่ พร้อมตัวกรอง 4 ปุ่มในหน้า Pinned
+   - ปรับแถบค้นหาให้เหลือปุ่มล้างและปุ่ม Search จุดเดียว, เพิ่ม alias/fuzzy match ไทย-อังกฤษ และผูก `"รูปเบลอ"` / `"รูปซ้ำ"`
+   - ย้ายตัวอย่างเรียลไทม์ไปแสดงใต้การ์ดทั้ง 4 หมวดโดยตรง และถอดกล่องกริด 8 ช่องออกจากหน้าหลัก
 
 ## 2.0a-prev ฟีเจอร์และการแก้ไขบั๊กใน `v1.8.1.05`
 1. **Memories, People & Pets, Strict Documents & Places (`web_app.py`, `PhotoEngine.java`, `smart_organizer.py`):**
