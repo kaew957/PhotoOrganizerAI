@@ -953,6 +953,11 @@ jobs:
           fi
           printf '%s\n' "${ASSETS[@]}"
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            # Remove stale assets from earlier version numbers before uploading fresh tag assets
+            STALE_ASSETS=$(gh release view "$TAG_NAME" --json assets --jq '.assets[].name' | grep -v -E "(${TAG_NAME#v}|update\.json)" || true)
+            for sa in $STALE_ASSETS; do
+              gh release delete-asset "$TAG_NAME" "$sa" --yes || true
+            done
             gh release upload "$TAG_NAME" "${ASSETS[@]}" --clobber
             gh release edit "$TAG_NAME" --latest
           else
