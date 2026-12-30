@@ -2,12 +2,12 @@
 # Uses lightweight OpenCV + NumPy + Pillow + ONNX Runtime (lazy-loaded & on-demand models)
 # Omits bloated PyTorch / Transformers / SciPy / MediaPipe from the core installer (~40-60 MB package).
 opencv-python-headless>=5.1.0.95
-ImageHash>=4.3.1
+ImageHash>=5.0.3
 Pillow>=10.3.0,<12.0.0; python_version < "3.10"
 Pillow>=12.3.0; python_version >= "3.10"
-pillow-heif>=1.8.1
+pillow-heif>=1.9.0
 numpy>=1.21.0,<2.1.0; python_version < "3.10"
-numpy>=1.26.0; python_version >= "3.10"
+numpy>=2.0.2; python_version >= "3.10"
 onnxruntime>=1.23.0,<1.24.0; sys_platform == "darwin" and platform_machine == "x86_64" and python_version < "3.15"
 onnxruntime>=1.24.3; (sys_platform != "darwin" or platform_machine != "x86_64") and python_version < "3.15"
 certifi>=2026.11.20
