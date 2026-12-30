@@ -2226,14 +2226,31 @@ class CacheManager:
                     "OR COALESCE(has_bokeh_subject, 0) = 1 "
                     "OR COALESCE(bokeh_score, 0.0) >= 0.5)"
                 )
+                params.extend(norm_b)
+            elif "soft_blur" in norm_b or "motion_blur" in norm_b or "back_focus" in norm_b:
+                clauses.append(
+                    f"(LOWER(COALESCE(blur_type, 'sharp')) IN ({bph}) "
+                    "OR LOWER(COALESCE(blur_type, '')) = 'blurry' "
+                    "OR COALESCE(category, '') = ?)"
+                )
+                params.extend(norm_b)
+                params.append(config.FOLDER_BLURRY_OR_CLOSED_EYES)
             else:
                 clauses.append(f"LOWER(COALESCE(blur_type, 'sharp')) IN ({bph})")
-            params.extend(norm_b)
+                params.extend(norm_b)
 
         if categories:
-            cph = ",".join("?" for _ in categories)
-            clauses.append(f"COALESCE(category, '') IN ({cph})")
-            params.extend([str(c).strip() for c in categories])
+            norm_cats = [str(c).strip() for c in categories]
+            cph = ",".join("?" for _ in norm_cats)
+            if config.FOLDER_DUPLICATES in norm_cats:
+                clauses.append(
+                    f"(COALESCE(category, '') IN ({cph}) "
+                    "OR dup_group_id IS NOT NULL "
+                    "OR COALESCE(duplicate_of, '') != '')"
+                )
+            else:
+                clauses.append(f"COALESCE(category, '') IN ({cph})")
+            params.extend(norm_cats)
 
         if unmoved_only:
             clauses.append("(destination_path IS NULL OR destination_path = '')")
@@ -2248,12 +2265,14 @@ class CacheManager:
         with self._lock:
             rows = self._conn.execute(
                 f"""
-                SELECT input_dir, file_path, file_size, captured_at, width, height,
+                SELECT input_dir, file_path, file_size, captured_at, timestamp_source, width, height,
                        laplacian_var, center_sharpness, border_sharpness, max_patch_lap,
                        motion_ratio, edge_sharpness, effective_sharpness,
                        blur_type, subject_zone_source, faces_detected, eyes_closed,
                        category, reject_reason, destination_path,
-                       gps_lat, gps_lon, location_name, person_labels, updated_at
+                       gps_lat, gps_lon, location_name, person_labels, updated_at,
+                       phash, dup_group_id, set_id, border_flat_ratio, border_white_ratio, border_std,
+                       is_landscape_scene, has_bokeh_subject
                 FROM photo_cache
                 {where_sql}
                 ORDER BY captured_at DESC, updated_at DESC

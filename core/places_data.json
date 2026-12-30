@@ -87,8 +87,13 @@
     "วัดพระแก้ว": ["wat phra kaew", "grand palace", "พระบรมมหาราชวัง", "bangkok", "กรุงเทพ"],
     "วัดอรุณ": ["wat arun", "temple of dawn", "bangkok", "กรุงเทพ"],
     "โคโลราโด": ["colorado", "โคโลราโด", "denver", "united states"],
-    "los angeles": ["los angeles", "ลอสแอนเจลิส", "hollywood", "santa monica", "california", "united states"],
-    "ลอสแอนเจลิส": ["los angeles", "ลอสแอนเจลิส", "california", "united states"],
+    "los angeles": ["los angeles", "ลอสแอนเจลิส", "ลอสแองเจลิส", "ลอส แอง เจ ลิส", "hollywood", "santa monica", "california", "united states"],
+    "ลอสแอนเจลิส": ["los angeles", "ลอสแอนเจลิส", "ลอสแองเจลิส", "ลอส แอง เจ ลิส", "california", "united states"],
+    "ลอสแองเจลิส": ["los angeles", "ลอสแอนเจลิส", "ลอสแองเจลิส", "ลอส แอง เจ ลิส", "california", "united states"],
+    "bangkok": ["กรุงเทพ", "กรุงเทพมหานคร", "งเทพ", "gkok", "bangkok", "bkk", "krung thep", "曼谷", "バンコク", "방콕"],
+    "กรุงเทพ": ["กรุงเทพ", "กรุงเทพมหานคร", "งเทพ", "gkok", "bangkok", "bkk", "krung thep", "曼谷", "バンコク", "방콕"],
+    "งเทพ": ["กรุงเทพ", "กรุงเทพมหานคร", "bangkok", "bkk", "krung thep"],
+    "gkok": ["กรุงเทพ", "กรุงเทพมหานคร", "bangkok", "bkk", "krung thep"],
     "san francisco": ["san francisco", "ซานฟรานซิสโก", "california", "united states"],
     "ซานฟรานซิสโก": ["san francisco", "ซานฟรานซิสโก", "california", "united states"],
     "san diego": ["san diego", "ซานดิเอโก", "california", "united states"],
@@ -307,9 +312,13 @@
     "bamg poo": ["bamgpoo"],
     "จิมทอมป์สัน": ["jim thompson"],
     "จิม ทอมป์สัน": ["jim thompson"],
-    "กรุงเทพ": ["กรุงเทพ", "bangkok", "bkk", "krung thep", "曼谷", "バンコク", "방콕"],
-    "กรุงเทพมหานคร": ["กรุงเทพ", "bangkok", "bkk", "krung thep", "曼谷", "バンコク", "방콕"],
-    "bangkok": ["กรุงเทพ", "bangkok", "bkk", "krung thep", "曼谷", "バンコク", "방콕"],
+    "กรุงเทพ": ["กรุงเทพ", "กรุงเทพมหานคร", "งเทพ", "gkok", "bangkok", "bkk", "krung thep", "曼谷", "バンコク", "방콕"],
+    "กรุงเทพมหานคร": ["กรุงเทพ", "กรุงเทพมหานคร", "งเทพ", "gkok", "bangkok", "bkk", "krung thep", "曼谷", "バンコク", "방콕"],
+    "bangkok": ["กรุงเทพ", "กรุงเทพมหานคร", "งเทพ", "gkok", "bangkok", "bkk", "krung thep", "曼谷", "バンコク", "방콕"],
+    "งเทพ": ["กรุงเทพ", "กรุงเทพมหานคร", "bangkok", "bkk", "krung thep"],
+    "gkok": ["กรุงเทพ", "กรุงเทพมหานคร", "bangkok", "bkk", "krung thep"],
+    "ลอสแองเจลิส": ["los angeles", "ลอสแอนเจลิส", "ลอสแองเจลิส", "california", "united states"],
+    "ลอสแอนเจลิส": ["los angeles", "ลอสแอนเจลิส", "ลอสแองเจลิส", "california", "united states"],
     "สวนหลวงร9": ["สวนหลวงร9", "สวนหลวงร.9", "สวนหลวง ร.9", "สวนหลวง", "ประเวศ", "หนองบอน", "suan luang", "suan luang rama ix", "rama ix", "rama 9"],
     "สวนหลวงร.9": ["สวนหลวงร9", "สวนหลวงร.9", "สวนหลวง ร.9", "สวนหลวง", "ประเวศ", "หนองบอน", "suan luang", "suan luang rama ix", "rama ix", "rama 9"],
     "ญี่ปุ่น": ["ญี่ปุ่น", "japan", "jp", "nippon", "日本", "일본", "โตเกียว", "tokyo", "โอซาก้า", "osaka", "เกียวโต", "kyoto", "ฮอกไกโด", "hokkaido", "ซัปโปโร", "sapporo"],
@@ -361,7 +370,7 @@
       "boxes": [[33.70, 34.35, -118.67, -118.15]],
       "en": "Los Angeles, California, United States",
       "th": "ลอสแอนเจลิส, แคลิฟอร์เนีย, สหรัฐอเมริกา",
-      "aliases": ["ลอสแอนเจลิส", "la city"]
+      "aliases": ["ลอสแอนเจลิส", "ลอสแองเจลิส", "ลอส แอง เจ ลิส", "la city"]
     },
     "san francisco": {
       "boxes": [[37.65, 37.85, -122.52, -122.34]],
@@ -542,6 +551,90 @@
       "en": "Phra Nakhon Si Ayutthaya, Thailand",
       "th": "พระนครศรีอยุธยา, ประเทศไทย",
       "aliases": ["อยุธยา", "พระนครศรีอยุธยา", "大城", "アユタヤ", "아유타야"]
+    },
+    "bangkok": {
+      "boxes": [[13.48, 13.96, 100.32, 100.94]],
+      "en": "Bangkok, Thailand",
+      "th": "กรุงเทพมหานคร, ประเทศไทย",
+      "aliases": ["กรุงเทพ", "กรุงเทพมหานคร", "งเทพ", "gkok", "bkk", "krung thep"]
+    },
+    "rayong": {
+      "boxes": [[12.50, 13.15, 100.95, 101.85]],
+      "en": "Rayong, Thailand",
+      "th": "ระยอง, ประเทศไทย",
+      "aliases": ["ระยอง"]
+    },
+    "nakhon ratchasima": {
+      "boxes": [[14.20, 15.80, 101.30, 103.00]],
+      "en": "Nakhon Ratchasima, Thailand",
+      "th": "นครราชสีมา, ประเทศไทย",
+      "aliases": ["นครราชสีมา", "โคราช", "korat"]
+    },
+    "chonburi": {
+      "boxes": [[12.55, 13.55, 100.80, 101.60]],
+      "en": "Chonburi, Thailand",
+      "th": "ชลบุรี, ประเทศไทย",
+      "aliases": ["ชลบุรี", "พัทยา", "pattaya"]
+    },
+    "samut prakan": {
+      "boxes": [[13.45, 13.73, 100.45, 100.95]],
+      "en": "Samut Prakan, Thailand",
+      "th": "สมุทรปราการ, ประเทศไทย",
+      "aliases": ["สมุทรปราการ", "บางปู"]
+    },
+    "nonthaburi": {
+      "boxes": [[13.78, 14.05, 100.25, 100.56]],
+      "en": "Nonthaburi, Thailand",
+      "th": "นนทบุรี, ประเทศไทย",
+      "aliases": ["นนทบุรี"]
+    },
+    "pathum thani": {
+      "boxes": [[13.92, 14.25, 100.30, 100.95]],
+      "en": "Pathum Thani, Thailand",
+      "th": "ปทุมธานี, ประเทศไทย",
+      "aliases": ["ปทุมธานี"]
+    },
+    "chiang mai": {
+      "boxes": [[17.25, 20.15, 98.00, 99.60]],
+      "en": "Chiang Mai, Thailand",
+      "th": "เชียงใหม่, ประเทศไทย",
+      "aliases": ["เชียงใหม่", "chiangmai"]
+    },
+    "khon kaen": {
+      "boxes": [[15.65, 17.05, 101.75, 103.25]],
+      "en": "Khon Kaen, Thailand",
+      "th": "ขอนแก่น, ประเทศไทย",
+      "aliases": ["ขอนแก่น"]
+    },
+    "udon thani": {
+      "boxes": [[16.75, 17.95, 102.05, 103.65]],
+      "en": "Udon Thani, Thailand",
+      "th": "อุดรธานี, ประเทศไทย",
+      "aliases": ["อุดรธานี"]
+    },
+    "krabi": {
+      "boxes": [[7.55, 8.65, 98.60, 99.45]],
+      "en": "Krabi, Thailand",
+      "th": "กระบี่, ประเทศไทย",
+      "aliases": ["กระบี่"]
+    },
+    "kanchanaburi": {
+      "boxes": [[13.70, 15.65, 98.15, 99.90]],
+      "en": "Kanchanaburi, Thailand",
+      "th": "กาญจนบุรี, ประเทศไทย",
+      "aliases": ["กาญจนบุรี"]
+    },
+    "saraburi": {
+      "boxes": [[14.25, 14.95, 100.65, 101.45]],
+      "en": "Saraburi, Thailand",
+      "th": "สระบุรี, ประเทศไทย",
+      "aliases": ["สระบุรี"]
+    },
+    "thailand": {
+      "boxes": [[5.60, 20.50, 97.30, 105.70]],
+      "en": "Thailand",
+      "th": "ประเทศไทย",
+      "aliases": ["ไทย", "ประเทศไทย"]
     },
     "beijing": {
       "boxes": [[39.44, 41.06, 115.42, 117.51]],

@@ -111,8 +111,9 @@ def test_mobile_html_ui_v18098_requirements():
     assert scan_idx < scan_grid_idx < mem_idx < gal_idx
     assert "loadCollectionsView();" in html
 
-    # 8. Live sorted panel & prominent storage saved
-    assert 'id="liveSortedPanel"' in html
+    # 8. Per-category live sorted previews & prominent storage saved
+    assert 'id="liveCatPreview_4_Blurry_or_ClosedEyes"' in html
+    assert 'id="liveCatPreview_1_Best_Picks"' in html
     assert "renderLiveSortedPhotos" in html
     assert "clamp(1.7rem, 4.8vw, 2.25rem)" in html
 

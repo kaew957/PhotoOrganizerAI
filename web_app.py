@@ -3341,7 +3341,36 @@ class MobileAppState:
     def _compute_live_storage_saved(self) -> dict[str, Any]:
         dups = list(self.gallery_items.get(config.FOLDER_DUPLICATES, OrderedDict()).values())
         blurs = list(self.gallery_items.get(config.FOLDER_BLURRY_OR_CLOSED_EYES, OrderedDict()).values())
+        scope = "current_scan"
+        if not dups and not blurs and getattr(self, "cache_manager", None) is not None and not self.cache_manager.is_closed():
+            try:
+                with self.cache_manager._lock:
+                    rows = self.cache_manager._conn.execute(
+                        """
+                        SELECT file_path, destination_path, file_size, category
+                        FROM photo_cache
+                        WHERE category IN (?, ?)
+                        """,
+                        (config.FOLDER_DUPLICATES, config.FOLDER_BLURRY_OR_CLOSED_EYES),
+                    ).fetchall()
+                for r in rows:
+                    rd = dict(r)
+                    fp = str(rd.get("destination_path") or rd.get("file_path") or "").strip()
+                    if not fp:
+                        continue
+                    rec = PhotoRecord(path=Path(fp), file_size=int(rd.get("file_size") or 0), category=str(rd.get("category") or ""))
+                    if rd.get("category") == config.FOLDER_DUPLICATES:
+                        dups.append(rec)
+                    else:
+                        blurs.append(rec)
+                if dups or blurs:
+                    scope = "all_cache"
+            except Exception:
+                pass
         est = estimate_storage_saved(dups, blurs)
+        est["scope"] = scope
+        est["scope_label_th"] = "ขอบเขต: โฟลเดอร์ที่สแกนล่าสุด" if scope == "current_scan" else "ขอบเขต: ทั้งคลังในแคช"
+        est["scope_label_en"] = "Scope: Current scan" if scope == "current_scan" else "Scope: All cached library"
         self.storage_saved = est
         return est
 
@@ -3500,6 +3529,16 @@ class MobileAppState:
             storage_saved = self._compute_live_storage_saved()
             from urllib.parse import quote as _url_quote
             recent_sorted: list[dict[str, str]] = list(self._recent_sorted_log[-8:])
+            recent_sorted_by_cat: dict[str, Optional[dict[str, str]]] = {
+                "4_Blurry_or_ClosedEyes": None,
+                "3_Duplicates": None,
+                "2_Review_Sets": None,
+                "1_Best_Picks": None,
+            }
+            for it in reversed(self._recent_sorted_log):
+                c_k = str(it.get("category") or "")
+                if c_k in recent_sorted_by_cat and recent_sorted_by_cat[c_k] is None:
+                    recent_sorted_by_cat[c_k] = it
             if not recent_sorted:
                 for cat_key in ("1_Best_Picks", "2_Review_Sets", "3_Duplicates", "4_Blurry_or_ClosedEyes"):
                     cat_raw = self.gallery_items.get(cat_key) or {}
@@ -3508,12 +3547,14 @@ class MobileAppState:
                         p_str = str((it.get("path") if isinstance(it, dict) else getattr(it, "path", "")) or "")
                         if not p_str:
                             continue
-                        recent_sorted.append({
+                        entry_rs = {
                             "path": p_str,
                             "filename": Path(p_str).name,
                             "category": cat_key,
                             "thumb_url": f"/api/thumb?path={_url_quote(p_str)}",
-                        })
+                        }
+                        recent_sorted.append(entry_rs)
+                        recent_sorted_by_cat[cat_key] = entry_rs
             synced_counts = dict(self.counts)
             if self.run_state not in ("running", "paused"):
                 g_best = len(self.gallery_items.get(config.FOLDER_BEST_PICKS, {}))
@@ -3532,6 +3573,7 @@ class MobileAppState:
                 "last_error": self.last_error,
                 "counts": synced_counts,
                 "recent_sorted": recent_sorted[-8:],
+                "recent_sorted_by_cat": recent_sorted_by_cat,
                 "storage_saved": storage_saved,
                 "unfinished_checkpoint": unfinished_cp,
                 "can_undo_review": bool(self._review_undo_stack),
@@ -5228,12 +5270,21 @@ class MobileAppState:
                     active_text_rows += 1
 
             is_doc_like = (
-                mean_sat <= 0.24
-                and neutral_ratio >= 0.55
-                and (
-                    (light_ratio >= 0.45 and dark_ratio >= 0.015 and active_text_rows >= 6)
-                    or (dark_ratio >= 0.45 and light_ratio >= 0.015 and active_text_rows >= 6)
-                    or (light_ratio >= 0.85 and row_edges >= 20)
+                (
+                    mean_sat <= 0.24
+                    and neutral_ratio >= 0.55
+                    and (
+                        (light_ratio >= 0.45 and dark_ratio >= 0.015 and active_text_rows >= 6)
+                        or (dark_ratio >= 0.45 and light_ratio >= 0.015 and active_text_rows >= 6)
+                        or (light_ratio >= 0.85 and row_edges >= 20)
+                    )
+                )
+                or (
+                    mean_sat <= 0.30
+                    and neutral_ratio >= 0.42
+                    and dark_ratio >= 0.42
+                    and light_ratio >= 0.015
+                    and active_text_rows >= 10
                 )
             )
             if len(cache) > 2048:
@@ -5285,6 +5336,8 @@ class MobileAppState:
             is_food = MobileAppState._is_food_photo(it, p) or MobileAppState._is_food_photo(rd, p)
 
             tier = 0
+            if MobileAppState._is_document_or_screenshot_row(rd, Path(p).name if p else "", p):
+                tier -= 500
             if is_people_cat:
                 if is_food:
                     tier -= 100
@@ -5357,15 +5410,13 @@ class MobileAppState:
         glat = rd.get("gps_lat")
         glon = rd.get("gps_lon")
         has_gps = glat is not None and glon is not None and (float(glat or 0.0) != 0.0 or float(glon or 0.0) != 0.0)
-        has_camera_photo_signal = (
-            int(rd.get("faces_detected") or 0) > 0
+        faces_cnt = int(rd.get("faces_detected") or 0)
+        if (
+            faces_cnt >= 2
             or bool(rd.get("is_landscape_scene"))
             or bool(rd.get("has_bokeh_subject"))
             or str(rd.get("blur_type") or "").lower() in ("bokeh", "portrait_dof")
-            or has_gps
-            or str(rd.get("timestamp_source") or "").lower() == "exif"
-        )
-        if has_camera_photo_signal:
+        ):
             return False
 
         if is_screenshot_by_metadata(
@@ -5378,10 +5429,13 @@ class MobileAppState:
                 return True
             return MobileAppState._has_document_text_signal(path)
 
-        if flat_r >= 0.48 or white_r >= 0.38 or (border_std is not None and float(border_std) < 7.0 and flat_r >= 0.25):
+        if flat_r >= 0.45 or white_r >= 0.35 or (border_std is not None and float(border_std) < 10.0 and flat_r >= 0.22):
             if path and Path(path).is_file():
                 return MobileAppState._has_document_text_signal(path)
             return white_r >= 0.65 and flat_r >= 0.60
+
+        if faces_cnt == 0 and path and Path(path).is_file() and (not has_gps or flat_r >= 0.28 or white_r >= 0.25):
+            return MobileAppState._has_document_text_signal(path)
         return False
 
     @staticmethod
@@ -5482,7 +5536,7 @@ class MobileAppState:
             with self.cache_manager._lock:
                 cols_sql = """
                     SELECT file_path, destination_path, captured_at, timestamp_source, category,
-                           width, height,
+                           width, height, file_size, phash, dup_group_id, set_id,
                            faces_detected, eyes_closed, blur_type, bokeh_score,
                            border_flat_ratio, border_white_ratio, border_std,
                            location_name, person_labels, effective_sharpness,
@@ -5584,6 +5638,28 @@ class MobileAppState:
                 recent_rows = self.cache_manager._conn.execute(
                     cols_sql + " ORDER BY updated_at DESC LIMIT 2500"
                 ).fetchall()
+                doc_rows = self.cache_manager._conn.execute(
+                    cols_sql + """
+                    WHERE LOWER(COALESCE(category, '')) IN ('documents', 'screenshots')
+                       OR LOWER(COALESCE(destination_path, file_path, '')) LIKE '%screenshot%'
+                       OR LOWER(COALESCE(destination_path, file_path, '')) LIKE '%screen_shot%'
+                       OR LOWER(COALESCE(destination_path, file_path, '')) LIKE '%screenrecord%'
+                       OR LOWER(COALESCE(destination_path, file_path, '')) LIKE '%screencap%'
+                       OR LOWER(COALESCE(destination_path, file_path, '')) LIKE '%receipt%'
+                       OR LOWER(COALESCE(destination_path, file_path, '')) LIKE '%invoice%'
+                       OR LOWER(COALESCE(destination_path, file_path, '')) LIKE '%slip%'
+                       OR COALESCE(destination_path, file_path, '') LIKE '%ภาพหน้าจอ%'
+                       OR COALESCE(destination_path, file_path, '') LIKE '%สกรีนช็อต%'
+                       OR COALESCE(destination_path, file_path, '') LIKE '%ใบเสร็จ%'
+                       OR COALESCE(destination_path, file_path, '') LIKE '%สลิป%'
+                       OR COALESCE(destination_path, file_path, '') LIKE '%เอกสาร%'
+                       OR COALESCE(border_flat_ratio, 0) >= 0.35
+                       OR COALESCE(border_white_ratio, 0) >= 0.30
+                       OR (border_std IS NOT NULL AND border_std < 12.0)
+                    ORDER BY updated_at DESC
+                    LIMIT 2500
+                    """
+                ).fetchall()
                 timeline_rows = self.cache_manager._conn.execute(
                     cols_sql + f"""
                     WHERE COALESCE(category, '') NOT IN (?, ?)
@@ -5595,7 +5671,7 @@ class MobileAppState:
                     (config.FOLDER_BLURRY_OR_CLOSED_EYES, config.FOLDER_DUPLICATES),
                 ).fetchall()
         except Exception:
-            best_rows = golden_rows = selfie_rows = bokeh_rows = place_rows = person_rows = recent_rows = timeline_rows = []
+            best_rows = golden_rows = selfie_rows = bokeh_rows = place_rows = person_rows = recent_rows = doc_rows = timeline_rows = []
 
         def _resolve_display_loc(loc_raw: str, glat_raw: Any, glon_raw: Any) -> str:
             loc_str = str(loc_raw or "").strip()
@@ -5654,8 +5730,58 @@ class MobileAppState:
                 "faces_detected": faces_val,
                 "location_name": loc_str,
                 "captured_at": str(rd.get("captured_at") or ""),
+                "file_size": int(rd.get("file_size") or 0),
+                "phash": str(rd.get("phash") or ""),
+                "dup_group_id": rd.get("dup_group_id"),
+                "set_id": rd.get("set_id"),
             }
             return rd, entry, fname, active_p
+
+        def _dedup_collection_entries(items_in: list[dict[str, Any]], collapse_bursts: bool = False) -> list[dict[str, Any]]:
+            seen_p: set[str] = set()
+            seen_ph: set[str] = set()
+            seen_ns: set[tuple[str, int]] = set()
+            burst_idx: dict[tuple[str, int], int] = {}
+            out: list[dict[str, Any]] = []
+            for it in items_in:
+                p_norm = os.path.normcase(str(it.get("path") or "").strip())
+                if p_norm and p_norm in seen_p:
+                    continue
+                ph = str(it.get("phash") or "").strip()
+                if ph and ph in seen_ph:
+                    continue
+                fn = str(it.get("filename") or "").strip().lower()
+                fsz = int(it.get("file_size") or 0)
+                if fn and fsz > 0 and (fn, fsz) in seen_ns:
+                    continue
+                if collapse_bursts:
+                    dg = it.get("dup_group_id")
+                    sid = it.get("set_id")
+                    b_key: tuple[str, int] | None = None
+                    if dg is not None:
+                        b_key = ("dup", int(dg))
+                    elif sid is not None:
+                        b_key = ("set", int(sid))
+                    if b_key is not None and b_key in burst_idx:
+                        rep = out[burst_idx[b_key]]
+                        rep["burst_count"] = int(rep.get("burst_count") or 1) + 1
+                        continue
+                if p_norm:
+                    seen_p.add(p_norm)
+                if ph:
+                    seen_ph.add(ph)
+                if fn and fsz > 0:
+                    seen_ns.add((fn, fsz))
+                it_copy = dict(it)
+                if collapse_bursts:
+                    dg = it.get("dup_group_id")
+                    sid = it.get("set_id")
+                    if dg is not None:
+                        burst_idx[("dup", int(dg))] = len(out)
+                    elif sid is not None:
+                        burst_idx[("set", int(sid))] = len(out)
+                out.append(it_copy)
+            return out
 
         def _extract_date_str_for_row(rd: dict[str, Any], fname: str, active_p: str) -> str:
             cap = str(rd.get("captured_at") or "").strip()
@@ -5699,7 +5825,7 @@ class MobileAppState:
                 else:
                     fallback_pool.append(entry)
             pool = exif_pool if exif_pool else fallback_pool
-            return pool[:limit]
+            return _dedup_collection_entries(pool, collapse_bursts=True)[:limit]
 
         best_items = _collect_exif_first_and_shuffle(best_rows, 2500)
 
@@ -5755,6 +5881,8 @@ class MobileAppState:
         for _rd, entry in (exif_place_rows + fallback_place_rows):
             place_key = canonical_place_group_name(entry["location_name"], lang=lang_code) or entry["location_name"]
             place_groups.setdefault(place_key, []).append(entry)
+        for pk in list(place_groups.keys()):
+            place_groups[pk] = _dedup_collection_entries(place_groups[pk], collapse_bursts=True)
 
         portrait_fallback_lbl = "ภาพบุคคล (Portraits)" if lang_code == "th" else "Portraits"
         group_fallback_lbl = "เพื่อนและครอบครัว" if lang_code == "th" else "Group & Family"
@@ -5789,6 +5917,14 @@ class MobileAppState:
             if self._is_document_or_screenshot_row(rd, fname, active_p):
                 continue
             low_p = (fname + " " + active_p).lower()
+            # Filter out non-person/non-pet objects (coins, parcels, code screens, bills) unless verified face embeddings exist
+            has_real_emb = bool(rd.get("face_embeddings") and str(rd.get("face_embeddings")).strip() not in ("", "[]"))
+            is_non_person_obj = any(
+                re.search(rf"(?<![A-Za-z0-9]){re.escape(okw)}(?![A-Za-z0-9])", low_p)
+                for okw in ("coin", "coins", "parcel", "package", "box", "receipt", "bill", "slip", "invoice", "code", "qrcode", "barcode")
+            ) or any(okw in low_p for okw in ("เหรียญ", "พัสดุ", "กล่อง", "ใบเสร็จ", "สลิป", "โค้ด", "คิวอาร์"))
+            if is_non_person_obj and not has_real_emb:
+                continue
             is_pet = any(
                 re.search(rf"(?<![A-Za-z0-9]){re.escape(pk)}(?![A-Za-z0-9])", low_p)
                 for pk in ("dog", "cat", "pet", "pets", "puppy", "kitten")
@@ -5847,24 +5983,29 @@ class MobileAppState:
             if assigned_labels:
                 for lbl in assigned_labels:
                     _add_person_item(lbl, entry)
-            elif faces > 0:
+            elif faces > 0 and (has_real_emb or str(rd.get("timestamp_source") or "").lower() == "exif"):
                 lbl = portrait_fallback_lbl if faces == 1 else group_fallback_lbl
                 _add_person_item(lbl, entry)
             if is_pet:
                 _add_person_item(pets_lbl, entry)
 
+        for pk in list(person_groups.keys()):
+            person_groups[pk] = _dedup_collection_entries(person_groups[pk], collapse_bursts=True)
+
         seen_docs: set[str] = set()
-        for r in recent_rows:
+        for r in (list(doc_rows) + list(recent_rows)):
             parsed = _row_to_entry(r)
             if not parsed:
                 continue
             rd, entry, fname, active_p = parsed
-            if active_p in seen_docs:
+            p_norm = os.path.normcase(active_p)
+            if p_norm in seen_docs:
                 continue
             if self._is_document_or_screenshot_row(rd, fname, active_p):
-                seen_docs.add(active_p)
+                seen_docs.add(p_norm)
                 if len(doc_items) < 500:
                     doc_items.append(entry)
+        doc_items = _dedup_collection_entries(doc_items, collapse_bursts=False)
 
         recent_place_items: list[dict[str, Any]] = []
         for _loc_name, plist in sorted(place_groups.items(), key=lambda kv: (-len(kv[1]), kv[0])):
@@ -5996,6 +6137,27 @@ class MobileAppState:
                 return f"{dk} • {top_loc}"
             return dk
 
+        deduped_date_groups: dict[str, dict[str, Any]] = {}
+        for dk, v in sorted_date_groups[:200]:
+            dk_norm = str(dk).replace("/", "-").strip()
+            v_dedup = _dedup_collection_entries(v, collapse_bursts=True)
+            lbl = _date_group_label(dk_norm, v_dedup)
+            dedup_key = f"{dk_norm}::{lbl}".casefold()
+            if dedup_key not in deduped_date_groups:
+                deduped_date_groups[dedup_key] = {
+                    "name": lbl,
+                    "date": dk_norm,
+                    "count": len(v_dedup),
+                    "cover_path": self._select_category_cover(v_dedup, "dates_trips", row_meta_by_path),
+                    "items": v_dedup,
+                }
+            else:
+                existing_dg = deduped_date_groups[dedup_key]
+                merged_items = _dedup_collection_entries(existing_dg["items"] + v_dedup, collapse_bursts=True)
+                existing_dg["items"] = merged_items
+                existing_dg["count"] = len(merged_items)
+        date_group_list = list(deduped_date_groups.values())
+
         # Merge duplicate-named albums (e.g. multiple scans of "เพื่อนและครอบครัว")
         merged_albums: dict[str, dict[str, Any]] = {}
         seen_folder_per_album: dict[str, set[str]] = {}
@@ -6027,11 +6189,39 @@ class MobileAppState:
                     entry_alb["best_count"] += int(s.best_count or 0)
         album_list = list(merged_albums.values())[:32]
 
+        pinned_folders_list = [f["path"] for f in quick_folders[:6] if f.get("path")]
+        if self.current_input_dir and self.current_input_dir not in pinned_folders_list:
+            pinned_folders_list.insert(0, self.current_input_dir)
+        pinned_places_list = [
+            {"name": k, "count": len(v), "cover_path": self._select_category_cover(v, "places", row_meta_by_path), "items": v}
+            for k, v in sorted(place_groups.items(), key=lambda kv: (-len(kv[1]), kv[0]))[:12]
+        ]
+        pinned_pool: list[dict[str, Any]] = []
+        for it in best_items:
+            it_p = dict(it)
+            it_p["is_doc"] = False
+            pinned_pool.append(it_p)
+        for it in doc_items:
+            it_d = dict(it)
+            it_d["is_doc"] = True
+            pinned_pool.append(it_d)
+        pinned_pool = _dedup_collection_entries(pinned_pool, collapse_bursts=False)
+        pinned_pool.sort(
+            key=lambda it: (
+                str(it.get("captured_at") or ""),
+                str(it.get("filename") or "").lower(),
+                str(it.get("path") or "").lower(),
+            ),
+            reverse=True,
+        )
+
         collections = {
             "pinned": {
-                "count": len(best_items) + (1 if self.current_input_dir else 0),
-                "items": best_items,
+                "count": len(pinned_pool) + len(pinned_folders_list),
+                "items": pinned_pool,
                 "pinned_folder": self.current_input_dir or (quick_folders[0]["path"] if quick_folders else ""),
+                "pinned_folders": pinned_folders_list,
+                "pinned_places": pinned_places_list,
             },
             "on_device": {
                 "count": len(quick_folders),
@@ -6051,18 +6241,9 @@ class MobileAppState:
                 ],
             },
             "dates": {
-                "count": len(sorted_date_groups),
-                "photo_count": sum(len(v) for v in date_groups.values()),
-                "groups": [
-                    {
-                        "name": _date_group_label(k, v),
-                        "date": k,
-                        "count": len(v),
-                        "cover_path": self._select_category_cover(v, "dates_trips", row_meta_by_path),
-                        "items": v,
-                    }
-                    for k, v in sorted_date_groups[:200]
-                ],
+                "count": len(date_group_list),
+                "photo_count": sum(int(g.get("count") or 0) for g in date_group_list),
+                "groups": date_group_list,
             },
             "years": {
                 "count": len(sorted_year_groups),
@@ -6193,8 +6374,9 @@ class MobileAppState:
                 if not resolved or resolved == DEFAULT_UNKNOWN_LOCATION:
                     resolved = offline_reverse_geocode_from_places(float(lat), float(lon), lang=lang_code)
                 if resolved and resolved != DEFAULT_UNKNOWN_LOCATION and not resolved.upper().startswith("GPS "):
-                    loc = resolved
-                    gps_named_count += 1
+                    if (not had_valid_loc) or ("," in resolved) or loc.lower() in ("united states", "thailand", "china", "japan", "south korea"):
+                        loc = resolved
+                        gps_named_count += 1
                 elif not had_valid_loc:
                     loc = f"GPS {float(lat):.2f}, {float(lon):.2f}"
                     gps_fallback_count += 1
@@ -8528,18 +8710,8 @@ MOBILE_HTML = r"""<!doctype html>
   <!-- TOP SEARCH BAR AT THE VERY TOP OF THE MAIN SCREEN (Large, Clear, Non-Intrusive) -->
   <div class="top-search-shell" id="topGlobalSearchBar">
     <div class="top-search-bar">
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true" style="flex:0 0 22px;">
-        <defs>
-          <linearGradient id="topSrchGrad" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0%" stop-color="#10B981"/><stop offset="50%" stop-color="#06B6D4"/><stop offset="100%" stop-color="#2563EB"/>
-          </linearGradient>
-        </defs>
-        <circle cx="10.5" cy="10.5" r="6.8" stroke="url(#topSrchGrad)" stroke-width="2.4"/>
-        <path d="M15.8 15.8L21 21" stroke="url(#topSrchGrad)" stroke-width="2.5" stroke-linecap="round"/>
-        <path d="M18.5 3.5L19.3 5.7L21.5 6.5L19.3 7.3L18.5 9.5L17.7 7.3L15.5 6.5L17.7 5.7Z" fill="#F59E0B"/>
-      </svg>
       <input
-        type="search"
+        type="text"
         id="topSearchInput"
         autocomplete="off"
         spellcheck="false"
@@ -8551,17 +8723,6 @@ MOBILE_HTML = r"""<!doctype html>
         onfocus="AiSecretary.noteUserTyping()"
       >
       <button type="button" class="top-search-clear" id="btnTopSearchClear" onclick="clearTopSearch()" title="Clear search" data-i18n-title="tip_search_clear" aria-label="Clear search">✕</button>
-      <select id="micLangSelect" title="Mic language" aria-label="Mic language" style="font-size:0.72rem;border:1px solid rgba(148,163,184,0.35);border-radius:8px;padding:3px 4px;background:transparent;color:inherit;max-width:74px;cursor:pointer;">
-        <option value="auto">🎙️ Auto</option>
-        <option value="th-TH">🇹🇭 TH</option>
-        <option value="en-US">🇺🇸 EN</option>
-        <option value="zh-CN">🇨🇳 中文</option>
-        <option value="ja-JP">🇯🇵 日本語</option>
-        <option value="ko-KR">🇰🇷 한국어</option>
-        <option value="fr-FR">🇫🇷 FR</option>
-        <option value="de-DE">🇩🇪 DE</option>
-        <option value="es-ES">🇪🇸 ES</option>
-      </select>
       <button type="button" class="top-search-icon-btn" id="btnTopSearchMic" onclick="startVoiceAsk('top')" title="Voice search" data-i18n-title="tip_search_mic" aria-label="Voice Search">🎙️</button>
       <button type="button" class="top-search-submit-btn" id="btnTopSearchSubmit" onclick="submitTopSearch()" title="Search" data-i18n-title="tip_search_submit">
         <span>🔍</span><span class="sub-lbl" data-i18n="top_search_btn">Search</span>
@@ -8945,18 +9106,22 @@ MOBILE_HTML = r"""<!doctype html>
         <div class="stat-box" data-cat-tone="blur" style="border-top:3px solid #E11D48;" onclick="jumpGallery('4_Blurry_or_ClosedEyes')">
           <div class="stat-num" id="cntBlurry">0</div>
           <div class="stat-lbl" data-i18n="stat_blurry">Blurry / Eyes</div>
+          <div class="stat-live-preview" id="liveCatPreview_4_Blurry_or_ClosedEyes" style="display:none;margin-top:6px;align-items:center;gap:6px;text-align:left;"></div>
         </div>
         <div class="stat-box" data-cat-tone="dup" style="border-top:3px solid #D97706;" onclick="jumpGallery('3_Duplicates')">
           <div class="stat-num" id="cntDup">0</div>
           <div class="stat-lbl" data-i18n="stat_dup">Duplicates</div>
+          <div class="stat-live-preview" id="liveCatPreview_3_Duplicates" style="display:none;margin-top:6px;align-items:center;gap:6px;text-align:left;"></div>
         </div>
         <div class="stat-box" data-cat-tone="sets" style="border-top:3px solid #DB2777;" onclick="jumpGallery('2_Review_Sets')">
           <div class="stat-num" id="cntSet">0</div>
           <div class="stat-lbl" data-i18n="stat_set">Review Sets</div>
+          <div class="stat-live-preview" id="liveCatPreview_2_Review_Sets" style="display:none;margin-top:6px;align-items:center;gap:6px;text-align:left;"></div>
         </div>
         <div class="stat-box" data-cat-tone="best" style="border-top:3px solid #0284C7;" onclick="jumpGallery('1_Best_Picks')">
           <div class="stat-num" id="cntBest">0</div>
           <div class="stat-lbl" data-i18n="stat_best">Best Picks</div>
+          <div class="stat-live-preview" id="liveCatPreview_1_Best_Picks" style="display:none;margin-top:6px;align-items:center;gap:6px;text-align:left;"></div>
         </div>
       </div>
 
@@ -8966,11 +9131,6 @@ MOBILE_HTML = r"""<!doctype html>
           <div class="storage-saved-sub" id="storageSavedBreakdown">Blurry/Eyes 0 B • Duplicates 0 B</div>
         </div>
         <div class="storage-saved-val" id="storageSavedTotal">0 B</div>
-      </div>
-
-      <div class="live-sorted-panel" id="liveSortedPanel" style="display:none;">
-        <div class="live-sorted-hdr" id="liveSortedTitle" data-i18n="live_sorted_title">🖼️ Recently Sorted (Real-Time)</div>
-        <div class="live-sorted-grid" id="liveSortedGrid"></div>
       </div>
     </div>
 
@@ -15259,39 +15419,50 @@ function renderScanTelemetry(tele, runState) {
   }
 }
 
-function renderLiveSortedPhotos(items) {
-  const panel = document.getElementById('liveSortedPanel');
-  const grid = document.getElementById('liveSortedGrid');
-  if (!panel || !grid) return;
-  if (!Array.isArray(items) || !items.length) {
-    panel.style.display = 'none';
-    grid.innerHTML = '';
-    return;
+function renderLiveSortedPhotos(items, byCat) {
+  const cats = ['4_Blurry_or_ClosedEyes', '3_Duplicates', '2_Review_Sets', '1_Best_Picks'];
+  const catMap = (byCat && typeof byCat === 'object') ? Object.assign({}, byCat) : {};
+  if (!byCat && Array.isArray(items)) {
+    items.forEach((it) => {
+      if (it && it.category) catMap[it.category] = it;
+    });
   }
-  const catShort = {
-    '1_Best_Picks': '✨ Best',
-    '2_Review_Sets': '🗂️ Set',
-    '3_Duplicates': '♊ Dup',
-    '4_Blurry_or_ClosedEyes': '🌫️ Blur',
+  const isTh = String(currentLang || 'th').toLowerCase().startsWith('th');
+  const statusShort = {
+    '4_Blurry_or_ClosedEyes': isTh ? '🌫️ ล่าสุด' : '🌫️ Latest',
+    '3_Duplicates': isTh ? '♊ ล่าสุด' : '♊ Latest',
+    '2_Review_Sets': isTh ? '🗂️ ล่าสุด' : '🗂️ Latest',
+    '1_Best_Picks': isTh ? '✨ ล่าสุด' : '✨ Latest',
   };
-  grid.innerHTML = '';
-  items.slice(-8).reverse().forEach((it) => {
-    const card = document.createElement('div');
-    card.className = 'live-sorted-chip';
-    card.title = it.filename || '';
-    card.onclick = () => jumpGallery(it.category || '1_Best_Picks');
+  cats.forEach((catKey) => {
+    const slot = document.getElementById('liveCatPreview_' + catKey);
+    if (!slot) return;
+    const it = catMap[catKey];
+    if (!it || !it.path) {
+      slot.style.display = 'none';
+      slot.textContent = '';
+      return;
+    }
+    slot.textContent = '';
     const img = document.createElement('img');
     img.loading = 'lazy';
-    img.src = withPin(it.thumb_url || ('/api/thumb?path=' + encodeURIComponent(it.path || '')));
+    img.src = withPin(it.thumb_url || ('/api/thumb?size=120&path=' + encodeURIComponent(it.path || '')));
     img.alt = it.filename || 'photo';
-    const lbl = document.createElement('div');
-    lbl.className = 'live-sorted-cat';
-    lbl.textContent = catShort[it.category] || '📷';
-    card.appendChild(img);
-    card.appendChild(lbl);
-    grid.appendChild(card);
+    img.style.cssText = 'width:34px;height:34px;border-radius:8px;object-fit:cover;flex:0 0 34px;border:1px solid rgba(148,163,184,0.3);';
+    const meta = document.createElement('div');
+    meta.style.cssText = 'min-width:0;flex:1 1 auto;';
+    const badge = document.createElement('div');
+    badge.style.cssText = 'font-size:0.64rem;font-weight:700;color:var(--accent);line-height:1.15;';
+    badge.textContent = statusShort[catKey] || '📷';
+    const fn = document.createElement('div');
+    fn.style.cssText = 'font-size:0.64rem;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
+    fn.textContent = it.filename || '';
+    meta.appendChild(badge);
+    meta.appendChild(fn);
+    slot.appendChild(img);
+    slot.appendChild(meta);
+    slot.style.display = 'flex';
   });
-  panel.style.display = 'block';
 }
 
 async function pollStatus() {
@@ -15378,7 +15549,7 @@ async function pollStatus() {
     document.getElementById('cntSet').textContent = Math.max(cObj.set || 0, gCounts['2_Review_Sets'] || 0);
     document.getElementById('cntBest').textContent = Math.max(cObj.best || 0, gCounts['1_Best_Picks'] || 0);
     renderScanTelemetry(s.telemetry || null, s.run_state);
-    renderLiveSortedPhotos(s.recent_sorted || []);
+    renderLiveSortedPhotos(s.recent_sorted || [], s.recent_sorted_by_cat || null);
     updateStorageSavedUi(s.storage_saved || null);
     const btnUndo = document.getElementById('btnSpeedUndo');
     if (btnUndo) btnUndo.disabled = !s.can_undo_review;
@@ -19236,11 +19407,13 @@ async function dismissUnfinishedCheckpoint(inputDir) {
 function updateStorageSavedUi(est) {
   if (!est) return;
   const p = getSecPack(currentLang);
+  const isTh = String(currentLang || 'th').toLowerCase().startsWith('th');
   const totEl = document.getElementById('storageSavedTotal');
   const subEl = document.getElementById('storageSavedBreakdown');
   const trEl = document.getElementById('trashStorageSavedHint');
+  const scopeTxt = isTh ? (est.scope_label_th || '') : (est.scope_label_en || '');
   if (totEl) totEl.textContent = est.total_human || '0 B';
-  if (subEl) subEl.textContent = p.savedSub(est.blurry_human || '0 B', est.duplicate_human || '0 B');
+  if (subEl) subEl.textContent = p.savedSub(est.blurry_human || '0 B', est.duplicate_human || '0 B') + (scopeTxt ? (' • ' + scopeTxt) : '');
   if (trEl) trEl.textContent = p.trashSaved(est.total_human || '0 B');
 }
 
@@ -20505,12 +20678,16 @@ function _photoGrid(body, items) {
     const end = Math.min(items.length, shown + PAGE_SIZE);
     for (let idx = shown; idx < end; idx += 1) {
       const it = items[idx];
-      const card = _mkEl('div', '', null, 'cursor:pointer;border-radius:16px;overflow:hidden;border:1px solid var(--border);');
+      const card = _mkEl('div', '', null, 'position:relative;cursor:pointer;border-radius:16px;overflow:hidden;border:1px solid var(--border);');
       const im = document.createElement('img');
       im.loading = 'lazy';
       im.src = withPin('/api/thumb?size=240&path=' + encodeURIComponent(it.path));
       im.style.cssText = 'width:100%;height:110px;object-fit:cover;display:block;';
       card.appendChild(im);
+      if (Number(it.burst_count || 1) > 1) {
+        const bdg = _mkEl('span', '', '×' + Number(it.burst_count), 'position:absolute;top:5px;right:5px;background:rgba(15,23,42,0.82);color:#fff;font-size:0.65rem;font-weight:700;padding:1px 6px;border-radius:999px;');
+        card.appendChild(bdg);
+      }
       card.appendChild(_mkEl('div', '', it.filename || '', 'font-size:0.68rem;padding:4px 7px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;'));
       card.onclick = () => previewCollectionItem(it.path, it.filename, (it.location_name || '') + ' ' + (it.captured_at || ''));
       grid.appendChild(card);
@@ -20625,13 +20802,83 @@ function openCollectionCategory(key) {
   const build = (bd) => {
     const c = C[key] || {};
     if (key === 'pinned') {
-      if (c.pinned_folder) {
-        const b = _mkEl('button', 'btn btn-soft', '📂 ' + c.pinned_folder, 'display:block;width:100%;text-align:left;margin-bottom:8px;');
-        b.type = 'button';
-        b.onclick = () => openSecretaryFolder(c.pinned_folder);
-        bd.appendChild(b);
+      const isTh = String(currentLang || 'th').toLowerCase().startsWith('th');
+      const folders = Array.isArray(c.pinned_folders) && c.pinned_folders.length
+        ? c.pinned_folders
+        : (c.pinned_folder ? [c.pinned_folder] : []);
+      if (folders.length) {
+        bd.appendChild(_mkEl('div', '', isTh ? '📁 โฟลเดอร์เครื่องที่ปักหมุด' : '📁 Pinned Device Folders', 'font-size:0.78rem;font-weight:700;margin:4px 0 6px;color:var(--text);'));
+        folders.forEach((fp) => {
+          const b = _mkEl('button', 'btn btn-soft', '📂 ' + fp, 'display:block;width:100%;text-align:left;margin-bottom:6px;');
+          b.type = 'button';
+          b.onclick = () => openSecretaryFolder(fp);
+          bd.appendChild(b);
+        });
       }
-      _photoGrid(bd, c.items);
+      const pPlaces = Array.isArray(c.pinned_places) ? c.pinned_places : [];
+      if (pPlaces.length) {
+        bd.appendChild(_mkEl('div', '', isTh ? '📍 ทริป & สถานที่ที่ปักหมุด' : '📍 Pinned Trips & Places', 'font-size:0.78rem;font-weight:700;margin:10px 0 6px;color:var(--text);'));
+        const placeRow = _mkEl('div', '', null, 'display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;');
+        pPlaces.forEach((pl) => {
+          const pb = _mkEl('button', 'btn btn-soft', '📍 ' + pl.name + ' (' + (pl.count || 0) + ')', 'width:auto;padding:5px 10px;font-size:0.74rem;border-radius:999px;');
+          pb.type = 'button';
+          pb.onclick = () => _showCollectionDetail(pl.name, (subBd) => _photoGrid(subBd, pl.items || []));
+          placeRow.appendChild(pb);
+        });
+        bd.appendChild(placeRow);
+      }
+      const filterBar = _mkEl('div', '', null, 'display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 10px;align-items:center;');
+      const gridWrap = _mkEl('div', '', null);
+      let activeType = 'all';
+      let hideDup = true;
+      const renderPinnedFiltered = () => {
+        gridWrap.textContent = '';
+        let list = Array.isArray(c.items) ? c.items.slice() : [];
+        if (activeType === 'photos') list = list.filter((it) => !it.is_doc);
+        else if (activeType === 'docs') list = list.filter((it) => !!it.is_doc);
+        if (hideDup) {
+          const seenKeys = new Set();
+          const seenBurst = new Set();
+          list = list.filter((it) => {
+            const ph = String(it.phash || '').trim();
+            const ns = (String(it.filename || '').toLowerCase() + ':' + Number(it.file_size || 0));
+            const bk = it.dup_group_id != null ? ('d:' + it.dup_group_id) : (it.set_id != null ? ('s:' + it.set_id) : '');
+            if (ph && seenKeys.has('ph:' + ph)) return false;
+            if (Number(it.file_size || 0) > 0 && seenKeys.has('ns:' + ns)) return false;
+            if (bk && seenBurst.has(bk)) return false;
+            if (ph) seenKeys.add('ph:' + ph);
+            if (Number(it.file_size || 0) > 0) seenKeys.add('ns:' + ns);
+            if (bk) seenBurst.add(bk);
+            return true;
+          });
+        }
+        _photoGrid(gridWrap, list);
+      };
+      const mkFilterBtn = (id, label, isToggle) => {
+        const btn = _mkEl('button', 'btn btn-soft', label, 'width:auto;padding:5px 10px;font-size:0.74rem;border-radius:999px;');
+        btn.type = 'button';
+        const syncStyle = () => {
+          const on = isToggle ? hideDup : (activeType === id);
+          btn.style.background = on ? 'var(--accent)' : '';
+          btn.style.color = on ? '#fff' : '';
+        };
+        btn.onclick = () => {
+          if (isToggle) hideDup = !hideDup;
+          else activeType = id;
+          filterBar.querySelectorAll('button').forEach((b) => b._sync && b._sync());
+          renderPinnedFiltered();
+        };
+        btn._sync = syncStyle;
+        syncStyle();
+        return btn;
+      };
+      filterBar.appendChild(mkFilterBtn('all', isTh ? 'ทั้งหมด' : 'All', false));
+      filterBar.appendChild(mkFilterBtn('photos', isTh ? 'ภาพถ่าย' : 'Photos', false));
+      filterBar.appendChild(mkFilterBtn('docs', isTh ? 'สกรีนช็อต/เอกสาร' : 'Screenshots/Docs', false));
+      filterBar.appendChild(mkFilterBtn('hide_dup', isTh ? 'ซ่อนภาพซ้ำ' : 'Hide Duplicates', true));
+      bd.appendChild(filterBar);
+      bd.appendChild(gridWrap);
+      renderPinnedFiltered();
     } else if (key === 'on_device') {
       (c.folders || []).forEach((f) => {
         const row = _mkEl('div', 'list-row', null, 'cursor:pointer;');

@@ -184,14 +184,22 @@ LOCATION_SYNONYMS: dict[str, list[str]] = load_places_data().get("location_synon
 INTENT_SYNONYMS = {
     "blur": {
         "keywords": [
-            "เบลอ", "มัว", "สั่น", "ไม่ชัด", "หลุดโฟกัส", "blur", "soft",
+            "รูปเบลอ", "ภาพเบลอ", "เบลอ", "มัว", "สั่น", "ไม่ชัด", "หลุดโฟกัส", "blur", "blurry", "soft",
             "模糊", "虚焦", "手抖", "ぼけ", "ピンボケ", "ぶれ", "ブレ",
             "흐림", "흔들림", "borroso", "borrosa", "desenfocado",
             "flou", "floue", "unscharf", "verwackelt",
         ],
-        "sql": "blur_type IN ('motion_blur', 'back_focus', 'soft_blur')",
-        "sql_param": "blur_type IN (?, ?, ?)",
-        "params": ["motion_blur", "back_focus", "soft_blur"],
+        "sql": "blur_type IN ('motion_blur', 'back_focus', 'soft_blur', 'blurry')",
+        "sql_param": "blur_type IN (?, ?, ?, ?)",
+        "params": ["motion_blur", "back_focus", "soft_blur", "blurry"],
+    },
+    "duplicate": {
+        "keywords": [
+            "รูปซ้ำ", "ภาพซ้ำ", "ซ้ำ", "duplicate", "duplicates", "dup",
+        ],
+        "sql": "(category = '3_Duplicates' OR dup_group_id IS NOT NULL OR COALESCE(duplicate_of, '') != '')",
+        "sql_param": "(category = ? OR dup_group_id IS NOT NULL OR COALESCE(duplicate_of, '') != ?)",
+        "params": ["3_Duplicates", ""],
     },
     "sharp_bokeh": {
         "keywords": [
@@ -245,22 +253,20 @@ INTENT_SYNONYMS = {
 
 _NEGATIVE_FOCUS_KEYWORDS = ("ไม่ชัด", "ไม่คม", "ไม่สวย", "ไม่โฟกัส", "不清晰", "ピントが合っていない", "흐릿", "no nítido", "pas net", "nicht scharf")
 
-def expand_location_terms(query: str) -> list[str]:
-    q = (query or "").strip().lower()
-    if not q:
-        return []
-    q_norm = normalize_multilingual_text(q)
-    q_compact = q_norm.replace(" ", "")
-    terms = {q, q_norm}
-    if re.search(r"(?<!\w)u\.?s\.?(?!\w)", q_norm):
-        terms.update(["united states", "united states of america", "usa", "america", "สหรัฐอเมริกา", "สหรัฐ", "อเมริกา"])
+_LOC_TERM_INDEX: Optional[list[tuple[str, str, str, str, list[str]]]] = None
+
+
+def _get_loc_term_index() -> list[tuple[str, str, str, str, list[str]]]:
+    global _LOC_TERM_INDEX
+    if _LOC_TERM_INDEX is not None:
+        return _LOC_TERM_INDEX
     places = load_places_data()
-    all_maps: list[dict[str, Any]] = [
+    idx: list[tuple[str, str, str, str, list[str]]] = []
+    for mapping in (
         places.get("location_synonyms", {}),
         places.get("location_aliases", {}),
         places.get("district_aliases", {}),
-    ]
-    for mapping in all_maps:
+    ):
         if not isinstance(mapping, dict):
             continue
         for key, synonyms in mapping.items():
@@ -268,19 +274,39 @@ def expand_location_terms(query: str) -> list[str]:
             if not key_norm:
                 continue
             key_compact = key_norm.replace(" ", "")
-            if (
-                key_norm in q_norm
-                or q_norm in key_norm
-                or key_compact == q_compact
-            ):
-                terms.add(key.lower())
-                terms.add(key_norm)
-                if isinstance(synonyms, list):
-                    for s in synonyms:
-                        s_str = str(s).strip()
-                        if s_str:
-                            terms.add(s_str.lower())
-                            terms.add(normalize_multilingual_text(s_str))
+            key_phon = phonetic_skeleton(key_compact) if len(key_compact) >= 5 else ""
+            syn_list: list[str] = []
+            if isinstance(synonyms, list):
+                for s in synonyms:
+                    s_str = str(s).strip()
+                    if s_str:
+                        syn_list.append(s_str.lower())
+                        syn_list.append(normalize_multilingual_text(s_str))
+            idx.append((key.lower(), key_norm, key_compact, key_phon, syn_list))
+    _LOC_TERM_INDEX = idx
+    return idx
+
+
+def expand_location_terms(query: str) -> list[str]:
+    q = (query or "").strip().lower()
+    if not q:
+        return []
+    q_norm = normalize_multilingual_text(q)
+    q_compact = q_norm.replace(" ", "")
+    q_phon = phonetic_skeleton(q_compact) if len(q_compact) >= 4 else ""
+    terms = {q, q_norm}
+    if re.search(r"(?<!\w)u\.?s\.?(?!\w)", q_norm):
+        terms.update(["united states", "united states of america", "usa", "america", "สหรัฐอเมริกา", "สหรัฐ", "อเมริกา"])
+    for key_low, key_norm, key_compact, key_phon, syn_list in _get_loc_term_index():
+        if (
+            key_norm in q_norm
+            or q_norm in key_norm
+            or key_compact == q_compact
+            or (len(q_compact) >= 4 and (q_compact in key_compact or (q_phon and key_phon and abs(len(key_compact) - len(q_compact)) <= 3 and key_phon == q_phon)))
+        ):
+            terms.add(key_low)
+            terms.add(key_norm)
+            terms.update(syn_list)
     return sorted(t for t in terms if t)
 
 

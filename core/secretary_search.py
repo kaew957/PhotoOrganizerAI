@@ -734,7 +734,58 @@ def _row_to_search_item(row: dict[str, Any]) -> dict[str, Any]:
         "destination_path": dest,
         "location_name": str(row.get("location_name") or ""),
         "person_labels": [x.strip() for x in str(row.get("person_labels") or "").split(",") if x.strip()],
+        "phash": str(row.get("phash") or ""),
+        "dup_group_id": row.get("dup_group_id"),
+        "set_id": row.get("set_id"),
     }
+
+
+def _is_search_row_doc_or_screen(rd: dict[str, Any]) -> bool:
+    """Detect screenshots, code-screen photos, receipts, and documents so place searches demote them."""
+    fp = str(rd.get("destination_path") or rd.get("file_path") or rd.get("path") or "").lower()
+    cat = str(rd.get("category") or "").lower()
+    if cat in ("documents", "screenshots"):
+        return True
+    if any(k in fp for k in (
+        "screenshot", "screen_shot", "screenrecord", "screencap",
+        "ภาพหน้าจอ", "สกรีนช็อต", "receipt", "invoice", "slip", "ใบเสร็จ", "สลิป",
+    )):
+        return True
+    flat_r = float(rd.get("border_flat_ratio") or 0.0)
+    white_r = float(rd.get("border_white_ratio") or 0.0)
+    b_std = rd.get("border_std")
+    if flat_r >= 0.48 or white_r >= 0.38 or (b_std is not None and float(b_std) < 7.0 and flat_r >= 0.25):
+        return True
+    return False
+
+
+def _deduplicate_search_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Collapse duplicate copies (same active path, phash, or filename+size) while preserving rank order."""
+    import os as _os
+    seen_paths: set[str] = set()
+    seen_phashes: set[str] = set()
+    seen_name_size: set[tuple[str, int]] = set()
+    out: list[dict[str, Any]] = []
+    for it in items:
+        ap = str(it.get("active_path") or it.get("path") or "").strip()
+        np_key = _os.path.normcase(ap) if ap else ""
+        if np_key and np_key in seen_paths:
+            continue
+        ph = str(it.get("phash") or "").strip()
+        if ph and ph in seen_phashes:
+            continue
+        fn = str(it.get("filename") or "").strip().lower()
+        fsz = int(it.get("file_size") or 0)
+        if fn and fsz > 0 and (fn, fsz) in seen_name_size:
+            continue
+        if np_key:
+            seen_paths.add(np_key)
+        if ph:
+            seen_phashes.add(ph)
+        if fn and fsz > 0:
+            seen_name_size.add((fn, fsz))
+        out.append(it)
+    return out
 
 
 
@@ -1320,9 +1371,12 @@ def _score_and_rank_poi_rows(
                     score += 10.0
                     break
 
-        # 5. Small quality tie-breaker
+        # 5. Small quality tie-breaker & demote screenshots/code-screens for place/city queries
         q_val = float(rd.get("quality_score") or rd.get("effective_sharpness") or 0.0)
         score += min(5.0, max(0.0, q_val / 50.0))
+        if _is_search_row_doc_or_screen(rd):
+            score -= 85.0
+            row_tier = "close"
 
         if row_tier == "exact":
             best_overall_tier = "exact"
@@ -1624,6 +1678,7 @@ class SecretarySearchEngine:
                         for rr in ranked_raw
                         if str(rr.get("file_path") or "") in item_by_p
                     ]
+                merged_items = _deduplicate_search_items(merged_items)
                 sess = self._get_session(session_key)
                 sess["last_results"] = merged_items
                 sess["last_query"] = query
@@ -2128,6 +2183,7 @@ class SecretarySearchEngine:
         else:
             fallback_used = False
 
+        items = _deduplicate_search_items(items)
         sess["last_results"] = items
         sess["last_query"] = query
         sess["history"].append({"query": query, "intent": intent, "count": len(items)})
