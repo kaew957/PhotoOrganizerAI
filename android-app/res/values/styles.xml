@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- Stitch light-surface #F9F9FF (upgraded from #F8FAFC) -->
     <style name="AppTheme" parent="android:Theme.DeviceDefault.Light.NoActionBar">
-        <item name="android:windowBackground">#F8FAFC</item>
-        <item name="android:statusBarColor">#F8FAFC</item>
-        <item name="android:navigationBarColor">#F8FAFC</item>
+        <item name="android:windowBackground">#F9F9FF</item>
+        <item name="android:statusBarColor">#F9F9FF</item>
+        <item name="android:navigationBarColor">#FFFFFF</item>
     </style>
 </resources>

@@ -6554,29 +6554,49 @@ MOBILE_HTML = r"""<!doctype html>
 <style>
   :root {
     --font-scale: 1;
-    /* Light Theme Default from Frame 1 */
-    --bg: #F8FAFC;
+    /* Stitch Design Tokens — Light Theme Default */
+    --gutter-xs: 4px;
+    --gutter-sm: 8px;
+    --gutter-md: 12px;
+    --gutter-lg: 16px;
+    --gutter-xl: 24px;
+    --page-margin: 16px;
+    --cat-years: #2563EB;
+    --cat-years-bg: #EFF6FF;
+    --cat-albums: #9333EA;
+    --cat-albums-bg: #FAF5FF;
+    --cat-people: #E11D48;
+    --cat-people-bg: #FFF1F2;
+    --cat-docs: #EA580C;
+    --cat-docs-bg: #FFF7ED;
+    --success: #15803D;
+    --success-bg: #DCFCE7;
+    --secondary-container: #D8E2FF;
+    --on-secondary-container: #1A3057;
+    --bg: #F9F9FF;
     --bg-grad:
-      radial-gradient(circle at 10% 0%, rgba(56,189,248,0.16), transparent 40%),
-      radial-gradient(circle at 90% 8%, rgba(236,72,153,0.12), transparent 38%),
-      radial-gradient(circle at 50% 96%, rgba(16,185,129,0.11), transparent 42%);
-    --surface: rgba(255, 255, 255, 0.88);
+      radial-gradient(circle at 10% 0%, rgba(0,79,170,0.08), transparent 42%),
+      radial-gradient(circle at 90% 8%, rgba(147,51,234,0.06), transparent 38%),
+      radial-gradient(circle at 50% 96%, rgba(21,128,61,0.05), transparent 42%);
+    --surface: rgba(255, 255, 255, 0.94);
     --surface-solid: #FFFFFF;
-    --surface2: rgba(241, 245, 249, 0.92);
+    --surface2: #F2F3FD;
+    --surface-container: #ECEDF7;
+    --surface-container-high: #E7E7F1;
     --input-bg: #FFFFFF;
-    --nav-bg: rgba(255, 255, 255, 0.90);
-    --topbar-bg: rgba(248, 250, 252, 0.88);
-    --border: rgba(15, 23, 42, 0.10);
-    --border-strong: rgba(15, 23, 42, 0.20);
-    --text: #0F172A;
-    --text-soft: #334155;
-    --muted: #64748B;
-    --primary: #2563EB;
-    --primary-2: #38BDF8;
-    --primary-glow: rgba(37,99,235,0.34);
-    --green: #10B981;
-    --amber: #F59E0B;
-    --red: #EF4444;
+    --nav-bg: rgba(255, 255, 255, 0.96);
+    --topbar-bg: rgba(249, 249, 255, 0.92);
+    --border: rgba(194, 198, 213, 0.45);
+    --border-strong: #C2C6D5;
+    --text: #191B22;
+    --text-soft: #424753;
+    --muted: #727784;
+    --primary: #004FAA;
+    --primary-2: #1967D2;
+    --primary-glow: rgba(0,79,170,0.28);
+    --green: #15803D;
+    --amber: #EA580C;
+    --red: #BA1A1A;
     /* Distinct Category Gradients (Vibrant Google Photos+) */
     --cat-photos-grad: linear-gradient(135deg, #2563EB, #38BDF8);
     --cat-collections-grad: linear-gradient(135deg, #7C3AED, #EC4899);
@@ -6584,48 +6604,61 @@ MOBILE_HTML = r"""<!doctype html>
     --cat-places-grad: linear-gradient(135deg, #10B981, #06B6D4);
     --cat-people-grad: linear-gradient(135deg, #F43F5E, #FB7185);
     --cat-trash-grad: linear-gradient(135deg, #FB923C, #475569);
-    --radius: 22px;
-    --shadow-card: 0 10px 28px rgba(15, 23, 42, 0.07);
+    --radius: 20px;
+    --radius-xl: 24px;
+    --shadow-card: 0 2px 10px rgba(25, 27, 34, 0.05);
     --sidebar-w: clamp(248px, 16rem, 320px);
     --safe-bottom: env(safe-area-inset-bottom, 0px);
   }
   html.theme-dark, body.theme-dark {
-    --bg: #0F172A;
+    --bg: #11131A;
     --bg-grad:
       radial-gradient(circle at 8% 0%, rgba(37,99,235,0.20), transparent 40%),
-      radial-gradient(circle at 88% 8%, rgba(236,72,153,0.16), transparent 36%),
-      radial-gradient(circle at 52% 96%, rgba(16,185,129,0.13), transparent 42%);
-    --surface: rgba(30, 41, 59, 0.78);
-    --surface-solid: #111827;
-    --surface2: rgba(51, 65, 85, 0.72);
-    --input-bg: rgba(15, 23, 42, 0.86);
-    --nav-bg: rgba(15, 23, 42, 0.88);
-    --topbar-bg: rgba(15, 23, 42, 0.84);
-    --border: rgba(148,163,184,0.18);
-    --border-strong: rgba(148,163,184,0.34);
-    --text: #F8FAFC;
-    --text-soft: #CBD5E1;
-    --muted: #94A3B8;
+      radial-gradient(circle at 88% 8%, rgba(147,51,234,0.14), transparent 36%),
+      radial-gradient(circle at 52% 96%, rgba(21,128,61,0.12), transparent 42%);
+    --surface: rgba(25, 27, 34, 0.92);
+    --surface-solid: #0B0E14;
+    --surface2: #1D2026;
+    --surface-container: #272A31;
+    --surface-container-high: #32353C;
+    --input-bg: rgba(11, 14, 20, 0.88);
+    --nav-bg: rgba(17, 19, 26, 0.94);
+    --topbar-bg: rgba(17, 19, 26, 0.90);
+    --border: rgba(66, 71, 83, 0.55);
+    --border-strong: #424753;
+    --text: #E1E2EB;
+    --text-soft: #C2C6D5;
+    --muted: #8C909F;
+    --primary: #ADC6FF;
+    --primary-2: #1967D2;
+    --secondary-container: #32466F;
+    --on-secondary-container: #D8E2FF;
     --shadow-card: 0 10px 30px rgba(2, 6, 23, 0.28);
   }
   body.theme-light {
-    --bg: #F8FAFC;
+    --bg: #F9F9FF;
     --bg-grad:
-      radial-gradient(circle at 10% 0%, rgba(56,189,248,0.16), transparent 40%),
-      radial-gradient(circle at 90% 8%, rgba(236,72,153,0.12), transparent 38%),
-      radial-gradient(circle at 50% 96%, rgba(16,185,129,0.11), transparent 42%);
-    --surface: rgba(255, 255, 255, 0.88);
+      radial-gradient(circle at 10% 0%, rgba(0,79,170,0.08), transparent 42%),
+      radial-gradient(circle at 90% 8%, rgba(147,51,234,0.06), transparent 38%),
+      radial-gradient(circle at 50% 96%, rgba(21,128,61,0.05), transparent 42%);
+    --surface: rgba(255, 255, 255, 0.94);
     --surface-solid: #FFFFFF;
-    --surface2: rgba(241, 245, 249, 0.92);
+    --surface2: #F2F3FD;
+    --surface-container: #ECEDF7;
+    --surface-container-high: #E7E7F1;
     --input-bg: #FFFFFF;
-    --nav-bg: rgba(255, 255, 255, 0.90);
-    --topbar-bg: rgba(248, 250, 252, 0.88);
-    --border: rgba(15, 23, 42, 0.10);
-    --border-strong: rgba(15, 23, 42, 0.20);
-    --text: #0F172A;
-    --text-soft: #334155;
-    --muted: #64748B;
-    --shadow-card: 0 10px 28px rgba(15, 23, 42, 0.07);
+    --nav-bg: rgba(255, 255, 255, 0.96);
+    --topbar-bg: rgba(249, 249, 255, 0.92);
+    --border: rgba(194, 198, 213, 0.45);
+    --border-strong: #C2C6D5;
+    --text: #191B22;
+    --text-soft: #424753;
+    --muted: #727784;
+    --primary: #004FAA;
+    --primary-2: #1967D2;
+    --secondary-container: #D8E2FF;
+    --on-secondary-container: #1A3057;
+    --shadow-card: 0 2px 10px rgba(25, 27, 34, 0.05);
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body {
@@ -8124,31 +8157,55 @@ MOBILE_HTML = r"""<!doctype html>
     display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
   }
 
-  /* Collections Grid (Google Photos Vibrant Collections View) */
+  /* Collections Grid (Stitch Design System + Vibrant Google Photos+) */
   .collections-grid {
-    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px;
-    margin-bottom: 16px;
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--gutter-md, 12px);
+    margin-bottom: var(--gutter-lg, 16px);
   }
   @media (min-width: 760px) {
     .collections-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
   }
   .collection-tile {
     position: relative; overflow: hidden;
-    border-radius: 22px; padding: 16px;
-    background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--radius-xl, 24px); padding: var(--gutter-lg, 16px);
+    background: var(--surface-solid); border: 1px solid var(--border);
     box-shadow: var(--shadow-card); cursor: pointer;
-    display: flex; flex-direction: column; justify-content: space-between; min-height: 132px;
-    transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+    display: flex; flex-direction: column; justify-content: space-between; min-height: 124px;
+    transition: transform 120ms ease-out, border-color 120ms ease-out, box-shadow 120ms ease-out;
   }
-  .collection-tile:hover { transform: translateY(-3px); border-color: var(--border-strong); }
+  .collection-tile:hover { transform: translateY(-2px); border-color: var(--border-strong); box-shadow: 0 6px 18px rgba(25, 27, 34, 0.08); }
   .collection-tile-accent {
-    width: 44px; height: 44px; border-radius: 14px;
+    width: 44px; height: 44px; border-radius: 16px;
     display: inline-flex; align-items: center; justify-content: center;
-    color: #fff; font-size: 1.25rem; margin-bottom: 10px;
-    box-shadow: 0 6px 16px rgba(0,0,0,0.18);
+    color: #fff; font-size: 1.25rem; margin-bottom: var(--gutter-md, 12px);
+    box-shadow: 0 4px 12px rgba(0,0,0,0.12);
   }
-  .collection-tile-title { font-size: 0.95rem; font-weight: 800; color: var(--text); }
-  .collection-tile-sub { font-size: 0.75rem; color: var(--muted); margin-top: 3px; }
+  .collection-tile-accent.tile-years { background: var(--cat-years-bg) !important; color: var(--cat-years); box-shadow: none; }
+  .collection-tile-accent.tile-albums { background: var(--cat-albums-bg) !important; color: var(--cat-albums); box-shadow: none; }
+  .collection-tile-accent.tile-people { background: var(--cat-people-bg) !important; color: var(--cat-people); box-shadow: none; }
+  .collection-tile-accent.tile-docs { background: var(--cat-docs-bg) !important; color: var(--cat-docs); box-shadow: none; }
+  html.theme-dark .collection-tile-accent.tile-years, body.theme-dark .collection-tile-accent.tile-years { background: rgba(37,99,235,0.22) !important; color: #93C5FD; }
+  html.theme-dark .collection-tile-accent.tile-albums, body.theme-dark .collection-tile-accent.tile-albums { background: rgba(147,51,234,0.22) !important; color: #D8B4FE; }
+  html.theme-dark .collection-tile-accent.tile-people, body.theme-dark .collection-tile-accent.tile-people { background: rgba(225,29,72,0.22) !important; color: #FDA4AF; }
+  html.theme-dark .collection-tile-accent.tile-docs, body.theme-dark .collection-tile-accent.tile-docs { background: rgba(234,88,12,0.22) !important; color: #FDBA74; }
+  .collection-tile-title { font-size: 0.96rem; font-weight: 700; color: var(--text); letter-spacing: -0.01em; }
+  .collection-tile-sub { font-size: 0.76rem; color: var(--text-soft); margin-top: 3px; font-variant-numeric: tabular-nums; }
+  .people-avatar-grid {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--gutter-lg, 16px);
+  }
+  .people-avatar-card {
+    display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; cursor: pointer;
+    padding: 8px 4px; border-radius: 16px; transition: background 120ms ease-out;
+  }
+  .people-avatar-card:hover { background: var(--surface2); }
+  .people-avatar-ring {
+    width: 84px; height: 84px; border-radius: 9999px; overflow: hidden;
+    background: var(--surface2); border: 2px solid var(--surface-solid); box-shadow: var(--shadow-card);
+    display: flex; align-items: center; justify-content: center; font-size: 1.6rem;
+  }
+  .people-avatar-ring img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .people-avatar-name { font-size: 0.82rem; font-weight: 600; color: var(--text); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .people-avatar-count { font-size: 0.72rem; color: var(--text-soft); font-variant-numeric: tabular-nums; }
 
   /* Category Color Accents on Stat Boxes & Gallery Chips (High Contrast Light + Dark) */
   .stat-num { font-size: clamp(1.08rem, 4.3vw, 1.65rem) !important; font-weight: 900 !important; line-height: 1.1; letter-spacing: -0.02em; white-space: nowrap !important; word-break: keep-all !important; overflow-wrap: normal !important; }
@@ -8166,14 +8223,38 @@ MOBILE_HTML = r"""<!doctype html>
   html.theme-dark .stat-box[data-cat-tone="dup"]  .stat-num, body.theme-dark .stat-box[data-cat-tone="dup"]  .stat-num { color: #FBBF24; }
   html.theme-dark .stat-box[data-cat-tone="blur"] .stat-num, body.theme-dark .stat-box[data-cat-tone="blur"] .stat-num { color: #FB7185; }
 
-  /* Bottom Navigation removed permanently in Mobile/Tablet (< 960px); Quick Nav Drawer handles mobile navigation */
+  /* Bottom Navigation removed permanently in Mobile/Tablet (< 960px); Quick Nav Drawer + Stitch 4-tab bar handle mobile navigation */
   @media (max-width: 959px) {
     .bottom-nav,
     body:has(.modal.open) .bottom-nav,
     body:has(#galActionBar.show) .bottom-nav,
     body.printing-guide .bottom-nav { display: none !important; }
     body:has(#galActionBar.show) .sticky-action { bottom: calc(12px + var(--safe-bottom)); }
+    main { padding-bottom: calc(84px + var(--safe-bottom)) !important; }
   }
+  .stitch-bottom-nav {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 64;
+    background: var(--surface-solid); border-top: 1px solid var(--border);
+    padding: 6px 8px calc(8px + var(--safe-bottom));
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px;
+    box-shadow: 0 -2px 12px rgba(25, 27, 34, 0.05);
+  }
+  .stitch-nav-btn {
+    border: none; background: transparent; color: var(--text-soft);
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+    padding: 6px 4px; border-radius: 16px; cursor: pointer;
+    font-size: 0.72rem; font-weight: 500; line-height: 1.15;
+    transition: background 120ms ease-out, color 120ms ease-out;
+  }
+  .stitch-nav-btn:hover { background: var(--surface2); }
+  .stitch-nav-btn.active { background: var(--secondary-container); color: var(--on-secondary-container); font-weight: 600; }
+  .stitch-nav-ico { font-size: 1.15rem; line-height: 1; }
+  @media (min-width: 960px) {
+    .stitch-bottom-nav { display: none !important; }
+  }
+  body:has(.modal.open) .stitch-bottom-nav,
+  body:has(#galActionBar.show) .stitch-bottom-nav,
+  body.printing-guide .stitch-bottom-nav { display: none !important; }
   .floating-assistant-orb {
     position: fixed;
     right: 12px;
@@ -9334,10 +9415,13 @@ MOBILE_HTML = r"""<!doctype html>
 
   <!-- VIEW 6: COLLECTIONS (Google Photos Vibrant Collections Hub) -->
   <section class="view" id="view-collections">
-    <div class="card" style="background:linear-gradient(135deg,rgba(124,58,237,0.16),rgba(236,72,153,0.12));border-color:rgba(236,72,153,0.34);">
+    <div class="card" style="background:var(--surface-solid);border:1px solid var(--border);border-radius:var(--radius-xl,24px);box-shadow:var(--shadow-card);">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
         <div>
-          <div style="font-size:1.06rem;font-weight:800;" data-i18n="col_hub_title">📚 Collections &amp; Smart Albums</div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <div style="font-size:1.06rem;font-weight:800;" data-i18n="col_hub_title">📚 Collections &amp; Smart Albums</div>
+            <span id="colTotalBadge" style="font-size:0.74rem;font-weight:600;padding:2px 9px;border-radius:999px;background:var(--surface2);color:var(--text-soft);font-variant-numeric:tabular-nums;">0 items</span>
+          </div>
           <div style="font-size:0.78rem;color:var(--muted);margin-top:3px;" data-i18n="col_hub_sub">Organized by pinned items, devices, places, albums, people &amp; documents</div>
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
@@ -9377,28 +9461,28 @@ MOBILE_HTML = r"""<!doctype html>
         </div>
       </div>
       <div class="collection-tile" onclick="openCollectionCategory('years')">
-        <div class="collection-tile-accent" style="background:linear-gradient(135deg,#8B5CF6,#3B82F6);">🗓️</div>
+        <div class="collection-tile-accent tile-years">🗓️</div>
         <div>
           <div class="collection-tile-title" data-i18n="col_years_title">Years</div>
           <div class="collection-tile-sub" id="colSubYears" data-i18n="col_years_sub">Memories grouped by year</div>
         </div>
       </div>
       <div class="collection-tile" onclick="openCollectionCategory('albums')">
-        <div class="collection-tile-accent" style="background:linear-gradient(135deg,#7C3AED,#EC4899);">📚</div>
+        <div class="collection-tile-accent tile-albums">📚</div>
         <div>
           <div class="collection-tile-title" data-i18n="col_albums_title">Albums</div>
           <div class="collection-tile-sub" id="colSubAlbums" data-i18n="col_albums_sub">Organized sets &amp; sessions</div>
         </div>
       </div>
       <div class="collection-tile" onclick="openCollectionCategory('people_pets')">
-        <div class="collection-tile-accent" style="background:linear-gradient(135deg,#F43F5E,#FB7185);">👥</div>
+        <div class="collection-tile-accent tile-people">👥</div>
         <div>
           <div class="collection-tile-title" data-i18n="col_people_title">People &amp; Pets</div>
           <div class="collection-tile-sub" id="colSubPeople" data-i18n="col_people_sub">Faces, portraits &amp; family</div>
         </div>
       </div>
       <div class="collection-tile" onclick="openCollectionCategory('documents')">
-        <div class="collection-tile-accent" style="background:linear-gradient(135deg,#F59E0B,#EF4444);">📄</div>
+        <div class="collection-tile-accent tile-docs">📄</div>
         <div>
           <div class="collection-tile-title" data-i18n="col_docs_title">Documents</div>
           <div class="collection-tile-sub" id="colSubDocs" data-i18n="col_docs_sub">Screenshots, slips &amp; documents</div>
@@ -9505,6 +9589,26 @@ MOBILE_HTML = r"""<!doctype html>
   <div class="sidebar-footer">
     <div data-i18n="kbd_hint">⌨️ Viewer keys: ← / → Next • Space Select • Esc Close</div>
   </div>
+</nav>
+
+<!-- Stitch Mobile Bottom Navigation (Memories, People, Docs, Places) -->
+<nav class="stitch-bottom-nav" id="stitchBottomNav" aria-label="Primary navigation">
+  <button type="button" class="stitch-nav-btn active" data-stitch-tab="memories" onclick="openStitchTab('memories')">
+    <span class="stitch-nav-ico" aria-hidden="true">🏠</span>
+    <span>Memories</span>
+  </button>
+  <button type="button" class="stitch-nav-btn" data-stitch-tab="people_pets" onclick="openStitchTab('people_pets')">
+    <span class="stitch-nav-ico" aria-hidden="true">👥</span>
+    <span>People</span>
+  </button>
+  <button type="button" class="stitch-nav-btn" data-stitch-tab="documents" onclick="openStitchTab('documents')">
+    <span class="stitch-nav-ico" aria-hidden="true">📄</span>
+    <span>Docs</span>
+  </button>
+  <button type="button" class="stitch-nav-btn" data-stitch-tab="places" onclick="openStitchTab('places')">
+    <span class="stitch-nav-ico" aria-hidden="true">📍</span>
+    <span>Places</span>
+  </button>
 </nav>
 
 <!-- 4. Prominent Separated Circular Bottom-Right Search / AI Assistant Button -->
@@ -20243,6 +20347,21 @@ function onHistSearchInput() {
 // ---------- Memories carousel & Collections ----------
 let _memoriesData = [];
 let _collectionsData = {};
+function setActiveStitchTab(tab) {
+  document.querySelectorAll('.stitch-nav-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.stitchTab === tab);
+  });
+}
+function openStitchTab(tab) {
+  setActiveStitchTab(tab);
+  if (tab === 'memories') {
+    switchView('collections');
+    const panel = document.getElementById('collectionDetailPanel');
+    if (panel) panel.style.display = 'none';
+    return;
+  }
+  openCollectionCategory(tab);
+}
 function applyCollectionsSubtitles() {
   const setSub = (id, txt) => { const el = document.getElementById(id); if (el) el.textContent = txt; };
   const C = _collectionsData || {};
@@ -20254,6 +20373,15 @@ function applyCollectionsSubtitles() {
   if (C.albums) setSub('colSubAlbums', tr('col_sub_albums_tpl').replace('{n}', C.albums.count || 0));
   if (C.people_pets) setSub('colSubPeople', tr('col_sub_people_tpl').replace('{n}', C.people_pets.count || 0).replace('{p}', C.people_pets.photo_count || 0));
   if (C.documents) setSub('colSubDocs', tr('col_sub_docs_tpl').replace('{n}', C.documents.count || 0));
+  const totalBadge = document.getElementById('colTotalBadge');
+  if (totalBadge) {
+    const totalCount =
+      Number((C.years && C.years.photo_count) || 0) ||
+      (Number((C.pinned && C.pinned.count) || 0) +
+       Number((C.places && C.places.photo_count) || 0) +
+       Number((C.documents && C.documents.count) || 0));
+    totalBadge.textContent = totalCount.toLocaleString() + ' ' + (tr('col_photos_unit') || 'items');
+  }
 }
 async function loadCollectionsView() {
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -20408,8 +20536,31 @@ function _photoGrid(body, items) {
   body.appendChild(moreWrap);
   appendBatch();
 }
-function _groupList(body, groups) {
+function _groupList(body, groups, layoutMode) {
   if (!groups || !groups.length) { body.appendChild(_mkEl('div', 'empty', tr('col_empty_groups'))); return; }
+  if (layoutMode === 'people') {
+    const grid = _mkEl('div', 'people-avatar-grid');
+    groups.forEach((g) => {
+      const card = _mkEl('div', 'people-avatar-card');
+      const ring = _mkEl('div', 'people-avatar-ring');
+      if (g.cover_path) {
+        const im = document.createElement('img');
+        im.loading = 'lazy';
+        im.alt = g.name || '';
+        im.src = withPin('/api/thumb?size=240&path=' + encodeURIComponent(g.cover_path));
+        ring.appendChild(im);
+      } else {
+        ring.textContent = '👤';
+      }
+      card.appendChild(ring);
+      card.appendChild(_mkEl('div', 'people-avatar-name', g.name));
+      card.appendChild(_mkEl('div', 'people-avatar-count', (g.count || 0).toLocaleString() + ' ' + tr('col_photos_unit')));
+      card.onclick = () => _showCollectionDetail(g.name, (bd) => _photoGrid(bd, g.items));
+      grid.appendChild(card);
+    });
+    body.appendChild(grid);
+    return;
+  }
   groups.forEach((g) => {
     const row = _mkEl('div', 'list-row', null, 'cursor:pointer;');
     if (g.cover_path) {
@@ -20493,7 +20644,7 @@ function openCollectionCategory(key) {
       });
       if (!(c.folders || []).length) bd.appendChild(_mkEl('div', 'empty', tr('col_empty_folders')));
     } else if (key === 'places' || key === 'dates' || key === 'years' || key === 'people_pets') {
-      _groupList(bd, c.groups);
+      _groupList(bd, c.groups, key === 'people_pets' ? 'people' : 'list');
     } else if (key === 'albums') {
       (c.sessions || []).forEach((s) => {
         const row = _mkEl('div', 'list-row', null, 'cursor:pointer;');
@@ -20513,6 +20664,11 @@ function openCollectionCategory(key) {
     if (key === 'people_pets' && Object.keys(C).length) openCollectionCategory._retriedPeople = true;
     loadCollectionsView().then(() => openCollectionCategory(key));
     return;
+  }
+  if (key === 'people_pets' || key === 'documents' || key === 'places') {
+    setActiveStitchTab(key);
+  } else {
+    setActiveStitchTab('memories');
   }
   _showCollectionDetail(titles[key] || key, build);
 }
